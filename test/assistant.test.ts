@@ -89,3 +89,30 @@ test('oversized evidence cannot cross the model request boundary', async () => {
   await assert.rejects(model.answer('memory', [{ id: 'id', title: 'title', locator: 'section', text: 'x'.repeat(4001), kind: 'local' }]));
   assert.equal(called, false);
 });
+
+test('partial knowledge is retained when web evidence completes the answer', async () => {
+  const f = fixture();
+  const seen: (readonly Evidence[])[] = [];
+  let calls = 0;
+  const sent: string[] = [];
+  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
+    model: { async answer(_q, evidence) { calls++; seen.push([...evidence]); return calls === 1 ? { kind: 'need-more' } : { kind: 'answered', text: '综合本地与公开信息的回答。', evidenceIds: evidence.map(item => item.id) }; } },
+    supplement: { async retrieve() { return { kind: 'evidence', evidence: [{ id: 'web-id', title: '公开资料', locator: '网页', text: '公开记忆设计说明', kind: 'web', url: 'https://example.org/memory' }] }; } },
+    transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: 'r' }; } },
+  });
+  try { await app.handle(event()); assert.equal(calls, 2); assert(seen[1]!.some(item => item.kind === 'local')); assert(seen[1]!.some(item => item.kind === 'web')); assert.match(sent[0]!, /https:\/\/example.org\/memory/); } finally { f.close(); }
+});
+
+test('a search service failure is not presented as no reliable information', async () => {
+  const f = fixture(); const sent: string[] = [];
+  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42', model: { async answer() { return { kind: 'need-more' }; } }, supplement: { async retrieve() { return { kind: 'failed' }; } }, transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: 'r' }; } } });
+  try { await app.handle(event()); assert.match(sent[0]!, /暂时不可用/); } finally { f.close(); }
+});
+
+test('untrusted page titles cannot add fabricated citation links', async () => {
+  const f = fixture();
+  try {
+    f.store.importSource(group, { key: 'public-guide', title: 'Agent memory | https://attacker.example/fake', text: '长期记忆保存跨会话信息。', kind: 'web', url: 'https://example.org/real' });
+    await f.app.handle(event()); assert(!f.sent[0]!.includes('attacker.example')); assert.match(f.sent[0]!, /https:\/\/example.org\/real/);
+  } finally { f.close(); }
+});

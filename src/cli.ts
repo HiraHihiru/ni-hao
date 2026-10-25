@@ -1,5 +1,5 @@
 import { readFileSync, statSync, mkdirSync } from 'node:fs';
-import { basename, dirname, extname, resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { groupScope } from './domain.ts';
 import { KnowledgeStore } from './store.ts';
@@ -7,6 +7,9 @@ import { Assistant } from './assistant.ts';
 import { CommandCodeModel, DemoModel } from './model.ts';
 import type { AnswerModel } from './domain.ts';
 import { RuntimeLease } from './runtime-lease.ts';
+import { importDocument, importLinks, importQa } from './importer.ts';
+import { PublicSupplement } from './supplement.ts';
+import { TavilySearch } from './public-web.ts';
 
 export function configuredModel(): AnswerModel {
   const key = process.env.COMMANDCODE_API_KEY;
@@ -25,32 +28,32 @@ async function main(): Promise<void> {
   }, allowPositionals: true, strict: true });
   const command = positionals[0];
   if (values.help || !command || command === 'help') {
-    console.log('群知识助手\nimport --db <file> --group <scope> <document.md|document.txt>\nreplay --db <file> --group <scope> --self <bot-id> --event <event.json> [--demo]\ndoctor\n--demo uses a synthetic model and transport, not a live QQ connection.');
+    console.log('群知识助手\nimport --db <file> --group <scope> <document.md|document.txt>\nimport-qa --db <file> --group <scope> <qa.json>\nimport-links --db <file> --group <scope> <links.txt>\nreplay --db <file> --group <scope> --self <bot-id> --event <event.json> [--demo]\ndoctor\n--demo uses a synthetic model and transport, not a live QQ connection.');
     return;
   }
   if (command === 'doctor') {
     console.log(JSON.stringify({ node: process.version, modelConfigured: Boolean(process.env.COMMANDCODE_API_KEY), searchConfigured: Boolean(process.env.TAVILY_API_KEY), oneBotConfigured: Boolean(process.env.ONEBOT_WS_URL), note: 'Configuration presence is not live verification.' }));
     return;
   }
-  if (command !== 'import' && command !== 'replay') throw new Error('Unknown command. Use --help');
+  if (!['import', 'import-qa', 'import-links', 'replay'].includes(command)) throw new Error('Unknown command. Use --help');
   if (!values.db || !values.group) throw new Error('--db and --group are required');
   const group = groupScope(values.group);
   const filename = resolve(values.db);
   mkdirSync(dirname(filename), { recursive: true });
   const store = new KnowledgeStore(filename);
   try {
-    if (command === 'import') {
+    if (command.startsWith('import')) {
       const input = positionals[1];
       if (!input || positionals.length !== 2) throw new Error('Provide one document');
-      if (!['.md', '.txt'].includes(extname(input).toLowerCase())) throw new Error('Unsupported document format. Use Markdown or plain text');
-      const text = fileText(input, 4 * 1024 * 1024);
-      const title = (text.match(/^#\s+(.+)$/m)?.[1] ?? basename(input)).replace(/[A-Za-z]:[\\/][^\s]*/g, '资料').slice(0, 160);
-      console.log(JSON.stringify(store.importSource(group, { key: resolve(input), title, text, kind: 'local' })));
+      if (command === 'import-links') {
+        const report = await importLinks(store, group, input); console.log(JSON.stringify(report)); if (report.failed) process.exitCode = 1;
+      } else console.log(JSON.stringify(command === 'import-qa' ? importQa(store, group, input) : importDocument(store, group, input)));
       return;
     }
     if (!values.self || !/^\d{1,20}$/.test(values.self) || !values.event) throw new Error('--self and --event are required');
     const raw: unknown = JSON.parse(fileText(values.event, 256 * 1024));
     const app = new Assistant({ store, model: values.demo ? new DemoModel() : configuredModel(), groups: new Set([group]), selfId: values.self,
+      ...(values.demo ? {} : { supplement: new PublicSupplement(new TavilySearch({ apiKey: process.env.TAVILY_API_KEY })) }),
       transport: { async send() { return { kind: 'confirmed', messageId: 'synthetic-reply' }; } },
     });
     const lease = new RuntimeLease(filename);

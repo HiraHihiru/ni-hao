@@ -54,7 +54,7 @@ export class KnowledgeStore {
   }
 
   importSource(group: GroupScope, input: SourceInput): { kind: 'imported' | 'updated' | 'unchanged'; sourceId: string; chunks: number } {
-    if (!input.key || !input.title.trim() || input.text.length > 4 * 1024 * 1024 || /[A-Za-z]:[\\/]|\\\\/.test(input.title)) throw new Error('Invalid knowledge source');
+    if (!input.key || !input.title.trim() || input.text.length > 4 * 1024 * 1024 || /\b[A-Za-z]:[\\/]|\\\\/.test(input.title)) throw new Error('Invalid knowledge source');
     if (input.url) {
       const url = new URL(input.url);
       if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Invalid source URL');
@@ -84,7 +84,7 @@ export class KnowledgeStore {
       const title = String(row.title);
       const text = String(row.text);
       const contentTerms = terms(text);
-      const titleTerms = terms(title);
+      const titleTerms = terms(`${title} ${String(row.locator)}`);
       let score = 0;
       for (const term of query) score += (contentTerms.has(term) ? 1 : 0) + (titleTerms.has(term) ? 2 : 0);
       const item: Evidence = { id: String(row.id), text, title, locator: String(row.locator), kind: row.kind === 'web' ? 'web' : 'local' };

@@ -53,7 +53,8 @@ export type TurnResult =
 
 export type SupplementResult =
   | { kind: 'evidence'; evidence: Evidence[] }
-  | { kind: 'denied' | 'empty' }
+  | { kind: 'denied' }
+  | { kind: 'empty' }
   | { kind: 'failed' };
 
 export interface Supplement {

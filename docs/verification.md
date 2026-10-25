@@ -7,14 +7,17 @@
 | 检查 | 结果 | 可重复入口 |
 | --- | --- | --- |
 | TypeScript 严格检查 | 通过 | `npm run typecheck` |
-| Windows 行为测试 | 45 项通过，1 项平台限定跳过 | `npm test` |
-| Linux 行为测试 | 46 项全部通过 | `npm test` |
+| Windows 行为测试 | 61 项通过，1 项平台限定跳过 | `npm test` |
+| Linux 行为测试 | 62 项全部通过 | `npm test` |
 | 实际 CLI 导入、回答与重复消息 | 通过，使用合成模型和群消息 | `node scripts/verify-cli.mjs .` |
 | 本地 OneBot WebSocket | 鉴权、动作回执、重连、超时与停止通过 | `test/onebot-client.test.ts` |
 | 完整本地协议链路 | 群消息、检索、来源、回复与去重通过 | `test/runtime.test.ts` |
 | CommandCode 实际模型调用 | 合成问题和证据返回正确结构与证据 ID | 仓库外现有凭据下的独立联调 |
 | 实际公开网页读取与链接导入 | 通过 | 公开 NapCat 文档导入 |
 | PowerShell pi 配置复用启动器 | doctor 与合成回放通过 | `scripts/with-pi.ps1` |
+| Notion 页面快照 | 10 项 CLI 行为测试通过，实际笔记导入与重复导入、真实模型原页引用通过 | `test/notion-snapshot.test.ts` |
+| SQLite 维护 | 6 项行为测试通过，实际在线备份及独立恢复演练通过 | `test/maintenance.test.ts` |
+| Windows 前台启动器 | 实际启动到 connected、ready；重复运行返回非零；自有探测进程已停止 | `scripts/start.ps1` |
 
 Windows 跳过的是 POSIX 终止信号测试。Linux 已执行该测试。Windows 上的库级关闭、在途事件取消与数据库生命周期测试已执行。
 

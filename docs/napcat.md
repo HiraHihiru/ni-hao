@@ -1,6 +1,6 @@
 # 启动 QQ 测试群问答
 
-先完成 `npm ci` 和 `npm run demo`。演示通过后再连接测试账号。当前交付没有安装或登录 NapCat，也没有向真实 QQ 群发送消息。
+先完成 `npm ci` 和 `npm run demo`。演示通过后再连接测试账号。已完成环境的真实联调结果见 [实施与验证](verification.md)，新环境仍需独立验证。
 
 ## 准备 NapCat
 

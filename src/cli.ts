@@ -5,16 +5,22 @@ import { groupScope } from './domain.ts';
 import { KnowledgeStore } from './store.ts';
 import { Assistant } from './assistant.ts';
 import { CommandCodeModel, DemoModel } from './model.ts';
-import type { AnswerModel } from './domain.ts';
+import type { AnswerModel, Supplement } from './domain.ts';
 import { RuntimeLease } from './runtime-lease.ts';
 import { importDocument, importLinks, importQa } from './importer.ts';
-import { PublicSupplement } from './supplement.ts';
-import { TavilySearch } from './public-web.ts';
 
-export function configuredModel(): AnswerModel {
+function configuredSupplement(): Supplement {
+  return { async retrieve(question) {
+    const { PublicSupplement } = await import('./supplement.ts');
+    const { TavilySearch } = await import('./public-web.ts');
+    return new PublicSupplement(new TavilySearch({ apiKey: process.env.TAVILY_API_KEY })).retrieve(question);
+  } };
+}
+
+export function configuredModel(signal?: AbortSignal): AnswerModel {
   const key = process.env.COMMANDCODE_API_KEY;
   if (!key) throw new Error('COMMANDCODE_API_KEY is not configured');
-  return new CommandCodeModel({ apiKey: key, model: process.env.COMMANDCODE_MODEL ?? 'z-ai/glm-5.3-flash', baseUrl: process.env.COMMANDCODE_BASE_URL ?? 'https://api.commandcode.ai/provider/v1' });
+  return new CommandCodeModel({ apiKey: key, model: process.env.COMMANDCODE_MODEL ?? 'z-ai/glm-5.3-flash', baseUrl: process.env.COMMANDCODE_BASE_URL ?? 'https://api.commandcode.ai/provider/v1', signal });
 }
 
 function fileText(filename: string, maxBytes: number): string {
@@ -22,20 +28,22 @@ function fileText(filename: string, maxBytes: number): string {
   return readFileSync(filename, 'utf8');
 }
 
+let stoppedBySignal = false;
+
 async function main(): Promise<void> {
   const { values, positionals } = parseArgs({ options: {
     help: { type: 'boolean' }, db: { type: 'string' }, group: { type: 'string' }, self: { type: 'string' }, event: { type: 'string' }, demo: { type: 'boolean' },
   }, allowPositionals: true, strict: true });
   const command = positionals[0];
   if (values.help || !command || command === 'help') {
-    console.log('群知识助手\nimport --db <file> --group <scope> <document.md|document.txt>\nimport-qa --db <file> --group <scope> <qa.json>\nimport-links --db <file> --group <scope> <links.txt>\nreplay --db <file> --group <scope> --self <bot-id> --event <event.json> [--demo]\ndoctor\n--demo uses a synthetic model and transport, not a live QQ connection.');
+    console.log('群知识助手\nimport --db <file> --group <scope> <document.md|document.txt>\nimport-qa --db <file> --group <scope> <qa.json>\nimport-links --db <file> --group <scope> <links.txt>\nreplay --db <file> --group <scope> --self <bot-id> --event <event.json> [--demo]\nrun --db <file> --group <scope> --self <bot-id>\ndoctor\n--demo uses a synthetic model and transport, not a live QQ connection.');
     return;
   }
   if (command === 'doctor') {
     console.log(JSON.stringify({ node: process.version, modelConfigured: Boolean(process.env.COMMANDCODE_API_KEY), searchConfigured: Boolean(process.env.TAVILY_API_KEY), oneBotConfigured: Boolean(process.env.ONEBOT_WS_URL), note: 'Configuration presence is not live verification.' }));
     return;
   }
-  if (!['import', 'import-qa', 'import-links', 'replay'].includes(command)) throw new Error('Unknown command. Use --help');
+  if (!['import', 'import-qa', 'import-links', 'replay', 'run'].includes(command)) throw new Error('Unknown command. Use --help');
   if (!values.db || !values.group) throw new Error('--db and --group are required');
   const group = groupScope(values.group);
   const filename = resolve(values.db);
@@ -50,10 +58,34 @@ async function main(): Promise<void> {
       } else console.log(JSON.stringify(command === 'import-qa' ? importQa(store, group, input) : importDocument(store, group, input)));
       return;
     }
-    if (!values.self || !/^\d{1,20}$/.test(values.self) || !values.event) throw new Error('--self and --event are required');
+    if (!values.self || !/^\d{1,20}$/.test(values.self)) throw new Error('--self is required');
+    if (command === 'run') {
+      if (values.demo) throw new Error('Use replay --demo for synthetic demonstrations');
+      const url = process.env.ONEBOT_WS_URL;
+      const token = process.env.ONEBOT_TOKEN;
+      if (!url || !token) throw new Error('ONEBOT_WS_URL and ONEBOT_TOKEN are required');
+      const controller = new AbortController();
+      const model = configuredModel(controller.signal);
+      const lease = new RuntimeLease(filename);
+      const { startRuntime } = await import('./runtime.ts');
+      let runtime: Awaited<ReturnType<typeof startRuntime>> | undefined;
+      try {
+        runtime = await startRuntime({ store, model, group, selfId: values.self, url, token,
+          supplement: configuredSupplement(),
+          onStatus(status) { console.log(JSON.stringify({ type: 'connection', status })); },
+        });
+        await new Promise<void>(resolveStop => {
+          const stop = () => { stoppedBySignal = true; controller.abort(); resolveStop(); };
+          process.once('SIGINT', stop); process.once('SIGTERM', stop);
+          console.log(JSON.stringify({ type: 'runtime', status: 'ready' }));
+        });
+      } finally { controller.abort(); await runtime?.close(); lease.close(); }
+      return;
+    }
+    if (!values.event) throw new Error('--event is required');
     const raw: unknown = JSON.parse(fileText(values.event, 256 * 1024));
     const app = new Assistant({ store, model: values.demo ? new DemoModel() : configuredModel(), groups: new Set([group]), selfId: values.self,
-      ...(values.demo ? {} : { supplement: new PublicSupplement(new TavilySearch({ apiKey: process.env.TAVILY_API_KEY })) }),
+      ...(values.demo ? {} : { supplement: configuredSupplement() }),
       transport: { async send() { return { kind: 'confirmed', messageId: 'synthetic-reply' }; } },
     });
     const lease = new RuntimeLease(filename);
@@ -68,7 +100,7 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch(error => {
+main().then(() => { if (stoppedBySignal) process.exit(0); }).catch(error => {
   console.error(error instanceof Error ? error.message : 'Command failed');
   process.exitCode = 1;
 });

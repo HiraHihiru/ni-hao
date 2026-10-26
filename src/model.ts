@@ -12,6 +12,7 @@ export interface ModelConfig {
   model: string;
   baseUrl: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -56,7 +57,7 @@ export class CommandCodeModel implements AnswerModel {
   async answer(question: string, evidence: readonly Evidence[]): Promise<ModelResult> {
     if (question.length > 4000 || evidence.length > 7 || evidence.some(item => item.text.length > 4000 || item.title.length > 200 || item.locator.length > 300 || item.id.length > 100) || evidence.reduce((size, item) => size + item.text.length, 0) > 16000) throw new Error('Model request exceeds context limit');
     const response = await this.request(this.config.baseUrl.replace(/\/$/, '') + '/chat/completions', {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(this.config.timeoutMs ?? 45000),
+      method: 'POST', redirect: 'error', signal: this.config.signal ? AbortSignal.any([this.config.signal, AbortSignal.timeout(this.config.timeoutMs ?? 45000)]) : AbortSignal.timeout(this.config.timeoutMs ?? 45000),
       headers: { Authorization: `Bearer ${this.config.apiKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model: this.config.model, max_tokens: 1800, stream: false,

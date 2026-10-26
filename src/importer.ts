@@ -2,7 +2,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { basename, extname, resolve } from 'node:path';
 import type { GroupScope } from './domain.ts';
 import { KnowledgeStore } from './store.ts';
-import { PublicHttpFetcher } from './public-web.ts';
+import type { PublicHttpFetcher } from './public-web.ts';
 
 function textFile(filename: string): string {
   if (statSync(filename).size > 4 * 1024 * 1024) throw new Error('Import file exceeds limit');
@@ -31,14 +31,15 @@ export function importQa(store: KnowledgeStore, group: GroupScope, filename: str
   return store.importSource(group, { key: `qa:${resolve(filename)}`, title: basename(filename).slice(0, 160), text: paragraphs.join('\n\n'), kind: 'local' });
 }
 
-export async function importLinks(store: KnowledgeStore, group: GroupScope, filename: string, fetcher = new PublicHttpFetcher()) {
+export async function importLinks(store: KnowledgeStore, group: GroupScope, filename: string, fetcher?: PublicHttpFetcher) {
+  const http = fetcher ?? new (await import('./public-web.ts')).PublicHttpFetcher();
   const urls = [...new Set(textFile(filename).split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#')))];
   if (!urls.length || urls.length > 20) throw new Error('Link input must contain 1 to 20 URLs');
   const deadline = Date.now() + 60000;
   const results: { input: string; kind: 'imported' | 'updated' | 'unchanged' | 'failed' }[] = [];
   for (const url of urls) {
     try {
-      const page = await fetcher.fetchByDeadline(url, Math.min(deadline, Date.now() + 10000));
+      const page = await http.fetchByDeadline(url, Math.min(deadline, Date.now() + 10000));
       const result = store.importSource(group, { key: `url:${url}`, title: page.title.slice(0, 160), text: page.text, url: page.url, kind: 'web' });
       results.push({ input: new URL(url).hostname, kind: result.kind });
     } catch { results.push({ input: 'link', kind: 'failed' }); }

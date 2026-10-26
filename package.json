@@ -10,7 +10,8 @@
     "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
     "test": "node --test --test-concurrency=1 test/*.test.ts",
     "start": "node src/cli.ts",
-    "demo": "node scripts/demo.mjs"
+    "demo": "node scripts/demo.mjs",
+    "verify": "node .agents/skills/verify-qqbot/scripts/verify.mjs run"
   },
   "devDependencies": {
     "@types/node": "24.19.2",

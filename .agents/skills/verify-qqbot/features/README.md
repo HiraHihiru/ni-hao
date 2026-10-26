@@ -1,0 +1,31 @@
+# qqbot verification map
+
+这张地图维护 当前应用仓库的用户入口与证明标准。先读本索引，再读取相关功能文件。默认 helper 覆盖全部离线场景，真实外部服务入口单独报告。
+
+## Baseline preconditions
+
+- Node.js 24，应用依赖已安装，helper doctor 返回 `READY_FOR_OFFLINE_DRIVE`。
+- 每轮独立临时目录，合成群 101、另一个群 102、合成机器人 42，不使用实际用户账号。
+- 本地文档与问答由 helper 生成。所有资料变更通过实际 CLI 完成。
+- CLI 场景使用 `--demo` 并禁止 Node TCP 与 fetch。现有协议测试仅允许回环网络。
+- 不启动真实 NapCat，不读取或复用个人服务密钥，不驱动用户已运行的实例。
+
+## Driving conventions
+
+从应用仓库根目录运行 `node .agents/skills/verify-qqbot/scripts/verify.mjs run`。每轮参数、输入和结果在返回的证据目录中。数据库只读快照用于核对副作用，不用于制造测试前提。
+
+## Proof and skip reporting
+
+操作、输出、退出码和持久状态需要对应。资料导入成功后必须能查询并出现在回答来源中。重复消息不能通过空输出含糊通过，应明确得到 duplicate 且数据库仅记录一次处理。清理后保留证据。
+
+`VERIFIED_OFFLINE` 不是整张功能地图或生产环境通过。`features.json` 必须列出真实网络、模型和 QQ 入口的未验证状态。本轮复用的测试若因平台跳过，应按原测试报告保留，不能忽略。
+
+## Features
+
+- [本地资料导入与更新](documents.md) 包含实际 import、同源更新和持久化。
+- [群提问回放与来源](replay.md) 包含结构化 @、引用、重启去重、其他群隔离、邻接列表检索及 ChatGPT 套餐模式的验证边界。
+- [精选问答导入](curated-qa.md) 包含 import-qa 及回答中的出处。
+- [Notion 快照导入](notion.md) 包含稳定页面身份、重复导入、更新替换与 Notion 原页引用。
+- [启动与数据库维护](operations.md) 包含真实维护 CLI、使用本地 OneBot 夹具的 Windows 启动器，以及单独的真实 NapCat 验收。
+- [公开链接与联网补充](web.md) 区分边界测试、真实公开链接导入和真实搜索入口。
+- [NapCat 群会话](runtime.md) 区分本地 OneBot 协议取证与真实 QQ 验收。

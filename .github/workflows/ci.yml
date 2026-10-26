@@ -29,6 +29,12 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - run: npm ci --ignore-scripts
-      - run: npm run typecheck
-      - run: npm test
+      - run: npm run verify
       - run: npm run demo
+      - name: Preserve verification evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: verification-${{ matrix.os }}
+          path: outputs/qqbot-verification/
+          if-no-files-found: ignore

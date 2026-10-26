@@ -17,7 +17,7 @@ function render(text: string, ids: readonly string[], evidence: readonly Evidenc
   if (!used.length || used.some(id => !sources.has(id)) || /https?:\/\/|file:\/\/|[A-Za-z]:[\\/]|\\\\/.test(text)) return '无法核实回答的来源，暂时不能给出可靠答案。';
   const references = used.map((id, index) => {
     const source = sources.get(id)!;
-    const label = (value: string) => value.replace(/(?:[A-Za-z]:[\\/]|\\\\)[^\s|]*/g, '[本地路径已省略]').replace(/[\r\n\x00-\x1f]/g, ' ').slice(0, 200);
+    const label = (value: string) => value.replace(/https?:\/\/\S+/gi, '(链接已省略)').replace(/(?:[A-Za-z]:[\\/]|\\\\)[^\s|]*/g, '(本地路径已省略)').replace(/[|\r\n\x00-\x1f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 200);
     return `[${index + 1}] ${label(source.title)} | ${label(source.locator)}${source.url ? ` | ${source.url}` : ''}`;
   });
   return `${text.trim()}\n\n来源\n${references.join('\n')}`;

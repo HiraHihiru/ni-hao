@@ -1,0 +1,384 @@
+import { lookup as dnsLookup } from "node:dns";
+import { isIP } from "node:net";
+import { request as httpsRequest } from "node:https";
+import type { RequestOptions } from "node:https";
+import { load } from "cheerio";
+
+export type PageData = Readonly<{ title: string; url: string; text: string }>;
+export type PublicWebErrorCode =
+  | "denied"
+  | "dependency-unavailable"
+  | "invalid-response"
+  | "network"
+  | "timeout"
+  | "too-large"
+  | "unsupported-content-type";
+
+export class PublicWebError extends Error {
+  readonly code: PublicWebErrorCode;
+
+  constructor(code: PublicWebErrorCode, message: string) {
+    super(message);
+    this.code = code;
+    this.name = "PublicWebError";
+  }
+}
+
+const queryValues = new WeakMap<SafePublicQuery, string>();
+const queryGuard = Symbol("SafePublicQuery");
+
+const VOCABULARY: ReadonlyArray<readonly [string, RegExp]> = [
+  ["AI agent", /\b(?:ai\s+agents?|agents?)\b/iu],
+  ["RAG", /\b(?:rag|retrieval[- ]augmented generation)\b/iu],
+  ["MCP", /\b(?:mcp|model context protocol)\b/iu],
+  ["memory", /\b(?:memory|memories)\b|记忆/iu],
+  ["context", /\bcontext(?: window)?\b|上下文/iu],
+  ["tool calling", /\b(?:tool calling|function calling|tools?)\b|工具调用/iu],
+  ["retrieval", /\bretriev(?:al|e|ing)\b|检索/iu],
+  ["embeddings", /\bembeddings?\b|嵌入/iu],
+  ["LangGraph", /\blanggraph\b/iu],
+  ["LlamaIndex", /\bllamaindex\b/iu],
+  ["TypeScript", /\btypescript\b/iu],
+  ["retries", /\bretr(?:y|ies)\b|重试/iu],
+  ["streaming", /\bstreaming\b|流式/iu],
+  ["workflow", /\bworkflows?\b|工作流/iu],
+  ["evaluation", /\b(?:evaluation|evals?)\b|评测|评估/iu],
+  ["tokens", /\btokens?\b|令牌/iu],
+  ["prompt injection", /\bprompt injection\b|提示词注入/iu],
+  ["citations", /\bcitations?\b|引用/iu],
+  ["permissions", /\bpermissions?\b|权限/iu],
+  ["vector database", /\bvector (?:database|store)\b|向量数据库/iu],
+  ["semantic search", /\bsemantic search\b|语义搜索/iu],
+];
+const GENERIC = new Set(["AI agent", "context", "tool calling", "tokens"]);
+
+export class SafePublicQuery {
+  private constructor(value: string, guard: symbol) {
+    if (guard !== queryGuard || !isCanonicalQuery(value)) {
+      throw new PublicWebError("denied", "SafePublicQuery must be created by the public query planner");
+    }
+    queryValues.set(this, value);
+    Object.freeze(this);
+  }
+
+  static fromQuestion(question: string): SafePublicQuery | undefined {
+    if (typeof question !== "string") return undefined;
+    const terms = VOCABULARY.filter(([, pattern]) => pattern.test(question)).map(([term]) => term);
+    if (terms.length === 0 || terms.every((term) => GENERIC.has(term))) return undefined;
+    return new SafePublicQuery(terms.join(" "), queryGuard);
+  }
+}
+
+function isCanonicalQuery(value: string): boolean {
+  const terms = value.split(" ");
+  return VOCABULARY.some(([term]) => value === term) ||
+    VOCABULARY.filter(([term]) => value.includes(term)).map(([term]) => term).join(" ") === value &&
+      terms.length > 0;
+}
+
+export type ResolvedAddress = Readonly<{ address: string; family: 4 | 6 }>;
+export type DnsResolver = (hostname: string) => Promise<readonly ResolvedAddress[]>;
+
+type WireResponse = Readonly<{
+  statusCode: number;
+  headers: Readonly<Record<string, string | readonly string[] | undefined>>;
+  body: AsyncIterable<Uint8Array>;
+  destroy(): void;
+}>;
+type WireRequest = {
+  once(event: "error", listener: (error: Error) => void): void;
+  end(body?: Uint8Array): void;
+  destroy(error?: Error): void;
+};
+type DialOptions = Readonly<{
+  protocol: "https:";
+  hostname: string;
+  port: 443;
+  path: string;
+  method: "GET" | "POST";
+  servername: string;
+  headers: Readonly<Record<string, string>>;
+  lookup: (hostname: string, options: unknown, callback: (error: Error | null, address?: string, family?: number) => void) => void;
+}>;
+export type HttpDial = (options: DialOptions, response: (value: WireResponse) => void) => WireRequest;
+
+type FetcherOptions = Readonly<{ timeoutMs?: number; maxBytes?: number; maxRedirects?: number }>;
+
+export class PublicHttpFetcher {
+  readonly #resolver: DnsResolver;
+  readonly #dial: HttpDial;
+  readonly #timeoutMs: number;
+  readonly #maxBytes: number;
+  readonly #maxRedirects: number;
+
+  constructor(options: FetcherOptions = {}, internal?: { token: symbol; resolver: DnsResolver; dial: HttpDial }) {
+    if (internal && internal.token !== testHookToken) throw new PublicWebError("denied", "Invalid HTTP test hook");
+    this.#resolver = internal?.resolver ?? systemResolver;
+    this.#dial = internal?.dial ?? systemDial;
+    this.#timeoutMs = options.timeoutMs ?? 10_000;
+    this.#maxBytes = options.maxBytes ?? 512 * 1024;
+    this.#maxRedirects = options.maxRedirects ?? 3;
+    if (!Number.isFinite(this.#timeoutMs) || this.#timeoutMs <= 0 || this.#timeoutMs > 20_000 || !Number.isInteger(this.#maxBytes) || this.#maxBytes < 1 || this.#maxBytes > 512 * 1024 || !Number.isInteger(this.#maxRedirects) || this.#maxRedirects < 0 || this.#maxRedirects > 3) throw new PublicWebError("denied", "Invalid public request limits");
+  }
+
+  static forTesting(resolver: DnsResolver, dial: HttpDial, options: FetcherOptions = {}): PublicHttpFetcher {
+    return new PublicHttpFetcher(options, { token: testHookToken, resolver, dial });
+  }
+
+  async fetch(url: string): Promise<PageData> {
+    return this.fetchByDeadline(url, Date.now() + this.#timeoutMs);
+  }
+
+  async fetchByDeadline(url: string, deadline: number): Promise<PageData> {
+    const response = await this.#send(url, "GET", {}, undefined, deadline, 0);
+    const type = contentType(response.headers);
+    if (type !== "text/html" && type !== "text/plain") {
+      response.destroy();
+      throw new PublicWebError("unsupported-content-type", "Public page is not HTML or plain text");
+    }
+    rejectCompression(response);
+    const bytes = await readBounded(response, this.#maxBytes, deadline);
+    const raw = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+    if (type === "text/plain") return { title: new URL(response.url).hostname, url: response.url, text: normalize(raw) };
+    const parsed = parseHtml(raw);
+    return { title: parsed.title || new URL(response.url).hostname, url: response.url, text: parsed.text };
+  }
+
+  async postJson(url: string, headers: Readonly<Record<string, string>>, body: unknown, deadline: number): Promise<unknown> {
+    const encoded = new TextEncoder().encode(JSON.stringify(body));
+    const response = await this.#send(url, "POST", { ...headers, "content-type": "application/json" }, encoded, deadline, 0);
+    rejectCompression(response);
+    if (contentType(response.headers) !== "application/json") {
+      response.destroy();
+      throw new PublicWebError("invalid-response", "Search returned a non-JSON response");
+    }
+    const bytes = await readBounded(response, this.#maxBytes, deadline);
+    try {
+      return JSON.parse(new TextDecoder().decode(bytes));
+    } catch {
+      throw new PublicWebError("invalid-response", "Search returned invalid JSON");
+    }
+  }
+
+  async #send(urlText: string, method: "GET" | "POST", headers: Readonly<Record<string, string>>, body: Uint8Array | undefined, deadline: number, redirects: number): Promise<WireResponse & { url: string }> {
+    ensureTime(deadline);
+    const url = validateUrl(urlText);
+    const addresses = await withDeadline(this.#resolver(url.hostname), deadline);
+    if (addresses.length === 0 || addresses.some((entry) => entry.family !== isIP(entry.address) || !isPublicIp(entry.address))) {
+      throw new PublicWebError("denied", "Destination DNS includes a non-public address");
+    }
+    const pinned = addresses[0];
+    if (!pinned) throw new PublicWebError("denied", "No public destination");
+    const response = await new Promise<WireResponse>((resolve, reject) => {
+      let request: WireRequest | undefined;
+      const timer = setTimeout(() => {
+        request?.destroy(new PublicWebError("timeout", "Public request timed out"));
+        reject(new PublicWebError("timeout", "Public request timed out"));
+      }, remaining(deadline));
+      let settled = false;
+      try {
+      request = this.#dial({
+        protocol: "https:", hostname: url.hostname, port: 443,
+        path: `${url.pathname}${url.search}`, method, servername: url.hostname,
+        headers: { accept: method === "POST" ? "application/json" : "text/html,text/plain", "accept-encoding": "identity", ...headers },
+        lookup: (_hostname, _options, callback) => callback(null, pinned.address, pinned.family),
+      }, (value) => { settled = true; clearTimeout(timer); resolve(value); });
+      request.once("error", (error) => { clearTimeout(timer); if (!settled) reject(asNetworkError(error)); });
+      request.end(body);
+      } catch (error) { clearTimeout(timer); reject(asNetworkError(error)); }
+    });
+    if (response.statusCode >= 300 && response.statusCode < 400) {
+      response.destroy();
+      const location = header(response.headers, "location");
+      if (method !== "GET" || !location || redirects >= this.#maxRedirects) throw new PublicWebError("network", "Invalid or excessive redirect");
+      return this.#send(new URL(location, url).href, method, headers, body, deadline, redirects + 1);
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      response.destroy();
+      throw new PublicWebError("network", `Public request failed with status ${response.statusCode}`);
+    }
+    return Object.assign(response, { url: url.href });
+  }
+}
+
+const testHookToken = Symbol("PublicHttpFetcher.testHook");
+
+const systemResolver: DnsResolver = (hostname) => new Promise((resolve, reject) => {
+  dnsLookup(hostname, { all: true, verbatim: true }, (error, values) => {
+    if (error) reject(error);
+    else resolve(values.flatMap((value) => value.family === 4 || value.family === 6 ? [{ address: value.address, family: value.family }] : []));
+  });
+});
+
+const systemDial: HttpDial = (options, onResponse) => {
+  const requestOptions: RequestOptions & { autoSelectFamily: boolean } = {
+    autoSelectFamily: false, agent: false,
+    protocol: options.protocol, hostname: options.hostname, port: options.port, path: options.path,
+    method: options.method, servername: options.servername, headers: options.headers,
+    lookup: (_hostname, _options, callback) => options.lookup(options.hostname, {}, (error, address, family) => {
+      if (error || !address || !family) callback(error ?? new Error("Pinned address missing"), "", 0);
+      else callback(null, address, family);
+    }),
+  };
+  const request = httpsRequest(requestOptions, (response) => onResponse({
+    statusCode: response.statusCode ?? 0,
+    headers: response.headers,
+    body: response,
+    destroy: () => response.destroy(),
+  }));
+  return request;
+};
+
+function validateUrl(text: string): URL {
+  let url: URL;
+  try { url = new URL(text); } catch { throw new PublicWebError("denied", "Invalid public URL"); }
+  const host = url.hostname.toLowerCase().replace(/\.$/u, "");
+  const unbracketed = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+  if (url.protocol !== "https:" || url.username || url.password || (url.port && url.port !== "443") || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || (isIP(unbracketed) !== 0 && !isPublicIp(unbracketed))) {
+    throw new PublicWebError("denied", "Only public HTTPS URLs are allowed");
+  }
+  return url;
+}
+
+export function isPublicIp(address: string): boolean {
+  if (isIP(address) === 4) {
+    const bytes = address.split(".").map(Number);
+    const blocked: ReadonlyArray<readonly [readonly number[], number]> = [
+      [[0], 8], [[10], 8], [[100, 64], 10], [[127], 8], [[169, 254], 16],
+      [[172, 16], 12], [[192, 0, 0], 24], [[192, 0, 2], 24], [[192, 31, 196], 24],
+      [[192, 52, 193], 24], [[192, 88, 99], 24], [[192, 168], 16], [[192, 175, 48], 24],
+      [[198, 18], 15], [[198, 51, 100], 24], [[203, 0, 113], 24], [[224], 3],
+    ];
+    return !blocked.some(([prefix, bits]) => cidrMatch(bytes, prefix, bits));
+  }
+  if (isIP(address) !== 6) return false;
+  const bytes = ipv6Bytes(address);
+  if (!bytes || !cidrMatch(bytes, [0x20], 3)) return false;
+  return !cidrMatch(bytes, [0x20, 0x01, 0x00], 23) &&
+    !cidrMatch(bytes, [0x20, 0x01, 0x0d, 0xb8], 32) &&
+    !cidrMatch(bytes, [0x20, 0x02], 16) &&
+    !cidrMatch(bytes, [0x3f, 0xfe], 16) && !cidrMatch(bytes, [0x3f, 0xff, 0x00], 20);
+}
+
+function cidrMatch(value: readonly number[], prefix: readonly number[], bits: number): boolean {
+  for (let bit = 0; bit < bits; bit++) {
+    if (((value[Math.floor(bit / 8)] ?? 0) >> (7 - bit % 8) & 1) !== ((prefix[Math.floor(bit / 8)] ?? 0) >> (7 - bit % 8) & 1)) return false;
+  }
+  return true;
+}
+
+function ipv6Bytes(address: string): number[] | undefined {
+  const halves = address.toLowerCase().split("::");
+  if (halves.length > 2) return undefined;
+  const left = halves[0] ? halves[0].split(":") : [];
+  const right = halves[1] ? halves[1].split(":") : [];
+  const expand = (part: string): string[] => {
+    if (!part.includes(".")) return [part];
+    const octets = part.split(".").map(Number);
+    return [((octets[0]! << 8) | octets[1]!).toString(16), ((octets[2]! << 8) | octets[3]!).toString(16)];
+  };
+  const groups = [...left.flatMap(expand), ...Array(Math.max(0, 8 - left.flatMap(expand).length - right.flatMap(expand).length)).fill("0"), ...right.flatMap(expand)];
+  if (groups.length !== 8) return undefined;
+  return groups.flatMap((group) => { const value = Number.parseInt(group, 16); return [value >> 8, value & 255]; });
+}
+
+function header(headers: WireResponse["headers"], name: string): string | undefined {
+  const value = headers[name] ?? headers[name.toLowerCase()];
+  return typeof value === "string" ? value : value?.[0];
+}
+function contentType(headers: WireResponse["headers"]): string { return (header(headers, "content-type") ?? "").split(";", 1)[0]!.trim().toLowerCase(); }
+function rejectCompression(response: WireResponse): void {
+  const encoding = header(response.headers, "content-encoding");
+  if (encoding && encoding.toLowerCase() !== "identity") { response.destroy(); throw new PublicWebError("invalid-response", "Compressed responses are not accepted"); }
+}
+async function readBounded(response: WireResponse, limit: number, deadline: number): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = []; let total = 0;
+  const iterator = response.body[Symbol.asyncIterator]();
+  try {
+    while (true) {
+      const next = await withDeadline(iterator.next(), deadline);
+      if (next.done) break;
+      total += next.value.byteLength;
+      if (total > limit) { response.destroy(); throw new PublicWebError("too-large", "Public response exceeded the byte limit"); }
+      chunks.push(next.value);
+    }
+  } catch (error) { response.destroy(); throw error; }
+  const output = new Uint8Array(total); let offset = 0;
+  for (const chunk of chunks) { output.set(chunk, offset); offset += chunk.byteLength; }
+  return output;
+}
+function parseHtml(html: string): { title: string; text: string } {
+  const document = load(html);
+  const title = normalize(document("title").first().text());
+  document("script,style,noscript,template").remove();
+  const text = document("body").length ? document("body").text() : document.root().text();
+  return { title, text: normalize(text) };
+}
+function normalize(value: string): string { return value.replace(/\s+/gu, " ").trim(); }
+function remaining(deadline: number): number { return Math.max(1, deadline - Date.now()); }
+function ensureTime(deadline: number): void { if (Date.now() >= deadline) throw new PublicWebError("timeout", "Public request timed out"); }
+async function withDeadline<T>(promise: Promise<T>, deadline: number): Promise<T> {
+  ensureTime(deadline);
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new PublicWebError("timeout", "Public request timed out")), remaining(deadline));
+    promise.then((value) => { clearTimeout(timer); resolve(value); }, (error: unknown) => { clearTimeout(timer); reject(asNetworkError(error)); });
+  });
+}
+function asNetworkError(error: unknown): PublicWebError { return error instanceof PublicWebError ? error : new PublicWebError("network", error instanceof Error ? error.message : "Network failure"); }
+
+export type SupplementResult =
+  | Readonly<{ status: "denied" }>
+  | Readonly<{ status: "no-evidence" }>
+  | Readonly<{ status: "evidence"; pages: readonly PageData[] }>
+  | Readonly<{ status: "temporary-failure"; reason: PublicWebErrorCode }>;
+
+export class TavilySearch {
+  readonly #apiKey: string | undefined;
+  readonly #fetcher: PublicHttpFetcher;
+  readonly #maxResults: number;
+  readonly #timeoutMs: number;
+
+  constructor(config: Readonly<{ apiKey?: string; maxResults?: number; timeoutMs?: number }>, fetcher = new PublicHttpFetcher()) {
+    if (!Number.isFinite(config.maxResults ?? 3) || !Number.isFinite(config.timeoutMs ?? 20_000) || (config.timeoutMs ?? 20_000) <= 0) throw new PublicWebError("denied", "Invalid search limits");
+    this.#apiKey = config.apiKey?.trim() || undefined;
+    this.#maxResults = Math.max(1, Math.min(3, Math.trunc(config.maxResults ?? 3)));
+    this.#timeoutMs = Math.min(20_000, config.timeoutMs ?? 20_000);
+    this.#fetcher = fetcher;
+  }
+
+  async search(query: SafePublicQuery, deadline = Date.now() + this.#timeoutMs): Promise<readonly string[]> {
+    if (!(query instanceof SafePublicQuery) || !queryValues.has(query)) throw new PublicWebError("denied", "A planned public query is required");
+    if (!this.#apiKey) throw new PublicWebError("dependency-unavailable", "Tavily search is not configured");
+    const raw = await this.#fetcher.postJson("https://api.tavily.com/search", { authorization: `Bearer ${this.#apiKey}` }, {
+      query: queryValues.get(query), search_depth: "basic", max_results: this.#maxResults,
+      include_answer: false, include_raw_content: false,
+    }, deadline);
+    if (!raw || typeof raw !== "object" || !Array.isArray(Reflect.get(raw, "results"))) throw new PublicWebError("invalid-response", "Tavily response has an invalid shape");
+    const urls: string[] = [];
+    for (const item of Reflect.get(raw, "results")) {
+      if (!item || typeof item !== "object") throw new PublicWebError("invalid-response", "Tavily result has an invalid shape");
+      const url = Reflect.get(item, "url");
+      if (typeof url !== "string") throw new PublicWebError("invalid-response", "Tavily result URL is invalid");
+      try { if (new URL(url).protocol === "https:") urls.push(url); } catch { continue; }
+      if (urls.length === this.#maxResults) break;
+    }
+    return urls;
+  }
+
+  async supplement(question: string): Promise<SupplementResult> {
+    const query = SafePublicQuery.fromQuestion(question);
+    if (!query) return { status: "denied" };
+    const deadline = Date.now() + this.#timeoutMs;
+    try {
+      const urls = await this.search(query, deadline);
+      if (urls.length === 0) return { status: "no-evidence" };
+      const settled = await Promise.allSettled(urls.map((url) => this.#fetcher.fetchByDeadline(url, deadline)));
+      const pages = settled.flatMap((result) => result.status === "fulfilled" && result.value.text ? [result.value] : []);
+      if (pages.length) return { status: "evidence", pages };
+      const failed = settled.find(result => result.status === "rejected");
+      return failed?.status === "rejected" ? { status: "temporary-failure", reason: asNetworkError(failed.reason).code } : { status: "no-evidence" };
+    } catch (error) {
+      return { status: "temporary-failure", reason: asNetworkError(error).code };
+    }
+  }
+}

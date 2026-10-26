@@ -31,4 +31,6 @@ node src/cli.ts doctor
 
 产品规格见 [首版规格](docs/spec.md)。实施任务见 [GitHub 父规格](https://github.com/HiraHihiru/ni-hao/issues/1) 的子任务。
 
+资料格式、搜索边界与运行变量见 [本地配置说明](docs/configuration.md)。
+
 真实 QQ、模型和搜索服务需要单独联调。自动测试使用合成资料。密钥和运行数据不进入仓库。

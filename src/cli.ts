@@ -8,6 +8,7 @@ import { CommandCodeModel, DemoModel } from './model.ts';
 import type { AnswerModel, Supplement } from './domain.ts';
 import { RuntimeLease } from './runtime-lease.ts';
 import { importDocument, importLinks, importQa } from './importer.ts';
+import { importNotionSnapshot } from './notion-snapshot.ts';
 
 function configuredSupplement(): Supplement {
   return { async retrieve(question) {
@@ -36,14 +37,14 @@ async function main(): Promise<void> {
   }, allowPositionals: true, strict: true });
   const command = positionals[0];
   if (values.help || !command || command === 'help') {
-    console.log('群知识助手\nimport --db <file> --group <scope> <document.md|document.txt>\nimport-qa --db <file> --group <scope> <qa.json>\nimport-links --db <file> --group <scope> <links.txt>\nreplay --db <file> --group <scope> --self <bot-id> --event <event.json> [--demo]\nrun --db <file> --group <scope> --self <bot-id>\ndoctor\n--demo uses a synthetic model and transport, not a live QQ connection.');
+    console.log('群知识助手\nimport --db <file> --group <scope> <document.md|document.txt>\nimport-qa --db <file> --group <scope> <qa.json>\nimport-links --db <file> --group <scope> <links.txt>\nimport-notion --db <file> --group <scope> <notion-snapshot.json>\nreplay --db <file> --group <scope> --self <bot-id> --event <event.json> [--demo]\nrun --db <file> --group <scope> --self <bot-id>\ndoctor\n--demo uses a synthetic model and transport, not a live QQ connection.');
     return;
   }
   if (command === 'doctor') {
     console.log(JSON.stringify({ node: process.version, modelConfigured: Boolean(process.env.COMMANDCODE_API_KEY), searchConfigured: Boolean(process.env.TAVILY_API_KEY), oneBotConfigured: Boolean(process.env.ONEBOT_WS_URL), note: 'Configuration presence is not live verification.' }));
     return;
   }
-  if (!['import', 'import-qa', 'import-links', 'replay', 'run'].includes(command)) throw new Error('Unknown command. Use --help');
+  if (!['import', 'import-qa', 'import-links', 'import-notion', 'replay', 'run'].includes(command)) throw new Error('Unknown command. Use --help');
   if (!values.db || !values.group) throw new Error('--db and --group are required');
   const group = groupScope(values.group);
   const filename = resolve(values.db);
@@ -55,6 +56,8 @@ async function main(): Promise<void> {
       if (!input || positionals.length !== 2) throw new Error('Provide one document');
       if (command === 'import-links') {
         const report = await importLinks(store, group, input); console.log(JSON.stringify(report)); if (report.failed) process.exitCode = 1;
+      } else if (command === 'import-notion') {
+        const report = importNotionSnapshot(store, group, input); console.log(JSON.stringify(report)); if (report.failed) process.exitCode = 1;
       } else console.log(JSON.stringify(command === 'import-qa' ? importQa(store, group, input) : importDocument(store, group, input)));
       return;
     }

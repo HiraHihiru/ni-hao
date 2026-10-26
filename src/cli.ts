@@ -9,6 +9,7 @@ import type { AnswerModel, Supplement } from './domain.ts';
 import { RuntimeLease } from './runtime-lease.ts';
 import { importDocument, importLinks, importQa } from './importer.ts';
 import { importNotionSnapshot } from './notion-snapshot.ts';
+import { chatGPTClient, ChatGPTPlanModel } from './chatgpt.ts';
 
 function configuredSupplement(): Supplement {
   return { async retrieve(question) {
@@ -19,6 +20,8 @@ function configuredSupplement(): Supplement {
 }
 
 export function configuredModel(signal?: AbortSignal): AnswerModel {
+  if (process.env.QQBOT_MODEL_PROVIDER === 'chatgpt') return new ChatGPTPlanModel(chatGPTClient(), signal);
+  if (process.env.QQBOT_MODEL_PROVIDER && process.env.QQBOT_MODEL_PROVIDER !== 'commandcode') throw new Error('Unknown QQBOT_MODEL_PROVIDER');
   const key = process.env.COMMANDCODE_API_KEY;
   if (!key) throw new Error('COMMANDCODE_API_KEY is not configured');
   return new CommandCodeModel({ apiKey: key, model: process.env.COMMANDCODE_MODEL ?? 'z-ai/glm-5.3-flash', baseUrl: process.env.COMMANDCODE_BASE_URL ?? 'https://api.commandcode.ai/provider/v1', signal });
@@ -41,7 +44,8 @@ async function main(): Promise<void> {
     return;
   }
   if (command === 'doctor') {
-    console.log(JSON.stringify({ node: process.version, modelConfigured: Boolean(process.env.COMMANDCODE_API_KEY), searchConfigured: Boolean(process.env.TAVILY_API_KEY), oneBotConfigured: Boolean(process.env.ONEBOT_WS_URL), note: 'Configuration presence is not live verification.' }));
+    const chatgpt = process.env.QQBOT_MODEL_PROVIDER === 'chatgpt' ? await chatGPTClient().getSession() : undefined;
+    console.log(JSON.stringify({ node: process.version, modelProvider: process.env.QQBOT_MODEL_PROVIDER ?? 'commandcode', modelConfigured: chatgpt ? chatgpt.sharing : Boolean(process.env.COMMANDCODE_API_KEY), searchConfigured: Boolean(process.env.TAVILY_API_KEY), oneBotConfigured: Boolean(process.env.ONEBOT_WS_URL), note: 'Configuration presence is not live verification.' }));
     return;
   }
   if (!['import', 'import-qa', 'import-links', 'import-notion', 'replay', 'run'].includes(command)) throw new Error('Unknown command. Use --help');
@@ -68,6 +72,7 @@ async function main(): Promise<void> {
       const token = process.env.ONEBOT_TOKEN;
       if (!url || !token) throw new Error('ONEBOT_WS_URL and ONEBOT_TOKEN are required');
       const controller = new AbortController();
+      if (process.env.QQBOT_MODEL_PROVIDER === 'chatgpt' && !(await chatGPTClient().getSession()).sharing) throw new Error('ChatGPT plan authorization is required');
       const model = configuredModel(controller.signal);
       const lease = new RuntimeLease(filename);
       const { startRuntime } = await import('./runtime.ts');

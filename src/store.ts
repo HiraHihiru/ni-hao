@@ -78,19 +78,44 @@ export class KnowledgeStore {
 
   retrieve(group: GroupScope, question: string, limit = 4): Evidence[] {
     if (!Number.isInteger(limit) || limit < 1 || limit > 8) throw new Error('Invalid evidence limit');
-    const query = terms(question);
-    const rows = this.db.prepare('SELECT c.id,c.text,c.locator,s.title,s.kind,s.url FROM chunks c JOIN sources s ON c.source_id=s.id WHERE s.scope=?').all(group);
-    return rows.map(row => {
+    const query = terms(question.replace(/^(?:请)?(?:根据|基于)(?:现有)?知识库[，,:：\s]*/, '').replace(/(?:分别)?是什么[？?。\s]*$/, ''));
+    const rows = this.db.prepare('SELECT c.id,c.source_id,c.text,c.locator,s.title,s.kind,s.url FROM chunks c JOIN sources s ON c.source_id=s.id WHERE s.scope=? ORDER BY c.rowid').all(group);
+    const indexed = rows.map(row => ({ row, contentTerms: terms(String(row.text)), headingTerms: terms(String(row.locator).replace(/ · 行 \d+-\d+$/, '')), titleTerms: terms(String(row.title)) }));
+    const weights = new Map([...query].map(term => [term, Math.log(1 + indexed.length / (1 + indexed.filter(item => item.contentTerms.has(term)).length))]));
+    const ranked = indexed.map(({ row, contentTerms, headingTerms, titleTerms }, index) => {
       const title = String(row.title);
       const text = String(row.text);
-      const contentTerms = terms(text);
-      const titleTerms = terms(`${title} ${String(row.locator)}`);
       let score = 0;
-      for (const term of query) score += (contentTerms.has(term) ? 1 : 0) + (titleTerms.has(term) ? 2 : 0);
+      const lengthWeight = 1 / Math.sqrt(1 + contentTerms.size / 80);
+      for (const term of query) score += weights.get(term)! * ((contentTerms.has(term) ? 2 * lengthWeight : 0) + (headingTerms.has(term) ? 1 : 0) + (titleTerms.has(term) ? 0.25 : 0));
       const item: Evidence = { id: String(row.id), text, title, locator: String(row.locator), kind: row.kind === 'web' ? 'web' : 'local' };
       if (typeof row.url === 'string') item.url = row.url;
-      return { item, score };
-    }).filter(row => row.score > 0).sort((a, b) => b.score - a.score || a.item.id.localeCompare(b.item.id)).slice(0, limit).map(row => row.item);
+      return { item, score, index };
+    }).filter(row => row.score > 0).sort((a, b) => b.score - a.score || a.index - b.index);
+    const selected: Evidence[] = [];
+    const covered = new Set<number>();
+    for (const candidate of ranked) {
+      if (covered.has(candidate.index)) continue;
+      const anchor = rows[candidate.index]!;
+      const heading = String(anchor.locator).replace(/ · 行 \d+-\d+$/, '');
+      const adjacent = [candidate.index - 1, candidate.index, candidate.index + 1].filter(index => {
+        const row = rows[index];
+        return row && row.source_id === anchor.source_id && String(row.locator).replace(/ · 行 \d+-\d+$/, '') === heading;
+      });
+      const passage = adjacent.map(index => rows[index]!);
+      const text = passage.map(row => String(row.text)).join('\n\n');
+      // Keep the original per-passage budget so four local plus three web items fit the model context.
+      if (text.length <= 1200) {
+        candidate.item.text = text;
+        const first = String(passage[0]!.locator).match(/ · 行 (\d+)-\d+$/)![1];
+        const last = String(passage.at(-1)!.locator).match(/ · 行 \d+-(\d+)$/)![1];
+        candidate.item.locator = `${heading} · 行 ${first}-${last}`;
+        for (const index of adjacent) covered.add(index);
+      } else covered.add(candidate.index);
+      selected.push(candidate.item);
+      if (selected.length === limit) break;
+    }
+    return selected;
   }
 
   claim(question: Question): boolean {

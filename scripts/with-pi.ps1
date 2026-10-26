@@ -5,7 +5,7 @@ $qqApplication = Split-Path -Parent $PSScriptRoot
 $qqPreviousKey = $env:COMMANDCODE_API_KEY
 $qqPreviousBase = $env:COMMANDCODE_BASE_URL
 try {
-    if (-not $env:COMMANDCODE_API_KEY) {
+    if ($env:QQBOT_MODEL_PROVIDER -ne 'chatgpt' -and -not $env:COMMANDCODE_API_KEY) {
         $qqReadProvider = @'
 import json, os, pathlib, subprocess, sys
 try:

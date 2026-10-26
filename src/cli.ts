@@ -4,11 +4,14 @@ import { parseArgs } from 'node:util';
 import { groupScope } from './domain.ts';
 import { KnowledgeStore } from './store.ts';
 import { Assistant } from './assistant.ts';
-import { CommandCodeModel, DemoModel } from './model.ts';
+import { CommandCodeModel, configuredModelIdentity, DemoModel } from './model.ts';
 import type { AnswerModel, Supplement } from './domain.ts';
 import { RuntimeLease } from './runtime-lease.ts';
 import { importDocument, importLinks, importQa } from './importer.ts';
 import { importNotionSnapshot } from './notion-snapshot.ts';
+import { chatGPTClient, ChatGPTPlanModel } from './chatgpt.ts';
+import { diagnose } from './diagnostics.ts';
+import { modelAcceptance } from './model-acceptance.ts';
 
 function configuredSupplement(): Supplement {
   return { async retrieve(question) {
@@ -19,9 +22,11 @@ function configuredSupplement(): Supplement {
 }
 
 export function configuredModel(signal?: AbortSignal): AnswerModel {
+  const identity = configuredModelIdentity();
+  if (identity.provider === 'chatgpt') return new ChatGPTPlanModel(chatGPTClient(), signal);
   const key = process.env.COMMANDCODE_API_KEY;
   if (!key) throw new Error('COMMANDCODE_API_KEY is not configured');
-  return new CommandCodeModel({ apiKey: key, model: process.env.COMMANDCODE_MODEL ?? 'z-ai/glm-5.3-flash', baseUrl: process.env.COMMANDCODE_BASE_URL ?? 'https://api.commandcode.ai/provider/v1', signal });
+  return new CommandCodeModel({ apiKey: key, model: identity.model, baseUrl: process.env.COMMANDCODE_BASE_URL ?? 'https://api.commandcode.ai/provider/v1', signal });
 }
 
 function fileText(filename: string, maxBytes: number): string {
@@ -34,20 +39,36 @@ let stoppedBySignal = false;
 async function main(): Promise<void> {
   const { values, positionals } = parseArgs({ options: {
     help: { type: 'boolean' }, db: { type: 'string' }, group: { type: 'string' }, self: { type: 'string' }, event: { type: 'string' }, demo: { type: 'boolean' },
+    message: { type: 'string' },
   }, allowPositionals: true, strict: true });
   const command = positionals[0];
   if (values.help || !command || command === 'help') {
-    console.log('群知识助手\nimport --db <file> --group <scope> <document.md|document.txt>\nimport-qa --db <file> --group <scope> <qa.json>\nimport-links --db <file> --group <scope> <links.txt>\nimport-notion --db <file> --group <scope> <notion-snapshot.json>\nreplay --db <file> --group <scope> --self <bot-id> --event <event.json> [--demo]\nrun --db <file> --group <scope> --self <bot-id>\ndoctor\n--demo uses a synthetic model and transport, not a live QQ connection.');
+    console.log('群知识助手\nimport --db <file> --group <scope> <document.md|document.txt>\nimport-qa --db <file> --group <scope> <qa.json>\nimport-links --db <file> --group <scope> <links.txt>\nimport-notion --db <file> --group <scope> <notion-snapshot.json>\nreplay --db <file> --group <scope> --self <bot-id> --event <event.json> [--demo]\nmodel-check --db <file> --group <scope> <case.json> [--demo]\ndiagnose --db <file> --group <scope> --message <id>\nrun --db <file> --group <scope> --self <bot-id>\ndoctor\n--demo uses a synthetic model and transport, not a live QQ connection.');
     return;
   }
   if (command === 'doctor') {
-    console.log(JSON.stringify({ node: process.version, modelConfigured: Boolean(process.env.COMMANDCODE_API_KEY), searchConfigured: Boolean(process.env.TAVILY_API_KEY), oneBotConfigured: Boolean(process.env.ONEBOT_WS_URL), note: 'Configuration presence is not live verification.' }));
+    const identity = configuredModelIdentity();
+    const chatgpt = identity.provider === 'chatgpt' ? await chatGPTClient().getSession() : undefined;
+    console.log(JSON.stringify({ node: process.version, modelProvider: identity.provider, model: identity.model, modelConfigured: chatgpt ? chatgpt.sharing : Boolean(process.env.COMMANDCODE_API_KEY), searchConfigured: Boolean(process.env.TAVILY_API_KEY), oneBotConfigured: Boolean(process.env.ONEBOT_WS_URL), note: 'Configuration presence is not live verification.' }));
     return;
   }
-  if (!['import', 'import-qa', 'import-links', 'import-notion', 'replay', 'run'].includes(command)) throw new Error('Unknown command. Use --help');
+  if (!['import', 'import-qa', 'import-links', 'import-notion', 'replay', 'run', 'model-check', 'diagnose'].includes(command)) throw new Error('Unknown command. Use --help');
   if (!values.db || !values.group) throw new Error('--db and --group are required');
   const group = groupScope(values.group);
   const filename = resolve(values.db);
+  if (command === 'diagnose') {
+    if (!values.message || !/^-?\d{1,20}$/.test(values.message) || positionals.length !== 1 || values.demo) throw new Error('--message is required');
+    console.log(JSON.stringify(diagnose(filename, group, values.message)));
+    return;
+  }
+  if (command === 'model-check') {
+    const input = positionals[1];
+    if (!input || positionals.length !== 2 || values.event || values.self) throw new Error('Provide one acceptance case');
+    const report = await modelAcceptance(filename, group, input, values.demo ? new DemoModel() : configuredModel());
+    console.log(JSON.stringify({ ...report, mode: values.demo ? 'synthetic-offline-demo' : 'live-model', ...(values.demo ? { provider: 'synthetic', model: 'demo' } : configuredModelIdentity()) }));
+    if (report.status !== 'passed') process.exitCode = 1;
+    return;
+  }
   mkdirSync(dirname(filename), { recursive: true });
   const store = new KnowledgeStore(filename);
   try {
@@ -68,6 +89,7 @@ async function main(): Promise<void> {
       const token = process.env.ONEBOT_TOKEN;
       if (!url || !token) throw new Error('ONEBOT_WS_URL and ONEBOT_TOKEN are required');
       const controller = new AbortController();
+      if (process.env.QQBOT_MODEL_PROVIDER === 'chatgpt' && !(await chatGPTClient().getSession()).sharing) throw new Error('ChatGPT plan authorization is required');
       const model = configuredModel(controller.signal);
       const lease = new RuntimeLease(filename);
       const { startRuntime } = await import('./runtime.ts');
@@ -80,7 +102,8 @@ async function main(): Promise<void> {
         await new Promise<void>(resolveStop => {
           const stop = () => { stoppedBySignal = true; controller.abort(); resolveStop(); };
           process.once('SIGINT', stop); process.once('SIGTERM', stop);
-          console.log(JSON.stringify({ type: 'runtime', status: 'ready' }));
+          const snapshot = store.runtimeSnapshot();
+          console.log(JSON.stringify({ type: 'runtime', status: 'ready', ...configuredModelIdentity(), gitRevision: snapshot?.gitRevision ?? null, gitDirty: snapshot?.gitDirty ?? null }));
         });
       } finally { controller.abort(); await runtime?.close(); lease.close(); }
       return;

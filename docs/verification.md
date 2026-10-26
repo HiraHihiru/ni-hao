@@ -1,5 +1,9 @@
 # 首版实施与验证
 
+当前完整离线入口是应用仓库内的 `npm run verify`，功能地图见 [.agents/skills/verify-qqbot](../.agents/skills/verify-qqbot/SKILL.md)。每次运行的命令、测试数量和清理结果保存在 outputs/qqbot-verification，不以历史记录代替当前验证。CI 在 Windows 和 Linux 调用同一入口。
+
+下文保留首版实施时的验证记录与平台计数。
+
 本轮完成 7 张 ticket 的代码路径，真实服务验收分开记录。实施任务来自 [首版规格](https://github.com/HiraHihiru/ni-hao/issues/1)。
 
 ## 已验证

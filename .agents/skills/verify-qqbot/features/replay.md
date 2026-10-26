@@ -1,0 +1,50 @@
+# 群提问回放与来源
+
+群友 @ 助手后得到来自本群资料的回答和可定位来源，同一条群消息在另一个进程中回放不会再次回复。
+
+## Sub-features
+
+- `mention-answer` 从实际 OneBot 消息 JSON 到知识回答。
+- `citation` 只展示实际使用的知识源与章节。
+- `duplicate-after-restart` 独立 CLI 进程读取同一消息身份，返回 duplicate。
+- `other-group` 非目标群返回 ignored，数据库中不插入该消息。
+
+## How to get to it (user POV)
+
+群友在测试群 @ 机器人。离线复现使用 `node src/cli.ts replay`，传入 `--db`、`--group`、`--self`、`--event` 与 `--demo`。
+
+## Driving it with verify-qqbot
+
+Preconditions:
+
+- helper 已通过实际 import 导入本轮合成资料。
+- `inputs/event.json` 和命令记录使用合成账号，不是真实群聊。
+
+- 运行 `node .agents/skills/verify-qqbot/scripts/verify.mjs run`。
+- 查看 mention-answer 日志，kind 为 replied，包含长期记忆结论、“来源”、资料标题和章节，不能出现临时绝对路径。
+- 查看 duplicate-after-restart 日志，kind 为 duplicate。
+- 查看 other-group 日志，kind 为 ignored。
+- `database-after.json` 中应有三条不同的已回复消息，不包含其他群事件；重复回放不增加记录。
+- `network-summary.json` 的 cliNetworkAttempts 为 0；模型与 QQ 传输按 synthetic 标记。
+
+## Gotchas
+
+- `replay --demo` 不连接真实 QQ，也不验证真实模型质量。
+- 不带 `--demo` 会使用真实模型，知识不足还可能联网；默认离线 helper 不执行这条路径。
+- OneBot 消息需要数组格式。仅构造内部 Question 或直接设置消息状态不能代替用户入口证明。
+
+## ChatGPT 套餐模型
+
+`test/chatgpt.test.ts` 离线覆盖 GPT-6 Luna、low 推理、真实 SDK 的 Responses 请求与完成事件、非法回答、失败不回退、取消及输入输出上限。测试使用合成令牌和内存 SSE，不能代替真实 ChatGPT 授权和实际模型调用。helper 清除 `QQBOT_MODEL_*`，不读取个人 ChatGPT 登录存储。真实群回答仍需实际 @ 后核对回复和来源。
+
+真实授权入口为应用的 `scripts/chatgpt-login.mjs`。登录成功、模型列表出现 Luna、推理成功、真实群回复是独立结果；默认 helper 仅执行离线边界，并在 features.json 的 chatgpt 中保留未驱动的授权与推理。
+
+## 模型切换验收
+
+管理员用 `node src/cli.ts model-check --db <file> --group <scope> <case.json>` 检查代表问题、答案词与预期来源。格式和实际模型步骤见 `docs/model-acceptance.md`。该入口只读检索，不补充搜索、不写消息账本，也不向 QQ 发送。
+
+helper 在独立合成知识上执行 representative-model-check 和 model-check-wrong-group，分别要求 passed 和非零 failed。model-acceptance.json 必须标为 synthetic-offline-demo；验收前后消息账本必须为空。真实模型 mode=live-model 的结果另行取证，不能由 demo 结果替代。
+
+## 检索列表与上下文
+
+`test/store.test.ts` 从合成文档复现“标题与列表分块后漏掉答案”的问题，检查具体列表能胜过宽泛背景段、邻接内容不跨来源或章节、不跨群、每段不超过 1200 字符，四段本地资料加三段网页仍在 16000 字符预算内。它不导入真实个人笔记，也不替代真实模型回答。features.json 的 retrieval 应明确记录这组回归已执行。

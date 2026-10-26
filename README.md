@@ -10,8 +10,7 @@
 
 ```powershell
 npm ci
-npm run typecheck
-npm test
+npm run verify
 npm run demo
 ```
 
@@ -27,7 +26,11 @@ node src/cli.ts doctor
 
 示例群号和机器人标识都是合成数据。`import` 支持 Markdown 和纯文本。重复导入返回 `unchanged`，修改内容后返回 `updated`。回放同一事件返回 `duplicate`。
 
-移除 `--demo` 后，回放使用真实 CommandCode 模型和合成 QQ 传输。先在仓库外配置 `COMMANDCODE_API_KEY`。可用 `COMMANDCODE_MODEL` 和 `COMMANDCODE_BASE_URL` 指定运行模型与兼容接口。回放仍不会向 QQ 发消息。
+移除 `--demo` 后，回放使用已配置的真实模型和合成 QQ 传输。默认模型接口为 CommandCode；`QQBOT_MODEL_PROVIDER=chatgpt` 使用单独授权的 GPT-6 Luna 低推理档。配置方式见 [本地配置说明](docs/configuration.md)。回放仍不会向 QQ 发消息。
+
+完整离线验证由本仓库的 [.agents/skills/verify-qqbot](.agents/skills/verify-qqbot/SKILL.md) 维护，CI 使用相同的 `npm run verify`。证据位于 outputs/qqbot-verification，个人凭据和实际群助手不参与该命令。
+
+切换模型前使用[代表问题验收](docs/model-acceptance.md)。没有回复时，使用[只读运行诊断](docs/operations.md#排查没有回复)核对进程、连接和消息阶段。
 
 产品规格见 [首版规格](docs/spec.md)。实施任务见 [GitHub 父规格](https://github.com/HiraHihiru/ni-hao/issues/1) 的子任务。
 

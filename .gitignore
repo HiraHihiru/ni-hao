@@ -1,5 +1,7 @@
 node_modules/
 dist/
+!vendor/siwc-local/dist/
+!vendor/siwc-local/dist/**
 .env
 .env.*
 !.env.example
@@ -7,3 +9,4 @@ data/
 *.sqlite
 *.sqlite-*
 .audit/
+outputs/

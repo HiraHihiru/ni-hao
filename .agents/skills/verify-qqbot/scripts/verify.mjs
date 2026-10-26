@@ -1,0 +1,186 @@
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, realpathSync, rmSync, readdirSync } from 'node:fs';
+import { dirname, join, resolve, basename, relative, isAbsolute } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createHash, randomUUID } from 'node:crypto';
+
+const skill = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const app = resolve(skill, '../../..');
+const proofRoot = resolve(process.env.QQBOT_VERIFY_PROOF_ROOT ?? join(app, 'outputs/qqbot-verification'));
+const guard = pathToFileURL(join(skill, 'scripts/network-guard.mjs')).href;
+const json = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2) + '\n');
+const parse = path => JSON.parse(readFileSync(path, 'utf8'));
+const inside = (parent, child) => { const part = relative(parent, child); return part !== '' && !isAbsolute(part) && part !== '..' && !part.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`); };
+
+function environment(mode, networkLog, label = 'doctor') {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) if (/^(COMMANDCODE_|TAVILY_|ONEBOT_|QQBOT_VERIFY_|QQBOT_MODEL_)/i.test(key)) delete env[key];
+  env.NODE_OPTIONS = `--import=${guard}`;
+  env.QQBOT_VERIFY_NETWORK = mode;
+  env.QQBOT_VERIFY_COMMAND = label;
+  if (networkLog) env.QQBOT_VERIFY_NETWORK_LOG = networkLog;
+  return env;
+}
+
+function git(args) {
+  const result = spawnSync('git', ['-C', app, ...args], { encoding: 'utf8', timeout: 10000, windowsHide: true });
+  assert.equal(result.status, 0, 'Read-only Git inspection failed');
+  return result.stdout;
+}
+
+function doctor() {
+  assert(Number(process.versions.node.split('.')[0]) >= 24, 'Node.js 24 or newer is required');
+  assert.equal(parse(join(app, 'package.json')).name, 'group-knowledge-assistant');
+  for (const file of ['src/cli.ts', 'src/model-acceptance.ts', 'scripts/verify-cli.mjs', 'node_modules/typescript/bin/tsc', 'node_modules/@siwc/local/package.json', 'vendor/siwc-local/dist/index.js', 'test/runtime.test.ts', 'test/chatgpt.test.ts', 'test/diagnostics.test.ts']) assert(existsSync(join(app, file)), `Missing ${file}; run npm ci --ignore-scripts in the application repository`);
+  const result = spawnSync(process.execPath, ['src/cli.ts', 'doctor'], { cwd: app, encoding: 'utf8', env: environment('strict'), timeout: 20000, windowsHide: true });
+  assert.equal(result.status, 0, result.stderr);
+  const config = JSON.parse(result.stdout);
+  assert.equal(config.modelConfigured, false); assert.equal(config.searchConfigured, false); assert.equal(config.oneBotConfigured, false);
+  const source = createHash('sha256');
+  for (const file of [...new Set(git(['ls-files', '--cached', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean))].sort()) {
+    source.update(file); source.update('\0');
+    source.update(existsSync(join(app, file)) ? readFileSync(join(app, file)) : '<missing>');
+  }
+  return { status: 'READY_FOR_OFFLINE_DRIVE', app, node: process.version, commit: git(['rev-parse', 'HEAD']).trim(), dirty: Boolean(git(['status', '--porcelain=v1']).trim()), sourceSha256: source.digest('hex'), configuration: config };
+}
+
+function snapshot(database) {
+  const db = new DatabaseSync(database, { readOnly: true });
+  try { return {
+    sources: db.prepare('SELECT id,scope,revision,title FROM sources ORDER BY id').all(),
+    chunks: db.prepare('SELECT id,text,locator FROM chunks ORDER BY id').all(),
+    messages: db.prepare('SELECT key,scope,state,attempts FROM messages ORDER BY key').all(),
+  }; } finally { db.close(); }
+}
+
+function clean(manifest) {
+  const evidence = realpathSync(manifest.evidence);
+  assert(inside(realpathSync(proofRoot), evidence), 'Evidence path is outside this skill proof root');
+  assert.equal(parse(join(evidence, 'manifest.json')).runId, manifest.runId, 'Run identity mismatch');
+  assert.equal(manifest.activeChild, null, 'A run-owned child is still active; stop that recorded child before cleanup');
+  if (existsSync(manifest.scratch)) {
+    const scratch = realpathSync(manifest.scratch);
+    assert.equal(dirname(scratch), realpathSync(tmpdir()), 'Scratch is outside the temporary directory');
+    assert(basename(scratch).startsWith('verify-qqbot-'), 'Unexpected scratch directory');
+    assert.equal(parse(join(scratch, '.owner.json')).runId, manifest.runId, 'Scratch is not owned by this run');
+    assert(!inside(scratch, evidence) && scratch !== evidence, 'Cleanup would remove evidence');
+    rmSync(scratch, { recursive: true, force: false });
+  }
+  assert(!existsSync(manifest.scratch), 'Scratch survived cleanup');
+  json(join(evidence, 'cleanup.json'), { scratchRemoved: true, childrenExited: true, evidenceRetained: true });
+  assert(existsSync(join(evidence, 'manifest.json')));
+}
+
+async function run() {
+  const health = doctor();
+  mkdirSync(proofRoot, { recursive: true });
+  const evidence = mkdtempSync(join(proofRoot, new Date().toISOString().replace(/[:.]/g, '-') + '-'));
+  const manifest = { runId: randomUUID(), app, evidence, scratch: mkdtempSync(join(tmpdir(), 'verify-qqbot-')), commit: health.commit, activeChild: null, commands: [] };
+  const save = () => json(join(evidence, 'manifest.json'), manifest);
+  json(join(manifest.scratch, '.owner.json'), { runId: manifest.runId }); save(); json(join(evidence, 'doctor.json'), health);
+  const refs = git(['show-ref', '--head']); const status = git(['status', '--porcelain=v1']);
+  writeFileSync(join(evidence, 'refs-before.txt'), refs); writeFileSync(join(evidence, 'status-before.txt'), status);
+  writeFileSync(join(evidence, 'network.jsonl'), ''); writeFileSync(join(evidence, 'canary-network.jsonl'), '');
+  const cli = ['src/cli.ts']; const database = join(manifest.scratch, 'knowledge.sqlite');
+  const document = join(manifest.scratch, 'memory.md'); const qa = join(manifest.scratch, 'qa.json'); const eventPath = join(manifest.scratch, 'event.json');
+  const inputRoot = join(evidence, 'inputs'); mkdirSync(inputRoot);
+  const fixture = (path, text) => { writeFileSync(path, text); writeFileSync(join(inputRoot, basename(path)), text); };
+  const event = (id, group, text) => fixture(eventPath, JSON.stringify({ post_type: 'message', message_type: 'group', self_id: 42, group_id: group, user_id: 7, message_id: id, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text } }] }));
+  let active; let interrupted = false;
+  async function command(label, args, mode = 'strict', expected = 0, canary = false) {
+    assert(!interrupted, 'Verification interrupted');
+    const prefix = `${String(manifest.commands.length + 1).padStart(2, '0')}-${label}`;
+    const entry = { label, args, mode, pid: null, exitCode: null, signal: null, doctorBefore: doctor().status };
+    manifest.commands.push(entry);
+    const child = spawn(process.execPath, args, { cwd: app, env: environment(mode, join(evidence, canary ? 'canary-network.jsonl' : 'network.jsonl'), label), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
+    active = child; entry.pid = child.pid ?? null; manifest.activeChild = entry.pid; save();
+    let stdout = ''; let stderr = ''; let timedOut = false;
+    const kill = () => { if (!child.pid || child.exitCode !== null || child.signalCode) return; if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }); else { try { process.kill(-child.pid, 'SIGKILL'); } catch {} } };
+    const timer = setTimeout(() => { timedOut = true; kill(); }, 120000);
+    try {
+      await new Promise((resolveDone, reject) => {
+        child.stdout.on('data', data => { stdout += data.toString(); }); child.stderr.on('data', data => { stderr += data.toString(); });
+        child.once('error', reject); child.once('close', (code, signal) => { entry.exitCode = code; entry.signal = signal; resolveDone(); });
+      });
+    } finally { clearTimeout(timer); kill(); active = undefined; manifest.activeChild = null; writeFileSync(join(evidence, `${prefix}.stdout.txt`), stdout); writeFileSync(join(evidence, `${prefix}.stderr.txt`), stderr); save(); }
+    if (timedOut || entry.exitCode !== 0) {
+      try { entry.doctorAfterFailure = doctor().status; } catch (error) { entry.doctorAfterFailure = error.message; }
+      save();
+    }
+    assert(!timedOut, `${label} exceeded the command timeout`); assert.equal(entry.exitCode, expected, `${label} failed; inspect ${prefix}.stderr.txt`);
+    return stdout;
+  }
+  const interrupt = () => { interrupted = true; if (active?.pid && active.exitCode === null) { if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(active.pid), '/T', '/F'], { windowsHide: true }); else { try { process.kill(-active.pid, 'SIGKILL'); } catch {} } } };
+  process.once('SIGINT', interrupt); process.once('SIGTERM', interrupt);
+  let failure;
+  try {
+    await command('guard-canary', ['--input-type=module', '-e', "import {Socket} from 'node:net'; try {await fetch('https://example.invalid/')} catch {} const socket=new Socket(); try {socket.connect({host:'203.0.113.1',port:443})} catch {} socket.destroy();"], 'strict', 0, true);
+    const canaries = readFileSync(join(evidence, 'canary-network.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+    assert(canaries.some(row => row.action === 'fetch' && !row.allowed) && canaries.some(row => row.action === 'tcp' && !row.allowed), 'Network guard did not intercept both canaries');
+    await command('typecheck', ['node_modules/typescript/bin/tsc', '--noEmit']);
+    await command('tests', ['--test', '--test-concurrency=1', ...readdirSync(join(app, 'test')).filter(name => name.endsWith('.test.ts')).map(name => `test/${name}`)], 'loopback');
+    const launcher = JSON.parse(await command('windows-launcher', [join(skill, 'scripts/launcher-fixture.mjs'), manifest.scratch, evidence], 'loopback'));
+    assert.equal(launcher.status, process.platform === 'win32' ? 'VERIFIED_LOCAL_LAUNCHER' : 'VERIFIED_UNREACHABLE');
+    json(join(evidence, 'launcher.json'), launcher);
+    const existing = JSON.parse(await command('existing-cli-harness', ['scripts/verify-cli.mjs', '.'])); assert.equal(existing.status, 'verified');
+    fixture(document, '# Agent memory\n\n## 长期记忆\n长期记忆保存跨会话信息。\n');
+    assert.equal(JSON.parse(await command('document-import', [...cli, 'import', '--db', database, '--group', '101', document])).kind, 'imported');
+    const seeded = snapshot(database); assert.equal(seeded.sources.length, 1); assert(seeded.chunks.length > 0); json(join(evidence, 'database-seeded.json'), seeded);
+    event(101, 101, 'Agent memory 长期记忆是什么？');
+    const replay = [...cli, 'replay', '--db', database, '--group', '101', '--self', '42', '--event', eventPath, '--demo'];
+    const answer = JSON.parse(await command('mention-answer', replay)); assert.equal(answer.kind, 'replied'); assert.match(answer.text, /跨会话/); assert.match(answer.text, /来源/); assert(!answer.text.includes(manifest.scratch));
+    assert.equal(JSON.parse(await command('duplicate-after-restart', replay)).kind, 'duplicate');
+    event(102, 102, 'Agent memory 长期记忆是什么？'); assert.equal(JSON.parse(await command('other-group', replay)).kind, 'ignored');
+    fixture(document, '# Agent memory\n\n## 长期记忆\n长期记忆支持按会话隔离的检索。\n'); assert.equal(JSON.parse(await command('document-update', [...cli, 'import', '--db', database, '--group', '101', document])).kind, 'updated');
+    const empty = join(manifest.scratch, 'empty.md'); fixture(empty, '# Empty\n\n');
+    await command('document-reject-empty', [...cli, 'import', '--db', database, '--group', '101', empty], 'strict', 1);
+    const unsupported = join(manifest.scratch, 'unsupported.pdf'); fixture(unsupported, 'Synthetic unsupported document');
+    await command('document-reject-format', [...cli, 'import', '--db', database, '--group', '101', unsupported], 'strict', 1);
+    assert.equal(snapshot(database).sources.length, 1, 'Rejected documents changed the knowledge sources');
+    event(103, 101, 'Agent memory 长期记忆是什么？'); const updated = JSON.parse(await command('answer-updated-document', replay)); assert.match(updated.text, /按会话隔离/); assert(!updated.text.includes('保存跨会话信息'));
+    fixture(qa, JSON.stringify([{ question: 'MCP permissions 如何限制工具权限？', answer: '只给工具授予必需权限，按用途限制访问。', origin: '合成权限资料' }]));
+    assert.equal(JSON.parse(await command('curated-qa-import', [...cli, 'import-qa', '--db', database, '--group', '101', qa])).kind, 'imported');
+    event(104, 101, 'MCP permissions 如何限制工具权限？'); const qaAnswer = JSON.parse(await command('curated-qa-answer', replay)); assert.match(qaAnswer.text, /授予必需权限/); assert.match(qaAnswer.text, /qa.json/);
+    const stored = snapshot(database); json(join(evidence, 'database-after.json'), stored); assert.equal(stored.sources.length, 2); assert.equal(stored.messages.length, 3); assert(stored.messages.every(row => row.state === 'sent')); assert(!JSON.stringify(stored.chunks).includes('保存跨会话信息'));
+    const acceptanceDatabase = join(manifest.scratch, 'acceptance.sqlite');
+    const acceptanceSnapshot = join(manifest.scratch, 'acceptance-snapshot.json');
+    const acceptanceCase = join(manifest.scratch, 'acceptance-case.json');
+    const sourceUrl = 'https://app.notion.com/p/00000000000000000000000000000001';
+    fixture(acceptanceSnapshot, JSON.stringify({ version: 1, fetchedAt: '2026-10-26T00:00:00Z', pages: [{ id: '00000000000000000000000000000001', title: '合成 Agent 评测体系', url: sourceUrl, lastEditedAt: '2026-10-26T00:00:00Z', markdown: '# Agent 评测体系\n\n四个模块\n\n- 离线评测\n- 在线评测与在线监控\n- Case 挖掘与归因\n- 观测基建' }] }));
+    fixture(acceptanceCase, JSON.stringify({ schemaVersion: 1, question: 'Agent 评测体系的四个模块是什么？', requiredAnswerTerms: ['离线评测', '在线评测与在线监控', 'Case 挖掘与归因', '观测基建'], expectedSourceUrl: sourceUrl }));
+    assert.equal(JSON.parse(await command('acceptance-import', [...cli, 'import-notion', '--db', acceptanceDatabase, '--group', '101', acceptanceSnapshot])).failed, 0);
+    const acceptanceArgs = [...cli, 'model-check', '--db', acceptanceDatabase, '--group', '101', acceptanceCase, '--demo'];
+    const acceptance = JSON.parse(await command('representative-model-check', acceptanceArgs));
+    assert.equal(acceptance.status, 'passed'); assert.equal(acceptance.mode, 'synthetic-offline-demo');
+    const wrongScope = JSON.parse(await command('model-check-wrong-group', [...cli, 'model-check', '--db', acceptanceDatabase, '--group', '102', acceptanceCase, '--demo'], 'strict', 1));
+    assert.equal(wrongScope.status, 'failed');
+    const diagnostic = JSON.parse(await command('diagnose-readonly', [...cli, 'diagnose', '--db', acceptanceDatabase, '--group', '101', '--message', '999']));
+    assert.equal(diagnostic.status, 'not-recorded'); assert.equal(diagnostic.runtimeStatus, 'not-recorded');
+    assert.equal(snapshot(acceptanceDatabase).messages.length, 0, 'Read-only acceptance or diagnosis wrote the message ledger');
+    json(join(evidence, 'model-acceptance.json'), acceptance); json(join(evidence, 'diagnosis.json'), diagnostic);
+    const network = readFileSync(join(evidence, 'network.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse); assert(network.every(row => row.allowed), 'Unexpected external network attempt');
+    assert.equal(network.filter(row => row.mode === 'strict').length, 0, 'A CLI journey attempted network access');
+    assert(!interrupted, 'Verification interrupted');
+    json(join(evidence, 'network-summary.json'), { monitored: 'Node TCP and fetch entry points; not OS-wide packet capture or child-program network monitoring', loopbackOnly: true, externalAttempts: 0, cliNetworkAttempts: 0, demoModel: 'synthetic', qqTransport: 'synthetic in CLI replay; local WebSocket fixture in protocol tests' });
+    json(join(evidence, 'features.json'), { documents: 'VERIFIED_BY_REAL_CLI', replay: 'VERIFIED_BY_REAL_CLI', curatedQa: 'VERIFIED_BY_REAL_CLI', chatgpt: { responsesSdkAndBudget: 'EXECUTED_BY_BEHAVIOR_SUITE', representativeAcceptanceCli: 'VERIFIED_WITH_SYNTHETIC_MODEL', liveAuthorizationAndInference: 'NOT_DRIVEN_REQUIRES_SEPARATE_AUTHORIZED_SESSION' }, retrieval: 'ADJACENT_LIST_AND_CONTEXT_BUDGET_REGRESSIONS_EXECUTED', notion: { snapshotCli: 'EXECUTED_BY_BEHAVIOR_SUITE_AND_CLI', livePageFetch: 'NOT_DRIVEN_REQUIRES_AUTHORIZED_NOTION_CONNECTION' }, operations: { maintenanceCli: 'EXECUTED_BY_BEHAVIOR_SUITE', diagnostics: 'EXECUTED_BY_BEHAVIOR_SUITE_AND_CLI', windowsLauncher: launcher.status, liveNapCatLauncher: 'NOT_DRIVEN_BY_OFFLINE_HELPER' }, web: { liveSearch: 'NOT_DRIVEN_REQUIRES_TAVILY', publicLinkImport: 'NOT_DRIVEN_REQUIRES_PUBLIC_NETWORK', supportingBoundaryTests: 'EXECUTED' }, qq: 'NOT_DRIVEN_REAL_NAPCAT; local protocol fixture executed' });
+  } catch (error) { failure = error; let health; try { health = doctor().status; } catch (doctorError) { health = doctorError.message; } json(join(evidence, 'failure.json'), { message: error.message, doctorAfterFailure: health }); }
+  finally {
+    process.removeListener('SIGINT', interrupt); process.removeListener('SIGTERM', interrupt);
+    try { clean(manifest); const after = git(['show-ref', '--head']); writeFileSync(join(evidence, 'refs-after.txt'), after); const afterStatus = git(['status', '--porcelain=v1']); writeFileSync(join(evidence, 'status-after.txt'), afterStatus); assert.equal(after, refs, 'Git refs changed'); assert.equal(afterStatus, status, 'Application working tree changed'); const finalHealth = doctor(); json(join(evidence, 'doctor-after.json'), finalHealth); assert.equal(finalHealth.sourceSha256, health.sourceSha256, 'Application source content changed during verification'); } catch (error) { failure ??= error; }
+  }
+  const verdict = { status: failure ? 'FAILED' : 'VERIFIED_OFFLINE', evidence, scratchRemoved: !existsSync(manifest.scratch), liveQQ: 'NOT_VERIFIED', liveTavily: 'NOT_VERIFIED' };
+  json(join(evidence, 'result.json'), verdict); console.log(JSON.stringify(verdict));
+  assert(existsSync(join(evidence, 'result.json')) && existsSync(join(evidence, 'manifest.json')), 'Cleanup removed proof artifacts');
+  if (failure) throw failure;
+}
+
+try {
+  const action = process.argv[2] ?? 'run';
+  if (action === 'doctor') console.log(JSON.stringify(doctor()));
+  else if (action === 'run') await run();
+  else if (action === 'cleanup') { const directory = resolve(process.argv[3] ?? ''); const manifest = parse(join(directory, 'manifest.json')); assert.equal(realpathSync(directory), realpathSync(manifest.evidence)); clean(manifest); console.log(JSON.stringify({ cleaned: true, evidence: directory })); }
+  else throw new Error('Usage: verify.mjs doctor | run | cleanup <evidence-directory>');
+} catch (error) { console.error(error.message); process.exitCode = 1; }

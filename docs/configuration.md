@@ -4,6 +4,14 @@
 
 ## 模型与搜索
 
+设置 `QQBOT_MODEL_PROVIDER=chatgpt` 可改用单独授权的 ChatGPT 套餐，固定选择 `gpt-6-luna`、`low` 推理。该模式不读取 CommandCode 凭据，也不在失败时回退其他供应商。未设置时仍使用原 CommandCode 模式。运行时不会因为群提问打开登录页。
+
+ChatGPT 使用官方 Sign in with ChatGPT DevKit 的本地运行时，OAuth 令牌通过 Windows 当前用户 DPAPI 加密，保存在 `%LOCALAPPDATA%/GroupKnowledgeAssistant/chatgpt`，不读取 Codex 的令牌文件。授权、可用模型列表与实际推理成功是三项独立检查。需要网络代理时，通过启动进程的 `HTTPS_PROXY`、`HTTP_PROXY` 和 `NODE_USE_ENV_PROXY=1` 配置，避免把代理设置写入凭据或项目文件。
+
+首次授权或需要重新登录时，从应用目录执行 `node scripts/chatgpt-login.mjs`，在浏览器选择账号并允许套餐使用。命令不会进行模型推理。用量入口为 https://chatgpt.com/settings/usage 。
+
+每次推理最多等待 45 秒，输出流上限为 32 KiB。引用仍由应用校验和渲染；ChatGPT 只负责基于已检索证据生成结构化回答，不获得本地工具或群消息发送权限。第三方 SDK 来源和唯一修改见 `vendor/siwc-local/README.md`。套餐额度由 ChatGPT 账号管理。
+
 `COMMANDCODE_API_KEY` 是模型服务凭据。`COMMANDCODE_MODEL` 默认采用 `z-ai/glm-5.3-flash`。`COMMANDCODE_BASE_URL` 默认使用现有 CommandCode 兼容接口。
 
 联网补充使用 Tavily Search API。配置 `TAVILY_API_KEY` 后，应用可以调用搜索并读取结果网页。未配置时，知识足够的提问仍可回答，知识不足的提问会明确报告外部服务不可用。真实搜索尚需使用可用凭据单独验证。
@@ -38,6 +46,8 @@ node src/cli.ts import-links --db "$env:LOCALAPPDATA/GroupKnowledgeAssistant/kno
 命令中的标识为合成示例。替换为你的测试群配置。链接批次有一项失败时，命令返回非零退出码，并报告逐项结果，已成功的链接仍保留。
 
 ## 数据与验证
+
+切换模型时，按[验证模型切换](model-acceptance.md)准备代表问题，使用 `model-check` 检查实际检索、回答和来源。排查运行中的单条消息使用 `diagnose`，见[本地运维](operations.md)。
 
 SQLite 数据库保存资料、群可见范围和消息处理状态。应用另建一个运行锁数据库，避免多个进程同时恢复和发送同一个数据库中的任务。进程退出或崩溃后，操作系统释放数据库锁。
 

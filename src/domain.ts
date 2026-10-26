@@ -60,3 +60,43 @@ export type SupplementResult =
 export interface Supplement {
   retrieve(question: string): Promise<SupplementResult>;
 }
+
+export type TraceStage = 'retrieval' | 'model' | 'supplement' | 'send';
+export type TraceResult = 'started' | 'ok' | 'empty' | 'denied' | 'failed' | 'cancelled' | 'rejected' | 'confirmed' | 'uncertain' | 'answered' | 'need-more' | 'unknown';
+export type TraceErrorCategory = 'retrieval' | 'model' | 'supplement' | 'send' | 'citation' | 'cancelled';
+export interface TraceEvent {
+  stage: TraceStage;
+  result: TraceResult;
+  durationMs: number;
+  evidenceIds: readonly string[];
+  errorCategory?: TraceErrorCategory;
+  recordedAt?: number;
+}
+export interface AcceptanceCaseV1 {
+  schemaVersion: 1;
+  question: string;
+  requiredAnswerTerms: string[];
+  expectedSourceUrl: string;
+}
+export interface AcceptanceReportV1 {
+  schemaVersion: 1;
+  status: 'passed' | 'failed';
+  checks: { answerTerms: boolean; citations: boolean; expectedSource: boolean };
+  evidenceIds: string[];
+}
+export type RuntimeConnection = 'connecting' | 'connected' | 'disconnected' | 'unknown';
+export type RuntimeLifecycle = 'starting' | 'ready' | 'stopping';
+export interface RuntimeDiagnosticSnapshot {
+  instanceId: string;
+  pid: number;
+  processIdentity: string | null;
+  databasePathHash: string;
+  startedAt: number;
+  heartbeatAt: number;
+  connection: RuntimeConnection;
+  lifecycle: RuntimeLifecycle;
+  provider: string;
+  model: string;
+  gitRevision: string | null;
+  gitDirty: boolean | null;
+}

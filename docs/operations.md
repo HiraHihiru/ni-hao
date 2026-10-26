@@ -61,6 +61,22 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\start.ps1 `
 
 启动器有意把子进程的标准错误合并进同一条标准输出流，不做独立机器告警流。PowerShell 5.1 的管道会合并标准错误，某些原生错误行可能带上命令名前缀。时间戳是启动器收到该行的时刻，不是运行时事件的原始时刻。需要事件顺序时以原有 JSON 消息的顺序为准，日志路径的日期只表示启动日期。
 
+## 排查没有回复
+
+先在应用目录执行只读诊断，传入 OneBot 消息 ID。它不调用模型，也不发送群消息。
+
+```powershell
+node src/cli.ts diagnose --db C:\qqbot-ops\data\knowledge.sqlite --group 101 --message 9001
+```
+
+`process` 表示记录中 PID 是否存在。`runtimeStatus` 区分没有记录、不同数据库副本、进程停止、进程已被替换、心跳过期和新鲜进程观察。Windows 使用进程启动时间，Linux 使用系统启动标识与进程启动时钟校验身份，防止 PID 复用。无法取得身份时返回 unavailable。心跳超过 15 秒或时间落在未来时为 stale；每 2 秒更新一次。只有新鲜运行观察才显示当前 `connection`，旧连接记录放在 `lastConnection`。这些字段不证明模型额度可用。
+
+`ledgerState` 是消息账本中的处理或发送状态。`stages` 保留最近 12 条阶段事件，包含检索证据 ID、模型结果、耗时、时间和固定失败类别。`started` 表示阶段尚未记录完成。`confirmed` 对应发送回执；发送不明仍由账本记录为 uncertain，不自动重发。
+
+未处理过的消息返回 not-recorded。旧版本可能已有账本，但没有运行或阶段记录，此时保留账本状态并返回空 stages。不要据此断定模型没有答案。还需核对 NapCat 是否上报了面向机器人的结构化 at 段。
+
+运行快照记录实例 ID、PID、模型、Git 提交和 dirty 状态。启动日志的 ready 行也输出版本和模型。快照由 CLI 持有运行锁后写入，诊断使用普通 SQLite 只读连接，能读取活动 WAL，不创建数据库或迁移表。SQLite 可能管理自身的 WAL/SHM 协调文件，这不属于业务数据写入。复制到不同路径的数据库不会沿用原进程的健康判断。
+
 ## 验证范围
 
 `test/maintenance.test.ts` 通过实际 CLI 子进程覆盖只读检查、在线备份、覆盖拒绝、并发发布、无效输入、临时文件清理失败，以及原生备份进行中被确定暂停时的成功写入和事后快照校验。清理失败用测试专用预加载替换 `fs.unlinkSync`，备份进度用测试专用预加载包装 `node:sqlite` 的 `backup` 进度回调，仍然调用真实原生备份。Windows 前台启动器需要用本地 OneBot 测试夹具或受控的真实运行环境单独验收，不能以本机维护测试代替。

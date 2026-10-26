@@ -1,5 +1,12 @@
 import type { AnswerModel, Evidence, ModelResult } from './domain.ts';
 
+export function configuredModelIdentity(): { provider: 'chatgpt' | 'commandcode'; model: string } {
+  const provider = process.env.QQBOT_MODEL_PROVIDER ?? 'commandcode';
+  if (provider === 'chatgpt') return { provider, model: 'gpt-6-luna' };
+  if (provider !== 'commandcode') throw new Error('Unknown QQBOT_MODEL_PROVIDER');
+  return { provider, model: process.env.COMMANDCODE_MODEL ?? 'z-ai/glm-5.3-flash' };
+}
+
 export class DemoModel implements AnswerModel {
   async answer(_question: string, evidence: readonly Evidence[]): Promise<ModelResult> {
     const first = evidence[0];

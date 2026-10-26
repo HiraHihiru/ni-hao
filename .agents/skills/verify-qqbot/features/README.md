@@ -23,9 +23,9 @@
 ## Features
 
 - [本地资料导入与更新](documents.md) 包含实际 import、同源更新和持久化。
-- [群提问回放与来源](replay.md) 包含结构化 @、引用、重启去重、其他群隔离、邻接列表检索及 ChatGPT 套餐模式的验证边界。
+- [群提问回放与来源](replay.md) 包含结构化 @、引用、重启去重、群隔离、列表检索，以及 model-check 模型验收。
 - [精选问答导入](curated-qa.md) 包含 import-qa 及回答中的出处。
 - [Notion 快照导入](notion.md) 包含稳定页面身份、重复导入、更新替换与 Notion 原页引用。
-- [启动与数据库维护](operations.md) 包含真实维护 CLI、使用本地 OneBot 夹具的 Windows 启动器，以及单独的真实 NapCat 验收。
+- [启动与数据库维护](operations.md) 包含维护 CLI、diagnose 只读诊断、本地 OneBot 夹具的 Windows 启动器，以及单独的真实 NapCat 验收。
 - [公开链接与联网补充](web.md) 区分边界测试、真实公开链接导入和真实搜索入口。
 - [NapCat 群会话](runtime.md) 区分本地 OneBot 协议取证与真实 QQ 验收。

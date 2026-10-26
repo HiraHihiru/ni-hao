@@ -1,10 +1,17 @@
 import { DatabaseSync } from 'node:sqlite';
+import { existsSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { groupScope } from './domain.ts';
-import type { Evidence, GroupScope, MessageState, Question, SourceInput } from './domain.ts';
+import type { Evidence, GroupScope, MessageState, Question, RuntimeDiagnosticSnapshot, TraceEvent, SourceInput } from './domain.ts';
 
 const nextStates: Record<MessageState, readonly MessageState[]> = { processing: ['sending', 'failed'], sending: ['sent', 'uncertain', 'failed'], sent: [], uncertain: [], failed: [] };
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
+const localPassageCharLimit = 1200;
+
+export function databaseIdentity(filename: string): string {
+  const canonical = realpathSync(filename);
+  return hash(process.platform === 'win32' ? canonical.toLowerCase() : canonical);
+}
 
 function terms(text: string): Set<string> {
   const value = text.normalize('NFKC').toLowerCase();
@@ -33,7 +40,7 @@ function chunks(text: string): { text: string; locator: string }[] {
     if (!line.trim()) { flush(index); start = index + 2; continue; }
     for (let offset = 0; offset < line.length; offset += 1000) {
       const part = line.slice(offset, offset + 1000);
-      if (buffer.length + part.length > 1200) { flush(index + 1); start = index + 1; }
+      if (buffer.length + part.length > localPassageCharLimit) { flush(index + 1); start = index + 1; }
       buffer += `${part}\n`;
     }
   }
@@ -43,15 +50,23 @@ function chunks(text: string): { text: string; locator: string }[] {
 
 export class KnowledgeStore {
   private db: DatabaseSync;
+  private filename: string;
 
-  constructor(filename: string) {
-    this.db = new DatabaseSync(filename);
-    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
+  constructor(filename: string, options: { readonly?: boolean } = {}) {
+    this.filename = filename;
+    if (options.readonly && !existsSync(filename)) throw new Error('Database not found');
+    this.db = new DatabaseSync(filename, options.readonly ? { readOnly: true } : {});
+    this.db.exec('PRAGMA busy_timeout=5000;');
+    if (!options.readonly) this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, scope TEXT NOT NULL, revision TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL, url TEXT);
       CREATE TABLE IF NOT EXISTS chunks(id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE, text TEXT NOT NULL, locator TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS source_scope ON sources(scope);
-      CREATE TABLE IF NOT EXISTS messages(key TEXT PRIMARY KEY, scope TEXT NOT NULL, message_id TEXT NOT NULL, question TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 1);`);
+      CREATE TABLE IF NOT EXISTS messages(key TEXT PRIMARY KEY, scope TEXT NOT NULL, message_id TEXT NOT NULL, question TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 1);
+      CREATE TABLE IF NOT EXISTS message_diagnostics(message_key TEXT NOT NULL REFERENCES messages(key) ON DELETE CASCADE, sequence INTEGER NOT NULL, stage TEXT NOT NULL, result TEXT NOT NULL, duration_ms INTEGER NOT NULL, evidence_ids TEXT NOT NULL, error_category TEXT, recorded_at INTEGER NOT NULL, PRIMARY KEY(message_key,sequence));
+      CREATE TABLE IF NOT EXISTS runtime_diagnostic(id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);`);
   }
+
+  databasePath(): string { return this.filename; }
 
   importSource(group: GroupScope, input: SourceInput): { kind: 'imported' | 'updated' | 'unchanged'; sourceId: string; chunks: number } {
     if (!input.key || !input.title.trim() || input.text.length > 4 * 1024 * 1024 || /\b[A-Za-z]:[\\/]|\\\\/.test(input.title)) throw new Error('Invalid knowledge source');
@@ -104,8 +119,7 @@ export class KnowledgeStore {
       });
       const passage = adjacent.map(index => rows[index]!);
       const text = passage.map(row => String(row.text)).join('\n\n');
-      // Keep the original per-passage budget so four local plus three web items fit the model context.
-      if (text.length <= 1200) {
+      if (text.length <= localPassageCharLimit) {
         candidate.item.text = text;
         const first = String(passage[0]!.locator).match(/ · 行 (\d+)-\d+$/)![1];
         const last = String(passage.at(-1)!.locator).match(/ · 行 \d+-(\d+)$/)![1];
@@ -116,6 +130,46 @@ export class KnowledgeStore {
       if (selected.length === limit) break;
     }
     return selected;
+  }
+
+  recordTrace(key: string, event: TraceEvent): void {
+    const sequence = Number(this.db.prepare('SELECT COALESCE(MAX(sequence),0)+1 AS next FROM message_diagnostics WHERE message_key=?').get(key)?.next ?? 1);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare('INSERT INTO message_diagnostics VALUES(?,?,?,?,?,?,?,?)').run(key, sequence, event.stage, event.result, Math.max(0, Math.min(600000, Math.round(event.durationMs))), JSON.stringify(event.evidenceIds.slice(0, 7).map(id => id.slice(0, 100))), event.errorCategory ?? null, Date.now());
+      this.db.prepare('DELETE FROM message_diagnostics WHERE message_key=? AND sequence<=?').run(key, sequence - 12);
+      this.db.exec('COMMIT');
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  messageRecord(group: GroupScope, messageId: string): { key: string; state: MessageState; attempts: number } | undefined {
+    const message = this.db.prepare('SELECT key,state,attempts FROM messages WHERE scope=? AND message_id=? ORDER BY rowid DESC LIMIT 1').get(group, messageId);
+    if (!message || typeof message.state !== 'string' || !(message.state in nextStates)) return undefined;
+    return { key: String(message.key), state: message.state as MessageState, attempts: Number(message.attempts) };
+  }
+
+  diagnostics(group: GroupScope, messageId: string): TraceEvent[] | undefined {
+    const message = this.messageRecord(group, messageId);
+    if (!message) return undefined;
+    try {
+      const rows = this.db.prepare('SELECT stage,result,duration_ms,evidence_ids,error_category,recorded_at FROM message_diagnostics WHERE message_key=? ORDER BY sequence LIMIT 12').all(message.key);
+      return rows.map(row => ({ stage: String(row.stage) as TraceEvent['stage'], result: String(row.result) as TraceEvent['result'], durationMs: Number(row.duration_ms), evidenceIds: JSON.parse(String(row.evidence_ids)) as string[], recordedAt: Number(row.recorded_at), ...(row.error_category ? { errorCategory: String(row.error_category) as NonNullable<TraceEvent['errorCategory']> } : {}) }));
+    } catch { return undefined; }
+  }
+
+  runtimeSnapshot(): RuntimeDiagnosticSnapshot | undefined {
+    try {
+      const row = this.db.prepare('SELECT value FROM runtime_diagnostic WHERE id=1').get();
+      if (!row || String(row.value).length > 4096) return undefined;
+      const value = JSON.parse(String(row.value)) as Partial<RuntimeDiagnosticSnapshot>;
+      if (!Number.isSafeInteger(value.pid) || (value.pid ?? 0) < 1 || typeof value.instanceId !== 'string' || !value.instanceId || typeof value.databasePathHash !== 'string' || !/^[a-f0-9]{64}$/.test(value.databasePathHash) || !Number.isFinite(value.startedAt) || !Number.isFinite(value.heartbeatAt) || !['connecting', 'connected', 'disconnected', 'unknown'].includes(value.connection ?? '') || !['starting', 'ready', 'stopping'].includes(value.lifecycle ?? '')) return undefined;
+      if (value.processIdentity != null && (typeof value.processIdentity !== 'string' || value.processIdentity.length > 150)) return undefined;
+      return { ...value, processIdentity: value.processIdentity ?? null } as RuntimeDiagnosticSnapshot;
+    } catch { return undefined; }
+  }
+
+  saveRuntimeSnapshot(snapshot: RuntimeDiagnosticSnapshot): void {
+    this.db.prepare('INSERT INTO runtime_diagnostic(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value').run(JSON.stringify(snapshot));
   }
 
   claim(question: Question): boolean {

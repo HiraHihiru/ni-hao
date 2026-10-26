@@ -47,6 +47,8 @@ node src/cli.ts import-links --db "$env:LOCALAPPDATA/GroupKnowledgeAssistant/kno
 
 ## 数据与验证
 
+切换模型时，按[验证模型切换](model-acceptance.md)准备代表问题，使用 `model-check` 检查实际检索、回答和来源。排查运行中的单条消息使用 `diagnose`，见[本地运维](operations.md)。
+
 SQLite 数据库保存资料、群可见范围和消息处理状态。应用另建一个运行锁数据库，避免多个进程同时恢复和发送同一个数据库中的任务。进程退出或崩溃后，操作系统释放数据库锁。
 
 `doctor` 仅检查配置是否存在，不代表服务已经联调成功。`--demo` 使用合成模型与传输。真实 QQ、CommandCode、搜索和网页读取的结果分别记录。

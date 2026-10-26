@@ -30,6 +30,8 @@ node src/cli.ts doctor
 
 完整离线验证由本仓库的 [.agents/skills/verify-qqbot](.agents/skills/verify-qqbot/SKILL.md) 维护，CI 使用相同的 `npm run verify`。证据位于 outputs/qqbot-verification，个人凭据和实际群助手不参与该命令。
 
+切换模型前使用[代表问题验收](docs/model-acceptance.md)。没有回复时，使用[只读运行诊断](docs/operations.md#排查没有回复)核对进程、连接和消息阶段。
+
 产品规格见 [首版规格](docs/spec.md)。实施任务见 [GitHub 父规格](https://github.com/HiraHihiru/ni-hao/issues/1) 的子任务。
 
 资料格式、搜索边界与运行变量见 [本地配置说明](docs/configuration.md)。

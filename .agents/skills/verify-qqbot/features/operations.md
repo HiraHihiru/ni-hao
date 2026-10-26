@@ -8,6 +8,7 @@
 - backup 使用 SQLite 原生接口生成一致快照，拒绝覆盖已有目标。
 - 并发发布仅一个成功，临时文件清理失败必须明确报告。
 - Windows 前台启动器保留真实 ready 输出、退出码和带时间戳的单次日志。
+- diagnose 只读区分 PID、连接、心跳和单条消息账本及阶段；旧版本没有阶段记录时不编造诊断。
 
 ## How to get to it (user POV)
 
@@ -20,6 +21,8 @@
 Windows 上默认 helper 自动驱动真实 PowerShell 启动器，使用独立空数据库、合成群范围和随机回环端口的 OneBot 夹具。`launcher.json` 应为 VERIFIED_LOCAL_LAUNCHER，显示一次鉴权连接、connected、ready、自有树退出及运行锁已释放；`windows-launcher.log` 在 scratch 清理后保留。配置显式使用 commandcode 模式和非空合成 key，使 with-pi 跳过 WSL 读取；不发送群消息、不调用模型、不读取 ChatGPT 授权。其他系统返回 VERIFIED_UNREACHABLE，前提为 Windows PowerShell 与进程树终止能力。
 
 上述夹具不是 NapCat。真实启动验收另需操作者授权的本机配置、可用 NapCat/OneBot、所选模型的有效配置和独占数据库。不得为了补验收打断正在使用的群助手。
+
+helper 的 diagnose-readonly 检查没有记录的消息返回 not-recorded，账本不变。test/diagnostics.test.ts 另行检查活动 WAL、过期心跳、具有真实快照内容的备份副本、旧数据库、模型恢复期间仍为 starting，以及阶段记录有界且不包含正文。
 
 ## Gotchas
 

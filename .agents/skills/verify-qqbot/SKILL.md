@@ -24,7 +24,7 @@ node .agents/skills/verify-qqbot/scripts/verify.mjs run
 
 ## Doctor
 
-`node .agents/skills/verify-qqbot/scripts/verify.mjs doctor` 是只读检查。要求输出 `READY_FOR_OFFLINE_DRIVE`，应用名称正确、Node 版本满足要求、依赖和验证入口存在、CLI doctor 成功，并记录 Git 提交。
+`node .agents/skills/verify-qqbot/scripts/verify.mjs doctor` 是只读检查。要求输出 `READY_FOR_OFFLINE_DRIVE`，应用名称正确、Node 版本满足要求、依赖和验证入口存在、CLI doctor 成功，并记录 Git 提交、dirty 状态与实际源码摘要。
 
 检查在清除服务凭据和 `QQBOT_MODEL_*` 选择变量的子进程中运行，因此配置标志为 false 是预期结果。它不读取个人 ChatGPT 登录存储，也不证明真实账号已登录、模型可调用或 Tavily 可用。每个独立命令执行前重新检查 doctor；非零退出后再次记录 doctor，失败后在新的 scratch 重跑。
 
@@ -34,13 +34,15 @@ node .agents/skills/verify-qqbot/scripts/verify.mjs run
 
 驱动复用应用的 TypeScript 检查、全部 `test/*.test.ts` 和 `scripts/verify-cli.mjs`，包括 ChatGPT Responses 的合成 SSE 和邻接列表检索回归。额外从真实 CLI 驱动 Markdown 导入、空文档与非法格式拒绝、@ 提问回放、进程重启后的去重、其他群隔离、同源资料更新和精选问答导入。Windows 上使用合成配置启动真实前台启动器，确认鉴权、connected、ready 和带日期日志，随后终止自有树并重新取得运行锁。实际参数、stdout、stderr、退出码和每条命令的健康检查记录在 `manifest.json` 和编号日志中。副作用通过第二个只读 SQLite 视图确认，不通过内部写入函数伪造状态。
 
+`run` 还在独立数据库上驱动 model-check 的合成代表问题、错误群失败与 diagnose 的只读查询，确认这些命令不创建消息账本记录。model-acceptance.json 和 diagnosis.json 保留结果。真实模型验收需要另行加载个人配置执行 model-check，不属于默认离线运行。
+
 功能地图中的真实联网和真实 NapCat 入口有独立前提。默认运行只执行它们的边界测试和本地协议替身，`features.json` 必须保留未驱动的 live 入口。不能把这些入口替换为 demo 后宣告整张地图通过。
 
 ## Evidence
 
 证据默认保存在应用仓库根目录 `outputs/qqbot-verification/` 下的唯一运行目录。兼容入口可通过 `QQBOT_VERIFY_PROOF_ROOT` 保留原技能包的证据位置。读取以下文件再报告结果。
 
-- `doctor.json` 和 `manifest.json` 记录应用、版本、命令、PID、退出码及运行身份。
+- `doctor.json`、`doctor-after.json` 和 `manifest.json` 记录应用、版本、命令、PID、退出码及运行身份。运行前后的源码摘要必须相同，避免只用提交号代表尚未提交的修改。
 - 编号 `*.stdout.txt` 与 `*.stderr.txt` 保留操作和结果。`inputs/` 保存本轮合成输入。
 - `database-seeded.json` 与 `database-after.json` 证明资料、更新后的正文和消息状态实际持久化。
 - `network.jsonl`、`network-summary.json` 和独立 canary 日志证明监测入口已启用。CLI 场景禁止 Node TCP 与 fetch 调用，测试套件只允许本机回环连接。canary 的预期拒绝与应用实际流量分开记录。

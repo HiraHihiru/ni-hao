@@ -39,6 +39,12 @@ Preconditions:
 
 真实授权入口为应用的 `scripts/chatgpt-login.mjs`。登录成功、模型列表出现 Luna、推理成功、真实群回复是独立结果；默认 helper 仅执行离线边界，并在 features.json 的 chatgpt 中保留未驱动的授权与推理。
 
+## 模型切换验收
+
+管理员用 `node src/cli.ts model-check --db <file> --group <scope> <case.json>` 检查代表问题、答案词与预期来源。格式和实际模型步骤见 `docs/model-acceptance.md`。该入口只读检索，不补充搜索、不写消息账本，也不向 QQ 发送。
+
+helper 在独立合成知识上执行 representative-model-check 和 model-check-wrong-group，分别要求 passed 和非零 failed。model-acceptance.json 必须标为 synthetic-offline-demo；验收前后消息账本必须为空。真实模型 mode=live-model 的结果另行取证，不能由 demo 结果替代。
+
 ## 检索列表与上下文
 
 `test/store.test.ts` 从合成文档复现“标题与列表分块后漏掉答案”的问题，检查具体列表能胜过宽泛背景段、邻接内容不跨来源或章节、不跨群、每段不超过 1200 字符，四段本地资料加三段网页仍在 16000 字符预算内。它不导入真实个人笔记，也不替代真实模型回答。features.json 的 retrieval 应明确记录这组回归已执行。

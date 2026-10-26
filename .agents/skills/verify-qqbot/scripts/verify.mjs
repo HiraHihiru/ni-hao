@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, realpa
 import { dirname, join, resolve, basename, relative, isAbsolute } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 const skill = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const app = resolve(skill, '../../..');
@@ -34,12 +34,17 @@ function git(args) {
 function doctor() {
   assert(Number(process.versions.node.split('.')[0]) >= 24, 'Node.js 24 or newer is required');
   assert.equal(parse(join(app, 'package.json')).name, 'group-knowledge-assistant');
-  for (const file of ['src/cli.ts', 'scripts/verify-cli.mjs', 'node_modules/typescript/bin/tsc', 'node_modules/@siwc/local/package.json', 'vendor/siwc-local/dist/index.js', 'test/runtime.test.ts', 'test/chatgpt.test.ts']) assert(existsSync(join(app, file)), `Missing ${file}; run npm ci --ignore-scripts in apps/qqbot`);
+  for (const file of ['src/cli.ts', 'src/model-acceptance.ts', 'scripts/verify-cli.mjs', 'node_modules/typescript/bin/tsc', 'node_modules/@siwc/local/package.json', 'vendor/siwc-local/dist/index.js', 'test/runtime.test.ts', 'test/chatgpt.test.ts', 'test/diagnostics.test.ts']) assert(existsSync(join(app, file)), `Missing ${file}; run npm ci --ignore-scripts in the application repository`);
   const result = spawnSync(process.execPath, ['src/cli.ts', 'doctor'], { cwd: app, encoding: 'utf8', env: environment('strict'), timeout: 20000, windowsHide: true });
   assert.equal(result.status, 0, result.stderr);
   const config = JSON.parse(result.stdout);
   assert.equal(config.modelConfigured, false); assert.equal(config.searchConfigured, false); assert.equal(config.oneBotConfigured, false);
-  return { status: 'READY_FOR_OFFLINE_DRIVE', app, node: process.version, commit: git(['rev-parse', 'HEAD']).trim(), configuration: config };
+  const source = createHash('sha256');
+  for (const file of [...new Set(git(['ls-files', '--cached', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean))].sort()) {
+    source.update(file); source.update('\0');
+    source.update(existsSync(join(app, file)) ? readFileSync(join(app, file)) : '<missing>');
+  }
+  return { status: 'READY_FOR_OFFLINE_DRIVE', app, node: process.version, commit: git(['rev-parse', 'HEAD']).trim(), dirty: Boolean(git(['status', '--porcelain=v1']).trim()), sourceSha256: source.digest('hex'), configuration: config };
 }
 
 function snapshot(database) {
@@ -140,15 +145,31 @@ async function run() {
     assert.equal(JSON.parse(await command('curated-qa-import', [...cli, 'import-qa', '--db', database, '--group', '101', qa])).kind, 'imported');
     event(104, 101, 'MCP permissions 如何限制工具权限？'); const qaAnswer = JSON.parse(await command('curated-qa-answer', replay)); assert.match(qaAnswer.text, /授予必需权限/); assert.match(qaAnswer.text, /qa.json/);
     const stored = snapshot(database); json(join(evidence, 'database-after.json'), stored); assert.equal(stored.sources.length, 2); assert.equal(stored.messages.length, 3); assert(stored.messages.every(row => row.state === 'sent')); assert(!JSON.stringify(stored.chunks).includes('保存跨会话信息'));
+    const acceptanceDatabase = join(manifest.scratch, 'acceptance.sqlite');
+    const acceptanceSnapshot = join(manifest.scratch, 'acceptance-snapshot.json');
+    const acceptanceCase = join(manifest.scratch, 'acceptance-case.json');
+    const sourceUrl = 'https://app.notion.com/p/00000000000000000000000000000001';
+    fixture(acceptanceSnapshot, JSON.stringify({ version: 1, fetchedAt: '2026-10-26T00:00:00Z', pages: [{ id: '00000000000000000000000000000001', title: '合成 Agent 评测体系', url: sourceUrl, lastEditedAt: '2026-10-26T00:00:00Z', markdown: '# Agent 评测体系\n\n四个模块\n\n- 离线评测\n- 在线评测与在线监控\n- Case 挖掘与归因\n- 观测基建' }] }));
+    fixture(acceptanceCase, JSON.stringify({ schemaVersion: 1, question: 'Agent 评测体系的四个模块是什么？', requiredAnswerTerms: ['离线评测', '在线评测与在线监控', 'Case 挖掘与归因', '观测基建'], expectedSourceUrl: sourceUrl }));
+    assert.equal(JSON.parse(await command('acceptance-import', [...cli, 'import-notion', '--db', acceptanceDatabase, '--group', '101', acceptanceSnapshot])).failed, 0);
+    const acceptanceArgs = [...cli, 'model-check', '--db', acceptanceDatabase, '--group', '101', acceptanceCase, '--demo'];
+    const acceptance = JSON.parse(await command('representative-model-check', acceptanceArgs));
+    assert.equal(acceptance.status, 'passed'); assert.equal(acceptance.mode, 'synthetic-offline-demo');
+    const wrongScope = JSON.parse(await command('model-check-wrong-group', [...cli, 'model-check', '--db', acceptanceDatabase, '--group', '102', acceptanceCase, '--demo'], 'strict', 1));
+    assert.equal(wrongScope.status, 'failed');
+    const diagnostic = JSON.parse(await command('diagnose-readonly', [...cli, 'diagnose', '--db', acceptanceDatabase, '--group', '101', '--message', '999']));
+    assert.equal(diagnostic.status, 'not-recorded'); assert.equal(diagnostic.runtimeStatus, 'not-recorded');
+    assert.equal(snapshot(acceptanceDatabase).messages.length, 0, 'Read-only acceptance or diagnosis wrote the message ledger');
+    json(join(evidence, 'model-acceptance.json'), acceptance); json(join(evidence, 'diagnosis.json'), diagnostic);
     const network = readFileSync(join(evidence, 'network.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse); assert(network.every(row => row.allowed), 'Unexpected external network attempt');
     assert.equal(network.filter(row => row.mode === 'strict').length, 0, 'A CLI journey attempted network access');
     assert(!interrupted, 'Verification interrupted');
     json(join(evidence, 'network-summary.json'), { monitored: 'Node TCP and fetch entry points; not OS-wide packet capture or child-program network monitoring', loopbackOnly: true, externalAttempts: 0, cliNetworkAttempts: 0, demoModel: 'synthetic', qqTransport: 'synthetic in CLI replay; local WebSocket fixture in protocol tests' });
-    json(join(evidence, 'features.json'), { documents: 'VERIFIED_BY_REAL_CLI', replay: 'VERIFIED_BY_REAL_CLI', curatedQa: 'VERIFIED_BY_REAL_CLI', chatgpt: { responsesSdkAndBudget: 'EXECUTED_BY_BEHAVIOR_SUITE', liveAuthorizationAndInference: 'NOT_DRIVEN_REQUIRES_SEPARATE_AUTHORIZED_SESSION' }, retrieval: 'ADJACENT_LIST_AND_CONTEXT_BUDGET_REGRESSIONS_EXECUTED', notion: { snapshotCli: 'EXECUTED_BY_BEHAVIOR_SUITE', livePageFetch: 'NOT_DRIVEN_REQUIRES_AUTHORIZED_NOTION_CONNECTION' }, operations: { maintenanceCli: 'EXECUTED_BY_BEHAVIOR_SUITE', windowsLauncher: launcher.status, liveNapCatLauncher: 'NOT_DRIVEN_BY_OFFLINE_HELPER' }, web: { liveSearch: 'NOT_DRIVEN_REQUIRES_TAVILY', publicLinkImport: 'NOT_DRIVEN_REQUIRES_PUBLIC_NETWORK', supportingBoundaryTests: 'EXECUTED' }, qq: 'NOT_DRIVEN_REAL_NAPCAT; local protocol fixture executed' });
+    json(join(evidence, 'features.json'), { documents: 'VERIFIED_BY_REAL_CLI', replay: 'VERIFIED_BY_REAL_CLI', curatedQa: 'VERIFIED_BY_REAL_CLI', chatgpt: { responsesSdkAndBudget: 'EXECUTED_BY_BEHAVIOR_SUITE', representativeAcceptanceCli: 'VERIFIED_WITH_SYNTHETIC_MODEL', liveAuthorizationAndInference: 'NOT_DRIVEN_REQUIRES_SEPARATE_AUTHORIZED_SESSION' }, retrieval: 'ADJACENT_LIST_AND_CONTEXT_BUDGET_REGRESSIONS_EXECUTED', notion: { snapshotCli: 'EXECUTED_BY_BEHAVIOR_SUITE_AND_CLI', livePageFetch: 'NOT_DRIVEN_REQUIRES_AUTHORIZED_NOTION_CONNECTION' }, operations: { maintenanceCli: 'EXECUTED_BY_BEHAVIOR_SUITE', diagnostics: 'EXECUTED_BY_BEHAVIOR_SUITE_AND_CLI', windowsLauncher: launcher.status, liveNapCatLauncher: 'NOT_DRIVEN_BY_OFFLINE_HELPER' }, web: { liveSearch: 'NOT_DRIVEN_REQUIRES_TAVILY', publicLinkImport: 'NOT_DRIVEN_REQUIRES_PUBLIC_NETWORK', supportingBoundaryTests: 'EXECUTED' }, qq: 'NOT_DRIVEN_REAL_NAPCAT; local protocol fixture executed' });
   } catch (error) { failure = error; let health; try { health = doctor().status; } catch (doctorError) { health = doctorError.message; } json(join(evidence, 'failure.json'), { message: error.message, doctorAfterFailure: health }); }
   finally {
     process.removeListener('SIGINT', interrupt); process.removeListener('SIGTERM', interrupt);
-    try { clean(manifest); const after = git(['show-ref', '--head']); writeFileSync(join(evidence, 'refs-after.txt'), after); const afterStatus = git(['status', '--porcelain=v1']); writeFileSync(join(evidence, 'status-after.txt'), afterStatus); assert.equal(after, refs, 'Git refs changed'); assert.equal(afterStatus, status, 'Application working tree changed'); } catch (error) { failure ??= error; }
+    try { clean(manifest); const after = git(['show-ref', '--head']); writeFileSync(join(evidence, 'refs-after.txt'), after); const afterStatus = git(['status', '--porcelain=v1']); writeFileSync(join(evidence, 'status-after.txt'), afterStatus); assert.equal(after, refs, 'Git refs changed'); assert.equal(afterStatus, status, 'Application working tree changed'); const finalHealth = doctor(); json(join(evidence, 'doctor-after.json'), finalHealth); assert.equal(finalHealth.sourceSha256, health.sourceSha256, 'Application source content changed during verification'); } catch (error) { failure ??= error; }
   }
   const verdict = { status: failure ? 'FAILED' : 'VERIFIED_OFFLINE', evidence, scratchRemoved: !existsSync(manifest.scratch), liveQQ: 'NOT_VERIFIED', liveTavily: 'NOT_VERIFIED' };
   json(join(evidence, 'result.json'), verdict); console.log(JSON.stringify(verdict));

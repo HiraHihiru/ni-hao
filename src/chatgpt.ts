@@ -15,7 +15,9 @@ function protect(value: Uint8Array, decrypt = false): Buffer {
   return Buffer.from(result.stdout.trim(), 'base64');
 }
 
-export function chatGPTClient(openBrowser?: (url: string) => void): ChatGPTClient {
+function requireLocalSignIn(): never { throw new Error('Authorize ChatGPT locally before starting the bot'); }
+
+export function chatGPTClient(openBrowser: (url: string) => void = requireLocalSignIn): ChatGPTClient {
   if (process.platform !== 'win32' || !process.env.LOCALAPPDATA) throw new Error('ChatGPT plan login requires Windows local credential storage');
   return createChatGPT({
     appName: 'Group Knowledge Assistant', appId: 'group-knowledge-assistant', redirectPort: 0, sendHostId: true,
@@ -25,8 +27,7 @@ export function chatGPTClient(openBrowser?: (url: string) => void): ChatGPTClien
       encrypt: text => protect(Buffer.from(text, 'utf8')),
       decrypt: bytes => protect(bytes, true).toString('utf8'),
     },
-    // Runtime never starts interactive sign-in in response to a group message.
-    openBrowser: openBrowser ?? (() => { throw new Error('Authorize ChatGPT locally before starting the bot'); }),
+    openBrowser,
   });
 }
 

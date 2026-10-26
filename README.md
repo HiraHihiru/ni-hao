@@ -2,7 +2,32 @@
 
 面向 QQ 群的 AI Agent 开发与使用知识助手。管理员导入资料，群友通过 @ 提问，助手优先检索群内知识，必要时联网补充，并附实际使用的来源。
 
-当前处于首版实施阶段。协议为 NapCat 与 OneBot 11，应用语言为 TypeScript，首版运行于 Windows。
+协议为 NapCat 与 OneBot 11，应用语言为 TypeScript，首版运行于 Windows 的 Node.js 24。
+
+## 验证本地问答
+
+安装依赖并运行合成资料演示。
+
+```powershell
+npm ci
+npm run typecheck
+npm test
+npm run demo
+```
+
+演示导入一份临时 Markdown，回放合成群消息，并输出带章节定位的回答。临时资料随后清理。演示没有连接真实 QQ 或模型服务。
+
+## 导入与回放
+
+```powershell
+node src/cli.ts import --db "$env:LOCALAPPDATA/GroupKnowledgeAssistant/knowledge.sqlite" --group 101 C:/knowledge/guide.md
+node src/cli.ts replay --db "$env:LOCALAPPDATA/GroupKnowledgeAssistant/knowledge.sqlite" --group 101 --self 42 --event C:/knowledge/synthetic-event.json --demo
+node src/cli.ts doctor
+```
+
+示例群号和机器人标识都是合成数据。`import` 支持 Markdown 和纯文本。重复导入返回 `unchanged`，修改内容后返回 `updated`。回放同一事件返回 `duplicate`。
+
+移除 `--demo` 后，回放使用真实 CommandCode 模型和合成 QQ 传输。先在仓库外配置 `COMMANDCODE_API_KEY`。可用 `COMMANDCODE_MODEL` 和 `COMMANDCODE_BASE_URL` 指定运行模型与兼容接口。回放仍不会向 QQ 发消息。
 
 产品规格见 [首版规格](docs/spec.md)。实施任务见 [GitHub 父规格](https://github.com/HiraHihiru/ni-hao/issues/1) 的子任务。
 

@@ -1,0 +1,123 @@
+import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
+import { groupScope } from './domain.ts';
+import type { Evidence, GroupScope, MessageState, Question, SourceInput } from './domain.ts';
+
+const nextStates: Record<MessageState, readonly MessageState[]> = { processing: ['sending', 'failed'], sending: ['sent', 'uncertain', 'failed'], sent: [], uncertain: [], failed: [] };
+const hash = (text: string) => createHash('sha256').update(text).digest('hex');
+
+function terms(text: string): Set<string> {
+  const value = text.normalize('NFKC').toLowerCase();
+  const result = new Set(value.match(/[a-z][a-z0-9_+#.-]*/g) ?? []);
+  for (const run of value.match(/[\p{Script=Han}]+/gu) ?? []) {
+    if (run.length === 1) result.add(run);
+    for (let index = 0; index < run.length - 1; index++) result.add(run.slice(index, index + 2));
+  }
+  return result;
+}
+
+function chunks(text: string): { text: string; locator: string }[] {
+  const result: { text: string; locator: string }[] = [];
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  let heading = '正文';
+  let buffer = '';
+  let start = 1;
+  const flush = (end: number) => {
+    if (buffer.trim()) result.push({ text: buffer.trim(), locator: `${heading} · 行 ${start}-${end}` });
+    buffer = '';
+  };
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index]!;
+    const title = line.match(/^#{1,6}\s+(.+)/)?.[1];
+    if (title) { flush(index); heading = title.slice(0, 160); start = index + 2; continue; }
+    if (!line.trim()) { flush(index); start = index + 2; continue; }
+    for (let offset = 0; offset < line.length; offset += 1000) {
+      const part = line.slice(offset, offset + 1000);
+      if (buffer.length + part.length > 1200) { flush(index + 1); start = index + 1; }
+      buffer += `${part}\n`;
+    }
+  }
+  flush(lines.length);
+  return result;
+}
+
+export class KnowledgeStore {
+  private db: DatabaseSync;
+
+  constructor(filename: string) {
+    this.db = new DatabaseSync(filename);
+    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
+      CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, scope TEXT NOT NULL, revision TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL, url TEXT);
+      CREATE TABLE IF NOT EXISTS chunks(id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE, text TEXT NOT NULL, locator TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS source_scope ON sources(scope);
+      CREATE TABLE IF NOT EXISTS messages(key TEXT PRIMARY KEY, scope TEXT NOT NULL, message_id TEXT NOT NULL, question TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 1);`);
+  }
+
+  importSource(group: GroupScope, input: SourceInput): { kind: 'imported' | 'updated' | 'unchanged'; sourceId: string; chunks: number } {
+    if (!input.key || !input.title.trim() || input.text.length > 4 * 1024 * 1024 || /[A-Za-z]:[\\/]|\\\\/.test(input.title)) throw new Error('Invalid knowledge source');
+    if (input.url) {
+      const url = new URL(input.url);
+      if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Invalid source URL');
+    }
+    const parts = chunks(input.text);
+    if (!parts.length) throw new Error('Document has no text content');
+    const sourceId = hash(`${group}\0${input.key}`).slice(0, 24);
+    const revision = hash(JSON.stringify([input.title, input.text, input.kind, input.url]));
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = this.db.prepare('SELECT revision FROM sources WHERE id=?').get(sourceId);
+      if (existing?.revision === revision) { this.db.exec('COMMIT'); return { kind: 'unchanged', sourceId, chunks: parts.length }; }
+      this.db.prepare('INSERT INTO sources(id,scope,revision,title,kind,url) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,title=excluded.title,kind=excluded.kind,url=excluded.url').run(sourceId, group, revision, input.title.trim().slice(0, 160), input.kind, input.url ?? null);
+      this.db.prepare('DELETE FROM chunks WHERE source_id=?').run(sourceId);
+      const insert = this.db.prepare('INSERT INTO chunks(id,source_id,text,locator) VALUES(?,?,?,?)');
+      parts.forEach((part, index) => insert.run(`${sourceId}:${revision.slice(0, 8)}:${index}`, sourceId, part.text, part.locator));
+      this.db.exec('COMMIT');
+      return { kind: existing ? 'updated' : 'imported', sourceId, chunks: parts.length };
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  retrieve(group: GroupScope, question: string, limit = 4): Evidence[] {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 8) throw new Error('Invalid evidence limit');
+    const query = terms(question);
+    const rows = this.db.prepare('SELECT c.id,c.text,c.locator,s.title,s.kind,s.url FROM chunks c JOIN sources s ON c.source_id=s.id WHERE s.scope=?').all(group);
+    return rows.map(row => {
+      const title = String(row.title);
+      const text = String(row.text);
+      const contentTerms = terms(text);
+      const titleTerms = terms(title);
+      let score = 0;
+      for (const term of query) score += (contentTerms.has(term) ? 1 : 0) + (titleTerms.has(term) ? 2 : 0);
+      const item: Evidence = { id: String(row.id), text, title, locator: String(row.locator), kind: row.kind === 'web' ? 'web' : 'local' };
+      if (typeof row.url === 'string') item.url = row.url;
+      return { item, score };
+    }).filter(row => row.score > 0).sort((a, b) => b.score - a.score || a.item.id.localeCompare(b.item.id)).slice(0, limit).map(row => row.item);
+  }
+
+  claim(question: Question): boolean {
+    return this.db.prepare("INSERT OR IGNORE INTO messages(key,scope,message_id,question,state) VALUES(?,?,?,?,'processing')").run(question.key, question.group, question.messageId, question.text).changes === 1;
+  }
+
+  state(key: string): MessageState | undefined {
+    const value = this.db.prepare('SELECT state FROM messages WHERE key=?').get(key)?.state;
+    if (typeof value !== 'string' || !(value in nextStates)) return undefined;
+    return value as MessageState;
+  }
+
+  transition(key: string, expected: MessageState, next: MessageState): boolean {
+    if (!nextStates[expected].includes(next)) return false;
+    return this.db.prepare('UPDATE messages SET state=? WHERE key=? AND state=?').run(next, key, expected).changes === 1;
+  }
+
+  recover(): Question[] {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.exec("UPDATE messages SET state='uncertain' WHERE state='sending'; UPDATE messages SET state='failed' WHERE state='processing' AND attempts>=2;");
+      const rows = this.db.prepare("SELECT key,scope,message_id,question FROM messages WHERE state='processing' AND attempts<2").all();
+      this.db.exec("UPDATE messages SET attempts=attempts+1 WHERE state='processing' AND attempts<2;");
+      this.db.exec('COMMIT');
+      return rows.map(row => ({ key: String(row.key), group: groupScope(String(row.scope)), messageId: String(row.message_id), text: String(row.question) }));
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  close(): void { this.db.close(); }
+}

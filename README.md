@@ -35,6 +35,8 @@ node src/cli.ts doctor
 
 Notion 资料通过已授权连接导出为本地快照，再使用 `import-notion` 导入。页面 ID 用于更新同一来源，回答保留 Notion 原页链接。格式和步骤见 [Notion 快照导入](docs/notion.md)。
 
+前台启动、带日期日志、只读数据库检查与在线备份见 [本地运维](docs/operations.md)。备份不覆盖已有文件，校验和恢复演练使用独立目标。
+
 连接真实测试账号的步骤见 [启动 QQ 测试群问答](docs/napcat.md)。当前提供正向 OneBot WebSocket 客户端，账号登录由你本人在 NapCat 中完成。
 
 真实 QQ、模型和搜索服务需要单独联调。自动测试使用合成资料。密钥和运行数据不进入仓库。

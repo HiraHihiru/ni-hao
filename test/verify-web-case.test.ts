@@ -47,6 +47,7 @@ interface CapturedChild {
 }
 interface ChildCaptureModule {
   captureChild(child: ChildProcess, options?: { limit?: number; timeoutMs?: number; signal?: AbortSignal }): Promise<CapturedChild>;
+  terminateOwnedTree(child: ChildProcess): void;
 }
 
 const app = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -166,6 +167,24 @@ test('timeout kills a POSIX process group after its leader exits but a descendan
   assert.equal(result.timedOut, true);
   assert.match(result.stdout.text, /leader-exit/);
   assert(Date.now() - started < 3000, 'capture should not wait indefinitely for inherited pipes');
+});
+
+test('terminating a captured child after close does not signal its former POSIX process group', { skip: process.platform === 'win32', timeout: 5000 }, async () => {
+  const child = spawn(process.execPath, ['-e', 'process.stdout.write("done")'], { detached: true, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const result = await childCapture.captureChild(child, { timeoutMs: 2000 });
+  assert.equal(result.code, 0);
+  const originalKill = process.kill;
+  const signals: Array<[number, NodeJS.Signals | number | undefined]> = [];
+  process.kill = ((pid: number, signal?: NodeJS.Signals | number) => {
+    signals.push([pid, signal]);
+    return true;
+  }) as typeof process.kill;
+  try {
+    childCapture.terminateOwnedTree(child);
+    assert.deepEqual(signals, []);
+  } finally {
+    process.kill = originalKill;
+  }
 });
 
 test('live accepts the essential term with a cited source and rejects unknown replies', { timeout: 5000 }, async () => {

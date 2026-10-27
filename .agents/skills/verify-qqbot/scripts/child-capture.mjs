@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process';
 
 export const CHILD_OUTPUT_LIMIT = 256 * 1024;
+const closedChildren = new WeakSet();
 
 export function terminateOwnedTree(child) {
-  if (!child?.pid || child.closed) return;
+  if (!child?.pid || closedChildren.has(child)) return;
   if (process.platform === 'win32') {
     if (child.exitCode === null && !child.signalCode) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true });
   } else {
@@ -85,6 +86,7 @@ export function captureChild(child, { limit = CHILD_OUTPUT_LIMIT, timeoutMs = 12
       reject(error);
     });
     child.once('close', (code, signalName) => {
+      closedChildren.add(child);
       if (settled) return;
       settled = true;
       cleanup();

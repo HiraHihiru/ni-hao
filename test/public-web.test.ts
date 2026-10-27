@@ -183,3 +183,46 @@ test('plain text long page keeps late coverage when no literal query term matche
   assert.match(text, /TAIL_ONLY_GUIDANCE/);
   assert.ok(text.length <= 3500);
 });
+
+async function retrieveHtml(html: string): Promise<string> {
+  const searchBody = JSON.stringify({ results: [{ url: 'https://docs.example/page' }] });
+  const { fetcher } = harness([
+    { headers: { 'content-type': 'application/json' }, chunks: [searchBody] },
+    { chunks: [html] },
+  ]);
+  const result = await new PublicSupplement(new TavilySearch({ apiKey: 'synthetic' }, fetcher)).retrieve('MCP 的权限应该怎么控制？');
+  assert.equal(result.kind, 'evidence');
+  if (result.kind !== 'evidence') throw new Error('expected evidence');
+  return result.evidence[0]?.text ?? '';
+}
+
+test('main wins over an unrelated teaser article that precedes it', async () => {
+  const intro = 'Product tour and onboarding notes for the service. '.repeat(110);
+  const html = `<title>MCP permissions</title>
+    <article><p>TEASER_SUMMARY Weekly digest teaser about unrelated news.</p></article>
+    <main><article><p>${intro}</p><p>MAIN_ONLY_GUIDANCE Grant every MCP server the narrowest permissions and review scopes before enabling writes.</p></article></main>`;
+  const text = await retrieveHtml(html);
+  assert.match(text, /MAIN_ONLY_GUIDANCE/);
+  assert.doesNotMatch(text, /TEASER_SUMMARY/);
+  assert.ok(text.length <= 3500);
+});
+
+test('main keeps a useful article that follows a long sibling article', async () => {
+  const overview = 'Overview material without the final answer in it. '.repeat(110);
+  const html = `<title>MCP permissions</title><main>
+    <article><p>${overview}</p></article>
+    <article><p>LATE_ARTICLE_GUIDANCE Grant each MCP server the narrowest permissions and review scopes regularly.</p></article>
+  </main>`;
+  const text = await retrieveHtml(html);
+  assert.match(text, /LATE_ARTICLE_GUIDANCE/);
+  assert.ok(text.length <= 3500);
+});
+
+test('without main every top-level article is kept once', async () => {
+  const html = `<title>MCP permissions</title>
+    <article><p>FIRST_ARTICLE MCP server lists.</p><article><p>NESTED_ONCE</p></article></article>
+    <article><p>SECOND_ARTICLE_GUIDANCE Grant the narrowest permissions to each MCP server.</p></article>`;
+  const text = await retrieveHtml(html);
+  assert.match(text, /SECOND_ARTICLE_GUIDANCE/);
+  assert.equal(text.match(/NESTED_ONCE/g)?.length, 1);
+});

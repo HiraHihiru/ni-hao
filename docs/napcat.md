@@ -21,7 +21,9 @@
 
 `ONEBOT_WS_URL` 采用 `ws://127.0.0.1:3001` 这种形式。token 通过独立变量传入，不放在 URL 查询参数中。修改端口时两端保持一致。
 
-`scripts/with-pi.ps1` 复用现有 WSL pi 的 CommandCode 配置。它读取你自己的配置，并执行其中已有的密钥读取命令。密钥只传给子进程环境，不复制到仓库文件。已设置 `COMMANDCODE_API_KEY` 时优先使用当前环境。
+在 CommandCode 模式下，`scripts/with-pi.ps1` 复用现有 WSL pi 配置，并执行其中已有的密钥读取命令。密钥只传给子进程环境，不复制到仓库文件。已设置 `COMMANDCODE_API_KEY` 时优先使用当前环境。ChatGPT 模式直接运行应用，不读取这些 CommandCode 凭据。
+
+当前部署显式选择 ChatGPT `gpt-6-luna`。如果没有设置 `QQBOT_MODEL_PROVIDER=chatgpt`，应用仍使用默认 CommandCode 模式。模型配置和会话授权检查见[配置说明](configuration.md)。
 
 先检查配置，再导入资料并启动。下方的群与机器人标识为合成示例，运行前替换成自己的测试配置。
 
@@ -35,6 +37,8 @@ node src/cli.ts import --db "$env:LOCALAPPDATA/GroupKnowledgeAssistant/knowledge
 看到 `connected` 和 `ready` 后，在指定测试群 @ 机器人提问。正文后应出现实际使用的来源。普通聊天、其他群和机器人自己的消息不触发回答。按 Ctrl+C 停止。
 
 ## 验证与故障
+
+QQ 登录、OneBot 连接和模型调用是独立状态。按[分层故障排查](operations.md#检查-qq-登录和-onebot-连接)逐项检查。`ready` 只表示 OneBot 连接和恢复流程完成。
 
 知识库足够时不调用搜索。内容不足时使用配置的搜索服务。没有搜索凭据、上游超时或模型故障会返回服务异常反馈，不会伪装成没有答案。
 

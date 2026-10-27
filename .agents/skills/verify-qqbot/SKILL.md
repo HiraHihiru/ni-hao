@@ -14,11 +14,15 @@ description: Verify apps/qqbot through its real import and replay CLI, existing 
 ```powershell
 node .agents/skills/verify-qqbot/scripts/verify.mjs doctor
 node .agents/skills/verify-qqbot/scripts/verify.mjs run
+node .agents/skills/verify-qqbot/scripts/web-case.mjs
+node .agents/skills/verify-qqbot/scripts/web-case.mjs --live
 ```
 
 依赖缺失时，在应用仓库根目录执行 `npm ci --ignore-scripts`，然后重新运行 doctor。安装依赖可能访问 npm，不属于应用离线取证阶段。
 
 `run` 完整执行启动检查、类型检查、现有测试、现有 `scripts/verify-cli.mjs`、实际 CLI 场景和清理。临时目录最初为空，实际 `import` 命令创建数据库结构并导入合成资料。导入成功、只读查询发现资料和分块，并且消息回放产生有来源的回答，才构成可用性证明。
+
+`web-case.mjs` 默认离线用例不读取个人凭据，也不需要真实网络；`--live` 是单独的真实模型与 Tavily 联调入口，不属于 `run`。
 
 这是短时 CLI，没有需要保留的应用服务。协议测试自行创建并关闭随机端口的 `127.0.0.1` WebSocket 服务。Windows 上还会短时启动真实 PowerShell 启动器，连接本轮回环夹具后停止其自有进程树。每个运行拥有独立 scratch、证据目录和数据库。不要对同一个证据目录或用户正在运行的数据库进行并发驱动。
 
@@ -36,6 +40,22 @@ node .agents/skills/verify-qqbot/scripts/verify.mjs run
 
 `run` 还在独立数据库上驱动 model-check 的合成代表问题、错误群失败与 diagnose 的只读查询，确认这些命令不创建消息账本记录。model-acceptance.json 和 diagnosis.json 保留结果。真实模型验收需要另行加载个人配置执行 model-check，不属于默认离线运行。
 
+`run` 同时执行 `scripts/web-case.mjs` 的公开代表用例。默认离线用例在全新 SQLite 与事件上使用空知识库，驱动真实 `Assistant → PublicSupplement → TavilySearch → PublicHttpFetcher.forTesting` 链路；假 DNS、Tavily JSON 和网页仍经过生产正文提取、3500 字符摘录与引用渲染。记录模型调用，捕获传输只记录回复并返回确认，最终核对搜索 POST 查询词、实际页面 GET、第二次模型调用中的网页证据、必需回答词、HTTPS 来源和 `sent` 账本。
+
+## Captured web QA
+
+默认命令执行一个代表性公开用例，不访问真实服务：
+
+```powershell
+node .agents/skills/verify-qqbot/scripts/web-case.mjs --case .agents/skills/verify-qqbot/cases/web-primary.json
+```
+
+用例格式为版本化 JSON：`schemaVersion`、`question`、`requiredAnswerTerms`，以及与真实来源预期分离的 `fixture` 和 `live`。`fixture.expectedQuery` 是规范搜索词，`fixture.sources` 提供 1 到 3 个 HTTPS URL 和相对用例文件的 HTML 文件；`live.minimumCitedSources` 约束显式真实回放。用例最大 32 KiB，夹具合计最大 512 KiB。用例与夹具先按真实路径和大小校验；夹具必须仍位于用例目录内且为普通文件，链接不能绕过边界。无效或超限输入不复制进证据。HTML 只作为假网络响应，不直接构造 Evidence。
+
+`--live` 只接受一个用例，使用全新自有数据库和事件执行一次实际 `src/cli.ts replay`，不加 `--demo`，保留 CLI 的捕获式 QQ 传输。它保留模型与搜索 provider 环境，清除所有 `ONEBOT_*`，不构造 OneBot 客户端、不运行 `run` 命令、不额外抓取引用页面、不自动重试。验证用例声明的必需概念词（公开代表用例为 `最小权限`）和至少一个实际引用的公开 HTTPS 来源，不要求固定夹具措辞或 URL。
+
+真实 `--live` 需要仓库外配置的 CommandCode/ChatGPT 与 Tavily 前提。没有这些前提时报告阻塞，不能用离线夹具结果替代。
+
 功能地图中的真实联网和真实 NapCat 入口有独立前提。默认运行只执行它们的边界测试和本地协议替身，`features.json` 必须保留未驱动的 live 入口。不能把这些入口替换为 demo 后宣告整张地图通过。
 
 ## Evidence
@@ -43,11 +63,12 @@ node .agents/skills/verify-qqbot/scripts/verify.mjs run
 证据默认保存在应用仓库根目录 `outputs/qqbot-verification/` 下的唯一运行目录。兼容入口可通过 `QQBOT_VERIFY_PROOF_ROOT` 保留原技能包的证据位置。读取以下文件再报告结果。
 
 - `doctor.json`、`doctor-after.json` 和 `manifest.json` 记录应用、版本、命令、PID、退出码及运行身份。运行前后的源码摘要必须相同，避免只用提交号代表尚未提交的修改。
-- 编号 `*.stdout.txt` 与 `*.stderr.txt` 保留操作和结果。`inputs/` 保存本轮合成输入。
+- 编号 `*.stdout.txt` 与 `*.stderr.txt` 保留操作和结果。每个流最多保留 256 KiB 尾部，`manifest.json` 记录总字节、保留字节与截断标记；超出上限即终止本轮自有子进程并判失败。`inputs/` 保存本轮合成输入。
 - `database-seeded.json` 与 `database-after.json` 证明资料、更新后的正文和消息状态实际持久化。
 - `network.jsonl`、`network-summary.json` 和独立 canary 日志证明监测入口已启用。CLI 场景禁止 Node TCP 与 fetch 调用，测试套件只允许本机回环连接。canary 的预期拒绝与应用实际流量分开记录。
 - `refs-before.txt`、`refs-after.txt` 及工作区快照证明验证没有修改应用 Git refs 或工作区。
 - `features.json`、`cleanup.json` 与 `result.json` 区分入口覆盖、清理结果和最终范围。
+- `web-case/` 保存离线或显式 live 用例的 `report.json` 与 `capture.json`；`run` 另存 `web-case.json` 汇总。live 的 `process` 记录退出码、超时、输出溢出、信号、总字节、保留字节与截断标记。控制台与汇总只给状态、检查和证据路径，不打印完整回复或凭据；完整回复、请求与模型调用留在证据目录。
 - Windows 的 `launcher.json` 与 `windows-launcher.log` 保留启动器夹具结果和日志；其他操作系统明确返回 `VERIFIED_UNREACHABLE` 并记录 Windows 前提。
 
 网络检查覆盖 Node TCP 与 fetch 入口，不是系统级抓包，也不保证检测任意外部程序的网络行为。个人凭据不进入验证子进程，报告不记录环境变量值。启动器夹具使用明确标注的合成 OneBot token 和非空合成模型 key，使 with-pi 跳过 WSL 凭据读取；夹具不发送消息，也不调用模型。
@@ -56,7 +77,7 @@ CLI 使用真实导入、数据库和消息解析。demo 只替代生产边界�
 
 ## Cleanup
 
-`run` 在成功和失败后都清理自有临时状态，保留证据。子进程超时或中断时仅停止本轮启动的进程树，不按名称结束 Node、QQ 或 NapCat。
+`run` 在成功和失败后都清理自有临时状态，保留证据。`web-case.mjs` 同样只删除带本轮 `.owner.json` 的 `verify-web-qa-` 临时目录；失败报告与具名日志先保留。显式 live 子进程有 120 秒上限；收到 `SIGINT`/`SIGTERM`、超时或输出超限时只终止本轮启动的 PID 树，等待关闭后保留有界证据并清理 scratch。任何助手都不按名称结束 Node、QQ 或 NapCat。
 
 清理只接受带有匹配运行身份的 `verify-qqbot-` 临时目录。删除前检查真实绝对路径、临时目录归属和证据目录分离。证据目录本身不删除。
 
@@ -75,5 +96,7 @@ Test-Path (Join-Path $proof.evidence 'result.json')
 - `scripts/verify.mjs` 通过上述 `node` 命令执行。支持 `doctor`、`run`、`cleanup`，不依赖当前工作目录。
 - `scripts/network-guard.mjs` 由 helper 通过 Node `--import` 加载。它拦截网络入口，允许策略与日志位置由本轮 helper 设置，不独立启动服务。
 - `scripts/launcher-fixture.mjs` 由 `run` 自动调用，接收同一轮拥有的 scratch 与 evidence 路径；它不作为使用个人配置的启动入口。
+- `scripts/web-case.mjs` 通过上述 `node` 命令执行，支持默认离线、显式 `--live`、`--case` 和 `--proof`；它不依赖当前工作目录。
+- `scripts/child-capture.mjs` 由 `verify.mjs` 与 `web-case.mjs` 共用，按字节上限保留子进程输出，记录总量与截断，并只终止本轮拥有的进程树。
 
 应用命令、路径或可见行为变化后，用 `$maintain-verification-skill` 更新本技能与功能地图，再重新执行受影响的用户路径。

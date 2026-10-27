@@ -312,11 +312,12 @@ function parseHtml(html: string): { title: string; text: string } {
   const title = normalize(document("title").first().text());
   document("script,style,noscript,template").remove();
   document("nav,aside,header,footer,form,[role=navigation]").remove();
-  const article = document("article").first();
-  const main = document("main,[role=main]").first();
-  const root = article.length ? article : main.length ? main : document("body");
+  const mains = document("main,[role=main]").filter((_, element) => document(element).parents("main,[role=main]").length === 0);
+  const articles = document("article").filter((_, element) => document(element).parents("article").length === 0);
+  const root = mains.length ? mains : articles.length ? articles : document("body");
   root.find("br").replaceWith("\n");
   root.find("p,li,h1,h2,h3,h4,h5,h6,pre,blockquote,tr,dd,dt,div,section,article,main,ul,ol,table").each((_, element) => { document(element).append("\n"); });
+  root.each((_, element) => { document(element).append("\n"); });
   return { title, text: readableText(root.text()) };
 }
 

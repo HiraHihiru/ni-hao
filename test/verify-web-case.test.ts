@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -15,21 +17,47 @@ interface WebCaseReport {
   supplement: { kind: string; sources: Array<{ url: string; chars: number }> };
   answerSource: { citedHttpsSources: string[] };
   cleanup: { scratchRemoved: boolean };
+  process?: { exitCode: number | null; timedOut: boolean; overflowed?: boolean; cancelled?: boolean; stdoutBytes: number; stderrBytes: number };
   error?: string;
 }
 interface OfflineResult { report: WebCaseReport; evidence: string; scratch: string; }
+interface LiveOptions {
+  casePath: string;
+  proofRoot: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  spawn?: (command: string, args: string[], options: Record<string, unknown>) => ChildProcess;
+  signals?: { once(event: string, listener: () => void): unknown; removeListener(event: string, listener: () => void): unknown };
+}
 interface WebCaseModule {
   loadCase(filename: string): unknown;
   runOffline(options: { casePath: string; proofRoot: string }): Promise<OfflineResult>;
+  runLive(options: LiveOptions): Promise<OfflineResult>;
   buildLiveInvocation(options: { database: string; eventPath: string; env: Record<string, string | undefined> }): { cwd: string; command: string; args: string[]; env: Record<string, string | undefined> };
+}
+interface CapturedStream { text: string; totalBytes: number; retainedBytes: number; truncated: boolean; }
+interface CapturedChild {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  timedOut: boolean;
+  overflowed: boolean;
+  cancelled: boolean;
+  stdout: CapturedStream;
+  stderr: CapturedStream;
+}
+interface ChildCaptureModule {
+  captureChild(child: ChildProcess, options?: { limit?: number; timeoutMs?: number; signal?: AbortSignal }): Promise<CapturedChild>;
 }
 
 const app = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const skill = join(app, '.agents/skills/verify-qqbot');
 const canonical = join(skill, 'cases/web-primary.json');
 const webCase = await import(pathToFileURL(join(skill, 'scripts/web-case.mjs')).href) as WebCaseModule;
+const childCapture = await import(pathToFileURL(join(skill, 'scripts/child-capture.mjs')).href) as ChildCaptureModule;
 const temporary = (prefix: string) => mkdtempSync(join(tmpdir(), prefix));
 const readCapture = (directory: string) => JSON.parse(readFileSync(join(directory, 'capture.json'), 'utf8')) as { reply: string };
+const sleeper = () => spawn(process.execPath, ['--input-type=module', '-e', "process.stdout.write('partial');setInterval(()=>{},1000)"], { detached: process.platform !== 'win32', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+const replySpawn = (payload: unknown) => () => spawn(process.execPath, ['--input-type=module', '-e', `process.stdout.write(${JSON.stringify(JSON.stringify(payload))})`], { detached: process.platform !== 'win32', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
 
 test('offline case drives the real assistant, supplement, search and fetcher chain', async () => {
   const proofRoot = temporary('web-qa-positive-');
@@ -70,6 +98,7 @@ test('invalid and oversized cases are rejected with retained evidence and no scr
     const oversized = join(directory, 'oversized.json');
     writeFileSync(oversized, JSON.stringify({ schemaVersion: 1, padding: 'x'.repeat(33 * 1024) }));
     assert.throws(() => webCase.loadCase(oversized), /exceeds limit/);
+    assert.throws(() => webCase.loadCase(directory), /Invalid Web QA case/);
     const insecure = JSON.parse(readFileSync(canonical, 'utf8')) as { fixture: { sources: Array<{ url: string }> } };
     insecure.fixture.sources[0]!.url = 'http://docs.example/mcp-permissions';
     const insecurePath = join(directory, 'insecure.json');
@@ -81,7 +110,104 @@ test('invalid and oversized cases are rejected with retained evidence and no scr
     assert.match(String(report.error), /Invalid Web QA case/);
     assert.equal(report.cleanup.scratchRemoved, true);
     assert.equal(existsSync(scratch), false);
+    assert.equal(existsSync(join(evidence, 'case.json')), false);
     assert(existsSync(join(evidence, 'report.json')));
+    const oversizedRun = await webCase.runOffline({ casePath: oversized, proofRoot: directory });
+    assert.equal(oversizedRun.report.status, 'failed');
+    assert.match(String(oversizedRun.report.error), /exceeds limit/);
+    assert.equal(oversizedRun.report.cleanup.scratchRemoved, true);
+    assert.equal(existsSync(oversizedRun.scratch), false);
+    assert.equal(existsSync(join(oversizedRun.evidence, 'case.json')), false);
+    assert(existsSync(join(oversizedRun.evidence, 'report.json')));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('fixture links cannot escape the case directory', async (t) => {
+  const directory = temporary('web-qa-fixture-');
+  const outside = temporary('web-qa-outside-');
+  try {
+    writeFileSync(join(outside, 'secret.html'), '<article><p>outside secret</p></article>');
+    try { symlinkSync(outside, join(directory, 'escape'), process.platform === 'win32' ? 'junction' : 'dir'); }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? 'unknown';
+      if (['EPERM', 'EACCES', 'ENOTSUP', 'EINVAL'].includes(code)) { t.skip(`OS cannot create a directory link (${code}); escaping fixture link not testable`); return; }
+      throw error;
+    }
+    const escaping = JSON.parse(readFileSync(canonical, 'utf8')) as { fixture: { sources: Array<{ file: string }> } };
+    escaping.fixture.sources[0]!.file = 'escape/secret.html';
+    const casePath = join(directory, 'escape.json');
+    writeFileSync(casePath, JSON.stringify(escaping));
+    assert.throws(() => webCase.loadCase(casePath), /Invalid Web QA case/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('bounded child capture truncates noisy output and stops the child', { timeout: 5000 }, async () => {
+  for (const channel of ['stdout', 'stderr'] as const) {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', `process.${channel}.write('x'.repeat(256 * 1024)); setTimeout(() => process.${channel}.write('LATE_MARKER'), 1000); setInterval(() => {}, 1000);`], { detached: process.platform !== 'win32', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const result = await childCapture.captureChild(child, { limit: 32 * 1024, timeoutMs: 4000 });
+    assert.equal(result.timedOut, false, channel);
+    assert.equal(result.overflowed, true, channel);
+    assert(result[channel].totalBytes > 32 * 1024, channel);
+    assert(result[channel].retainedBytes <= 32 * 1024, channel);
+    assert.equal(result[channel].truncated, true, channel);
+    assert(!result[channel].text.includes('LATE_MARKER'), channel);
+  }
+});
+
+test('timeout kills a POSIX process group after its leader exits but a descendant holds stdout', { skip: process.platform === 'win32', timeout: 5000 }, async () => {
+  const child = spawn(process.execPath, ['--input-type=module', '-e', "import {spawn} from 'node:child_process'; spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'inherit'}); process.stdout.write('leader-exit');"], { detached: true, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const started = Date.now();
+  const result = await childCapture.captureChild(child, { limit: 1024, timeoutMs: 150 });
+  assert.equal(result.timedOut, true);
+  assert.match(result.stdout.text, /leader-exit/);
+  assert(Date.now() - started < 3000, 'capture should not wait indefinitely for inherited pipes');
+});
+
+test('live accepts the essential term with a cited source and rejects unknown replies', { timeout: 5000 }, async () => {
+  const directory = temporary('web-qa-live-reply-');
+  try {
+    const answered = await webCase.runLive({ casePath: canonical, proofRoot: directory, spawn: replySpawn({ kind: 'replied', text: '应遵循最小权限。\n\n来源\n[1] 权限指南 | 公开网页 | https://example.com/permissions', mode: 'live-model-synthetic-transport' }) });
+    assert.equal(answered.report.status, 'passed', JSON.stringify(answered.report.checks));
+    assert.equal(answered.report.checks.answerTerms, true);
+    assert.equal(answered.report.checks.citedPublicHttps, true);
+    assert.equal(answered.report.cleanup.scratchRemoved, true);
+    assert.equal(existsSync(answered.scratch), false);
+    const unknown = await webCase.runLive({ casePath: canonical, proofRoot: directory, spawn: replySpawn({ kind: 'unknown', mode: 'live-model-synthetic-transport' }) });
+    assert.equal(unknown.report.status, 'failed');
+    assert.equal(unknown.report.checks.replied, false);
+    assert.equal(unknown.report.checks.answerTerms, false);
+    assert.equal(unknown.report.checks.citedPublicHttps, false);
+    assert.equal(unknown.report.cleanup.scratchRemoved, true);
+    assert(existsSync(join(unknown.evidence, 'report.json')));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('live cancellation and timeout stop the owned child, retain evidence and clean scratch', { timeout: 8000 }, async () => {
+  const directory = temporary('web-qa-live-stop-');
+  try {
+    const signals = new EventEmitter();
+    const cancelled = await webCase.runLive({ casePath: canonical, proofRoot: directory, signals, spawn: () => { const child = sleeper(); setTimeout(() => signals.emit('SIGINT'), 100); return child; } });
+    assert.equal(cancelled.report.status, 'failed');
+    assert.match(String(cancelled.report.error), /SIGINT/);
+    assert.equal(cancelled.report.cleanup.scratchRemoved, true);
+    assert.equal(existsSync(cancelled.scratch), false);
+    assert.match(readFileSync(join(cancelled.evidence, 'live.stdout.txt'), 'utf8'), /partial/);
+    assert(existsSync(join(cancelled.evidence, 'report.json')));
+    const timed = await webCase.runLive({ casePath: canonical, proofRoot: directory, timeoutMs: 100, spawn: sleeper });
+    assert.equal(timed.report.status, 'failed');
+    assert.match(String(timed.report.error), /timeout/);
+    assert.equal(timed.report.process?.timedOut, true);
+    assert.equal(timed.report.cleanup.scratchRemoved, true);
+    assert.equal(existsSync(timed.scratch), false);
+    assert.match(readFileSync(join(timed.evidence, 'live.stdout.txt'), 'utf8'), /partial/);
+    assert(existsSync(join(timed.evidence, 'report.json')));
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

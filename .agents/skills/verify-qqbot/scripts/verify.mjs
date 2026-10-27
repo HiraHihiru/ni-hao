@@ -6,6 +6,7 @@ import { dirname, join, resolve, basename, relative, isAbsolute } from 'node:pat
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
+import { captureChild, CHILD_OUTPUT_LIMIT, terminateOwnedTree } from './child-capture.mjs';
 
 const skill = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const app = resolve(skill, '../../..');
@@ -97,23 +98,25 @@ async function run() {
     manifest.commands.push(entry);
     const child = spawn(process.execPath, args, { cwd: app, env: environment(mode, join(evidence, canary ? 'canary-network.jsonl' : 'network.jsonl'), label), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
     active = child; entry.pid = child.pid ?? null; manifest.activeChild = entry.pid; save();
-    let stdout = ''; let stderr = ''; let timedOut = false;
-    const kill = () => { if (!child.pid || child.exitCode !== null || child.signalCode) return; if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }); else { try { process.kill(-child.pid, 'SIGKILL'); } catch {} } };
-    const timer = setTimeout(() => { timedOut = true; kill(); }, 120000);
+    let captured = { code: null, signal: null, timedOut: false, overflowed: false, cancelled: false, stdout: { text: '', totalBytes: 0, retainedBytes: 0, truncated: false }, stderr: { text: '', totalBytes: 0, retainedBytes: 0, truncated: false } };
     try {
-      await new Promise((resolveDone, reject) => {
-        child.stdout.on('data', data => { stdout += data.toString(); }); child.stderr.on('data', data => { stderr += data.toString(); });
-        child.once('error', reject); child.once('close', (code, signal) => { entry.exitCode = code; entry.signal = signal; resolveDone(); });
-      });
-    } finally { clearTimeout(timer); kill(); active = undefined; manifest.activeChild = null; writeFileSync(join(evidence, `${prefix}.stdout.txt`), stdout); writeFileSync(join(evidence, `${prefix}.stderr.txt`), stderr); save(); }
-    if (timedOut || entry.exitCode !== 0) {
+      captured = await captureChild(child, { limit: CHILD_OUTPUT_LIMIT, timeoutMs: 120000 });
+      entry.exitCode = captured.code; entry.signal = captured.signal;
+      entry.stdoutBytes = captured.stdout.totalBytes; entry.stderrBytes = captured.stderr.totalBytes;
+      entry.stdoutRetainedBytes = captured.stdout.retainedBytes; entry.stderrRetainedBytes = captured.stderr.retainedBytes;
+      entry.stdoutTruncated = captured.stdout.truncated; entry.stderrTruncated = captured.stderr.truncated;
+      entry.overflowed = captured.overflowed;
+    } finally { terminateOwnedTree(child); active = undefined; manifest.activeChild = null; writeFileSync(join(evidence, `${prefix}.stdout.txt`), captured.stdout.text); writeFileSync(join(evidence, `${prefix}.stderr.txt`), captured.stderr.text); save(); }
+    if (captured.timedOut || captured.overflowed || entry.exitCode !== 0) {
       try { entry.doctorAfterFailure = doctor().status; } catch (error) { entry.doctorAfterFailure = error.message; }
       save();
     }
-    assert(!timedOut, `${label} exceeded the command timeout`); assert.equal(entry.exitCode, expected, `${label} failed; inspect ${prefix}.stderr.txt`);
-    return stdout;
+    assert(!captured.timedOut, `${label} exceeded the command timeout`);
+    assert(!captured.overflowed, `${label} exceeded the ${CHILD_OUTPUT_LIMIT}-byte output limit; retained ${captured.stdout.retainedBytes} stdout and ${captured.stderr.retainedBytes} stderr bytes`);
+    assert.equal(entry.exitCode, expected, `${label} failed; inspect ${prefix}.stderr.txt`);
+    return captured.stdout.text;
   }
-  const interrupt = () => { interrupted = true; if (active?.pid && active.exitCode === null) { if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(active.pid), '/T', '/F'], { windowsHide: true }); else { try { process.kill(-active.pid, 'SIGKILL'); } catch {} } } };
+  const interrupt = () => { interrupted = true; terminateOwnedTree(active); };
   process.once('SIGINT', interrupt); process.once('SIGTERM', interrupt);
   let failure;
   try {

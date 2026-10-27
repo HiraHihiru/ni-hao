@@ -1,5 +1,5 @@
-import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -12,6 +12,7 @@ import { PublicHttpFetcher, TavilySearch, isPublicIp } from '../../../../src/pub
 import { KnowledgeStore } from '../../../../src/store.ts';
 import { PublicSupplement } from '../../../../src/supplement.ts';
 import { hasValidAnswerEvidence } from '../../../../src/answer-evidence.ts';
+import { captureChild, CHILD_OUTPUT_LIMIT, terminateOwnedTree } from './child-capture.mjs';
 
 const skill = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const app = resolve(skill, '../../..');
@@ -19,7 +20,6 @@ const defaultCase = join(skill, 'cases/web-primary.json');
 const defaultProofRoot = resolve(process.env.QQBOT_VERIFY_PROOF_ROOT ?? join(app, 'outputs/qqbot-verification'));
 const caseBytes = 32 * 1024;
 const fixtureBytes = 512 * 1024;
-const childOutputBytes = 256 * 1024;
 const liveTimeoutMs = 120_000;
 const encoder = new TextEncoder();
 const json = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2) + '\n');
@@ -49,33 +49,61 @@ function inside(parent, child) {
   return part !== '' && !isAbsolute(part) && part !== '..' && !part.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`);
 }
 
-export function loadCase(filename) {
-  const path = resolve(filename);
-  if (statSync(path).size > caseBytes) throw new Error('Web QA case exceeds limit');
+function readBoundedFile(filename, limit, message) {
+  let info;
+  try { info = statSync(filename); } catch { invalidCase(); }
+  if (!info.isFile()) invalidCase();
+  if (info.size > limit) throw new Error(message);
+  let descriptor;
+  try { descriptor = openSync(filename, 'r'); } catch { invalidCase(); }
+  try {
+    if (!fstatSync(descriptor).isFile()) invalidCase();
+    const buffer = Buffer.alloc(limit + 1);
+    let bytes = 0;
+    while (bytes < buffer.length) {
+      const count = readSync(descriptor, buffer, bytes, buffer.length - bytes, null);
+      if (count === 0) break;
+      bytes += count;
+    }
+    if (bytes > limit) throw new Error(message);
+    return buffer.subarray(0, bytes);
+  } finally { closeSync(descriptor); }
+}
+
+function loadCaseDocument(filename) {
+  let path;
+  try { path = realpathSync(resolve(filename)); } catch { invalidCase(); }
+  const input = readBoundedFile(path, caseBytes, 'Web QA case exceeds limit');
   let raw;
-  try { raw = JSON.parse(readFileSync(path, 'utf8')); }
+  try { raw = JSON.parse(input.toString('utf8')); }
   catch { invalidCase(); }
   if (!record(raw) || raw.schemaVersion !== 1) invalidCase();
   const { question, requiredAnswerTerms, fixture } = raw;
   if (typeof question !== 'string' || !question.trim() || question.length > 2000 || !Array.isArray(requiredAnswerTerms) || requiredAnswerTerms.length < 1 || requiredAnswerTerms.length > 20 || !requiredAnswerTerms.every(term => typeof term === 'string' && term.trim() && term.length <= 100) || !record(fixture)) invalidCase();
   if (typeof fixture.expectedQuery !== 'string' || !fixture.expectedQuery.trim() || fixture.expectedQuery.length > 200 || !Array.isArray(fixture.sources) || fixture.sources.length < 1 || fixture.sources.length > 3) invalidCase();
   const sources = [];
+  const caseDirectory = dirname(path);
   let totalBytes = 0;
   for (const source of fixture.sources) {
     if (!record(source) || typeof source.url !== 'string' || source.url.length > 2048 || typeof source.file !== 'string' || !source.file.trim() || isAbsolute(source.file)) invalidCase();
     if (!publicHttps(source.url)) invalidCase();
-    const fixturePath = resolve(dirname(path), source.file);
-    if (!inside(dirname(path), fixturePath)) invalidCase();
-    totalBytes += statSync(fixturePath).size;
-    if (totalBytes > fixtureBytes) throw new Error('Web QA fixture exceeds limit');
-    const html = readFileSync(fixturePath, 'utf8');
+    let fixturePath;
+    try { fixturePath = realpathSync(resolve(caseDirectory, source.file)); } catch { invalidCase(); }
+    if (!inside(caseDirectory, fixturePath)) invalidCase();
+    const htmlBytes = readBoundedFile(fixturePath, fixtureBytes - totalBytes, 'Web QA fixture exceeds limit');
+    totalBytes += htmlBytes.length;
+    const html = htmlBytes.toString('utf8');
     if (!html.trim()) invalidCase();
     sources.push({ url: new URL(source.url).href, file: basename(source.file), html });
   }
   if (new Set(sources.map(source => source.url)).size !== sources.length) invalidCase();
   const live = raw.live;
   if (!record(live) || !Number.isInteger(live.minimumCitedSources) || live.minimumCitedSources < 1 || live.minimumCitedSources > 3) invalidCase();
-  return { schemaVersion: 1, question, requiredAnswerTerms: requiredAnswerTerms.map(term => term.trim()), expectedQuery: fixture.expectedQuery, sources, live: { minimumCitedSources: live.minimumCitedSources } };
+  return { input, qa: { schemaVersion: 1, question, requiredAnswerTerms: requiredAnswerTerms.map(term => term.trim()), expectedQuery: fixture.expectedQuery, sources, live: { minimumCitedSources: live.minimumCitedSources } } };
+}
+
+export function loadCase(filename) {
+  return loadCaseDocument(filename).qa;
 }
 
 function evidenceDirectory(root) {
@@ -211,9 +239,9 @@ export async function runOffline(options = {}) {
   let report;
   let qa;
   try {
-    const input = readFileSync(casePath);
-    writeFileSync(join(evidence, 'case.json'), input);
-    qa = loadCase(casePath);
+    const loaded = loadCaseDocument(casePath);
+    qa = loaded.qa;
+    writeFileSync(join(evidence, 'case.json'), loaded.input);
     mkdirSync(join(evidence, 'fixtures'));
     for (const source of qa.sources) writeFileSync(join(evidence, 'fixtures', source.file), source.html);
     const database = join(scratch, 'knowledge.sqlite');
@@ -284,13 +312,29 @@ export function buildLiveInvocation({ database, eventPath, env = process.env }) 
   return { cwd: app, command: process.execPath, args, env: childEnv };
 }
 
-function terminateTree(child) {
-  if (!child?.pid || child.exitCode !== null || child.signalCode) return;
-  if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true });
-  else { try { process.kill(-child.pid, 'SIGKILL'); } catch {} }
+function emptyCapture() {
+  const stream = () => ({ text: '', totalBytes: 0, retainedBytes: 0, truncated: false });
+  return { code: null, signal: null, timedOut: false, overflowed: false, cancelled: false, stdout: stream(), stderr: stream() };
 }
 
-function liveReport({ runId, qa, outcome, stdout, stderr, exitCode, timedOut, invocation, evidence }) {
+function processSummary(captured, signalName) {
+  return {
+    exitCode: captured.code,
+    exitSignal: captured.signal,
+    timedOut: captured.timedOut,
+    overflowed: captured.overflowed,
+    cancelled: captured.cancelled || Boolean(signalName),
+    ...(signalName ? { cancelledBy: signalName } : {}),
+    stdoutBytes: captured.stdout.totalBytes,
+    stderrBytes: captured.stderr.totalBytes,
+    stdoutRetainedBytes: captured.stdout.retainedBytes,
+    stderrRetainedBytes: captured.stderr.retainedBytes,
+    stdoutTruncated: captured.stdout.truncated,
+    stderrTruncated: captured.stderr.truncated,
+  };
+}
+
+function liveReport({ runId, qa, outcome, captured, signalName, invocation, evidence }) {
   const text = outcome?.kind === 'replied' && typeof outcome.text === 'string' ? outcome.text : '';
   const sources = citedSources(text);
   const answerBody = text.split('\n\n来源\n')[0];
@@ -299,7 +343,7 @@ function liveReport({ runId, qa, outcome, stdout, stderr, exitCode, timedOut, in
     noDemo: !invocation.args.includes('--demo'),
     singleReplay: invocation.args.filter(item => item === 'replay').length === 1,
     captureOnlyTransport: outcome?.mode === 'live-model-synthetic-transport',
-    processExited: !timedOut && exitCode === 0,
+    processExited: !captured.timedOut && !captured.overflowed && !captured.cancelled && !signalName && captured.code === 0,
     replied: outcome?.kind === 'replied',
     answerTerms: Boolean(answerBody) && qa.requiredAnswerTerms.every(term => normalize(answerBody).includes(normalize(term))),
     citedPublicHttps: sources.length >= qa.live.minimumCitedSources,
@@ -309,7 +353,7 @@ function liveReport({ runId, qa, outcome, stdout, stderr, exitCode, timedOut, in
     schemaVersion: 1, runId, mode: 'live', status: 'failed', question: qa.question, checks,
     capturedRequests: [], modelCalls: [],
     answerSource: { citedEvidenceIds: [], citedHttpsSources: sources, replyLength: text.length, replySha256: createHash('sha256').update(text).digest('hex') },
-    process: { exitCode, timedOut, stdoutBytes: Buffer.byteLength(stdout), stderrBytes: Buffer.byteLength(stderr) },
+    process: processSummary(captured, signalName),
     cleanup: { scratchRemoved: false },
     evidence,
   };
@@ -323,48 +367,48 @@ export async function runLive(options = {}) {
   const scratch = scratchDirectory(runId);
   let report;
   let qa;
+  let child;
+  let captured = emptyCapture();
+  let signalName = null;
+  let outcome;
+  const signals = options.signals ?? process;
+  const controller = new AbortController();
+  const handler = name => () => { signalName ??= name; controller.abort(); };
+  const handlers = { SIGINT: handler('SIGINT'), SIGTERM: handler('SIGTERM') };
+  signals.once('SIGINT', handlers.SIGINT);
+  signals.once('SIGTERM', handlers.SIGTERM);
   try {
-    const input = readFileSync(casePath);
-    writeFileSync(join(evidence, 'case.json'), input);
-    qa = loadCase(casePath);
+    const loaded = loadCaseDocument(casePath);
+    qa = loaded.qa;
+    writeFileSync(join(evidence, 'case.json'), loaded.input);
     const database = join(scratch, 'knowledge.sqlite');
     const eventPath = join(scratch, 'event.json');
     const event = { post_type: 'message', message_type: 'group', self_id: 42, group_id: 101, user_id: 7, message_id: String(Date.now()), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: qa.question } }] };
     writeFileSync(eventPath, JSON.stringify(event));
     writeFileSync(join(evidence, 'event.json'), JSON.stringify(event, null, 2) + '\n');
     const invocation = buildLiveInvocation({ database, eventPath, env: options.env ?? process.env });
-    let child;
-    let stdout = '';
-    let stderr = '';
-    let timedOut = false;
-    let exitCode = null;
-    let outcome;
-    try {
-      child = spawn(invocation.command, invocation.args, { cwd: invocation.cwd, env: invocation.env, detached: process.platform !== 'win32', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-      child.stdout.on('data', data => { stdout = (stdout + data.toString()).slice(-childOutputBytes); });
-      child.stderr.on('data', data => { stderr = (stderr + data.toString()).slice(-childOutputBytes); });
-      const timer = setTimeout(() => { timedOut = true; terminateTree(child); }, liveTimeoutMs);
-      await new Promise((resolveDone, reject) => {
-        child.once('error', reject);
-        child.once('close', (code) => { exitCode = code; resolveDone(); });
-      }).finally(() => clearTimeout(timer));
-    } finally {
-      terminateTree(child);
-      writeFileSync(join(evidence, 'live.stdout.txt'), stdout);
-      writeFileSync(join(evidence, 'live.stderr.txt'), stderr);
-      json(join(evidence, 'live-output.json'), { exitCode, timedOut });
-    }
-    if (exitCode === 0) {
-      try { outcome = JSON.parse(stdout.trim()); }
+    const spawnChild = options.spawn ?? spawn;
+    child = spawnChild(invocation.command, invocation.args, { cwd: invocation.cwd, env: invocation.env, detached: process.platform !== 'win32', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const runSignal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
+    captured = await captureChild(child, { limit: CHILD_OUTPUT_LIMIT, timeoutMs: options.timeoutMs ?? liveTimeoutMs, signal: runSignal });
+    if (captured.code === 0 && !captured.timedOut && !captured.overflowed && !captured.cancelled) {
+      try { outcome = JSON.parse(captured.stdout.text.trim()); }
       catch { throw new Error('Replay did not return JSON'); }
     }
-    report = liveReport({ runId, qa, outcome, stdout, stderr, exitCode, timedOut, invocation, evidence });
-    json(join(evidence, 'live-output.json'), { exitCode, timedOut, outcome });
-    if (timedOut) report.error = 'Replay exceeded the command timeout';
-    else if (exitCode !== 0) report.error = `Replay exited with code ${exitCode}`;
+    report = liveReport({ runId, qa, outcome, captured, signalName, invocation, evidence });
+    if (captured.overflowed) report.error = `Replay exceeded the ${CHILD_OUTPUT_LIMIT}-byte output limit`;
+    else if (captured.timedOut) report.error = 'Replay exceeded the command timeout';
+    else if (captured.cancelled || signalName) report.error = `Replay cancelled by ${signalName ?? 'signal'}`;
+    else if (captured.code !== 0) report.error = `Replay exited with code ${captured.code}`;
   } catch (error) {
-    report = { schemaVersion: 1, runId, mode: 'live', status: 'failed', question: qa?.question ?? null, checks: { caseValid: Boolean(qa), noDemo: false, singleReplay: false, captureOnlyTransport: false, processExited: false, replied: false, answerTerms: false, citedPublicHttps: false, cleanup: false }, capturedRequests: [], modelCalls: [], answerSource: { citedEvidenceIds: [], citedHttpsSources: [], replyLength: 0, replySha256: createHash('sha256').update('').digest('hex') }, process: { exitCode: null, timedOut: false, stdoutBytes: 0, stderrBytes: 0 }, cleanup: { scratchRemoved: false }, evidence, error: boundedError(error) };
+    report = { schemaVersion: 1, runId, mode: 'live', status: 'failed', question: qa?.question ?? null, checks: { caseValid: Boolean(qa), noDemo: false, singleReplay: false, captureOnlyTransport: false, processExited: false, replied: false, answerTerms: false, citedPublicHttps: false, cleanup: false }, capturedRequests: [], modelCalls: [], answerSource: { citedEvidenceIds: [], citedHttpsSources: [], replyLength: 0, replySha256: createHash('sha256').update('').digest('hex') }, process: processSummary(captured, signalName), cleanup: { scratchRemoved: false }, evidence, error: boundedError(error) };
   } finally {
+    terminateOwnedTree(child);
+    signals.removeListener('SIGINT', handlers.SIGINT);
+    signals.removeListener('SIGTERM', handlers.SIGTERM);
+    writeFileSync(join(evidence, 'live.stdout.txt'), captured.stdout.text);
+    writeFileSync(join(evidence, 'live.stderr.txt'), captured.stderr.text);
+    json(join(evidence, 'live-output.json'), { ...processSummary(captured, signalName), outcome });
     let removed = false;
     try { removed = removeScratch(scratch, runId); }
     catch (error) { report.error ??= boundedError(error); }

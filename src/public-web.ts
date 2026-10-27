@@ -139,7 +139,7 @@ export class PublicHttpFetcher {
     rejectCompression(response);
     const bytes = await readBounded(response, this.#maxBytes, deadline);
     const raw = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-    if (type === "text/plain") return { title: new URL(response.url).hostname, url: response.url, text: normalize(raw) };
+    if (type === "text/plain") return { title: new URL(response.url).hostname, url: response.url, text: readableText(raw) };
     const parsed = parseHtml(raw);
     return { title: parsed.title || new URL(response.url).hostname, url: response.url, text: parsed.text };
   }
@@ -311,8 +311,108 @@ function parseHtml(html: string): { title: string; text: string } {
   const document = load(html);
   const title = normalize(document("title").first().text());
   document("script,style,noscript,template").remove();
-  const text = document("body").length ? document("body").text() : document.root().text();
-  return { title, text: normalize(text) };
+  document("nav,aside,header,footer,form,[role=navigation]").remove();
+  const article = document("article").first();
+  const main = document("main,[role=main]").first();
+  const root = article.length ? article : main.length ? main : document("body");
+  root.find("br").replaceWith("\n");
+  root.find("p,li,h1,h2,h3,h4,h5,h6,pre,blockquote,tr,dd,dt,div,section,article,main,ul,ol,table").each((_, element) => { document(element).append("\n"); });
+  return { title, text: readableText(root.text()) };
+}
+
+const WINDOW_TARGET = 650;
+const WINDOW_MAX = 900;
+const WINDOW_SEPARATOR = "\n\n";
+type TextWindow = Readonly<{ text: string }>;
+
+function passageWindows(text: string): readonly TextWindow[] {
+  const windows: TextWindow[] = [];
+  const breaks = /(?:[。！？](?:["'”’)\]]+)?|[.!?](?:["'”’)\]]+)?(?=\s|$))|\n+/u;
+  let start = 0;
+  while (start < text.length) {
+    while (start < text.length && /\s/u.test(text[start]!)) start++;
+    if (start >= text.length) break;
+    let end = Math.min(text.length, start + WINDOW_TARGET);
+    if (end < text.length) {
+      const searchFrom = start + Math.floor(WINDOW_TARGET * 0.55);
+      const searchTo = Math.min(text.length, start + WINDOW_MAX);
+      const match = breaks.exec(text.slice(searchFrom, searchTo));
+      if (match) end = searchFrom + match.index + match[0].length;
+      else {
+        const space = text.lastIndexOf(" ", searchTo);
+        end = space > searchFrom ? space + 1 : searchTo;
+      }
+    }
+    const value = text.slice(start, end).trim();
+    if (value) windows.push({ text: value });
+    start = Math.max(end, start + 1);
+  }
+  return windows;
+}
+
+function conceptScore(text: string, concepts: readonly RegExp[]): number {
+  let score = 0;
+  for (const concept of concepts) {
+    const matches = text.match(concept);
+    if (matches) score += 4 + Math.min(4, matches.length);
+  }
+  return score;
+}
+
+function evenlySpaced(total: number, count: number): readonly number[] {
+  if (total <= 0) return [];
+  if (count >= total) return Array.from({ length: total }, (_, index) => index);
+  if (count <= 1) return [total - 1];
+  return Array.from({ length: count }, (_, index) => Math.round(index * (total - 1) / (count - 1)));
+}
+
+function selectedLength(windows: readonly TextWindow[], selected: ReadonlySet<number>): number {
+  let total = 0;
+  for (const index of selected) total += windows[index]!.text.length;
+  return total + Math.max(0, selected.size - 1) * WINDOW_SEPARATOR.length;
+}
+
+function assemble(windows: readonly TextWindow[], selected: ReadonlySet<number>, limit: number): string {
+  let output = "";
+  for (const index of [...selected].sort((left, right) => left - right)) {
+    const separator = output ? WINDOW_SEPARATOR : "";
+    const room = limit - output.length - separator.length;
+    if (room <= 0) break;
+    const text = windows[index]!.text.slice(0, room).trimEnd();
+    if (text) output += separator + text;
+  }
+  return output;
+}
+
+export function selectPublicExcerpt(page: PageData, question: string, maxChars = 3500): string {
+  const text = page.text.trim();
+  if (text.length <= maxChars) return text;
+  const windows = passageWindows(text);
+  if (windows.length === 0) return "";
+  const concepts = VOCABULARY.filter(([, pattern]) => pattern.test(question)).map(([, pattern]) => new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`));
+  const coverageCount = Math.max(1, Math.ceil(maxChars / 3 / WINDOW_TARGET));
+  const selected = new Set(evenlySpaced(windows.length, coverageCount));
+  const fits = (index: number): boolean => selectedLength(windows, selected) + WINDOW_SEPARATOR.length + windows[index]!.text.length <= maxChars;
+  const ranked = windows
+    .map((window, index) => ({ index, score: conceptScore(window.text, concepts) }))
+    .filter(({ index, score }) => score > 0 && !selected.has(index))
+    .sort((left, right) => right.score - left.score || left.index - right.index);
+  for (const { index } of ranked) {
+    if (!fits(index)) continue;
+    selected.add(index);
+    for (const adjacent of [index + 1, index - 1]) {
+      if (adjacent >= 0 && adjacent < windows.length && !selected.has(adjacent) && fits(adjacent)) selected.add(adjacent);
+    }
+  }
+  const distributed = evenlySpaced(windows.length, Math.max(coverageCount, Math.ceil(maxChars / WINDOW_TARGET)));
+  for (const index of distributed) {
+    if (!selected.has(index) && fits(index)) selected.add(index);
+  }
+  return assemble(windows, selected, maxChars);
+}
+
+function readableText(value: string): string {
+  return value.split(/\n+/u).map(normalize).filter(Boolean).join("\n");
 }
 function normalize(value: string): string { return value.replace(/\s+/gu, " ").trim(); }
 function remaining(deadline: number): number { return Math.max(1, deadline - Date.now()); }

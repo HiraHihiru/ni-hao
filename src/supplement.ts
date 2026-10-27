@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { TavilySearch } from './public-web.ts';
+import { TavilySearch, selectPublicExcerpt } from './public-web.ts';
 import type { Supplement, SupplementResult } from './domain.ts';
 
 export class PublicSupplement implements Supplement {
@@ -13,7 +13,7 @@ export class PublicSupplement implements Supplement {
     if (result.status === 'temporary-failure') return { kind: 'failed' };
     return { kind: 'evidence', evidence: result.pages.map(page => ({
       id: `web:${createHash('sha256').update(page.url).digest('hex').slice(0, 24)}`,
-      kind: 'web', title: page.title.slice(0, 160), locator: '公开网页', url: page.url, text: page.text.slice(0, 3500),
+      kind: 'web', title: page.title.slice(0, 160), locator: '公开网页', url: page.url, text: selectPublicExcerpt(page, question),
     })) };
   }
 }

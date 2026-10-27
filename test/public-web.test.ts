@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PublicHttpFetcher, PublicWebError, SafePublicQuery, TavilySearch, type DnsResolver, type HttpDial } from "../src/public-web.ts";
+import { PublicSupplement } from "../src/supplement.ts";
+import { groundedMessages } from "../src/model.ts";
 
 const encoder = new TextEncoder();
 const publicDns: DnsResolver = async () => [{ address: "93.184.216.34", family: 4 }];
@@ -141,4 +143,86 @@ test('special-purpose IPv6 destinations are blocked before any dial', async () =
     const { fetcher, calls } = harness([], async () => [{ address, family: 6 }]);
     await rejectsCode(fetcher.fetch('https://example.org/'), 'denied'); assert.equal(calls.length, 0);
   }
+});
+
+test('long article keeps late guidance, drops navigation, and exposes only canonical search terms', async () => {
+  const intro = 'Welcome to this product overview and feature tour. '.repeat(120);
+  const navigation = 'permissions MCP OAuth scopes permissions MCP OAuth scopes '.repeat(60);
+  const html = `<title>MCP permissions</title><nav><p>NAV_SENTINEL ${navigation}</p></nav><article><p>${intro}</p><p>LATE_GUIDANCE Grant every MCP server only the permissions it needs and review the scopes before enabling writes.</p></article>`;
+  const searchBody = JSON.stringify({ results: [{ url: 'https://docs.example/guide' }] });
+  const { fetcher, calls } = harness([
+    { headers: { 'content-type': 'application/json' }, chunks: [searchBody] },
+    { chunks: [html] },
+  ]);
+  const result = await new PublicSupplement(new TavilySearch({ apiKey: 'synthetic' }, fetcher)).retrieve('MCP 的权限应该怎么控制？');
+  assert.equal(result.kind, 'evidence');
+  if (result.kind !== 'evidence') return;
+  const text = result.evidence[0]?.text ?? '';
+  assert.match(text, /LATE_GUIDANCE/);
+  assert.doesNotMatch(text, /NAV_SENTINEL/);
+  assert.ok(text.length <= 3500);
+  assert.ok(result.evidence.reduce((size, item) => size + item.text.length, 0) <= 10500);
+  assert.doesNotThrow(() => groundedMessages('MCP 的权限应该怎么控制？', result.evidence));
+  const payload = calls[0]?.body ?? '';
+  assert.equal((JSON.parse(payload) as { query?: string }).query, 'MCP permissions');
+  assert.doesNotMatch(payload, /权限应该/);
+});
+
+test('plain text long page keeps late coverage when no literal query term matches', async () => {
+  const filler = 'alpha beta gamma delta epsilon zeta eta theta '.repeat(300);
+  const body = `${filler}\n\nTAIL_ONLY_GUIDANCE Grant the narrowest capability set and review it periodically.`;
+  const searchBody = JSON.stringify({ results: [{ url: 'https://docs.example/plain' }] });
+  const { fetcher } = harness([
+    { headers: { 'content-type': 'application/json' }, chunks: [searchBody] },
+    { headers: { 'content-type': 'text/plain' }, chunks: [body] },
+  ]);
+  const result = await new PublicSupplement(new TavilySearch({ apiKey: 'synthetic' }, fetcher)).retrieve('MCP 的权限应该怎么控制？');
+  assert.equal(result.kind, 'evidence');
+  if (result.kind !== 'evidence') return;
+  const text = result.evidence[0]?.text ?? '';
+  assert.match(text, /TAIL_ONLY_GUIDANCE/);
+  assert.ok(text.length <= 3500);
+});
+
+async function retrieveHtml(html: string): Promise<string> {
+  const searchBody = JSON.stringify({ results: [{ url: 'https://docs.example/page' }] });
+  const { fetcher } = harness([
+    { headers: { 'content-type': 'application/json' }, chunks: [searchBody] },
+    { chunks: [html] },
+  ]);
+  const result = await new PublicSupplement(new TavilySearch({ apiKey: 'synthetic' }, fetcher)).retrieve('MCP 的权限应该怎么控制？');
+  assert.equal(result.kind, 'evidence');
+  if (result.kind !== 'evidence') throw new Error('expected evidence');
+  return result.evidence[0]?.text ?? '';
+}
+
+test('main wins over an unrelated teaser article that precedes it', async () => {
+  const intro = 'Product tour and onboarding notes for the service. '.repeat(110);
+  const html = `<title>MCP permissions</title>
+    <article><p>TEASER_SUMMARY Weekly digest teaser about unrelated news.</p></article>
+    <main><article><p>${intro}</p><p>MAIN_ONLY_GUIDANCE Grant every MCP server the narrowest permissions and review scopes before enabling writes.</p></article></main>`;
+  const text = await retrieveHtml(html);
+  assert.match(text, /MAIN_ONLY_GUIDANCE/);
+  assert.doesNotMatch(text, /TEASER_SUMMARY/);
+  assert.ok(text.length <= 3500);
+});
+
+test('main keeps a useful article that follows a long sibling article', async () => {
+  const overview = 'Overview material without the final answer in it. '.repeat(110);
+  const html = `<title>MCP permissions</title><main>
+    <article><p>${overview}</p></article>
+    <article><p>LATE_ARTICLE_GUIDANCE Grant each MCP server the narrowest permissions and review scopes regularly.</p></article>
+  </main>`;
+  const text = await retrieveHtml(html);
+  assert.match(text, /LATE_ARTICLE_GUIDANCE/);
+  assert.ok(text.length <= 3500);
+});
+
+test('without main every top-level article is kept once', async () => {
+  const html = `<title>MCP permissions</title>
+    <article><p>FIRST_ARTICLE MCP server lists.</p><article><p>NESTED_ONCE</p></article></article>
+    <article><p>SECOND_ARTICLE_GUIDANCE Grant the narrowest permissions to each MCP server.</p></article>`;
+  const text = await retrieveHtml(html);
+  assert.match(text, /SECOND_ARTICLE_GUIDANCE/);
+  assert.equal(text.match(/NESTED_ONCE/g)?.length, 1);
 });

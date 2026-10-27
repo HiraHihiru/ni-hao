@@ -27,5 +27,5 @@
 - [精选问答导入](curated-qa.md) 包含 import-qa 及回答中的出处。
 - [Notion 快照导入](notion.md) 包含稳定页面身份、重复导入、更新替换与 Notion 原页引用。
 - [启动与数据库维护](operations.md) 包含维护 CLI、diagnose 只读诊断、本地 OneBot 夹具的 Windows 启动器，以及单独的真实 NapCat 验收。
-- [公开链接与联网补充](web.md) 区分边界测试、真实公开链接导入和真实搜索入口。
+- [公开链接与联网补充](web.md) 包含网页正文提取、长页有界摘录与安全边界；真实链接导入和搜索入口单独报告。
 - [NapCat 群会话](runtime.md) 区分本地 OneBot 协议取证与真实 QQ 验收。

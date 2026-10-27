@@ -63,7 +63,38 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\start.ps1 `
 
 ## 排查没有回复
 
-先在应用目录执行只读诊断，传入 OneBot 消息 ID。它不调用模型，也不发送群消息。
+按 QQ 登录、OneBot 连接和模型调用三层排查。`doctor` 只报告配置项和本地会话授权是否存在。它不验证 QQ 账号在线、OneBot 可达或模型额度可用。运行日志中的 `ready` 表示 OneBot 连接已建立且恢复流程已完成，也不代表 QQ 在线或模型调用成功。
+
+### 检查 QQ 登录和 OneBot 连接
+
+1. 在 NapCat 当前界面确认账号已经登录。若提示扫码或确认登录，先完成登录。
+2. 查看启动日志中的 OneBot 连接状态。`connected` 和 `ready` 表示应用已连上 OneBot 并完成恢复，不是 QQ 在线状态。
+3. 要确认 QQ 当前在线，在正向 WebSocket 服务可用时，通过该服务发送 OneBot `get_status` 动作，并查看响应中的 `data.online` 和 `data.good`。下面示例要求当前进程已设置 `ONEBOT_WS_URL` 和 `ONEBOT_TOKEN`，会限时连接、读取状态响应并关闭 socket。它只输出 `status`、`online` 和 `good`，不输出 token 或账号信息。
+
+```powershell
+@'
+const WebSocket = (await import('ws')).default;
+const socket = new WebSocket(process.env.ONEBOT_WS_URL, { headers: { Authorization: `Bearer ${process.env.ONEBOT_TOKEN}` } });
+const timer = setTimeout(() => { console.error('get_status timed out'); socket.close(); process.exitCode = 1; }, 5000);
+socket.on('open', () => socket.send(JSON.stringify({ action: 'get_status', echo: 'status-check' })));
+socket.on('message', raw => {
+	let event;
+	try { event = JSON.parse(raw.toString()); } catch { return; }
+	if (event.echo !== 'status-check') return;
+	clearTimeout(timer);
+	console.log(JSON.stringify({ status: event.status, online: event.data?.online, good: event.data?.good }));
+	if (event.status !== 'ok' || event.data?.online !== true || event.data?.good !== true) process.exitCode = 1;
+	socket.close();
+});
+socket.on('error', error => { clearTimeout(timer); console.error(error.message); process.exitCode = 1; });
+'@ | node --input-type=module
+```
+
+若 `data.online` 和 `data.good` 均为 `true`，该响应表明 QQ 在线且 OneBot 工作正常。若连接被拒绝，检查 NapCat 是否运行以及地址和端口。若 WebSocket 无法建立，检查正向 WebSocket 地址和服务配置。若服务返回 `401`，检查独立 token。端口拒绝、WebSocket 不可达或鉴权失败只说明服务、地址或鉴权有问题，不能据此判断 QQ 未登录。
+
+### 检查单条消息的处理阶段
+
+运行只读诊断命令，并传入 OneBot 消息 ID。命令不调用模型，也不发送群消息。
 
 ```powershell
 node src/cli.ts diagnose --db C:\qqbot-ops\data\knowledge.sqlite --group 101 --message 9001
@@ -71,9 +102,21 @@ node src/cli.ts diagnose --db C:\qqbot-ops\data\knowledge.sqlite --group 101 --m
 
 `process` 表示记录中 PID 是否存在。`runtimeStatus` 区分没有记录、不同数据库副本、进程停止、进程已被替换、心跳过期和新鲜进程观察。Windows 使用进程启动时间，Linux 使用系统启动标识与进程启动时钟校验身份，防止 PID 复用。无法取得身份时返回 unavailable。心跳超过 15 秒或时间落在未来时为 stale；每 2 秒更新一次。只有新鲜运行观察才显示当前 `connection`，旧连接记录放在 `lastConnection`。这些字段不证明模型额度可用。
 
-`ledgerState` 是消息账本中的处理或发送状态。`stages` 保留最近 12 条阶段事件，包含检索证据 ID、模型结果、耗时、时间和固定失败类别。`started` 表示阶段尚未记录完成。`confirmed` 对应发送回执；发送不明仍由账本记录为 uncertain，不自动重发。
+`ledgerState` 是消息账本中的处理或发送状态。`stages` 保留最近 12 条阶段事件，包含检索证据 ID、模型结果、耗时、时间和固定失败类别。诊断 JSON 使用 `errorCategory` 字段。`started` 表示阶段尚未记录完成。`confirmed` 对应发送回执；发送不明仍由账本记录为 uncertain，不自动重发。
 
-未处理过的消息返回 not-recorded。旧版本可能已有账本，但没有运行或阶段记录，此时保留账本状态并返回空 stages。不要据此断定模型没有答案。还需核对 NapCat 是否上报了面向机器人的结构化 at 段。
+按阶段判断故障位置：
+
+| 诊断结果 | 含义 | 下一步 |
+| --- | --- | --- |
+| `stage` 为 `model`，`result` 为 `failed`，`errorCategory` 为 `model` | 模型服务调用失败 | 检查当前模型供应商的网络、授权和服务额度。 |
+| `stage` 为 `supplement`，`result` 为 `failed` | 联网补充检索失败 | 检查搜索服务配置、网络和服务额度。 |
+| 消息为 `not-recorded` | 该数据库没有这条消息的处理记录 | 核对是否选了运行实例使用的数据库，并检查 NapCat 是否上报了带机器人目标的结构化 `at` 段。不能据此断定模型失败。 |
+
+诊断结果中的 `not-recorded` 也可能表示问题没有进入处理流程。检查收到的原始事件结构时，确认 `message` 数组含有指向机器人的 `at` 段；只看消息文本里的 `@` 不够。
+
+`model-check` 会调用当前配置的模型并消耗一次模型额度。仅在需要验证真实推理时，按[模型切换验收说明](model-acceptance.md)显式运行。它不自动重试，也不切换供应商。
+
+旧版本可能已有账本，但没有运行或阶段记录，此时保留账本状态并返回空 `stages`。不要据此断定模型没有答案。
 
 运行快照记录实例 ID、PID、模型、Git 提交和 dirty 状态。启动日志的 ready 行也输出版本和模型。快照由 CLI 持有运行锁后写入，诊断使用普通 SQLite 只读连接，能读取活动 WAL，不创建数据库或迁移表。SQLite 可能管理自身的 WAL/SHM 协调文件，这不属于业务数据写入。复制到不同路径的数据库不会沿用原进程的健康判断。
 

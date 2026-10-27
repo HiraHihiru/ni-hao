@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "question": "MCP 的权限应该怎么控制？",
+  "requiredAnswerTerms": ["最小权限", "写入权限", "定期复核"],
+  "fixture": {
+    "expectedQuery": "MCP permissions",
+    "sources": [
+      {
+        "url": "https://docs.example/mcp-permissions",
+        "file": "web-primary.html"
+      }
+    ]
+  },
+  "live": {
+    "minimumCitedSources": 1
+  }
+}

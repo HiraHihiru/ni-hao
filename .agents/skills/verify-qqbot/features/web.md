@@ -23,15 +23,18 @@ Preconditions:
 - 默认离线 helper 不具备真实网络服务前提，不能证明 public-link-import 或真实搜索路径。
 - 链接导入只需本轮独占数据库、已授权的公开 URL、公开网络与单独证据目录。问答补充还需 Tavily 和所选模型的有效配置：CommandCode key，或已授权且可实际调用的 ChatGPT 套餐。真实搜索不需要先安装 NapCat，真实群入口需要。
 
-- 运行 `node .agents/skills/verify-qqbot/scripts/verify.mjs run`，查看本轮 tests 中 public-web、importer、assistant 的边界结果。
+- 运行 `node .agents/skills/verify-qqbot/scripts/verify.mjs run`，查看本轮 tests 中 public-web、importer、assistant 的边界结果，以及 `web-case-offline` 的公开代表用例。
+- 单独执行 `node .agents/skills/verify-qqbot/scripts/web-case.mjs` 可复跑同一离线用例。它在空知识库上驱动真实 Assistant、PublicSupplement、TavilySearch 和 `PublicHttpFetcher.forTesting`，用假 DNS、Tavily JSON 与 HTML 走生产摘录和引用链路，捕获传输不连接 QQ，并核对 `sent` 账本。
 - 在 tests 输出核对 `test/public-web.test.ts` 的五项正文回归均通过：长文章后段与纯文本尾段进入证据、main 不被前置 teaser article 遮蔽、main 内后续 article 不丢失、无 main 时保留全部顶层 article 且嵌套不重复。长页场景还须保持每条摘录不超过 3500 字符、对外查询只含允许的公共词。
-- 查看 `features.json`。publicLinkImport 必须为 NOT_DRIVEN_REQUIRES_PUBLIC_NETWORK，liveSearch 必须为 NOT_DRIVEN_REQUIRES_TAVILY，不能据测试通过改为 VERIFIED。
+- 查看 `features.json`。`capturedTransportOfflineQa` 表示假网络下的真实问答链路通过；publicLinkImport 必须为 NOT_DRIVEN_REQUIRES_PUBLIC_NETWORK，liveSearch 必须为 NOT_DRIVEN_REQUIRES_TAVILY，liveReplay 必须为 NOT_DRIVEN_REQUIRES_PROVIDER_CREDENTIALS，不能据离线结果改为 VERIFIED。
+- 需要真实搜索联调时显式执行 `node .agents/skills/verify-qqbot/scripts/web-case.mjs --live`。它只跑一个用例的一次 replay，不加 `--demo`，保留 provider 环境并清除 `ONEBOT_*`；核对必需回答词和至少一个实际引用的公开 HTTPS 来源，不要求夹具 URL，也不额外抓取引用页面。
 - 需要真实联调时先按应用 `docs/configuration.md` 配置仓库外凭据，再使用实际 import-links 与不带 demo 的 replay。捕获命令、入库后的只读状态、实际回答及其可访问来源。
 - 搜索服务超时、读取失败与无可靠信息分别取证。没有足够资料或有效服务前提时报告阻塞原因，不改成纯知识库问题让它通过。
 
 ## Gotchas
 
 - 链接导入需要公开网络，但不需要 Tavily 凭据。搜索补充需要 Tavily，二者的缺失前提不同。
-- 本地假搜索与假 DNS 是生产网络边界替身，不是已经接入真实搜索服务的证据。
+- 本地假搜索与假 DNS 是生产网络边界替身，不是已经接入真实搜索服务的证据。默认 `web-case` 通过只证明 Assistant 到抓取器的真实代码链路，不证明 Tavily 账户或真实网页可用。
+- `--live` 仍是捕获式 QQ 传输的真实模型/搜索回放，不是 QQ 发送或长时间运行证明；失败时保留证据并由操作员检查前提，不自动重试或改用 demo。
 - 正文提取同时用于链接导入与搜索补充；3500 字符摘录限额只用于补充证据，不代表链接导入只保存网页开头。选段是有界启发式，不能保证覆盖任意长页的所有事实；证据仍不足时允许明确不知道。
 - 安全策略拒绝的地址和查询应保留拒绝结果，不能关闭边界让场景通过。

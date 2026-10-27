@@ -14,6 +14,8 @@
 
 从应用仓库根目录运行 `node .agents/skills/verify-qqbot/scripts/verify.mjs run`。每轮参数、输入和结果在返回的证据目录中。数据库只读快照用于核对副作用，不用于制造测试前提。
 
+`verify.mjs run` 包含 `web-case-offline`：空知识库、假 DNS/Tavily 响应、真实 Assistant 与抓取链路、捕获传输。单独复跑用 `node .agents/skills/verify-qqbot/scripts/web-case.mjs`；显式 `--live` 才读取 provider 配置并执行一次真实 replay。
+
 ## Proof and skip reporting
 
 操作、输出、退出码和持久状态需要对应。资料导入成功后必须能查询并出现在回答来源中。重复消息不能通过空输出含糊通过，应明确得到 duplicate 且数据库仅记录一次处理。清理后保留证据。
@@ -27,5 +29,5 @@
 - [精选问答导入](curated-qa.md) 包含 import-qa 及回答中的出处。
 - [Notion 快照导入](notion.md) 包含稳定页面身份、重复导入、更新替换与 Notion 原页引用。
 - [启动与数据库维护](operations.md) 包含维护 CLI、diagnose 只读诊断、本地 OneBot 夹具的 Windows 启动器，以及单独的真实 NapCat 验收。
-- [公开链接与联网补充](web.md) 包含网页正文提取、长页有界摘录与安全边界；真实链接导入和搜索入口单独报告。
+- [公开链接与联网补充](web.md) 包含网页正文提取、长页有界摘录、捕获式离线问答与安全边界；真实链接导入和搜索入口单独报告。
 - [NapCat 群会话](runtime.md) 区分本地 OneBot 协议取证与真实 QQ 验收。

@@ -7,7 +7,7 @@
 - Node.js 24，应用依赖已安装，helper doctor 返回 `READY_FOR_OFFLINE_DRIVE`。
 - 每轮独立临时目录，合成群 101、另一个群 102、合成机器人 42，不使用实际用户账号。
 - 本地文档与问答由 helper 生成。所有资料变更通过实际 CLI 完成。
-- CLI 场景使用 `--demo` 并禁止 Node TCP 与 fetch。现有协议测试仅允许回环网络。
+- CLI 回放使用 `--demo` 或 `--agent-demo`，并禁止 Node TCP 与 fetch。前者是传统合成模型，后者是合成 Agent；现有协议测试仅允许回环网络。
 - 不启动真实 NapCat，不读取或复用个人服务密钥，不驱动用户已运行的实例。
 
 ## Driving conventions
@@ -25,7 +25,7 @@
 ## Features
 
 - [本地资料导入与更新](documents.md) 包含实际 import、同源更新和持久化。
-- [群提问回放与来源](replay.md) 包含结构化 @、引用、重启去重、群隔离、列表检索，以及 model-check 模型验收。
+- [群提问回放与来源](replay.md) 包含结构化 @、引用、重启去重、群隔离、列表检索、合成 Agent 回放与行为边界，以及 model-check 模型验收。
 - [精选问答导入](curated-qa.md) 包含 import-qa 及回答中的出处。
 - [Notion 快照导入](notion.md) 包含稳定页面身份、重复导入、更新替换与 Notion 原页引用。
 - [启动与数据库维护](operations.md) 包含维护 CLI、diagnose 只读诊断、本地 OneBot 夹具的 Windows 启动器，以及单独的真实 NapCat 验收。

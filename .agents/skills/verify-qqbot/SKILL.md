@@ -44,6 +44,8 @@ node .agents/skills/verify-qqbot/scripts/web-case.mjs --live
 
 ## Captured web QA
 
+`run` 的 synthetic-agent-replay 使用 `--agent-demo` 驱动合成 Agent，核对本地回答与账本；各 Agent 分支的测试范围见[回放功能地图](features/replay.md#agent-行为与证明范围)。下面的离线 web-case 使用仅实现 `answer()` 的合成模型，走传统补充路径；它与 Agent 工具选择测试分别取证，尚无合成 Agent 串联完整假搜索网络的同一路径证明。
+
 默认命令执行一个代表性公开用例，不访问真实服务：
 
 ```powershell

@@ -58,7 +58,7 @@ node .agents/skills/verify-qqbot/scripts/web-case.mjs --case .agents/skills/veri
 
 功能地图中的真实联网和真实 NapCat 入口有独立前提。默认运行只执行它们的边界测试和本地协议替身，`features.json` 必须保留未驱动的 live 入口。不能把这些入口替换为 demo 后宣告整张地图通过。
 
-离线判定不锁定搜索词措辞或两次模型调用。验收脚本上限为 4 次模型调用、2 次搜索和 6 次页面 GET，所有请求仍须属于 Tavily 搜索或当前用例允许的网页。最终回答只能引用该调用已见过、且实际抓取的网页证据。替代轨迹、缺证据、越界请求、超预算和重复发送由 `test/verify-web-case.test.ts` 验证。这不表示产品已实现 Agent 工具循环。迁移范围见 [Agent 验证说明](../../../docs/agent-verification.md)。
+离线判定不锁定搜索词措辞或两次模型调用。验收脚本上限为 4 次模型调用、2 次搜索和 6 次页面 GET，所有请求仍须属于 Tavily 搜索或当前用例允许的网页。最终回答只能引用该调用已见过、且实际抓取的网页证据。替代轨迹、缺证据、越界请求、超预算和重复发送由 `test/verify-web-case.test.ts` 验证。产品已实现最多四步的 Agent 工具循环；这些合成行为证明执行与边界，不证明真实模型决策质量。迁移范围见 [Agent 验证说明](../../../docs/agent-verification.md)。
 
 ## Evidence
 

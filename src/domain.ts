@@ -34,8 +34,12 @@ export type ModelResult =
   | { kind: 'need-more' }
   | { kind: 'unknown' };
 
+export type AgentAction = ModelResult | { kind: 'search'; query: string } | { kind: 'local-search' } | { kind: 'invalid' };
+export interface AgentContext { toolsUsed: readonly string[]; lastToolResult?: 'evidence' | 'empty' | 'denied' | 'failed'; lastActionInvalid?: boolean; }
+
 export interface AnswerModel {
-  answer(question: string, evidence: readonly Evidence[]): Promise<ModelResult>;
+  answer(question: string, evidence: readonly Evidence[], signal?: AbortSignal): Promise<ModelResult>;
+  act?(question: string, evidence: readonly Evidence[], step: number, context: AgentContext, signal?: AbortSignal): Promise<AgentAction>;
 }
 
 export type SendResult = { kind: 'confirmed'; messageId: string } | { kind: 'failed' } | { kind: 'unknown' };
@@ -58,7 +62,7 @@ export type SupplementResult =
   | { kind: 'failed' };
 
 export interface Supplement {
-  retrieve(question: string): Promise<SupplementResult>;
+  retrieve(question: string, proposedQuery?: string, signal?: AbortSignal): Promise<SupplementResult>;
 }
 
 export type TraceStage = 'retrieval' | 'model' | 'supplement' | 'send';

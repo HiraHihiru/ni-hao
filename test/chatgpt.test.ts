@@ -39,6 +39,22 @@ test('ChatGPT plan answer preserves grounded JSON and explicitly selects Luna lo
   assert.deepEqual(await model.answer('长期记忆的用途？', evidence), { kind: 'answered', text: '保留跨会话信息。', evidenceIds: ['note-1'] });
 });
 
+test('ChatGPT agent returns explicit local tool actions through the text protocol', async () => {
+  const model = new ChatGPTPlanModel({ async streamResponse(options) {
+    assert.match(options.instructions!, /最多4步/);
+    assert.match(options.instructions!, /local-search/);
+    return { text: '{"kind":"local-search"}' };
+  } });
+  assert.deepEqual(await model.act('长期记忆的用途？', [], 1, { toolsUsed: [] }), { kind: 'local-search' });
+});
+
+test('ChatGPT agent accepts identical repeated actions but rejects conflicting actions', async () => {
+  const repeated = new ChatGPTPlanModel({ async streamResponse() { return { text: '{"kind":"local-search"}{"kind":"local-search"}' }; } });
+  assert.deepEqual(await repeated.act('问题', [], 1, { toolsUsed: [] }), { kind: 'local-search' });
+  const conflicting = new ChatGPTPlanModel({ async streamResponse() { return { text: '{"kind":"local-search"}{"kind":"unknown"}' }; } });
+  assert.deepEqual(await conflicting.act('问题', [], 1, { toolsUsed: [] }), { kind: 'invalid' });
+});
+
 test('invalid plan output and upstream failure fail closed without provider fallback', async () => {
   let calls = 0;
   const malformed = new ChatGPTPlanModel({ async streamResponse() { calls++; return { text: '{"kind":"answered","text":"无引用"}' }; } });

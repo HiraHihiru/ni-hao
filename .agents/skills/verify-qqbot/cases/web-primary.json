@@ -3,7 +3,6 @@
   "question": "MCP 的权限应该怎么控制？",
   "requiredAnswerTerms": ["最小权限"],
   "fixture": {
-    "expectedQuery": "MCP permissions",
     "sources": [
       {
         "url": "https://docs.example/mcp-permissions",

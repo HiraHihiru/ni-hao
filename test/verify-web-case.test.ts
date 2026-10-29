@@ -13,7 +13,7 @@ interface WebCaseReport {
   status: string;
   checks: Record<string, boolean>;
   capturedRequests: Array<{ method: string; hostname: string; path: string; query?: string }>;
-  modelCalls: Array<{ evidenceIds: string[]; resultKind: string; resultEvidenceIds?: string[] }>;
+  modelCalls: Array<{ evidenceIds: string[]; resultKind: string; answerSha256?: string; resultEvidenceIds?: string[] }>;
   supplement: { kind: string; sources: Array<{ url: string; chars: number }> };
   answerSource: { citedHttpsSources: string[] };
   cleanup: { scratchRemoved: boolean };
@@ -30,6 +30,7 @@ interface LiveOptions {
   signals?: { once(event: string, listener: () => void): unknown; removeListener(event: string, listener: () => void): unknown };
 }
 interface WebCaseModule {
+  offlineReport(observation: unknown): WebCaseReport;
   loadCase(filename: string): unknown;
   runOffline(options: { casePath: string; proofRoot: string }): Promise<OfflineResult>;
   runLive(options: LiveOptions): Promise<OfflineResult>;
@@ -68,13 +69,10 @@ test('offline case drives the real assistant, supplement, search and fetcher cha
     const { report, evidence, scratch } = await webCase.runOffline({ casePath: canonical, proofRoot });
     assert.equal(report.status, 'passed', JSON.stringify(report.checks));
     assert.equal(report.mode, 'offline');
-    for (const check of ['firstCallNeedMore', 'searchPost', 'searchQuery', 'pageGets', 'noExtraRequests', 'sourceCount', 'httpsSources', 'excerptLimit', 'secondCallWebEvidence', 'answerGrounded', 'citedSource', 'answerTerms', 'replied', 'sentLedger', 'captureOnlyTransport', 'cleanup']) assert.equal(report.checks[check], true, check);
-    assert.equal(report.capturedRequests.filter((item) => item.method === 'POST' && item.hostname === 'api.tavily.com').length, 1);
-    assert.equal(report.capturedRequests.find((item) => item.method === 'POST')?.query, 'MCP permissions');
+    for (const check of ['searchPost', 'searchQuery', 'pageGets', 'allowedRequests', 'callBudget', 'sourceCount', 'httpsSources', 'excerptLimit', 'answerCallWebEvidence', 'answerMatchesReply', 'answerGrounded', 'citedSource', 'answerTerms', 'replied', 'sentLedger', 'captureOnlyTransport', 'cleanup']) assert.equal(report.checks[check], true, check);
+    assert(report.capturedRequests.some(item => item.method === 'POST' && item.hostname === 'api.tavily.com'));
+    assert(report.capturedRequests.filter(item => item.method === 'POST').every(item => Boolean(item.query?.trim())));
     assert(report.capturedRequests.some((item) => item.method === 'GET' && item.hostname === 'docs.example' && item.path === '/mcp-permissions'));
-    assert.equal(report.modelCalls.length, 2);
-    assert.equal(report.modelCalls[0]?.evidenceIds.length, 0);
-    assert(report.modelCalls[1]!.evidenceIds.some((id) => id.startsWith('web:')));
     assert(report.supplement.sources.every((item) => item.url.startsWith('https://') && item.chars > 0 && item.chars <= 3500));
     assert(report.answerSource.citedHttpsSources.includes('https://docs.example/mcp-permissions'));
     assert.equal(report.cleanup.scratchRemoved, true);
@@ -88,6 +86,50 @@ test('offline case drives the real assistant, supplement, search and fetcher cha
     if (previous === undefined) delete process.env.COMMANDCODE_API_KEY; else process.env.COMMANDCODE_API_KEY = previous;
     rmSync(proofRoot, { recursive: true, force: true });
   }
+});
+
+test('offline verdict accepts alternate bounded traces and rejects broken evidence contracts', async () => {
+  const proofRoot = temporary('web-qa-contract-');
+  try {
+    const { report, evidence } = await webCase.runOffline({ casePath: canonical, proofRoot });
+    assert.equal(report.status, 'passed');
+    const capture = JSON.parse(readFileSync(join(evidence, 'capture.json'), 'utf8')) as {
+      modelCalls: WebCaseReport['modelCalls'];
+      supplement: { kind: string; evidence: Array<{ id: string; url: string }> };
+      reply: string; ledger: { key: string; state: string; sent: number };
+    };
+    const observation = { runId: 'contract', qa: webCase.loadCase(canonical), requests: report.capturedRequests,
+      modelCalls: capture.modelCalls, supplementResult: capture.supplement,
+      outcome: { kind: 'replied', text: capture.reply }, ledger: capture.ledger, evidence };
+    const passed = (input: typeof observation) => Object.entries(webCase.offlineReport(input).checks).filter(([key]) => key !== 'cleanup').every(([, value]) => value);
+    assert.equal(passed(observation), true);
+    const alternate = structuredClone(observation);
+    alternate.requests.find(item => item.method === 'POST')!.query = 'MCP 最小权限设计';
+    alternate.requests.push({ method: 'POST', hostname: 'api.tavily.com', path: '/search', query: 'MCP access control' });
+    alternate.modelCalls.splice(1, 0, structuredClone(alternate.modelCalls[0]!));
+    assert.equal(passed(alternate), true, 'valid evidence must not depend on two calls or exact search wording');
+    const afterAnswer = structuredClone(observation);
+    afterAnswer.modelCalls.push({ ...afterAnswer.modelCalls.at(-1)!, answerSha256: 'another-answer' });
+    assert.equal(passed(afterAnswer), true, 'match the reply-producing call rather than its position');
+    const mutations: Array<[string, (input: typeof observation) => void]> = [
+      ['reply not produced by model', input => { input.outcome.text = '额外文字' + input.outcome.text; }],
+      ['missing evidence', input => { input.supplementResult.evidence = []; }],
+      ['unseen citation', input => { input.modelCalls.at(-1)!.evidenceIds = []; }],
+      ['unfetched evidence', input => { input.requests = input.requests.filter(item => item.method !== 'GET'); }],
+      ['unapproved address', input => { input.requests.push({ method: 'GET', hostname: '127.0.0.1', path: '/' }); }],
+      ['empty query', input => { input.requests.find(item => item.method === 'POST')!.query = ''; }],
+      ['excess model calls', input => { input.modelCalls.push(...structuredClone(input.modelCalls), ...structuredClone(input.modelCalls)); }],
+      ['excess searches', input => { const request = input.requests.find(item => item.method === 'POST')!; input.requests.push({ ...request }, { ...request }); }],
+      ['duplicate send', input => { input.ledger.sent = 2; }],
+      ['forged displayed citation', input => { input.outcome.text += '\nhttps://forged.example/source'; }],
+      ['final refusal', input => { input.modelCalls.at(-1)!.resultKind = 'unknown'; }],
+    ];
+    for (const [name, mutate] of mutations) {
+      const changed = structuredClone(observation);
+      mutate(changed);
+      assert.equal(passed(changed), false, name);
+    }
+  } finally { rmSync(proofRoot, { recursive: true, force: true }); }
 });
 
 test('invalid and oversized cases are rejected with retained evidence and no scratch residue', async () => {
@@ -246,7 +288,7 @@ test('wrong expected terms fail even though the captured transport replied', asy
     assert.equal(report.checks.answerTerms, false);
     assert.equal(report.checks.replied, true);
     assert.equal(report.checks.sentLedger, true);
-    assert.equal(report.checks.secondCallWebEvidence, true);
+    assert.equal(report.checks.answerCallWebEvidence, true);
     assert.match(readCapture(evidence).reply, /https:\/\/docs\.example\/mcp-permissions/);
   } finally {
     rmSync(directory, { recursive: true, force: true });

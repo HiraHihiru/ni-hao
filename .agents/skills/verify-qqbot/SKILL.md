@@ -40,7 +40,7 @@ node .agents/skills/verify-qqbot/scripts/web-case.mjs --live
 
 `run` 还在独立数据库上驱动 model-check 的合成代表问题、错误群失败与 diagnose 的只读查询，确认这些命令不创建消息账本记录。model-acceptance.json 和 diagnosis.json 保留结果。真实模型验收需要另行加载个人配置执行 model-check，不属于默认离线运行。
 
-`run` 同时执行 `scripts/web-case.mjs` 的公开代表用例。默认离线用例在全新 SQLite 与事件上使用空知识库，驱动真实 `Assistant → PublicSupplement → TavilySearch → PublicHttpFetcher.forTesting` 链路；假 DNS、Tavily JSON 和网页仍经过生产正文提取、3500 字符摘录与引用渲染。记录模型调用，捕获传输只记录回复并返回确认，最终核对搜索 POST 查询词、实际页面 GET、第二次模型调用中的网页证据、必需回答词、HTTPS 来源和 `sent` 账本。
+`run` 同时执行 `scripts/web-case.mjs` 的公开代表用例。默认离线用例在全新 SQLite 与事件上使用空知识库，驱动真实 `Assistant → PublicSupplement → TavilySearch → PublicHttpFetcher.forTesting` 链路；假 DNS、Tavily JSON 和网页仍经过生产正文提取、3500 字符摘录与引用渲染。记录模型调用，捕获传输只记录回复并返回确认，最终核对非空有界的搜索 POST 查询词、实际页面 GET、最终回答调用中的网页证据、必需回答词、HTTPS 来源和 `sent` 账本。
 
 ## Captured web QA
 
@@ -50,13 +50,15 @@ node .agents/skills/verify-qqbot/scripts/web-case.mjs --live
 node .agents/skills/verify-qqbot/scripts/web-case.mjs --case .agents/skills/verify-qqbot/cases/web-primary.json
 ```
 
-用例格式为版本化 JSON：`schemaVersion`、`question`、`requiredAnswerTerms`，以及与真实来源预期分离的 `fixture` 和 `live`。`fixture.expectedQuery` 是规范搜索词，`fixture.sources` 提供 1 到 3 个 HTTPS URL 和相对用例文件的 HTML 文件；`live.minimumCitedSources` 约束显式真实回放。用例最大 32 KiB，夹具合计最大 512 KiB。用例与夹具先按真实路径和大小校验；夹具必须仍位于用例目录内且为普通文件，链接不能绕过边界。无效或超限输入不复制进证据。HTML 只作为假网络响应，不直接构造 Evidence。
+用例格式为版本化 JSON：`schemaVersion`、`question`、`requiredAnswerTerms`，以及与真实来源预期分离的 `fixture` 和 `live`。`fixture.sources` 提供 1 到 3 个 HTTPS URL 和相对用例文件的 HTML 文件；`live.minimumCitedSources` 约束显式真实回放。用例最大 32 KiB，夹具合计最大 512 KiB。用例与夹具先按真实路径和大小校验；夹具必须仍位于用例目录内且为普通文件，链接不能绕过边界。无效或超限输入不复制进证据。HTML 只作为假网络响应，不直接构造 Evidence。
 
 `--live` 只接受一个用例，使用全新自有数据库和事件执行一次实际 `src/cli.ts replay`，不加 `--demo`，保留 CLI 的捕获式 QQ 传输。它保留模型与搜索 provider 环境，清除所有 `ONEBOT_*`，不构造 OneBot 客户端、不运行 `run` 命令、不额外抓取引用页面、不自动重试。验证用例声明的必需概念词（公开代表用例为 `最小权限`）和至少一个实际引用的公开 HTTPS 来源，不要求固定夹具措辞或 URL。
 
 真实 `--live` 需要仓库外配置的 CommandCode/ChatGPT 与 Tavily 前提。没有这些前提时报告阻塞，不能用离线夹具结果替代。
 
 功能地图中的真实联网和真实 NapCat 入口有独立前提。默认运行只执行它们的边界测试和本地协议替身，`features.json` 必须保留未驱动的 live 入口。不能把这些入口替换为 demo 后宣告整张地图通过。
+
+离线判定不锁定搜索词措辞或两次模型调用。验收脚本上限为 4 次模型调用、2 次搜索和 6 次页面 GET，所有请求仍须属于 Tavily 搜索或当前用例允许的网页。最终回答只能引用该调用已见过、且实际抓取的网页证据。替代轨迹、缺证据、越界请求、超预算和重复发送由 `test/verify-web-case.test.ts` 验证。这不表示产品已实现 Agent 工具循环。迁移范围见 [Agent 验证说明](../../../docs/agent-verification.md)。
 
 ## Evidence
 

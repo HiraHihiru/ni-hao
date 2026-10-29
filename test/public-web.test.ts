@@ -40,7 +40,7 @@ async function rejectsCode(work: Promise<unknown>, code: string): Promise<void> 
   await assert.rejects(work, (error) => error instanceof PublicWebError && error.code === code);
 }
 
-test("planner emits only canonical public vocabulary", () => {
+test("current query policy emits only canonical public vocabulary", () => {
   const question = "王小明 user-secret@example.org 内部项目XYZ 123 的 LangGraph memory 怎么做";
   const { fetcher, calls } = harness([{ headers: { "content-type": "application/json" }, chunks: ['{"results":[]}'] }]);
   const search = new TavilySearch({ apiKey: "synthetic" }, fetcher);
@@ -54,7 +54,7 @@ test("planner emits only canonical public vocabulary", () => {
   });
 });
 
-test("planner denies unknown and generic-only questions and constructor bypass", () => {
+test("current query policy denies unknown and generic-only questions and constructor bypass", () => {
   assert.equal(SafePublicQuery.fromQuestion("王小明的内部项目怎么样"), undefined);
   assert.equal(SafePublicQuery.fromQuestion("agent context tools token"), undefined);
   const Constructor = SafePublicQuery as unknown as new (value: string, guard: symbol) => SafePublicQuery;
@@ -119,7 +119,7 @@ test("search distinguishes unavailable, zero results, and invalid response", asy
   assert.deepEqual(await new TavilySearch({ apiKey: "x" }, invalidHarness.fetcher).supplement("LangGraph memory"), { status: "temporary-failure", reason: "invalid-response" });
 });
 
-test("supplement performs one search and at most three page reads", async () => {
+test("Tavily adapter performs one search and caps page reads at its configured limit", async () => {
   const searchBody = JSON.stringify({ results: [1, 2, 3, 4].map((n) => ({ url: `https://page${n}.example/article` })) });
   const { fetcher, calls } = harness([
     { headers: { "content-type": "application/json" }, chunks: [searchBody] },

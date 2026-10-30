@@ -35,11 +35,11 @@ Preconditions:
 - 不带这两个合成标志会使用真实模型，知识不足还可能联网；默认离线 helper 不执行这条路径。
 - OneBot 消息需要数组格式。仅构造内部 Question 或直接设置消息状态不能代替用户入口证明。
 
-## ChatGPT 套餐模型
+## OpenAI Responses 模型
 
-`test/chatgpt.test.ts` 离线覆盖 GPT-6 Luna、low 推理、真实 SDK 的 Responses 请求与完成事件、非法回答、失败不回退、取消及输入输出上限。测试使用合成令牌和内存 SSE，不能代替真实 ChatGPT 授权和实际模型调用。helper 清除 `QQBOT_MODEL_*`，不读取个人 ChatGPT 登录存储。真实群回答仍需实际 @ 后核对回复和来源。
+`test/openai.test.ts` 离线覆盖 GPT-6 Luna、low 推理、`@ai-sdk/openai` Responses 请求与完成事件、非法回答、失败不回退、取消及输入输出上限。测试使用合成令牌和内存 SSE，不能代替真实 API 推理。helper 清除 `OPENAI_*` 与 `QQBOT_MODEL_*`，不读取外部凭据。真实群回答仍需实际 @ 后核对回复和来源。
 
-真实授权入口为应用的 `scripts/chatgpt-login.mjs`。登录成功、模型列表出现 Luna、推理成功、真实群回复是独立结果；默认 helper 仅执行离线边界，并在 features.json 的 chatgpt 中保留未驱动的授权与推理。
+真实 API 推理和真实群回复尚未由默认 helper 驱动；`features.json` 的 `openai` 项会保留该未驱动状态。启用真实联调需在仓库外配置 `OPENAI_API_KEY`，并显式执行授权的 live 流程。
 
 ## 模型切换验收
 
@@ -53,8 +53,8 @@ helper 在独立合成知识上执行 representative-model-check 和 model-check
 
 ## Agent 行为与证明范围
 
-Assistant 使用 AI SDK 的 `generateText` 工具循环和步数限制执行最多四个动作。CommandCode 使用 SDK provider 的 schema 结构化输出；ChatGPT 由文本兼容桥输出动作 JSON，再由 Assistant 的 SDK 工具 schema 校验并执行。ChatGPT 不原生提供 tools。`--agent-demo` 证明合成的“本地检索 → 回答”路径能经过 CLI、来源渲染和账本；离线 web-case 另证明“本地空检索 → 公开搜索 → 带网页引用回答”的完整假网络路径。两者都不验证真实模型的工具选择质量，也不覆盖所有 Agent 分支。
+Assistant 使用 AI SDK 的 `generateText` 工具循环和步数限制执行最多四个动作。OpenAI 与 CommandCode provider 都接收应用构造的动作 JSON，Assistant 再校验并执行动作；当前实现未使用 provider 原生 tools 输入。`--agent-demo` 证明合成的“本地检索 → 回答”路径能经过 CLI、来源渲染和账本；离线 web-case 另证明“本地空检索 → 公开搜索 → 带网页引用回答”的完整假网络路径。两者都不验证真实模型的工具选择质量，也不覆盖所有 Agent 分支。
 
-完整 `run` 的 `test/assistant.test.ts` 另用合成模型覆盖：不同检索顺序下保留本地和网页证据、联网失败后保留有依据的本地回答并提示、空本地资料后连续 unknown 的有界联网兜底、明确只查知识库时不搜索、无效动作在预算内重新生成、最多四步，以及整轮期限取消后不再执行后续动作。`test/chatgpt.test.ts` 覆盖文本动作、相同动作重复输出与冲突动作拒绝。结合 tests 日志判断这些断言，不能只凭 agentActions 的 CLI 标记宣称全部通过。
+完整 `run` 的 `test/assistant.test.ts` 另用合成模型覆盖：不同检索顺序下保留本地和网页证据、联网失败后保留有依据的本地回答并提示、空本地资料后连续 unknown 的有界联网兜底、明确只查知识库时不搜索、无效动作在预算内重新生成、最多四步，以及整轮期限取消后不再执行后续动作。`test/openai.test.ts` 覆盖动作解析、相同动作重复输出与冲突动作拒绝。结合 tests 日志判断这些断言，不能只凭 agentActions 的 CLI 标记宣称全部通过。
 
 当前工具不读取引用群消息、邻近聊天或长期记忆。真实模型的重复任务评估与 Agent 版群内验收仍须另做，见[Agent 验证说明](../../../../docs/agent-verification.md)。

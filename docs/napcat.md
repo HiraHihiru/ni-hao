@@ -21,9 +21,9 @@
 
 `ONEBOT_WS_URL` 采用 `ws://127.0.0.1:3001` 这种形式。token 通过独立变量传入，不放在 URL 查询参数中。修改端口时两端保持一致。
 
-在 CommandCode 模式下，`scripts/with-pi.ps1` 复用现有 WSL pi 配置，并执行其中已有的密钥读取命令。密钥只传给子进程环境，不复制到仓库文件。已设置 `COMMANDCODE_API_KEY` 时优先使用当前环境。ChatGPT 模式直接运行应用，不读取这些 CommandCode 凭据。
+默认使用 OpenAI：在仓库外的 PowerShell 配置中设置 `OPENAI_API_KEY`，并可按[配置说明](configuration.md)设置模型和 HTTPS 兼容端点。若显式选择 CommandCode，`scripts/with-pi.ps1` 复用现有 WSL pi 配置，并执行其中已有的密钥读取命令。密钥只传给子进程环境，不复制到仓库文件；已设置 `COMMANDCODE_API_KEY` 时优先使用当前环境。
 
-当前部署显式选择 ChatGPT `gpt-6-luna`。如果没有设置 `QQBOT_MODEL_PROVIDER=chatgpt`，应用仍使用默认 CommandCode 模式。模型配置和会话授权检查见[配置说明](configuration.md)。
+当前部署默认使用 `gpt-6-luna`。若旧配置含 `QQBOT_MODEL_PROVIDER=chatgpt`，请改成 `openai` 并提供 `OPENAI_API_KEY`。模型配置见[配置说明](configuration.md)。
 
 先检查配置，再导入资料并启动。下方的群与机器人标识为合成示例，运行前替换成自己的测试配置。
 

@@ -18,7 +18,7 @@ const inside = (parent, child) => { const part = relative(parent, child); return
 
 function environment(mode, networkLog, label = 'doctor') {
   const env = { ...process.env };
-  for (const key of Object.keys(env)) if (/^(COMMANDCODE_|TAVILY_|ONEBOT_|QQBOT_VERIFY_|QQBOT_MODEL_)/i.test(key)) delete env[key];
+  for (const key of Object.keys(env)) if (/^(COMMANDCODE_|OPENAI_|TAVILY_|ONEBOT_|QQBOT_VERIFY_|QQBOT_MODEL_)/i.test(key)) delete env[key];
   env.NODE_OPTIONS = `--import=${guard}`;
   env.QQBOT_VERIFY_NETWORK = mode;
   env.QQBOT_VERIFY_COMMAND = label;
@@ -35,7 +35,7 @@ function git(args) {
 function doctor() {
   assert(Number(process.versions.node.split('.')[0]) >= 24, 'Node.js 24 or newer is required');
   assert.equal(parse(join(app, 'package.json')).name, 'group-knowledge-assistant');
-  for (const file of ['src/cli.ts', 'src/model-acceptance.ts', 'scripts/verify-cli.mjs', 'node_modules/typescript/bin/tsc', 'node_modules/@siwc/local/package.json', 'vendor/siwc-local/dist/index.js', 'test/runtime.test.ts', 'test/chatgpt.test.ts', 'test/diagnostics.test.ts']) assert(existsSync(join(app, file)), `Missing ${file}; run npm ci --ignore-scripts in the application repository`);
+  for (const file of ['src/cli.ts', 'src/model-acceptance.ts', 'scripts/verify-cli.mjs', 'node_modules/typescript/bin/tsc', 'node_modules/@ai-sdk/openai/package.json', 'test/runtime.test.ts', 'test/openai.test.ts', 'test/diagnostics.test.ts']) assert(existsSync(join(app, file)), `Missing ${file}; run npm ci --ignore-scripts in the application repository`);
   const result = spawnSync(process.execPath, ['src/cli.ts', 'doctor'], { cwd: app, encoding: 'utf8', env: environment('strict'), timeout: 20000, windowsHide: true });
   assert.equal(result.status, 0, result.stderr);
   const config = JSON.parse(result.stdout);
@@ -181,7 +181,7 @@ async function run() {
     assert.equal(network.filter(row => row.mode === 'strict').length, 0, 'A CLI journey attempted network access');
     assert(!interrupted, 'Verification interrupted');
     json(join(evidence, 'network-summary.json'), { monitored: 'Node TCP and fetch entry points; not OS-wide packet capture or child-program network monitoring', loopbackOnly: true, externalAttempts: 0, cliNetworkAttempts: 0, demoModel: 'synthetic', qqTransport: 'synthetic in CLI replay; local WebSocket fixture in protocol tests' });
-    json(join(evidence, 'features.json'), { documents: 'VERIFIED_BY_REAL_CLI', replay: 'VERIFIED_BY_REAL_CLI', agentActions: 'VERIFIED_BY_REAL_CLI_WITH_SYNTHETIC_AGENT_MODEL', curatedQa: 'VERIFIED_BY_REAL_CLI', chatgpt: { responsesSdkAndBudget: 'EXECUTED_BY_BEHAVIOR_SUITE', representativeAcceptanceCli: 'VERIFIED_WITH_SYNTHETIC_MODEL', liveAuthorizationAndInference: 'NOT_DRIVEN_REQUIRES_SEPARATE_AUTHORIZED_SESSION' }, retrieval: 'ADJACENT_LIST_AND_CONTEXT_BUDGET_REGRESSIONS_EXECUTED', notion: { snapshotCli: 'EXECUTED_BY_BEHAVIOR_SUITE_AND_CLI', livePageFetch: 'NOT_DRIVEN_REQUIRES_AUTHORIZED_NOTION_CONNECTION' }, operations: { maintenanceCli: 'EXECUTED_BY_BEHAVIOR_SUITE', diagnostics: 'EXECUTED_BY_BEHAVIOR_SUITE_AND_CLI', windowsLauncher: launcher.status, liveNapCatLauncher: 'NOT_DRIVEN_BY_OFFLINE_HELPER' }, web: { capturedTransportOfflineQa: 'VERIFIED_WITH_FAKE_DNS_AND_SEARCH_WIRE', liveSearch: 'NOT_DRIVEN_REQUIRES_TAVILY', liveReplay: 'NOT_DRIVEN_REQUIRES_PROVIDER_CREDENTIALS', publicLinkImport: 'NOT_DRIVEN_REQUIRES_PUBLIC_NETWORK', supportingBoundaryTests: 'EXECUTED' }, qq: 'NOT_DRIVEN_REAL_NAPCAT; local protocol fixture executed' });
+    json(join(evidence, 'features.json'), { documents: 'VERIFIED_BY_REAL_CLI', replay: 'VERIFIED_BY_REAL_CLI', agentActions: 'VERIFIED_BY_REAL_CLI_WITH_SYNTHETIC_AGENT_MODEL', curatedQa: 'VERIFIED_BY_REAL_CLI', openai: { responsesSdkAndBudget: 'EXECUTED_BY_BEHAVIOR_SUITE', representativeAcceptanceCli: 'VERIFIED_WITH_SYNTHETIC_MODEL', liveApiInference: 'NOT_DRIVEN_REQUIRES_OPENAI_API_KEY_AND_SEPARATE_AUTHORIZED_SESSION' }, retrieval: 'ADJACENT_LIST_AND_CONTEXT_BUDGET_REGRESSIONS_EXECUTED', notion: { snapshotCli: 'EXECUTED_BY_BEHAVIOR_SUITE_AND_CLI', livePageFetch: 'NOT_DRIVEN_REQUIRES_AUTHORIZED_NOTION_CONNECTION' }, operations: { maintenanceCli: 'EXECUTED_BY_BEHAVIOR_SUITE', diagnostics: 'EXECUTED_BY_BEHAVIOR_SUITE_AND_CLI', windowsLauncher: launcher.status, liveNapCatLauncher: 'NOT_DRIVEN_BY_OFFLINE_HELPER' }, web: { capturedTransportOfflineQa: 'VERIFIED_WITH_FAKE_DNS_AND_SEARCH_WIRE', liveSearch: 'NOT_DRIVEN_REQUIRES_TAVILY', liveReplay: 'NOT_DRIVEN_REQUIRES_PROVIDER_CREDENTIALS', publicLinkImport: 'NOT_DRIVEN_REQUIRES_PUBLIC_NETWORK', supportingBoundaryTests: 'EXECUTED' }, qq: 'NOT_DRIVEN_REAL_NAPCAT; local protocol fixture executed' });
   } catch (error) { failure = error; let health; try { health = doctor().status; } catch (doctorError) { health = doctorError.message; } json(join(evidence, 'failure.json'), { message: error.message, doctorAfterFailure: health }); }
   finally {
     process.removeListener('SIGINT', interrupt); process.removeListener('SIGTERM', interrupt);

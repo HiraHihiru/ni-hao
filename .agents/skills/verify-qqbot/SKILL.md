@@ -5,7 +5,7 @@ description: Verify apps/qqbot through its real import and replay CLI, existing 
 
 # Verify qqbot
 
-本技能随群知识助手应用仓库维护。先读 [功能地图](features/README.md)，报告实际覆盖的入口。默认执行离线验证，不连接用户的 QQ、ChatGPT、CommandCode 或 Tavily 账户。
+本技能随群知识助手应用仓库维护。先读 [功能地图](features/README.md)，报告实际覆盖的入口。默认执行离线验证，不连接用户的 QQ、OpenAI、CommandCode 或 Tavily 账户。
 
 ## Launch
 
@@ -30,7 +30,7 @@ node .agents/skills/verify-qqbot/scripts/web-case.mjs --live
 
 `node .agents/skills/verify-qqbot/scripts/verify.mjs doctor` 是只读检查。要求输出 `READY_FOR_OFFLINE_DRIVE`，应用名称正确、Node 版本满足要求、依赖和验证入口存在、CLI doctor 成功，并记录 Git 提交、dirty 状态与实际源码摘要。
 
-检查在清除服务凭据和 `QQBOT_MODEL_*` 选择变量的子进程中运行，因此配置标志为 false 是预期结果。它不读取个人 ChatGPT 登录存储，也不证明真实账号已登录、模型可调用或 Tavily 可用。每个独立命令执行前重新检查 doctor；非零退出后再次记录 doctor，失败后在新的 scratch 重跑。
+检查在清除服务凭据、`OPENAI_*`、`QQBOT_MODEL_*` 选择变量的子进程中运行，因此配置标志为 false 是预期结果。它不读取外部 API 凭据，也不证明模型可调用或 Tavily 可用。每个独立命令执行前重新检查 doctor；非零退出后再次记录 doctor，失败后在新的 scratch 重跑。
 
 ## Drive
 
@@ -38,7 +38,7 @@ node .agents/skills/verify-qqbot/scripts/web-case.mjs --live
 
 每个子命令向 stderr 写入 verification-progress JSON 行，phase 为 start 或 finish。finish 带阶段耗时 durationMs、退出码和 passed 或 failed；预期拒绝的非零退出码也可为 passed。stdout 仍只有最终结果 JSON。按进度等待当前命令，失败后再读取对应日志，避免反复读取整个 manifest。阶段耗时也保存在 manifest 的命令记录中。
 
-驱动复用应用的 TypeScript 检查、全部 `test/*.test.ts` 和 `scripts/verify-cli.mjs`，包括 ChatGPT Responses 的合成 SSE 和邻接列表检索回归。额外从真实 CLI 驱动 Markdown 导入、空文档与非法格式拒绝、@ 提问回放、进程重启后的去重、其他群隔离、同源资料更新和精选问答导入。Windows 上使用合成配置启动真实前台启动器，确认鉴权、connected、ready 和带日期日志，随后终止自有树并重新取得运行锁。实际参数、stdout、stderr、退出码和每条命令的健康检查记录在 `manifest.json` 和编号日志中。副作用通过第二个只读 SQLite 视图确认，不通过内部写入函数伪造状态。
+驱动复用应用的 TypeScript 检查、全部 `test/*.test.ts` 和 `scripts/verify-cli.mjs`，包括 OpenAI Responses 的合成 SSE 和邻接列表检索回归。额外从真实 CLI 驱动 Markdown 导入、空文档与非法格式拒绝、@ 提问回放、进程重启后的去重、其他群隔离、同源资料更新和精选问答导入。Windows 上使用合成配置启动真实前台启动器，确认鉴权、connected、ready 和带日期日志，随后终止自有树并重新取得运行锁。实际参数、stdout、stderr、退出码和每条命令的健康检查记录在 `manifest.json` 和编号日志中。副作用通过第二个只读 SQLite 视图确认，不通过内部写入函数伪造状态。
 
 `run` 还在独立数据库上驱动 model-check 的合成代表问题、错误群失败与 diagnose 的只读查询，确认这些命令不创建消息账本记录。model-acceptance.json 和 diagnosis.json 保留结果。真实模型验收需要另行加载个人配置执行 model-check，不属于默认离线运行。
 
@@ -58,7 +58,7 @@ node .agents/skills/verify-qqbot/scripts/web-case.mjs --case .agents/skills/veri
 
 `--live` 只接受一个用例，使用全新自有数据库和事件执行一次实际 `src/cli.ts replay`，不加 `--demo`，保留 CLI 的捕获式 QQ 传输。它保留模型与搜索 provider 环境，清除所有 `ONEBOT_*`，不构造 OneBot 客户端、不运行 `run` 命令、不额外抓取引用页面、不自动重试。验证用例声明的必需概念词（公开代表用例为 `最小权限`）和至少一个实际引用的公开 HTTPS 来源，不要求固定夹具措辞或 URL。
 
-真实 `--live` 需要仓库外配置的 CommandCode/ChatGPT 与 Tavily 前提。没有这些前提时报告阻塞，不能用离线夹具结果替代。
+真实 `--live` 需要仓库外配置的 OpenAI 或显式选择的 CommandCode，以及 Tavily 前提。没有这些前提时报告阻塞，不能用离线夹具结果替代。
 
 功能地图中的真实联网和真实 NapCat 入口有独立前提。默认运行只执行它们的边界测试和本地协议替身，`features.json` 必须保留未驱动的 live 入口。不能把这些入口替换为 demo 后宣告整张地图通过。
 

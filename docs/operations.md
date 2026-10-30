@@ -63,7 +63,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\start.ps1 `
 
 ## 排查没有回复
 
-按 QQ 登录、OneBot 连接和模型调用三层排查。`doctor` 只报告配置项和本地会话授权是否存在。它不验证 QQ 账号在线、OneBot 可达或模型额度可用。运行日志中的 `ready` 表示 OneBot 连接已建立且恢复流程已完成，也不代表 QQ 在线或模型调用成功。
+按 QQ 登录、OneBot 连接和模型调用三层排查。`doctor` 只报告配置项是否存在；它不验证 QQ 账号在线、OneBot 可达或模型 API 可用。运行日志中的 `ready` 表示 OneBot 连接已建立且恢复流程已完成，也不代表 QQ 在线或模型调用成功。
 
 ### 检查 QQ 登录和 OneBot 连接
 

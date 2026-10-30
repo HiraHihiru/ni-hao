@@ -21,7 +21,7 @@
 Preconditions:
 
 - 默认离线 helper 不具备真实网络服务前提，不能证明 public-link-import 或真实搜索路径。
-- 链接导入只需本轮独占数据库、已授权的公开 URL、公开网络与单独证据目录。问答补充还需 Tavily 和所选模型的有效配置：CommandCode key，或已授权且可实际调用的 ChatGPT 套餐。真实搜索不需要先安装 NapCat，真实群入口需要。
+- 链接导入只需本轮独占数据库、已授权的公开 URL、公开网络与单独证据目录。问答补充还需 Tavily 和所选模型的有效配置：默认 OpenAI API key，或显式选择 CommandCode 后的有效 key。真实搜索不需要先安装 NapCat，真实群入口需要。
 
 - 运行 `node .agents/skills/verify-qqbot/scripts/verify.mjs run`，查看本轮 tests 中 public-web、importer、assistant 的边界结果，以及 `web-case-offline` 的公开代表用例。
 - 单独执行 `node .agents/skills/verify-qqbot/scripts/web-case.mjs` 可复跑同一离线用例。它在空知识库上驱动真实 Assistant、PublicSupplement、TavilySearch 和 `PublicHttpFetcher.forTesting`，用假 DNS、Tavily JSON 与 HTML 走生产摘录和引用链路，捕获传输不连接 QQ，并核对 `sent` 账本。
@@ -43,4 +43,4 @@ Preconditions:
 
 默认离线 web-case 使用 `act()` 合成 Agent，经 AI SDK 的四步工具循环完成空本地检索、公开搜索和基于网页证据的回答；同一用例还驱动真实 Assistant、补充器、Tavily 请求构造、网页抓取、摘录、引用渲染和捕获式账本。模型调用记录保留各动作及产生最终回答的调用。验证还确认 Agent 的 `proposedQuery` 和取消信号透传给补充器、实际请求在预算内并只访问当前用例网页。合成 `answer()` 仍供传统回答路径使用。显式 `--live` 使用真实配置的 Agent，但单次成功仍不证明稳定性。
 
-离线问答验收按证据、来源、回答和预算判定，不要求固定搜索词或模型调用位置。动态查询测试检查明显凭据和模型新增词的外发边界；合成 Agent 回放覆盖工具选择和停止。它不证明 ChatGPT 原生提供 tools，也不证明真实模型决策质量。真实重复任务评估、引用消息上下文须另做验收，见[验证迁移说明](../../../../docs/agent-verification.md)。
+离线问答验收按证据、来源、回答和预算判定，不要求固定搜索词或模型调用位置。动态查询测试检查明显凭据和模型新增词的外发边界；合成 Agent 回放覆盖工具选择和停止。provider 收到的是应用生成的动作 JSON，不是原生 tools 输入；离线结果也不证明真实模型决策质量。真实重复任务评估、引用消息上下文须另做验收，见[验证迁移说明](../../../../docs/agent-verification.md)。

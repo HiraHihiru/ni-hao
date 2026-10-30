@@ -96,6 +96,8 @@ async function run() {
     const prefix = `${String(manifest.commands.length + 1).padStart(2, '0')}-${label}`;
     const entry = { label, args, mode, pid: null, exitCode: null, signal: null, doctorBefore: doctor().status };
     manifest.commands.push(entry);
+    const started = performance.now();
+    process.stderr.write(JSON.stringify({ type: 'verification-progress', phase: 'start', label, index: manifest.commands.length }) + '\n');
     const child = spawn(process.execPath, args, { cwd: app, env: environment(mode, join(evidence, canary ? 'canary-network.jsonl' : 'network.jsonl'), label), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
     active = child; entry.pid = child.pid ?? null; manifest.activeChild = entry.pid; save();
     let captured = { code: null, signal: null, timedOut: false, overflowed: false, cancelled: false, stdout: { text: '', totalBytes: 0, retainedBytes: 0, truncated: false }, stderr: { text: '', totalBytes: 0, retainedBytes: 0, truncated: false } };
@@ -106,7 +108,12 @@ async function run() {
       entry.stdoutRetainedBytes = captured.stdout.retainedBytes; entry.stderrRetainedBytes = captured.stderr.retainedBytes;
       entry.stdoutTruncated = captured.stdout.truncated; entry.stderrTruncated = captured.stderr.truncated;
       entry.overflowed = captured.overflowed;
-    } finally { terminateOwnedTree(child); active = undefined; manifest.activeChild = null; writeFileSync(join(evidence, `${prefix}.stdout.txt`), captured.stdout.text); writeFileSync(join(evidence, `${prefix}.stderr.txt`), captured.stderr.text); save(); }
+    } finally {
+      terminateOwnedTree(child); active = undefined; manifest.activeChild = null;
+      entry.durationMs = Math.round(performance.now() - started);
+      writeFileSync(join(evidence, `${prefix}.stdout.txt`), captured.stdout.text); writeFileSync(join(evidence, `${prefix}.stderr.txt`), captured.stderr.text); save();
+      process.stderr.write(JSON.stringify({ type: 'verification-progress', phase: 'finish', label, index: manifest.commands.length, durationMs: entry.durationMs, exitCode: entry.exitCode, status: !captured.timedOut && !captured.overflowed && !captured.cancelled && entry.exitCode === expected ? 'passed' : 'failed' }) + '\n');
+    }
     if (captured.timedOut || captured.overflowed || entry.exitCode !== 0) {
       try { entry.doctorAfterFailure = doctor().status; } catch (error) { entry.doctorAfterFailure = error.message; }
       save();

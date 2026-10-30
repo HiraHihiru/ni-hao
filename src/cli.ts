@@ -4,7 +4,7 @@ import { parseArgs } from 'node:util';
 import { groupScope } from './domain.ts';
 import { KnowledgeStore } from './store.ts';
 import { Assistant } from './assistant.ts';
-import { CommandCodeModel, configuredModelIdentity, DemoModel } from './model.ts';
+import { CommandCodeModel, configuredModelIdentity, DemoAgentModel, DemoModel } from './model.ts';
 import type { AnswerModel, Supplement } from './domain.ts';
 import { RuntimeLease } from './runtime-lease.ts';
 import { importDocument, importLinks, importQa } from './importer.ts';
@@ -38,12 +38,12 @@ let stoppedBySignal = false;
 
 async function main(): Promise<void> {
   const { values, positionals } = parseArgs({ options: {
-    help: { type: 'boolean' }, db: { type: 'string' }, group: { type: 'string' }, self: { type: 'string' }, event: { type: 'string' }, demo: { type: 'boolean' },
+    help: { type: 'boolean' }, db: { type: 'string' }, group: { type: 'string' }, self: { type: 'string' }, event: { type: 'string' }, demo: { type: 'boolean' }, 'agent-demo': { type: 'boolean' },
     message: { type: 'string' },
   }, allowPositionals: true, strict: true });
   const command = positionals[0];
   if (values.help || !command || command === 'help') {
-    console.log('群知识助手\nimport --db <file> --group <scope> <document.md|document.txt>\nimport-qa --db <file> --group <scope> <qa.json>\nimport-links --db <file> --group <scope> <links.txt>\nimport-notion --db <file> --group <scope> <notion-snapshot.json>\nreplay --db <file> --group <scope> --self <bot-id> --event <event.json> [--demo]\nmodel-check --db <file> --group <scope> <case.json> [--demo]\ndiagnose --db <file> --group <scope> --message <id>\nrun --db <file> --group <scope> --self <bot-id>\ndoctor\n--demo uses a synthetic model and transport, not a live QQ connection.');
+    console.log('群知识助手\nimport --db <file> --group <scope> <document.md|document.txt>\nimport-qa --db <file> --group <scope> <qa.json>\nimport-links --db <file> --group <scope> <links.txt>\nimport-notion --db <file> --group <scope> <notion-snapshot.json>\nreplay --db <file> --group <scope> --self <bot-id> --event <event.json> [--demo|--agent-demo]\nmodel-check --db <file> --group <scope> <case.json> [--demo]\ndiagnose --db <file> --group <scope> --message <id>\nrun --db <file> --group <scope> --self <bot-id>\ndoctor\nDemo modes use synthetic models and transport, not a live QQ connection.');
     return;
   }
   if (command === 'doctor') {
@@ -110,15 +110,17 @@ async function main(): Promise<void> {
     }
     if (!values.event) throw new Error('--event is required');
     const raw: unknown = JSON.parse(fileText(values.event, 256 * 1024));
-    const app = new Assistant({ store, model: values.demo ? new DemoModel() : configuredModel(), groups: new Set([group]), selfId: values.self,
-      ...(values.demo ? {} : { supplement: configuredSupplement() }),
+    if (values.demo && values['agent-demo']) throw new Error('Choose one synthetic replay mode');
+    const agentDemo = Boolean(values['agent-demo']);
+    const app = new Assistant({ store, model: agentDemo ? new DemoAgentModel() : values.demo ? new DemoModel() : configuredModel(), groups: new Set([group]), selfId: values.self,
+      ...(values.demo || agentDemo ? {} : { supplement: configuredSupplement() }),
       transport: { async send() { return { kind: 'confirmed', messageId: 'synthetic-reply' }; } },
     });
     const lease = new RuntimeLease(filename);
     try {
       const recovered = await app.recover();
       const result = await app.handle(raw);
-      console.log(JSON.stringify({ mode: values.demo ? 'synthetic-model-and-transport' : 'live-model-synthetic-transport', recovered, ...result }));
+      console.log(JSON.stringify({ mode: agentDemo ? 'synthetic-agent-and-transport' : values.demo ? 'synthetic-model-and-transport' : 'live-model-synthetic-transport', recovered, ...result }));
       if (result.kind === 'failed' || result.kind === 'uncertain') process.exitCode = 1;
     } finally { lease.close(); }
   } finally {

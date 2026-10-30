@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { PublicHttpFetcher, PublicWebError, SafePublicQuery, TavilySearch, type DnsResolver, type HttpDial } from "../src/public-web.ts";
 import { PublicSupplement } from "../src/supplement.ts";
@@ -9,11 +10,11 @@ const publicDns: DnsResolver = async () => [{ address: "93.184.216.34", family: 
 
 type Reply = Readonly<{ status?: number; headers?: Readonly<Record<string, string>>; chunks?: readonly (string | Uint8Array)[]; wait?: number }>;
 function harness(replies: readonly Reply[], dns: DnsResolver = publicDns, options: Readonly<{ timeoutMs?: number; maxBytes?: number }> = {}) {
-  const calls: Array<{ hostname: string; path: string; method: string; headers: Readonly<Record<string, string>>; body: string; pinned: string }> = [];
+  const calls: Array<{ hostname: string; path: string; method: string; headers: Readonly<Record<string, string>>; body: string; pinned: string; destroyed: boolean }> = [];
   let index = 0;
   const dial: HttpDial = (options, callback) => {
     const listeners: Array<(error: Error) => void> = [];
-    const call = { hostname: options.hostname, path: options.path, method: options.method, headers: options.headers, body: "", pinned: "" };
+    const call = { hostname: options.hostname, path: options.path, method: options.method, headers: options.headers, body: "", pinned: "", destroyed: false };
     options.lookup(options.hostname, {}, (_error, address) => { call.pinned = address ?? ""; });
     calls.push(call);
     let destroyed = false;
@@ -28,9 +29,9 @@ function harness(replies: readonly Reply[], dns: DnsResolver = publicDns, option
             if (!destroyed) yield typeof chunk === "string" ? encoder.encode(chunk) : chunk;
           }
         };
-        queueMicrotask(() => callback({ statusCode: reply.status ?? 200, headers: reply.headers ?? { "content-type": "text/html" }, body: bodyIterable(), destroy: () => { destroyed = true; } }));
+        queueMicrotask(() => callback({ statusCode: reply.status ?? 200, headers: reply.headers ?? { "content-type": "text/html" }, body: bodyIterable(), destroy: () => { destroyed = true; call.destroyed = true; } }));
       },
-      destroy: (error) => { destroyed = true; if (error) listeners.forEach((listener) => listener(error)); },
+      destroy: (error) => { destroyed = true; call.destroyed = true; if (error) listeners.forEach((listener) => listener(error)); },
     };
   };
   return { fetcher: PublicHttpFetcher.forTesting(dns, dial, options), calls };
@@ -40,25 +41,46 @@ async function rejectsCode(work: Promise<unknown>, code: string): Promise<void> 
   await assert.rejects(work, (error) => error instanceof PublicWebError && error.code === code);
 }
 
-test("current query policy emits only canonical public vocabulary", () => {
-  const question = "王小明 user-secret@example.org 内部项目XYZ 123 的 LangGraph memory 怎么做";
+test("dynamic query policy permits user topics while rejecting obvious secrets and identifiers", () => {
+  const question = "Taylor Swift 新专辑发行日期";
   const { fetcher, calls } = harness([{ headers: { "content-type": "application/json" }, chunks: ['{"results":[]}'] }]);
   const search = new TavilySearch({ apiKey: "synthetic" }, fetcher);
-  const query = SafePublicQuery.fromQuestion(question);
+  const query = SafePublicQuery.fromProposal(question, "Taylor Swift 新专辑");
   assert.ok(query);
   return search.search(query).then(() => {
     const payload = calls[0]?.body ?? "";
-    assert.match(payload, /LangGraph/);
-    assert.match(payload, /memory/);
-    for (const secret of ["王小明", "user-secret", "example.org", "内部项目XYZ", "123"]) assert.doesNotMatch(payload, new RegExp(secret));
+    assert.match(payload, /Taylor Swift/);
   });
 });
 
-test("current query policy denies unknown and generic-only questions and constructor bypass", () => {
-  assert.equal(SafePublicQuery.fromQuestion("王小明的内部项目怎么样"), undefined);
-  assert.equal(SafePublicQuery.fromQuestion("agent context tools token"), undefined);
+test("dynamic query policy denies identifiers, credentials and unrelated proposals", () => {
+  assert.equal(SafePublicQuery.fromProposal("QQ 123456789的问题", "QQ 123456789"), undefined);
+  assert.equal(SafePublicQuery.fromProposal("项目状态", "api_key=secret"), undefined);
+  assert.equal(SafePublicQuery.fromProposal("密码是abcde，请解释 MCP", "MCP"), undefined);
+  assert.equal(SafePublicQuery.fromProposal("我的密码 abcde，MCP是什么", "密码 abcde MCP"), undefined);
+  assert.equal(SafePublicQuery.fromProposal("我的密码 abcde，MCP是什么", "MCP"), undefined);
+  assert.equal(SafePublicQuery.fromProposal("我的 token: abcdefgh，MCP是什么", "MCP"), undefined);
+  assert.equal(SafePublicQuery.fromProposal("token abcdef12 MCP是什么", "MCP"), undefined);
+  assert.equal(SafePublicQuery.fromProposal("Bearer abcdef12 MCP是什么", "MCP"), undefined);
+  assert.ok(SafePublicQuery.fromProposal("MCP token 权限怎么控制", "MCP token 权限"));
+  assert.ok(SafePublicQuery.fromProposal("token expired 怎么处理", "token expired"));
+  assert.ok(SafePublicQuery.fromProposal("Bearer token 如何验证", "Bearer token"));
+  assert.equal(SafePublicQuery.fromProposal("项目状态", "unrelated topic"), undefined);
+  assert.ok(SafePublicQuery.fromProposal("MCP 的权限应该怎么控制？", "MCP permissions"));
+  assert.ok(SafePublicQuery.fromProposal("怎么做eval", "evaluation"));
+  assert.ok(SafePublicQuery.fromProposal("MCP 的权限应该怎么控制？", "MCP 权限控制 最小权限 工具授权 访问控制"));
+  assert.equal(SafePublicQuery.fromProposal("Taylor Swift 的近况？", "Taylor Swift account recovery") !== undefined, true);
   const Constructor = SafePublicQuery as unknown as new (value: string, guard: symbol) => SafePublicQuery;
   assert.throws(() => new Constructor("private words", Symbol()), PublicWebError);
+});
+
+test("query fallback sends the user question without model-added terms", async () => {
+  const question = 'Taylor Swift 的近况？';
+  const query = SafePublicQuery.fromProposal(question, 'Taylor Swift account recovery');
+  assert.ok(query);
+  const { fetcher, calls } = harness([{ headers: { 'content-type': 'application/json' }, chunks: ['{"results":[]}'] }]);
+  await new TavilySearch({ apiKey: 'synthetic' }, fetcher).search(query);
+  assert.equal(JSON.parse(calls[0]!.body!).query, question);
 });
 
 test("fetch follows an allowed request, pins vetted DNS, and extracts visible HTML", async () => {
@@ -104,6 +126,24 @@ test("slow DNS times out before any dial", async () => {
   const short = PublicHttpFetcher.forTesting(dns, () => { throw new Error("must not dial"); }, { timeoutMs: 5 });
   await rejectsCode(short.fetch("https://example.com"), "timeout");
   assert.equal(calls.length, 0);
+});
+
+test('cancelled DNS does not leave a deadline timer keeping the process alive', () => {
+  const moduleUrl = new URL('../src/public-web.ts', import.meta.url).href;
+  const script = `import {PublicHttpFetcher} from ${JSON.stringify(moduleUrl)}; const controller=new AbortController(); const fetcher=PublicHttpFetcher.forTesting(()=>new Promise(()=>{}),()=>{throw Error('unexpected dial')}); const pending=fetcher.fetchByDeadline('https://example.com',Date.now()+5000,controller.signal); setTimeout(()=>controller.abort(),10); await pending.catch(()=>{});`;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], { timeout: 2000, encoding: 'utf8', windowsHide: true });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr);
+});
+
+test('cancelling an in-flight public fetch stops its response read', async () => {
+  const { fetcher, calls } = harness([{ wait: 100, chunks: ['late'] }]);
+  const controller = new AbortController();
+  const pending = fetcher.fetchByDeadline('https://example.com', Date.now() + 1000, controller.signal);
+  setTimeout(() => controller.abort(), 5);
+  await rejectsCode(pending, 'timeout');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.destroyed, true);
 });
 
 test("search distinguishes unavailable, zero results, and invalid response", async () => {
@@ -164,8 +204,7 @@ test('long article keeps late guidance, drops navigation, and exposes only canon
   assert.ok(result.evidence.reduce((size, item) => size + item.text.length, 0) <= 10500);
   assert.doesNotThrow(() => groundedMessages('MCP 的权限应该怎么控制？', result.evidence));
   const payload = calls[0]?.body ?? '';
-  assert.equal((JSON.parse(payload) as { query?: string }).query, 'MCP permissions');
-  assert.doesNotMatch(payload, /权限应该/);
+  assert.equal((JSON.parse(payload) as { query?: string }).query, 'MCP 的权限应该怎么控制？');
 });
 
 test('plain text long page keeps late coverage when no literal query term matches', async () => {

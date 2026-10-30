@@ -6,8 +6,8 @@ export class PublicSupplement implements Supplement {
   private search: TavilySearch;
   constructor(search: TavilySearch) { this.search = search; }
 
-  async retrieve(question: string): Promise<SupplementResult> {
-    const result = await this.search.supplement(question);
+  async retrieve(question: string, proposedQuery = question, signal?: AbortSignal): Promise<SupplementResult> {
+    const result = await this.search.supplement(question, proposedQuery, signal);
     if (result.status === 'denied') return { kind: 'denied' };
     if (result.status === 'no-evidence') return { kind: 'empty' };
     if (result.status === 'temporary-failure') return { kind: 'failed' };

@@ -52,9 +52,13 @@ const VOCABULARY: ReadonlyArray<readonly [string, RegExp]> = [
 ];
 const GENERIC = new Set(["AI agent", "context", "tool calling", "tokens"]);
 
+function hasPrivateCredential(value: string): boolean {
+  return /[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|\b(?:tvly|sk|key)[-_][A-Za-z0-9_-]{8,}\b|\b(?:api[_ -]?key|access[_ -]?token|token|password|secret|credential)\s*(?:is\s+|[:=]\s*)\S+|\b(?:token|password|secret|credential)\s+(?=[A-Za-z0-9_-]{8,}\b)(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]+|\bbearer\s+(?!token\b)[A-Za-z0-9._~+/-]{8,}|(?:密码|验证码|密钥|口令|令牌)(?:\s*(?:是|为|[:：=])\s*|\s+)\S+/iu.test(value);
+}
+
 export class SafePublicQuery {
   private constructor(value: string, guard: symbol) {
-    if (guard !== queryGuard || !isCanonicalQuery(value)) {
+    if (guard !== queryGuard || !isSafeQuery(value)) {
       throw new PublicWebError("denied", "SafePublicQuery must be created by the public query planner");
     }
     queryValues.set(this, value);
@@ -62,18 +66,26 @@ export class SafePublicQuery {
   }
 
   static fromQuestion(question: string): SafePublicQuery | undefined {
-    if (typeof question !== "string") return undefined;
-    const terms = VOCABULARY.filter(([, pattern]) => pattern.test(question)).map(([term]) => term);
-    if (terms.length === 0 || terms.every((term) => GENERIC.has(term))) return undefined;
-    return new SafePublicQuery(terms.join(" "), queryGuard);
+    return this.fromProposal(question, question);
+  }
+
+  static fromProposal(question: string, proposal: string): SafePublicQuery | undefined {
+    if (typeof question !== "string" || typeof proposal !== "string") return undefined;
+    const query = proposal.replace(/\s+/gu, " ").trim();
+    if (!isSafeQuery(query) || hasPrivateCredential(question) || /\b\d{5,}\b/u.test(question)) return undefined;
+    const normalizedQuestion = question.toLocaleLowerCase();
+    const canonicalTerms = VOCABULARY.filter(([, pattern]) => pattern.test(question)).flatMap(([term]) => term.toLocaleLowerCase().split(" "));
+    const words = query.split(" ").map(term => term.toLocaleLowerCase());
+    if (!normalizedQuestion.includes(query.toLocaleLowerCase()) && words.some(term => !normalizedQuestion.includes(term) && !canonicalTerms.includes(term))) {
+      if (!words.some(term => term.length > 1 && (normalizedQuestion.includes(term) || canonicalTerms.includes(term)))) return undefined;
+      return this.fromProposal(question, question);
+    }
+    return new SafePublicQuery(query, queryGuard);
   }
 }
 
-function isCanonicalQuery(value: string): boolean {
-  const terms = value.split(" ");
-  return VOCABULARY.some(([term]) => value === term) ||
-    VOCABULARY.filter(([term]) => value.includes(term)).map(([term]) => term).join(" ") === value &&
-      terms.length > 0;
+function isSafeQuery(value: string): boolean {
+  return value.length > 0 && value.length <= 160 && !hasPrivateCredential(value) && !/https?:\/\/|[A-Za-z]:[\\/]|\\\\|(?:\b\d{5,}\b)/iu.test(value);
 }
 
 export type ResolvedAddress = Readonly<{ address: string; family: 4 | 6 }>;
@@ -129,30 +141,30 @@ export class PublicHttpFetcher {
     return this.fetchByDeadline(url, Date.now() + this.#timeoutMs);
   }
 
-  async fetchByDeadline(url: string, deadline: number): Promise<PageData> {
-    const response = await this.#send(url, "GET", {}, undefined, deadline, 0);
+  async fetchByDeadline(url: string, deadline: number, signal?: AbortSignal): Promise<PageData> {
+    const response = await this.#send(url, "GET", {}, undefined, deadline, 0, signal);
     const type = contentType(response.headers);
     if (type !== "text/html" && type !== "text/plain") {
       response.destroy();
       throw new PublicWebError("unsupported-content-type", "Public page is not HTML or plain text");
     }
     rejectCompression(response);
-    const bytes = await readBounded(response, this.#maxBytes, deadline);
+    const bytes = await readBounded(response, this.#maxBytes, deadline, signal);
     const raw = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
     if (type === "text/plain") return { title: new URL(response.url).hostname, url: response.url, text: readableText(raw) };
     const parsed = parseHtml(raw);
     return { title: parsed.title || new URL(response.url).hostname, url: response.url, text: parsed.text };
   }
 
-  async postJson(url: string, headers: Readonly<Record<string, string>>, body: unknown, deadline: number): Promise<unknown> {
+  async postJson(url: string, headers: Readonly<Record<string, string>>, body: unknown, deadline: number, signal?: AbortSignal): Promise<unknown> {
     const encoded = new TextEncoder().encode(JSON.stringify(body));
-    const response = await this.#send(url, "POST", { ...headers, "content-type": "application/json" }, encoded, deadline, 0);
+    const response = await this.#send(url, "POST", { ...headers, "content-type": "application/json" }, encoded, deadline, 0, signal);
     rejectCompression(response);
     if (contentType(response.headers) !== "application/json") {
       response.destroy();
       throw new PublicWebError("invalid-response", "Search returned a non-JSON response");
     }
-    const bytes = await readBounded(response, this.#maxBytes, deadline);
+    const bytes = await readBounded(response, this.#maxBytes, deadline, signal);
     try {
       return JSON.parse(new TextDecoder().decode(bytes));
     } catch {
@@ -160,10 +172,12 @@ export class PublicHttpFetcher {
     }
   }
 
-  async #send(urlText: string, method: "GET" | "POST", headers: Readonly<Record<string, string>>, body: Uint8Array | undefined, deadline: number, redirects: number): Promise<WireResponse & { url: string }> {
+  async #send(urlText: string, method: "GET" | "POST", headers: Readonly<Record<string, string>>, body: Uint8Array | undefined, deadline: number, redirects: number, signal?: AbortSignal): Promise<WireResponse & { url: string }> {
+    if (signal?.aborted) throw new PublicWebError("timeout", "Public request was cancelled");
     ensureTime(deadline);
     const url = validateUrl(urlText);
-    const addresses = await withDeadline(this.#resolver(url.hostname), deadline);
+    const addresses = await withSignal(this.#resolver(url.hostname), deadline, signal);
+    if (signal?.aborted) throw new PublicWebError("timeout", "Public request was cancelled");
     if (addresses.length === 0 || addresses.some((entry) => entry.family !== isIP(entry.address) || !isPublicIp(entry.address))) {
       throw new PublicWebError("denied", "Destination DNS includes a non-public address");
     }
@@ -171,27 +185,29 @@ export class PublicHttpFetcher {
     if (!pinned) throw new PublicWebError("denied", "No public destination");
     const response = await new Promise<WireResponse>((resolve, reject) => {
       let request: WireRequest | undefined;
-      const timer = setTimeout(() => {
-        request?.destroy(new PublicWebError("timeout", "Public request timed out"));
-        reject(new PublicWebError("timeout", "Public request timed out"));
-      }, remaining(deadline));
       let settled = false;
+      const cleanup = () => { clearTimeout(timer); signal?.removeEventListener("abort", cancel); };
+      const fail = (error: Error) => { if (settled) return; settled = true; cleanup(); request?.destroy(error); reject(error); };
+      const cancel = () => fail(new PublicWebError("timeout", "Public request was cancelled"));
+      const timer = setTimeout(() => fail(new PublicWebError("timeout", "Public request timed out")), remaining(deadline));
+      signal?.addEventListener("abort", cancel, { once: true });
+      if (signal?.aborted) { cancel(); return; }
       try {
       request = this.#dial({
         protocol: "https:", hostname: url.hostname, port: 443,
         path: `${url.pathname}${url.search}`, method, servername: url.hostname,
         headers: { accept: method === "POST" ? "application/json" : "text/html,text/plain", "accept-encoding": "identity", ...headers },
         lookup: (_hostname, _options, callback) => callback(null, pinned.address, pinned.family),
-      }, (value) => { settled = true; clearTimeout(timer); resolve(value); });
-      request.once("error", (error) => { clearTimeout(timer); if (!settled) reject(asNetworkError(error)); });
+      }, (value) => { if (settled) { value.destroy(); return; } settled = true; cleanup(); resolve(value); });
+      request.once("error", (error) => { if (!settled) fail(asNetworkError(error)); });
       request.end(body);
-      } catch (error) { clearTimeout(timer); reject(asNetworkError(error)); }
+      } catch (error) { fail(asNetworkError(error)); }
     });
     if (response.statusCode >= 300 && response.statusCode < 400) {
       response.destroy();
       const location = header(response.headers, "location");
       if (method !== "GET" || !location || redirects >= this.#maxRedirects) throw new PublicWebError("network", "Invalid or excessive redirect");
-      return this.#send(new URL(location, url).href, method, headers, body, deadline, redirects + 1);
+      return this.#send(new URL(location, url).href, method, headers, body, deadline, redirects + 1, signal);
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       response.destroy();
@@ -291,12 +307,12 @@ function rejectCompression(response: WireResponse): void {
   const encoding = header(response.headers, "content-encoding");
   if (encoding && encoding.toLowerCase() !== "identity") { response.destroy(); throw new PublicWebError("invalid-response", "Compressed responses are not accepted"); }
 }
-async function readBounded(response: WireResponse, limit: number, deadline: number): Promise<Uint8Array> {
+async function readBounded(response: WireResponse, limit: number, deadline: number, signal?: AbortSignal): Promise<Uint8Array> {
   const chunks: Uint8Array[] = []; let total = 0;
   const iterator = response.body[Symbol.asyncIterator]();
   try {
     while (true) {
-      const next = await withDeadline(iterator.next(), deadline);
+      const next = await withSignal(iterator.next(), deadline, signal);
       if (next.done) break;
       total += next.value.byteLength;
       if (total > limit) { response.destroy(); throw new PublicWebError("too-large", "Public response exceeded the byte limit"); }
@@ -418,11 +434,16 @@ function readableText(value: string): string {
 function normalize(value: string): string { return value.replace(/\s+/gu, " ").trim(); }
 function remaining(deadline: number): number { return Math.max(1, deadline - Date.now()); }
 function ensureTime(deadline: number): void { if (Date.now() >= deadline) throw new PublicWebError("timeout", "Public request timed out"); }
-async function withDeadline<T>(promise: Promise<T>, deadline: number): Promise<T> {
+async function withSignal<T>(promise: Promise<T>, deadline: number, signal?: AbortSignal): Promise<T> {
   ensureTime(deadline);
+  if (signal?.aborted) throw new PublicWebError("timeout", "Public request was cancelled");
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new PublicWebError("timeout", "Public request timed out")), remaining(deadline));
-    promise.then((value) => { clearTimeout(timer); resolve(value); }, (error: unknown) => { clearTimeout(timer); reject(asNetworkError(error)); });
+    const cleanup = () => { clearTimeout(timer); signal?.removeEventListener("abort", cancel); };
+    const cancel = () => { cleanup(); reject(new PublicWebError("timeout", "Public request was cancelled")); };
+    const timer = setTimeout(() => { cleanup(); reject(new PublicWebError("timeout", "Public request timed out")); }, remaining(deadline));
+    signal?.addEventListener("abort", cancel, { once: true });
+    if (signal?.aborted) cancel();
+    promise.then(value => { cleanup(); resolve(value); }, error => { cleanup(); reject(asNetworkError(error)); });
   });
 }
 function asNetworkError(error: unknown): PublicWebError { return error instanceof PublicWebError ? error : new PublicWebError("network", error instanceof Error ? error.message : "Network failure"); }
@@ -447,13 +468,13 @@ export class TavilySearch {
     this.#fetcher = fetcher;
   }
 
-  async search(query: SafePublicQuery, deadline = Date.now() + this.#timeoutMs): Promise<readonly string[]> {
+  async search(query: SafePublicQuery, deadline = Date.now() + this.#timeoutMs, signal?: AbortSignal): Promise<readonly string[]> {
     if (!(query instanceof SafePublicQuery) || !queryValues.has(query)) throw new PublicWebError("denied", "A planned public query is required");
     if (!this.#apiKey) throw new PublicWebError("dependency-unavailable", "Tavily search is not configured");
     const raw = await this.#fetcher.postJson("https://api.tavily.com/search", { authorization: `Bearer ${this.#apiKey}` }, {
       query: queryValues.get(query), search_depth: "basic", max_results: this.#maxResults,
       include_answer: false, include_raw_content: false,
-    }, deadline);
+    }, deadline, signal);
     if (!raw || typeof raw !== "object" || !Array.isArray(Reflect.get(raw, "results"))) throw new PublicWebError("invalid-response", "Tavily response has an invalid shape");
     const urls: string[] = [];
     for (const item of Reflect.get(raw, "results")) {
@@ -466,14 +487,14 @@ export class TavilySearch {
     return urls;
   }
 
-  async supplement(question: string): Promise<SupplementResult> {
-    const query = SafePublicQuery.fromQuestion(question);
+  async supplement(question: string, proposedQuery = question, signal?: AbortSignal): Promise<SupplementResult> {
+    const query = SafePublicQuery.fromProposal(question, proposedQuery);
     if (!query) return { status: "denied" };
     const deadline = Date.now() + this.#timeoutMs;
     try {
-      const urls = await this.search(query, deadline);
+      const urls = await this.search(query, deadline, signal);
       if (urls.length === 0) return { status: "no-evidence" };
-      const settled = await Promise.allSettled(urls.map((url) => this.#fetcher.fetchByDeadline(url, deadline)));
+      const settled = await Promise.allSettled(urls.map((url) => this.#fetcher.fetchByDeadline(url, deadline, signal)));
       const pages = settled.flatMap((result) => result.status === "fulfilled" && result.value.text ? [result.value] : []);
       if (pages.length) return { status: "evidence", pages };
       const failed = settled.find(result => result.status === "rejected");

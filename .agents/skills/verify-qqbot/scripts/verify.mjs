@@ -126,7 +126,7 @@ async function run() {
     await command('typecheck', ['node_modules/typescript/bin/tsc', '--noEmit']);
     await command('tests', ['--test', '--test-concurrency=1', ...readdirSync(join(app, 'test')).filter(name => name.endsWith('.test.ts')).map(name => `test/${name}`)], 'loopback');
     const webCase = JSON.parse(await command('web-case-offline', [join(skill, 'scripts/web-case.mjs'), '--case', join(skill, 'cases/web-primary.json'), '--proof', join(evidence, 'web-case')]));
-    assert.equal(webCase.status, 'passed', 'Captured offline web QA failed'); assert.equal(webCase.mode, 'offline'); assert.equal(webCase.checks.searchQuery, true); assert.equal(webCase.checks.secondCallWebEvidence, true); assert.equal(webCase.cleanup.scratchRemoved, true); json(join(evidence, 'web-case.json'), webCase);
+    assert.equal(webCase.status, 'passed', 'Captured offline web QA failed'); assert.equal(webCase.mode, 'offline'); assert.equal(webCase.checks.searchQuery, true); assert.equal(webCase.checks.answerCallWebEvidence, true); assert.equal(webCase.cleanup.scratchRemoved, true); json(join(evidence, 'web-case.json'), webCase);
     const launcher = JSON.parse(await command('windows-launcher', [join(skill, 'scripts/launcher-fixture.mjs'), manifest.scratch, evidence], 'loopback'));
     assert.equal(launcher.status, process.platform === 'win32' ? 'VERIFIED_LOCAL_LAUNCHER' : 'VERIFIED_UNREACHABLE');
     json(join(evidence, 'launcher.json'), launcher);

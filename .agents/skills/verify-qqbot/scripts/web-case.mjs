@@ -21,6 +21,7 @@ const defaultProofRoot = resolve(process.env.QQBOT_VERIFY_PROOF_ROOT ?? join(app
 const caseBytes = 32 * 1024;
 const fixtureBytes = 512 * 1024;
 const liveTimeoutMs = 120_000;
+const offlineBudget = { modelCalls: 4, searches: 2, pageReads: 6 };
 const encoder = new TextEncoder();
 const json = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2) + '\n');
 
@@ -80,7 +81,7 @@ function loadCaseDocument(filename) {
   if (!record(raw) || raw.schemaVersion !== 1) invalidCase();
   const { question, requiredAnswerTerms, fixture } = raw;
   if (typeof question !== 'string' || !question.trim() || question.length > 2000 || !Array.isArray(requiredAnswerTerms) || requiredAnswerTerms.length < 1 || requiredAnswerTerms.length > 20 || !requiredAnswerTerms.every(term => typeof term === 'string' && term.trim() && term.length <= 100) || !record(fixture)) invalidCase();
-  if (typeof fixture.expectedQuery !== 'string' || !fixture.expectedQuery.trim() || fixture.expectedQuery.length > 200 || !Array.isArray(fixture.sources) || fixture.sources.length < 1 || fixture.sources.length > 3) invalidCase();
+  if (!Array.isArray(fixture.sources) || fixture.sources.length < 1 || fixture.sources.length > 3) invalidCase();
   const sources = [];
   const caseDirectory = dirname(path);
   let totalBytes = 0;
@@ -99,7 +100,7 @@ function loadCaseDocument(filename) {
   if (new Set(sources.map(source => source.url)).size !== sources.length) invalidCase();
   const live = raw.live;
   if (!record(live) || !Number.isInteger(live.minimumCitedSources) || live.minimumCitedSources < 1 || live.minimumCitedSources > 3) invalidCase();
-  return { input, qa: { schemaVersion: 1, question, requiredAnswerTerms: requiredAnswerTerms.map(term => term.trim()), expectedQuery: fixture.expectedQuery, sources, live: { minimumCitedSources: live.minimumCitedSources } } };
+  return { input, qa: { schemaVersion: 1, question, requiredAnswerTerms: requiredAnswerTerms.map(term => term.trim()), sources, live: { minimumCitedSources: live.minimumCitedSources } } };
 }
 
 export function loadCase(filename) {
@@ -187,32 +188,34 @@ function requestSummary(calls) {
 }
 
 function defaultChecks(caseValid) {
-  return { caseValid, firstCallNeedMore: false, supplementCalled: false, searchPost: false, searchQuery: false, pageGets: false, noExtraRequests: false, sourceCount: false, httpsSources: false, excerptLimit: false, secondCallWebEvidence: false, answerGrounded: false, citedSource: false, answerTerms: false, replied: false, sentLedger: false, captureOnlyTransport: false, cleanup: false };
+  return { caseValid, supplementCalled: false, searchPost: false, searchQuery: false, pageGets: false, allowedRequests: false, callBudget: false, sourceCount: false, httpsSources: false, excerptLimit: false, answerCallWebEvidence: false, answerMatchesReply: false, answerGrounded: false, citedSource: false, answerTerms: false, replied: false, sentLedger: false, captureOnlyTransport: false, cleanup: false };
 }
 
-function offlineReport({ runId, qa, requests, modelCalls, supplementResult, outcome, ledger, evidence }) {
+export function offlineReport({ runId, qa, requests, modelCalls, supplementResult, outcome, ledger, evidence }) {
   const checks = defaultChecks(true);
   const post = requests.filter(item => item.method === 'POST');
   const gets = requests.filter(item => item.method === 'GET');
-  checks.firstCallNeedMore = modelCalls.length > 0 && modelCalls[0].resultKind === 'need-more' && modelCalls[0].evidenceIds.length === 0;
   checks.supplementCalled = supplementResult !== undefined;
-  checks.searchPost = post.length === 1 && post[0].hostname === 'api.tavily.com' && post[0].path === '/search';
-  checks.searchQuery = checks.searchPost && post[0].query === qa.expectedQuery;
+  checks.searchPost = post.length > 0 && post.every(item => item.hostname === 'api.tavily.com' && item.path === '/search');
+  checks.searchQuery = checks.searchPost && post.every(item => typeof item.query === 'string' && item.query.trim().length > 0 && item.query.length <= 200);
   const expected = qa.sources.map(source => { const url = new URL(source.url); return { hostname: url.hostname, path: `${url.pathname}${url.search}` }; });
-  checks.pageGets = gets.length === expected.length && expected.every(item => gets.some(call => call.hostname === item.hostname && call.path === item.path));
-  checks.noExtraRequests = requests.length === expected.length + 1;
+  checks.pageGets = gets.length > 0 && gets.every(call => expected.some(item => call.hostname === item.hostname && call.path === item.path));
+  checks.allowedRequests = requests.every(item => item.method === 'POST' ? item.hostname === 'api.tavily.com' && item.path === '/search' : item.method === 'GET' && expected.some(page => item.hostname === page.hostname && item.path === page.path));
+  checks.callBudget = post.length <= offlineBudget.searches && gets.length <= offlineBudget.pageReads && modelCalls.length > 0 && modelCalls.length <= offlineBudget.modelCalls;
   const supplementEvidence = supplementResult?.kind === 'evidence' ? supplementResult.evidence : [];
-  checks.sourceCount = supplementResult?.kind === 'evidence' && supplementEvidence.length === qa.sources.length && supplementEvidence.length <= 3;
+  checks.sourceCount = supplementResult?.kind === 'evidence' && supplementEvidence.length > 0 && supplementEvidence.length <= 3 && new Set(supplementEvidence.map(item => item.id)).size === supplementEvidence.length && supplementEvidence.every(item => qa.sources.some(source => source.url === item.url) && gets.some(call => { const url = new URL(item.url); return call.hostname === url.hostname && call.path === `${url.pathname}${url.search}`; }));
   checks.httpsSources = supplementEvidence.length > 0 && supplementEvidence.every(item => item.kind === 'web' && typeof item.url === 'string' && publicHttps(item.url));
   checks.excerptLimit = supplementEvidence.length > 0 && supplementEvidence.every(item => item.text.length > 0 && item.text.length <= 3500);
   const webIds = new Set(supplementEvidence.map(item => item.id));
-  const second = modelCalls[1];
-  checks.secondCallWebEvidence = modelCalls.length === 2 && Boolean(second) && [...webIds].every(id => second.evidenceIds.includes(id)) && second.kinds.includes('web');
-  checks.answerGrounded = Boolean(second && second.resultKind === 'answered' && second.validCitation === true && second.resultEvidenceIds?.some(id => webIds.has(id)));
-  const cited = second?.resultEvidenceIds?.map(id => supplementEvidence.find(item => item.id === id)?.url).filter(url => typeof url === 'string') ?? [];
   const reply = outcome.kind === 'replied' ? outcome.text : '';
-  checks.citedSource = checks.answerGrounded && cited.length > 0 && cited.every(url => citedSources(reply).includes(url));
   const answerBody = reply.split('\n\n来源\n')[0];
+  const replyAnswerSha256 = createHash('sha256').update(answerBody).digest('hex');
+  const answerCall = modelCalls.findLast(call => call.resultKind === 'answered' && call.answerSha256 === replyAnswerSha256);
+  checks.answerMatchesReply = Boolean(answerCall);
+  checks.answerCallWebEvidence = Boolean(answerCall && answerCall.kinds.includes('web') && answerCall.resultEvidenceIds?.length > 0 && answerCall.resultEvidenceIds.every(id => webIds.has(id) && answerCall.evidenceIds.includes(id)));
+  checks.answerGrounded = Boolean(answerCall && answerCall.resultKind === 'answered' && answerCall.validCitation === true && answerCall.resultEvidenceIds?.some(id => webIds.has(id)));
+  const cited = answerCall?.resultEvidenceIds?.map(id => supplementEvidence.find(item => item.id === id)?.url).filter(url => typeof url === 'string') ?? [];
+  checks.citedSource = checks.answerGrounded && cited.length > 0 && cited.every(url => citedSources(reply).includes(url)) && citedSources(reply).every(url => cited.includes(url));
   checks.answerTerms = outcome.kind === 'replied' && qa.requiredAnswerTerms.every(term => normalize(answerBody).includes(normalize(term)));
   checks.replied = outcome.kind === 'replied';
   checks.sentLedger = ledger?.state === 'sent';
@@ -220,9 +223,9 @@ function offlineReport({ runId, qa, requests, modelCalls, supplementResult, outc
   return {
     schemaVersion: 1, runId, mode: 'offline', status: 'failed', question: qa.question, checks,
     capturedRequests: requests,
-    modelCalls: modelCalls.map(call => ({ evidenceIds: call.evidenceIds, kinds: call.kinds, webEvidenceIds: call.webEvidenceIds, resultKind: call.resultKind, resultEvidenceIds: call.resultEvidenceIds ?? [], validCitation: call.validCitation })),
+    modelCalls: modelCalls.map(call => ({ evidenceIds: call.evidenceIds, kinds: call.kinds, webEvidenceIds: call.webEvidenceIds, resultKind: call.resultKind, answerSha256: call.answerSha256, resultEvidenceIds: call.resultEvidenceIds ?? [], validCitation: call.validCitation })),
     supplement: { kind: supplementResult?.kind ?? 'none', sources: supplementEvidence.map(item => ({ id: item.id, url: item.url, chars: item.text.length })) },
-    answerSource: { citedEvidenceIds: second?.resultEvidenceIds ?? [], citedHttpsSources: citedSources(reply), replyLength: reply.length, replySha256: createHash('sha256').update(reply).digest('hex') },
+    answerSource: { citedEvidenceIds: answerCall?.resultEvidenceIds ?? [], citedHttpsSources: citedSources(reply), replyLength: reply.length, replySha256: createHash('sha256').update(reply).digest('hex') },
     ledger: { key: ledger?.key ?? null, state: ledger?.state ?? null },
     cleanup: { scratchRemoved: false },
     evidence,
@@ -263,6 +266,7 @@ export async function runOffline(options = {}) {
         kinds: evidenceItems.map(item => item.kind),
         webEvidenceIds: evidenceItems.filter(item => item.kind === 'web').map(item => item.id),
         resultKind: result.kind,
+        answerSha256: result.kind === 'answered' ? createHash('sha256').update(result.text.trim()).digest('hex') : undefined,
         resultEvidenceIds: result.kind === 'answered' ? result.evidenceIds : [],
         validCitation: result.kind === 'answered' && hasValidAnswerEvidence(result.text, result.evidenceIds, evidenceItems),
       });

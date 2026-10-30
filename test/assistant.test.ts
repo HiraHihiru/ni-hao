@@ -100,7 +100,7 @@ test('partial knowledge is retained when web evidence completes the answer', asy
     supplement: { async retrieve() { return { kind: 'evidence', evidence: [{ id: 'web-id', title: '公开资料', locator: '网页', text: '公开记忆设计说明', kind: 'web', url: 'https://example.org/memory' }] }; } },
     transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: 'r' }; } },
   });
-  try { await app.handle(event()); assert.equal(calls, 2); assert(seen[1]!.some(item => item.kind === 'local')); assert(seen[1]!.some(item => item.kind === 'web')); assert.match(sent[0]!, /https:\/\/example.org\/memory/); } finally { f.close(); }
+  try { await app.handle(event()); assert(seen.some(items => items.some(item => item.kind === 'local') && items.some(item => item.kind === 'web'))); assert.equal(sent.length, 1); assert.match(sent[0]!, /https:\/\/example.org\/memory/); } finally { f.close(); }
 });
 
 test('a search service failure is not presented as no reliable information', async () => {

@@ -317,3 +317,19 @@ test('repeated local search receives bounded tool state instead of leaking an in
     assert(!replies[0]!.includes('Agent重复请求'));
   } finally { f.close(); }
 });
+
+test('a thrown SDK tool failure stops further model calls and preserves failure diagnosis', async () => {
+  const f = fixture(); let calls = 0; const replies: string[] = [];
+  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
+    model: { async answer() { return { kind: 'unknown' }; }, async act() { calls++; return { kind: 'search', query: 'memory' }; } },
+    supplement: { async retrieve() { throw new Error('synthetic transport failure'); } },
+    transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
+  });
+  try {
+    await app.handle(event());
+    assert.equal(calls, 1);
+    assert.equal(replies.length, 1);
+    assert.match(replies[0]!, /服务暂时不可用/);
+    assert(f.store.diagnostics(group, '9')?.some(item => item.stage === 'supplement' && item.result === 'failed' && item.errorCategory === 'supplement'));
+  } finally { f.close(); }
+});

@@ -14,6 +14,7 @@ interface WebCaseReport {
   checks: Record<string, boolean>;
   capturedRequests: Array<{ method: string; hostname: string; path: string; query?: string }>;
   modelCalls: Array<{ evidenceIds: string[]; resultKind: string; answerSha256?: string; resultEvidenceIds?: string[] }>;
+  agent?: { actions: string[]; supplementQuery: string | null; supplementSignalProvided: boolean };
   supplement: { kind: string; sources: Array<{ url: string; chars: number }> };
   answerSource: { citedHttpsSources: string[] };
   cleanup: { scratchRemoved: boolean };
@@ -69,7 +70,10 @@ test('offline case drives the real assistant, supplement, search and fetcher cha
     const { report, evidence, scratch } = await webCase.runOffline({ casePath: canonical, proofRoot });
     assert.equal(report.status, 'passed', JSON.stringify(report.checks));
     assert.equal(report.mode, 'offline');
-    for (const check of ['searchPost', 'searchQuery', 'pageGets', 'allowedRequests', 'callBudget', 'sourceCount', 'httpsSources', 'excerptLimit', 'answerCallWebEvidence', 'answerMatchesReply', 'answerGrounded', 'citedSource', 'answerTerms', 'replied', 'sentLedger', 'captureOnlyTransport', 'cleanup']) assert.equal(report.checks[check], true, check);
+    for (const check of ['agentLoop', 'supplementQueryForwarded', 'searchPost', 'searchQuery', 'pageGets', 'allowedRequests', 'callBudget', 'sourceCount', 'httpsSources', 'excerptLimit', 'answerCallWebEvidence', 'answerMatchesReply', 'answerGrounded', 'citedSource', 'answerTerms', 'replied', 'sentLedger', 'captureOnlyTransport', 'cleanup']) assert.equal(report.checks[check], true, check);
+    assert.deepEqual(report.agent?.actions, ['local-search', 'search', 'answered']);
+    assert.equal(report.agent?.supplementQuery, report.capturedRequests.find(item => item.method === 'POST')?.query);
+    assert.equal(report.agent?.supplementSignalProvided, true);
     assert(report.capturedRequests.some(item => item.method === 'POST' && item.hostname === 'api.tavily.com'));
     assert(report.capturedRequests.filter(item => item.method === 'POST').every(item => Boolean(item.query?.trim())));
     assert(report.capturedRequests.some((item) => item.method === 'GET' && item.hostname === 'docs.example' && item.path === '/mcp-permissions'));
@@ -95,11 +99,12 @@ test('offline verdict accepts alternate bounded traces and rejects broken eviden
     assert.equal(report.status, 'passed');
     const capture = JSON.parse(readFileSync(join(evidence, 'capture.json'), 'utf8')) as {
       modelCalls: WebCaseReport['modelCalls'];
+      supplementCall: { question: string; proposedQuery: string; signalProvided: boolean };
       supplement: { kind: string; evidence: Array<{ id: string; url: string }> };
       reply: string; ledger: { key: string; state: string; sent: number };
     };
     const observation = { runId: 'contract', qa: webCase.loadCase(canonical), requests: report.capturedRequests,
-      modelCalls: capture.modelCalls, supplementResult: capture.supplement,
+      modelCalls: capture.modelCalls, supplementResult: capture.supplement, supplementCall: capture.supplementCall,
       outcome: { kind: 'replied', text: capture.reply }, ledger: capture.ledger, evidence };
     const passed = (input: typeof observation) => Object.entries(webCase.offlineReport(input).checks).filter(([key]) => key !== 'cleanup').every(([, value]) => value);
     assert.equal(passed(observation), true);

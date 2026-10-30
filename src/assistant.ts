@@ -1,3 +1,7 @@
+import { generateText, isStepCount, tool } from 'ai';
+import type { LanguageModelV4 } from '@ai-sdk/provider';
+import { z } from 'zod';
+import { modelResultSchema } from './model-schema.ts';
 import type { AgentAction, AnswerModel, Evidence, GroupScope, Question, Supplement, Transport, TraceEvent, TurnResult } from './domain.ts';
 import { KnowledgeStore } from './store.ts';
 import { parseGroupEvent } from './onebot.ts';
@@ -102,54 +106,91 @@ export class Assistant {
         let lastActionInvalid = false;
         let publicSearchFailed = false;
         const noWeb = /(?:不要|无需|禁止|不能|请勿|别)(?:联网|上网|搜索网络|使用网络)|(?:^|请|[，。!！\s])(?:只|仅)(?:查|用|看|根据)(?:本地|知识库)/u.test(question.text);
-        for (let step = 1; step <= 4; step++) {
-          const modelStarted = performance.now();
-          trace('model', 'started', modelStarted, evidence.map(item => item.id));
-          let action: AgentAction;
-          try { action = await cancellable(() => model.act!(question.text, evidence, step, { toolsUsed, ...(lastToolResult ? { lastToolResult } : {}), ...(lastActionInvalid ? { lastActionInvalid: true } : {}) }, deadlineSignal), deadlineSignal); }
-          catch (error) { trace('model', deadlineSignal.aborted ? 'cancelled' : 'failed', modelStarted, evidence.map(item => item.id), deadlineSignal.aborted ? 'cancelled' : 'model'); throw error; }
-          trace('model', action.kind === 'invalid' ? 'failed' : action.kind === 'search' || action.kind === 'local-search' ? 'need-more' : action.kind, modelStarted, action.kind === 'answered' ? action.evidenceIds : evidence.map(item => item.id), action.kind === 'invalid' ? 'model' : undefined);
-          if ((action.kind === 'unknown' || action.kind === 'need-more') && step === 3 && !noWeb && supplement && !evidence.length && toolsUsed.includes('local-search') && !toolsUsed.includes('public-search')) action = { kind: 'search', query: question.text };
-          if (action.kind === 'invalid') { lastActionInvalid = true; text = '模型或检索服务暂时不可用，请稍后重试。这不是知识库没有答案。'; continue; }
-          lastActionInvalid = false;
-          if (action.kind === 'answered') {
-            text = render(action.text, action.evidenceIds, evidence);
-            if (publicSearchFailed && hasValidAnswerEvidence(action.text, action.evidenceIds, evidence)) text += '\n\n公开检索暂时不可用，以上仅回答已有依据的部分。';
-            break;
-          }
-          if (action.kind === 'unknown' || action.kind === 'need-more') {
-            if (step < 3 && !noWeb && supplement && !evidence.length && toolsUsed.includes('local-search') && !toolsUsed.includes('public-search')) continue;
-            text = publicSearchFailed ? '公开检索服务暂时不可用，现有证据不足以回答。' : '现有证据不足以支持可靠答案，暂时不知道。'; break;
-          }
-          if (action.kind === 'local-search') {
-            if (toolsUsed.includes('local-search')) { lastToolResult = 'empty'; continue; }
-            toolsUsed.push('local-search');
+        let step = 0;
+        let finished = false;
+        let toolFailure: { error: unknown } | undefined;
+        const actionModel: LanguageModelV4 = {
+          specificationVersion: 'v4', provider: 'qqbot-actions', modelId: 'bounded-knowledge-agent', supportedUrls: {},
+          async doGenerate() {
+            step++;
+            const modelStarted = performance.now();
+            trace('model', 'started', modelStarted, evidence.map(item => item.id));
+            let action: AgentAction;
+            try { action = await cancellable(() => model.act!(question.text, evidence, step, { toolsUsed, ...(lastToolResult ? { lastToolResult } : {}), ...(lastActionInvalid ? { lastActionInvalid: true } : {}) }, deadlineSignal), deadlineSignal); }
+            catch (error) { trace('model', deadlineSignal.aborted ? 'cancelled' : 'failed', modelStarted, evidence.map(item => item.id), deadlineSignal.aborted ? 'cancelled' : 'model'); throw error; }
+            trace('model', action.kind === 'invalid' ? 'failed' : action.kind === 'search' || action.kind === 'local-search' ? 'need-more' : action.kind, modelStarted, action.kind === 'answered' ? action.evidenceIds : evidence.map(item => item.id), action.kind === 'invalid' ? 'model' : undefined);
+            const toolName = action.kind === 'local-search' ? 'localSearch' : action.kind === 'search' ? 'publicSearch' : action.kind === 'invalid' ? 'invalidAction' : 'finish';
+            const input = action.kind === 'local-search' || action.kind === 'invalid' ? {} : action.kind === 'search' ? { query: action.query } : action;
+            return {
+              content: [{ type: 'tool-call', toolCallId: `action-${step}`, toolName, input: JSON.stringify(input) }],
+              finishReason: { unified: 'tool-calls', raw: undefined },
+              usage: { inputTokens: { total: undefined, noCache: undefined, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: undefined, text: undefined, reasoning: undefined } },
+              warnings: [],
+            };
+          },
+          async doStream() { throw new Error('Knowledge action adapter requires generateText'); },
+        };
+        const executeAction = async (input: AgentAction) => {
+          let action = input;
+          try {
+            if ((action.kind === 'unknown' || action.kind === 'need-more') && step === 3 && !noWeb && supplement && !evidence.length && toolsUsed.includes('local-search') && !toolsUsed.includes('public-search')) action = { kind: 'search', query: question.text };
+            if (action.kind === 'invalid') { lastActionInvalid = true; text = '模型或检索服务暂时不可用，请稍后重试。这不是知识库没有答案。'; return { done: false }; }
+            lastActionInvalid = false;
+            if (action.kind === 'answered') {
+              text = render(action.text, action.evidenceIds, evidence);
+              if (publicSearchFailed && hasValidAnswerEvidence(action.text, action.evidenceIds, evidence)) text += '\n\n公开检索暂时不可用，以上仅回答已有依据的部分。';
+              finished = true; return { done: true };
+            }
+            if (action.kind === 'unknown' || action.kind === 'need-more') {
+              if (step < 3 && !noWeb && supplement && !evidence.length && toolsUsed.includes('local-search') && !toolsUsed.includes('public-search')) return { done: false };
+              text = publicSearchFailed ? '公开检索服务暂时不可用，现有证据不足以回答。' : '现有证据不足以支持可靠答案，暂时不知道。'; finished = true; return { done: true };
+            }
+            if (action.kind === 'local-search') {
+              if (toolsUsed.includes('local-search')) { lastToolResult = 'empty'; return { done: false }; }
+              toolsUsed.push('local-search');
+              started = performance.now();
+              trace('retrieval', 'started', started);
+              let localEvidence: Evidence[];
+              try { localEvidence = store.retrieve(question.group, question.text, 4); evidence = mergeEvidence(evidence, localEvidence); }
+              catch (error) { trace('retrieval', signal?.aborted ? 'cancelled' : 'failed', started, [], signal?.aborted ? 'cancelled' : 'retrieval'); throw error; }
+              trace('retrieval', localEvidence.length ? 'ok' : 'empty', started, localEvidence.map(item => item.id));
+              lastToolResult = localEvidence.length ? 'evidence' : 'empty';
+              return { done: false };
+            }
+            if (noWeb) { text = '按照你的要求未联网，现有知识不足以回答。'; finished = true; return { done: true }; }
+            if (!supplement) { text = '公开检索尚未配置，现有证据不足以回答。'; finished = true; return { done: true }; }
+            if (!SafePublicQuery.fromProposal(question.text, action.query)) { text = '无法形成符合数据边界的查询，暂时不知道。'; finished = true; return { done: true }; }
             started = performance.now();
-            trace('retrieval', 'started', started);
-            let localEvidence: Evidence[];
-            try { localEvidence = store.retrieve(question.group, question.text, 4); evidence = mergeEvidence(evidence, localEvidence); }
-            catch (error) { trace('retrieval', signal?.aborted ? 'cancelled' : 'failed', started, [], signal?.aborted ? 'cancelled' : 'retrieval'); throw error; }
-            trace('retrieval', localEvidence.length ? 'ok' : 'empty', started, localEvidence.map(item => item.id));
-            lastToolResult = localEvidence.length ? 'evidence' : 'empty';
-            continue;
+            trace('supplement', 'started', started);
+            let result;
+            const query = action.query;
+            try { result = await cancellable(() => supplement.retrieve(question.text, query, deadlineSignal), deadlineSignal); }
+            catch (error) { trace('supplement', deadlineSignal.aborted ? 'cancelled' : 'failed', started, [], deadlineSignal.aborted ? 'cancelled' : 'supplement'); throw error; }
+            toolsUsed.push('public-search');
+            lastToolResult = result.kind;
+            trace('supplement', result.kind === 'evidence' ? 'ok' : result.kind, started, result.kind === 'evidence' ? result.evidence.map(item => item.id) : [], result.kind === 'failed' ? 'supplement' : undefined);
+            if (result.kind === 'failed') { publicSearchFailed = true; return { done: false }; }
+            if (result.kind === 'empty' && step === 4) { text = '公开检索没有找到资料，现有证据不足以回答。'; finished = true; return { done: true }; }
+            if (result.kind !== 'evidence') return { done: false };
+            evidence = mergeEvidence(evidence, result.evidence);
+            if (step === 4) { text = publicSearchFailed ? '公开检索服务暂时不可用，现有证据不足以回答。' : '证据不足或已达到检索步数上限，暂时不知道。'; finished = true; return { done: true }; }
+            return { done: false };
+          } catch (error) {
+            toolFailure = { error }; finished = true;
+            return { done: true };
           }
-          if (noWeb) { text = '按照你的要求未联网，现有知识不足以回答。'; break; }
-          if (!supplement) { text = '公开检索尚未配置，现有证据不足以回答。'; break; }
-          if (!SafePublicQuery.fromProposal(question.text, action.query)) { text = '无法形成符合数据边界的查询，暂时不知道。'; break; }
-          started = performance.now();
-          trace('supplement', 'started', started);
-          let result;
-          try { result = await cancellable(() => supplement.retrieve(question.text, action.query, deadlineSignal), deadlineSignal); }
-          catch (error) { trace('supplement', deadlineSignal.aborted ? 'cancelled' : 'failed', started, [], deadlineSignal.aborted ? 'cancelled' : 'supplement'); throw error; }
-          toolsUsed.push('public-search');
-          lastToolResult = result.kind;
-          trace('supplement', result.kind === 'evidence' ? 'ok' : result.kind, started, result.kind === 'evidence' ? result.evidence.map(item => item.id) : [], result.kind === 'failed' ? 'supplement' : undefined);
-          if (result.kind === 'failed') { publicSearchFailed = true; continue; }
-          if (result.kind === 'empty' && step === 4) { text = '公开检索没有找到资料，现有证据不足以回答。'; break; }
-          if (result.kind !== 'evidence') continue;
-          evidence = mergeEvidence(evidence, result.evidence);
-          if (step === 4) { text = publicSearchFailed ? '公开检索服务暂时不可用，现有证据不足以回答。' : '证据不足或已达到检索步数上限，暂时不知道。'; break; }
-        }
+        };
+        await generateText({
+          model: actionModel, prompt: 'Answer the current group question using scoped evidence.', maxRetries: 0,
+          abortSignal: deadlineSignal, stopWhen: [isStepCount(4), () => finished],
+          tools: {
+            localSearch: tool({ description: 'Search knowledge visible to this group.', inputSchema: z.object({}), execute: () => executeAction({ kind: 'local-search' }) }),
+            publicSearch: tool({ description: 'Search public sources using a permitted query.', inputSchema: z.object({ query: z.string().max(160) }), execute: ({ query }) => executeAction({ kind: 'search', query }) }),
+            finish: tool({ description: 'Answer using evidence or report insufficient knowledge.', inputSchema: modelResultSchema, execute: executeAction }),
+            invalidAction: tool({ description: 'Report malformed model output within the step budget.', inputSchema: z.object({}), execute: () => executeAction({ kind: 'invalid' }) }),
+          },
+        });
+        if (toolFailure) throw toolFailure.error;
         if (lastToolResult === 'failed' && text === '现有证据不足以支持可靠答案，暂时不知道。') text = '公开检索服务暂时不可用，现有证据不足以回答。';
         else if (lastToolResult === 'empty' && toolsUsed.at(-1) === 'public-search' && text === '现有证据不足以支持可靠答案，暂时不知道。') text = '公开检索没有找到资料，现有证据不足以回答。';
       } else if (answer.kind !== 'answered') {

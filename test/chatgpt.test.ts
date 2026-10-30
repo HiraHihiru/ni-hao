@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ChatGPTPlanModel } from '../src/chatgpt.ts';
+import { CommandCodeModel } from '../src/model.ts';
 import type { Evidence } from '../src/domain.ts';
 import { streamResponse } from '../vendor/siwc-local/dist/responses.js';
 
@@ -80,4 +81,34 @@ test('stream output cap aborts the request and never accepts a partial answer', 
     return { text: '{"kind":"unknown"}' };
   } });
   await assert.rejects(model.answer('问题', evidence), { name: 'AbortError' });
+});
+
+test('CommandCode uses SDK structured output with retries disabled and keeps service failures', async () => {
+  let calls = 0;
+  let requestBody: Record<string, unknown> | undefined;
+  const model = new CommandCodeModel({ apiKey: 'synthetic-key', baseUrl: 'https://example.org/v1', model: 'synthetic-model' }, async (url, init) => {
+    calls++;
+    assert.equal(String(url), 'https://example.org/v1/chat/completions');
+    assert.equal(init?.redirect, 'error');
+    requestBody = JSON.parse(String(init?.body));
+    return Response.json({ choices: [{ message: { content: JSON.stringify({ kind: 'answered', text: '有依据的回答', evidenceIds: ['note-1'] }) } }] });
+  });
+  assert.deepEqual(await model.answer('问题', evidence), { kind: 'answered', text: '有依据的回答', evidenceIds: ['note-1'] });
+  assert.equal(calls, 1);
+  assert.equal(requestBody?.max_tokens, 1800);
+  assert.equal(requestBody?.stream, undefined);
+  assert.equal(requestBody?.response_format && (requestBody.response_format as { type: string }).type, 'json_schema');
+
+  const failing = new CommandCodeModel({ apiKey: 'synthetic-key', baseUrl: 'https://example.org/v1', model: 'synthetic-model' }, async () => {
+    calls++;
+    return new Response('failure', { status: 503 });
+  });
+  await assert.rejects(failing.answer('问题', evidence), /Service returned HTTP 503/);
+  assert.equal(calls, 2);
+});
+
+test('CommandCode converts structured parse failures into invalid agent actions', async () => {
+  const model = new CommandCodeModel({ apiKey: 'synthetic-key', baseUrl: 'https://example.org/v1', model: 'synthetic-model' }, async () =>
+    Response.json({ choices: [{ message: { content: 'not json' } }] }));
+  assert.deepEqual(await model.act('问题', evidence, 1, { toolsUsed: [] }), { kind: 'invalid' });
 });

@@ -12,13 +12,11 @@ import { importNotionSnapshot } from './notion-snapshot.ts';
 import { chatGPTClient, ChatGPTPlanModel } from './chatgpt.ts';
 import { diagnose } from './diagnostics.ts';
 import { modelAcceptance } from './model-acceptance.ts';
+import { PublicSupplement } from './supplement.ts';
+import { TavilySearch } from './public-web.ts';
 
 function configuredSupplement(): Supplement {
-  return { async retrieve(question) {
-    const { PublicSupplement } = await import('./supplement.ts');
-    const { TavilySearch } = await import('./public-web.ts');
-    return new PublicSupplement(new TavilySearch({ apiKey: process.env.TAVILY_API_KEY })).retrieve(question);
-  } };
+  return new PublicSupplement(new TavilySearch({ apiKey: process.env.TAVILY_API_KEY }));
 }
 
 export function configuredModel(signal?: AbortSignal): AnswerModel {

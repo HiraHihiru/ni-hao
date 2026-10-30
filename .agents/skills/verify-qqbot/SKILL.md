@@ -42,11 +42,11 @@ node .agents/skills/verify-qqbot/scripts/web-case.mjs --live
 
 `run` 还在独立数据库上驱动 model-check 的合成代表问题、错误群失败与 diagnose 的只读查询，确认这些命令不创建消息账本记录。model-acceptance.json 和 diagnosis.json 保留结果。真实模型验收需要另行加载个人配置执行 model-check，不属于默认离线运行。
 
-`run` 同时执行 `scripts/web-case.mjs` 的公开代表用例。默认离线用例在全新 SQLite 与事件上使用空知识库，驱动真实 `Assistant → PublicSupplement → TavilySearch → PublicHttpFetcher.forTesting` 链路；假 DNS、Tavily JSON 和网页仍经过生产正文提取、3500 字符摘录与引用渲染。记录模型调用，捕获传输只记录回复并返回确认，最终核对非空有界的搜索 POST 查询词、实际页面 GET、最终回答调用中的网页证据、必需回答词、HTTPS 来源和 `sent` 账本。
+`run` 同时执行 `scripts/web-case.mjs` 的公开代表用例。默认离线用例在全新 SQLite 与事件上使用空知识库，驱动真实 `Assistant` 的 AI SDK 工具循环和 `PublicSupplement → TavilySearch → PublicHttpFetcher.forTesting` 链路；合成 Agent 依次选择本地检索、提出公开查询并基于抓取证据回答。假 DNS、Tavily JSON 和网页仍经过生产正文提取、3500 字符摘录与引用渲染。记录每个 Agent 动作、实际补充查询和回答模型调用；捕获传输只记录回复并返回确认。最终核对搜索 POST 查询词、实际页面 GET、回答调用已见过的网页证据、必需回答词、HTTPS 来源、预算和 `sent` 账本。该用例验证 SDK 循环与应用工具执行边界，不验证真实模型选择质量。
 
 ## Captured web QA
 
-`run` 的 synthetic-agent-replay 使用 `--agent-demo` 驱动合成 Agent，核对本地回答与账本；各 Agent 分支的测试范围见[回放功能地图](features/replay.md#agent-行为与证明范围)。下面的离线 web-case 使用仅实现 `answer()` 的合成模型，走传统补充路径；它与 Agent 工具选择测试分别取证，尚无合成 Agent 串联完整假搜索网络的同一路径证明。
+`run` 的 synthetic-agent-replay 使用 `--agent-demo` 驱动合成 Agent，核对本地回答与账本；各 Agent 分支的测试范围见[回放功能地图](features/replay.md#agent-行为与证明范围)。离线 web-case 使用 `act()` 合成 Agent 经 AI SDK 循环完成本地空检索、公开搜索和引用回答，同时保留可供传统调用路径使用的 `answer()`，并验证完整假搜索网络链路。
 
 默认命令执行一个代表性公开用例，不访问真实服务：
 
@@ -62,7 +62,7 @@ node .agents/skills/verify-qqbot/scripts/web-case.mjs --case .agents/skills/veri
 
 功能地图中的真实联网和真实 NapCat 入口有独立前提。默认运行只执行它们的边界测试和本地协议替身，`features.json` 必须保留未驱动的 live 入口。不能把这些入口替换为 demo 后宣告整张地图通过。
 
-离线判定不锁定搜索词措辞或两次模型调用。验收脚本上限为 4 次模型调用、2 次搜索和 6 次页面 GET，所有请求仍须属于 Tavily 搜索或当前用例允许的网页。最终回答只能引用该调用已见过、且实际抓取的网页证据。替代轨迹、缺证据、越界请求、超预算和重复发送由 `test/verify-web-case.test.ts` 验证。产品已实现最多四步的 Agent 工具循环；这些合成行为证明执行与边界，不证明真实模型决策质量。迁移范围见 [Agent 验证说明](../../../docs/agent-verification.md)。
+离线判定不锁定搜索词措辞或模型调用数量。验收脚本上限为 4 个 Agent 模型调用、2 次搜索和 6 次页面 GET，所有请求仍须属于 Tavily 搜索或当前用例允许的网页。补充器收到 Agent 提议的查询和回合取消信号。最终回答只能引用该调用已见过、且实际抓取的网页证据。替代轨迹、缺证据、越界请求、超预算和重复发送由 `test/verify-web-case.test.ts` 验证。产品已实现最多四步的 Agent SDK 工具循环；合成行为证明 SDK schema/loop 执行与应用边界，不证明真实模型决策质量。迁移范围见 [Agent 验证说明](../../../docs/agent-verification.md)。
 
 ## Evidence
 

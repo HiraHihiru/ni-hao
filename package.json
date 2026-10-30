@@ -19,8 +19,12 @@
     "typescript": "5.9.3"
   },
   "dependencies": {
+    "@ai-sdk/openai-compatible": "3.0.81",
+    "@ai-sdk/provider": "4.0.34",
     "@siwc/local": "file:vendor/siwc-local",
+    "ai": "7.0.157",
     "cheerio": "1.1.2",
-    "ws": "8.22.0"
+    "ws": "8.22.0",
+    "zod": "4.6.7"
   }
 }

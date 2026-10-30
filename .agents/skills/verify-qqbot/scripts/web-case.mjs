@@ -188,14 +188,18 @@ function requestSummary(calls) {
 }
 
 function defaultChecks(caseValid) {
-  return { caseValid, supplementCalled: false, searchPost: false, searchQuery: false, pageGets: false, allowedRequests: false, callBudget: false, sourceCount: false, httpsSources: false, excerptLimit: false, answerCallWebEvidence: false, answerMatchesReply: false, answerGrounded: false, citedSource: false, answerTerms: false, replied: false, sentLedger: false, captureOnlyTransport: false, cleanup: false };
+  return { caseValid, agentLoop: false, supplementCalled: false, supplementQueryForwarded: false, searchPost: false, searchQuery: false, pageGets: false, allowedRequests: false, callBudget: false, sourceCount: false, httpsSources: false, excerptLimit: false, answerCallWebEvidence: false, answerMatchesReply: false, answerGrounded: false, citedSource: false, answerTerms: false, replied: false, sentLedger: false, captureOnlyTransport: false, cleanup: false };
 }
 
-export function offlineReport({ runId, qa, requests, modelCalls, supplementResult, outcome, ledger, evidence }) {
+export function offlineReport({ runId, qa, requests, modelCalls, supplementResult, supplementCall, outcome, ledger, evidence }) {
   const checks = defaultChecks(true);
   const post = requests.filter(item => item.method === 'POST');
   const gets = requests.filter(item => item.method === 'GET');
   checks.supplementCalled = supplementResult !== undefined;
+  const actions = modelCalls.map(call => call.actionKind).filter(Boolean);
+  const searchAction = modelCalls.find(call => call.actionKind === 'search');
+  checks.agentLoop = actions.indexOf('local-search') >= 0 && actions.indexOf('search') > actions.indexOf('local-search') && actions.indexOf('answered') > actions.indexOf('search') && actions.length <= offlineBudget.modelCalls;
+  checks.supplementQueryForwarded = Boolean(searchAction && supplementCall?.proposedQuery === searchAction.proposedQuery && supplementCall?.signalProvided === true);
   checks.searchPost = post.length > 0 && post.every(item => item.hostname === 'api.tavily.com' && item.path === '/search');
   checks.searchQuery = checks.searchPost && post.every(item => typeof item.query === 'string' && item.query.trim().length > 0 && item.query.length <= 200);
   const expected = qa.sources.map(source => { const url = new URL(source.url); return { hostname: url.hostname, path: `${url.pathname}${url.search}` }; });
@@ -223,7 +227,8 @@ export function offlineReport({ runId, qa, requests, modelCalls, supplementResul
   return {
     schemaVersion: 1, runId, mode: 'offline', status: 'failed', question: qa.question, checks,
     capturedRequests: requests,
-    modelCalls: modelCalls.map(call => ({ evidenceIds: call.evidenceIds, kinds: call.kinds, webEvidenceIds: call.webEvidenceIds, resultKind: call.resultKind, answerSha256: call.answerSha256, resultEvidenceIds: call.resultEvidenceIds ?? [], validCitation: call.validCitation })),
+    modelCalls: modelCalls.map(call => ({ actionKind: call.actionKind, proposedQuery: call.proposedQuery, evidenceIds: call.evidenceIds, kinds: call.kinds, webEvidenceIds: call.webEvidenceIds, resultKind: call.resultKind, answerSha256: call.answerSha256, resultEvidenceIds: call.resultEvidenceIds ?? [], validCitation: call.validCitation })),
+    agent: { actions, supplementQuery: supplementCall?.proposedQuery ?? null, supplementSignalProvided: supplementCall?.signalProvided ?? false },
     supplement: { kind: supplementResult?.kind ?? 'none', sources: supplementEvidence.map(item => ({ id: item.id, url: item.url, chars: item.text.length })) },
     answerSource: { citedEvidenceIds: answerCall?.resultEvidenceIds ?? [], citedHttpsSources: citedSources(reply), replyLength: reply.length, replySha256: createHash('sha256').update(reply).digest('hex') },
     ledger: { key: ledger?.key ?? null, state: ledger?.state ?? null },
@@ -238,7 +243,7 @@ export async function runOffline(options = {}) {
   const runId = randomUUID();
   const evidence = evidenceDirectory(proofRoot);
   const scratch = scratchDirectory(runId);
-  const capture = { schemaVersion: 1, runId, mode: 'offline', case: casePath, evidence, startedAt: new Date().toISOString(), requests: [], modelCalls: [], supplement: null, reply: null, sent: [], ledger: null };
+  const capture = { schemaVersion: 1, runId, mode: 'offline', case: casePath, evidence, startedAt: new Date().toISOString(), requests: [], modelCalls: [], supplement: null, supplementCall: null, reply: null, sent: [], ledger: null };
   let report;
   let qa;
   try {
@@ -256,12 +261,18 @@ export async function runOffline(options = {}) {
     const { fetcher, calls } = fixtureWire(qa.sources);
     const realSupplement = new PublicSupplement(new TavilySearch({ apiKey: 'synthetic-offline', maxResults: 3, timeoutMs: 5000 }, fetcher));
     let supplementResult;
-    const supplement = { async retrieve(question) { supplementResult = await realSupplement.retrieve(question); return supplementResult; } };
+    let supplementCall;
+    const supplement = { async retrieve(question, proposedQuery, signal) {
+      supplementCall = { question, proposedQuery, signalProvided: signal instanceof AbortSignal };
+      supplementResult = await realSupplement.retrieve(question, proposedQuery, signal);
+      return supplementResult;
+    } };
     const demo = new DemoModel();
     const modelCalls = [];
     const model = { async answer(question, evidenceItems) {
       const result = await demo.answer(question, evidenceItems);
       modelCalls.push({
+        actionKind: result.kind,
         evidenceIds: evidenceItems.map(item => item.id),
         kinds: evidenceItems.map(item => item.kind),
         webEvidenceIds: evidenceItems.filter(item => item.kind === 'web').map(item => item.id),
@@ -271,6 +282,17 @@ export async function runOffline(options = {}) {
         validCitation: result.kind === 'answered' && hasValidAnswerEvidence(result.text, result.evidenceIds, evidenceItems),
       });
       return result;
+    }, async act(question, evidenceItems, step) {
+      if (step === 1) {
+        modelCalls.push({ actionKind: 'local-search', evidenceIds: evidenceItems.map(item => item.id), kinds: evidenceItems.map(item => item.kind), webEvidenceIds: [] });
+        return { kind: 'local-search' };
+      }
+      if (step === 2) {
+        const proposedQuery = question;
+        modelCalls.push({ actionKind: 'search', proposedQuery, evidenceIds: evidenceItems.map(item => item.id), kinds: evidenceItems.map(item => item.kind), webEvidenceIds: evidenceItems.filter(item => item.kind === 'web').map(item => item.id) });
+        return { kind: 'search', query: proposedQuery };
+      }
+      return this.answer(question, evidenceItems);
     } };
     const sent = [];
     const transport = { async send(question, text) { sent.push({ key: question.key, text }); return { kind: 'confirmed', messageId: 'capture-1' }; } };
@@ -289,10 +311,11 @@ export async function runOffline(options = {}) {
     capture.requests = calls.map(call => ({ method: call.method, hostname: call.hostname, path: call.path, pinned: call.pinned, body: call.body }));
     capture.modelCalls = modelCalls;
     capture.supplement = supplementResult;
+    capture.supplementCall = supplementCall;
     capture.reply = outcome.kind === 'replied' ? outcome.text : null;
     capture.sent = sent;
     capture.ledger = ledger;
-    report = offlineReport({ runId, qa, requests, modelCalls, supplementResult, outcome, ledger, evidence });
+    report = offlineReport({ runId, qa, requests, modelCalls, supplementResult, supplementCall, outcome, ledger, evidence });
   } catch (error) {
     report = { schemaVersion: 1, runId, mode: 'offline', status: 'failed', question: qa?.question ?? null, checks: defaultChecks(Boolean(qa)), capturedRequests: [], modelCalls: [], supplement: { kind: 'none', sources: [] }, answerSource: { citedEvidenceIds: [], citedHttpsSources: [], replyLength: 0, replySha256: createHash('sha256').update('').digest('hex') }, ledger: { key: null, state: null }, cleanup: { scratchRemoved: false }, evidence, error: boundedError(error) };
   } finally {

@@ -10,7 +10,7 @@ ChatGPT 使用官方 Sign in with ChatGPT DevKit 的本地运行时，OAuth 令�
 
 首次授权或需要重新登录时，从应用目录执行 `node scripts/chatgpt-login.mjs`，在浏览器选择账号并允许套餐使用。命令不会进行模型推理。用量入口为 https://chatgpt.com/settings/usage 。
 
-每次推理最多等待 45 秒，输出流上限为 32 KiB。引用仍由应用校验和渲染；ChatGPT 只负责基于已检索证据生成结构化回答，不获得本地工具或群消息发送权限。第三方 SDK 来源和唯一修改见 `vendor/siwc-local/README.md`。套餐额度由 ChatGPT 账号管理。
+每次推理最多等待 45 秒，输出流上限为 32 KiB。AI SDK 负责结构化输出 schema 和最多四步的 Agent 循环。CommandCode 经 SDK provider 生成结构化动作；ChatGPT 使用文本兼容桥输出动作 JSON，不原生提供 tools。应用桥接动作并执行本地检索或公开搜索；OAuth、查询边界、证据检查和引用渲染仍由应用负责，模型没有直接群消息发送权限。第三方 SDK 来源和唯一修改见 `vendor/siwc-local/README.md`。套餐额度由 ChatGPT 账号管理。
 
 `COMMANDCODE_API_KEY` 是模型服务凭据。`COMMANDCODE_MODEL` 默认采用 `z-ai/glm-5.3-flash`。`COMMANDCODE_BASE_URL` 默认使用现有 CommandCode 兼容接口。
 

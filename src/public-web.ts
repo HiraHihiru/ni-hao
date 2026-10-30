@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 import { request as httpsRequest } from "node:https";
 import type { RequestOptions } from "node:https";
 import { load } from "cheerio";
+import { SEARCH_BUDGET } from "./search-budget.ts";
 
 export type PageData = Readonly<{ title: string; url: string; text: string }>;
 export type PublicWebErrorCode =
@@ -127,10 +128,10 @@ export class PublicHttpFetcher {
     if (internal && internal.token !== testHookToken) throw new PublicWebError("denied", "Invalid HTTP test hook");
     this.#resolver = internal?.resolver ?? systemResolver;
     this.#dial = internal?.dial ?? systemDial;
-    this.#timeoutMs = options.timeoutMs ?? 10_000;
-    this.#maxBytes = options.maxBytes ?? 512 * 1024;
+    this.#timeoutMs = options.timeoutMs ?? SEARCH_BUDGET.pageTimeoutMs;
+    this.#maxBytes = options.maxBytes ?? SEARCH_BUDGET.pageBytes;
     this.#maxRedirects = options.maxRedirects ?? 3;
-    if (!Number.isFinite(this.#timeoutMs) || this.#timeoutMs <= 0 || this.#timeoutMs > 20_000 || !Number.isInteger(this.#maxBytes) || this.#maxBytes < 1 || this.#maxBytes > 512 * 1024 || !Number.isInteger(this.#maxRedirects) || this.#maxRedirects < 0 || this.#maxRedirects > 3) throw new PublicWebError("denied", "Invalid public request limits");
+    if (!Number.isFinite(this.#timeoutMs) || this.#timeoutMs <= 0 || this.#timeoutMs > SEARCH_BUDGET.supplementMs || !Number.isInteger(this.#maxBytes) || this.#maxBytes < 1 || this.#maxBytes > SEARCH_BUDGET.pageBytes || !Number.isInteger(this.#maxRedirects) || this.#maxRedirects < 0 || this.#maxRedirects > 3) throw new PublicWebError("denied", "Invalid public request limits");
   }
 
   static forTesting(resolver: DnsResolver, dial: HttpDial, options: FetcherOptions = {}): PublicHttpFetcher {
@@ -401,7 +402,7 @@ function assemble(windows: readonly TextWindow[], selected: ReadonlySet<number>,
   return output;
 }
 
-export function selectPublicExcerpt(page: PageData, question: string, maxChars = 3500): string {
+export function selectPublicExcerpt(page: PageData, question: string, maxChars = SEARCH_BUDGET.excerptChars): string {
   const text = page.text.trim();
   if (text.length <= maxChars) return text;
   const windows = passageWindows(text);
@@ -461,10 +462,10 @@ export class TavilySearch {
   readonly #timeoutMs: number;
 
   constructor(config: Readonly<{ apiKey?: string; maxResults?: number; timeoutMs?: number }>, fetcher = new PublicHttpFetcher()) {
-    if (!Number.isFinite(config.maxResults ?? 3) || !Number.isFinite(config.timeoutMs ?? 20_000) || (config.timeoutMs ?? 20_000) <= 0) throw new PublicWebError("denied", "Invalid search limits");
+    if (!Number.isFinite(config.maxResults ?? SEARCH_BUDGET.pagesPerSearch) || !Number.isFinite(config.timeoutMs ?? SEARCH_BUDGET.supplementMs) || (config.timeoutMs ?? SEARCH_BUDGET.supplementMs) <= 0) throw new PublicWebError("denied", "Invalid search limits");
     this.#apiKey = config.apiKey?.trim() || undefined;
-    this.#maxResults = Math.max(1, Math.min(3, Math.trunc(config.maxResults ?? 3)));
-    this.#timeoutMs = Math.min(20_000, config.timeoutMs ?? 20_000);
+    this.#maxResults = Math.max(1, Math.min(SEARCH_BUDGET.pagesPerSearch, Math.trunc(config.maxResults ?? SEARCH_BUDGET.pagesPerSearch)));
+    this.#timeoutMs = Math.min(SEARCH_BUDGET.supplementMs, config.timeoutMs ?? SEARCH_BUDGET.supplementMs);
     this.#fetcher = fetcher;
   }
 

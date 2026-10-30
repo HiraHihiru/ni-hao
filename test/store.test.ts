@@ -54,7 +54,7 @@ test('adjacent context stays within the local-plus-web evidence budget', () => {
     const evidence = store.retrieve(group, 'Agent context', 4);
     assert.equal(evidence.length, 4);
     assert(evidence.every(item => item.text.length <= 1200));
-    assert(evidence.reduce((sum, item) => sum + item.text.length, 0) + 3 * 3500 <= 16000);
+    assert(evidence.reduce((sum, item) => sum + item.text.length, 0) + 5 * 6000 <= 48000);
   } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
 });
 

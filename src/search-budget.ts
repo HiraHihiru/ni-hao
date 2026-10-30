@@ -1,0 +1,13 @@
+export const SEARCH_BUDGET = Object.freeze({
+  steps: 8,
+  turnMs: 120_000,
+  supplementMs: 45_000,
+  pageTimeoutMs: 30_000,
+  pagesPerSearch: 5,
+  pageBytes: 2 * 1024 * 1024,
+  excerptChars: 6000,
+  evidenceCount: 12,
+  evidenceChars: 48_000,
+});
+
+export const SEARCH_TRACE_LIMIT = SEARCH_BUDGET.steps * 4 + 2;

@@ -3,6 +3,7 @@ import type { AcceptanceCaseV1, AcceptanceReportV1, AnswerModel } from './domain
 import { groupScope } from './domain.ts';
 import { KnowledgeStore } from './store.ts';
 import { hasValidAnswerEvidence } from './answer-evidence.ts';
+import { SEARCH_BUDGET } from './search-budget.ts';
 
 function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value); }
 
@@ -32,7 +33,7 @@ export async function modelAcceptance(database: string, scope: string, filename:
     const cited = answer.kind === 'answered' ? answer.evidenceIds.map(id => evidence.find(item => item.id === id)) : [];
     const expectedSource = cited.some(item => item?.url === input.expectedSourceUrl);
     const answerTerms = answer.kind === 'answered' && input.requiredAnswerTerms.every(term => answer.text.normalize('NFKC').toLowerCase().includes(term.normalize('NFKC').toLowerCase()));
-    const report: AcceptanceReportV1 = { schemaVersion: 1, status: answerTerms && citationsValid && expectedSource ? 'passed' : 'failed', checks: { answerTerms, citations: citationsValid, expectedSource }, evidenceIds: answer.kind === 'answered' && citationsValid ? answer.evidenceIds.slice(0, 7) : [] };
+    const report: AcceptanceReportV1 = { schemaVersion: 1, status: answerTerms && citationsValid && expectedSource ? 'passed' : 'failed', checks: { answerTerms, citations: citationsValid, expectedSource }, evidenceIds: answer.kind === 'answered' && citationsValid ? answer.evidenceIds.slice(0, SEARCH_BUDGET.evidenceCount) : [] };
     return report;
   } finally { store.close(); }
 }

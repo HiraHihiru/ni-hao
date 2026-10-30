@@ -1,9 +1,10 @@
 import { z } from 'zod';
+import { SEARCH_BUDGET } from './search-budget.ts';
 
 const answeredSchema = z.object({
   kind: z.literal('answered'),
   text: z.string().refine(value => value.trim().length > 0 && value.length <= 6000),
-  evidenceIds: z.array(z.string()).max(10),
+  evidenceIds: z.array(z.string()).max(SEARCH_BUDGET.evidenceCount),
 });
 
 export const modelResultSchema = z.discriminatedUnion('kind', [

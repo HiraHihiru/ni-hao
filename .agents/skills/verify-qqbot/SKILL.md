@@ -42,7 +42,7 @@ node .agents/skills/verify-qqbot/scripts/web-case.mjs --live
 
 `run` 还在独立数据库上驱动 model-check 的合成代表问题、错误群失败与 diagnose 的只读查询，确认这些命令不创建消息账本记录。model-acceptance.json 和 diagnosis.json 保留结果。真实模型验收需要另行加载个人配置执行 model-check，不属于默认离线运行。
 
-`run` 同时执行 `scripts/web-case.mjs` 的公开代表用例。默认离线用例在全新 SQLite 与事件上使用空知识库，驱动真实 `Assistant` 的 AI SDK 工具循环和 `PublicSupplement → TavilySearch → PublicHttpFetcher.forTesting` 链路；合成 Agent 依次选择本地检索、提出公开查询并基于抓取证据回答。假 DNS、Tavily JSON 和网页仍经过生产正文提取、3500 字符摘录与引用渲染。记录每个 Agent 动作、实际补充查询和回答模型调用；捕获传输只记录回复并返回确认。最终核对搜索 POST 查询词、实际页面 GET、回答调用已见过的网页证据、必需回答词、HTTPS 来源、预算和 `sent` 账本。该用例验证 SDK 循环与应用工具执行边界，不验证真实模型选择质量。
+`run` 同时执行 `scripts/web-case.mjs` 的公开代表用例。默认离线用例在全新 SQLite 与事件上使用空知识库，驱动真实 `Assistant` 的 AI SDK 工具循环和 `PublicSupplement → TavilySearch → PublicHttpFetcher.forTesting` 链路；合成 Agent 依次选择本地检索、提出公开查询并基于抓取证据回答。假 DNS、Tavily JSON 和网页仍经过生产正文提取、6000 字符摘录与引用渲染。记录每个 Agent 动作、实际补充查询和回答模型调用；捕获传输只记录回复并返回确认。最终核对搜索 POST 查询词、实际页面 GET、回答调用已见过的网页证据、必需回答词、HTTPS 来源、预算和 `sent` 账本。该用例验证 SDK 循环与应用工具执行边界，不验证真实模型选择质量。
 
 ## Captured web QA
 
@@ -54,7 +54,7 @@ node .agents/skills/verify-qqbot/scripts/web-case.mjs --live
 node .agents/skills/verify-qqbot/scripts/web-case.mjs --case .agents/skills/verify-qqbot/cases/web-primary.json
 ```
 
-用例格式为版本化 JSON：`schemaVersion`、`question`、`requiredAnswerTerms`，以及与真实来源预期分离的 `fixture` 和 `live`。`fixture.sources` 提供 1 到 3 个 HTTPS URL 和相对用例文件的 HTML 文件；`live.minimumCitedSources` 约束显式真实回放。用例最大 32 KiB，夹具合计最大 512 KiB。用例与夹具先按真实路径和大小校验；夹具必须仍位于用例目录内且为普通文件，链接不能绕过边界。无效或超限输入不复制进证据。HTML 只作为假网络响应，不直接构造 Evidence。
+用例格式为版本化 JSON：`schemaVersion`、`question`、`requiredAnswerTerms`，以及与真实来源预期分离的 `fixture` 和 `live`。`fixture.sources` 提供 1 到 3 个 HTTPS URL 和相对用例文件的 HTML 文件；`live.minimumCitedSources` 约束显式真实回放。用例最大 32 KiB，夹具合计最大 512 KiB（这是用例格式上限，不是生产网页读取上限）。用例与夹具先按真实路径和大小校验；夹具必须仍位于用例目录内且为普通文件，链接不能绕过边界。无效或超限输入不复制进证据。HTML 只作为假网络响应，不直接构造 Evidence。
 
 `--live` 只接受一个用例，使用全新自有数据库和事件执行一次实际 `src/cli.ts replay`，不加 `--demo`，保留 CLI 的捕获式 QQ 传输。它保留模型与搜索 provider 环境，清除所有 `ONEBOT_*`，不构造 OneBot 客户端、不运行 `run` 命令、不额外抓取引用页面、不自动重试。验证用例声明的必需概念词（公开代表用例为 `最小权限`）和至少一个实际引用的公开 HTTPS 来源，不要求固定夹具措辞或 URL。
 
@@ -62,7 +62,7 @@ node .agents/skills/verify-qqbot/scripts/web-case.mjs --case .agents/skills/veri
 
 功能地图中的真实联网和真实 NapCat 入口有独立前提。默认运行只执行它们的边界测试和本地协议替身，`features.json` 必须保留未驱动的 live 入口。不能把这些入口替换为 demo 后宣告整张地图通过。
 
-离线判定不锁定搜索词措辞或模型调用数量。验收脚本上限为 4 个 Agent 模型调用、2 次搜索和 6 次页面 GET，所有请求仍须属于 Tavily 搜索或当前用例允许的网页。补充器收到 Agent 提议的查询和回合取消信号。最终回答只能引用该调用已见过、且实际抓取的网页证据。替代轨迹、缺证据、越界请求、超预算和重复发送由 `test/verify-web-case.test.ts` 验证。产品已实现最多四步的 Agent SDK 工具循环；合成行为证明 SDK schema/loop 执行与应用边界，不证明真实模型决策质量。迁移范围见 [Agent 验证说明](../../../docs/agent-verification.md)。
+离线判定不锁定搜索词措辞或模型调用数量。验收脚本上限为 8 个 Agent 模型调用、8 次搜索和 40 次页面 GET，所有请求仍须属于 Tavily 搜索或当前用例允许的网页。补充器收到 Agent 提议的查询和回合取消信号。最终回答只能引用该调用已见过、且实际抓取的网页证据。替代轨迹、缺证据、越界请求、超预算和重复发送由 `test/verify-web-case.test.ts` 验证。产品已实现最多八步的 Agent SDK 工具循环；合成行为证明 SDK schema/loop 执行与应用边界，不证明真实模型决策质量。迁移范围见 [Agent 验证说明](../../../docs/agent-verification.md)。
 
 ## Evidence
 

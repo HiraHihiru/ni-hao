@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { PublicHttpFetcher, PublicWebError, SafePublicQuery, TavilySearch, type DnsResolver, type HttpDial } from "../src/public-web.ts";
 import { PublicSupplement } from "../src/supplement.ts";
 import { groundedMessages } from "../src/model.ts";
+import { SEARCH_BUDGET } from "../src/search-budget.ts";
 
 const encoder = new TextEncoder();
 const publicDns: DnsResolver = async () => [{ address: "93.184.216.34", family: 4 }];
@@ -112,7 +113,7 @@ test("all DNS answers must be public and the approved address is the dial addres
 });
 
 test("body limits, content type, and absolute stream deadline are enforced", async () => {
-  const overflow = harness([{ chunks: [new Uint8Array(512 * 1024 + 1)] }]);
+  const overflow = harness([{ chunks: [new Uint8Array(SEARCH_BUDGET.pageBytes + 1)] }]);
   await rejectsCode(overflow.fetcher.fetch("https://example.com"), "too-large");
   const binary = harness([{ headers: { "content-type": "application/octet-stream" }, chunks: ["x"] }]);
   await rejectsCode(binary.fetcher.fetch("https://example.com"), "unsupported-content-type");
@@ -200,8 +201,8 @@ test('long article keeps late guidance, drops navigation, and exposes only canon
   const text = result.evidence[0]?.text ?? '';
   assert.match(text, /LATE_GUIDANCE/);
   assert.doesNotMatch(text, /NAV_SENTINEL/);
-  assert.ok(text.length <= 3500);
-  assert.ok(result.evidence.reduce((size, item) => size + item.text.length, 0) <= 10500);
+  assert.ok(text.length <= SEARCH_BUDGET.excerptChars);
+  assert.ok(result.evidence.reduce((size, item) => size + item.text.length, 0) <= SEARCH_BUDGET.excerptChars);
   assert.doesNotThrow(() => groundedMessages('MCP 的权限应该怎么控制？', result.evidence));
   const payload = calls[0]?.body ?? '';
   assert.equal((JSON.parse(payload) as { query?: string }).query, 'MCP 的权限应该怎么控制？');
@@ -220,7 +221,7 @@ test('plain text long page keeps late coverage when no literal query term matche
   if (result.kind !== 'evidence') return;
   const text = result.evidence[0]?.text ?? '';
   assert.match(text, /TAIL_ONLY_GUIDANCE/);
-  assert.ok(text.length <= 3500);
+  assert.ok(text.length <= SEARCH_BUDGET.excerptChars);
 });
 
 async function retrieveHtml(html: string): Promise<string> {
@@ -243,7 +244,7 @@ test('main wins over an unrelated teaser article that precedes it', async () => 
   const text = await retrieveHtml(html);
   assert.match(text, /MAIN_ONLY_GUIDANCE/);
   assert.doesNotMatch(text, /TEASER_SUMMARY/);
-  assert.ok(text.length <= 3500);
+  assert.ok(text.length <= SEARCH_BUDGET.excerptChars);
 });
 
 test('main keeps a useful article that follows a long sibling article', async () => {
@@ -254,7 +255,7 @@ test('main keeps a useful article that follows a long sibling article', async ()
   </main>`;
   const text = await retrieveHtml(html);
   assert.match(text, /LATE_ARTICLE_GUIDANCE/);
-  assert.ok(text.length <= 3500);
+  assert.ok(text.length <= SEARCH_BUDGET.excerptChars);
 });
 
 test('without main every top-level article is kept once', async () => {

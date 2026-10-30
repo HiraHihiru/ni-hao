@@ -42,7 +42,7 @@ test('ChatGPT plan answer preserves grounded JSON and explicitly selects Luna lo
 
 test('ChatGPT agent returns explicit local tool actions through the text protocol', async () => {
   const model = new ChatGPTPlanModel({ async streamResponse(options) {
-    assert.match(options.instructions!, /最多4步/);
+    assert.match(options.instructions!, /最多8步/);
     assert.match(options.instructions!, /local-search/);
     return { text: '{"kind":"local-search"}' };
   } });

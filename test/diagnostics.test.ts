@@ -16,6 +16,7 @@ import { startRuntime } from '../src/runtime.ts';
 import { WebSocketServer } from 'ws';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readProcessIdentity } from '../src/process-identity.ts';
+import { SEARCH_TRACE_LIMIT } from '../src/search-budget.ts';
 
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), 'qqbot-diagnostics-'));
@@ -115,7 +116,7 @@ test('assistant traces bounded metadata while preserving message ledger behavior
     const assistant = new Assistant({ store: f.store, groups: new Set([f.group]), selfId: '42', model: new DemoModel(), transport: { async send() { return { kind: 'confirmed', messageId: 'reply' }; } } });
     await assistant.handle({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: 9, group_id: 101, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: 'ACCEPTANCE_TERM details?' } }] });
     const trace = f.store.diagnostics(f.group, '9');
-    assert(trace && trace.length >= 3); assert(trace.length <= 12); assert(trace.every(event => event.durationMs >= 0));
+    assert(trace && trace.length >= 3); assert(trace.length <= SEARCH_TRACE_LIMIT); assert(trace.every(event => event.durationMs >= 0));
     assert.equal(f.store.state('42:101:9'), 'sent');
   } finally { f.close(); }
 });
@@ -167,10 +168,10 @@ test('trace retention keeps the latest terminal event and remains group scoped',
   const f = fixture();
   try {
     f.store.claim({ key: '42:101:9', group: f.group, messageId: '9', text: 'PRIVATE_QUESTION' });
-    for (let index = 0; index < 20; index++) f.store.recordTrace('42:101:9', { stage: 'model', result: 'started', durationMs: 0, evidenceIds: [] });
+    for (let index = 0; index < SEARCH_TRACE_LIMIT + 8; index++) f.store.recordTrace('42:101:9', { stage: 'model', result: 'started', durationMs: 0, evidenceIds: [] });
     f.store.recordTrace('42:101:9', { stage: 'send', result: 'confirmed', durationMs: 1, evidenceIds: [] });
     const trace = diagnose(f.database, '101', '9').stages;
-    assert.equal(trace.length, 12); assert.equal(trace.at(-1)!.result, 'confirmed');
+    assert.equal(trace.length, SEARCH_TRACE_LIMIT); assert.equal(trace.at(-1)!.result, 'confirmed');
     assert.deepEqual(diagnose(f.database, '102', '9').stages, []);
     assert(!JSON.stringify(trace).includes('PRIVATE_QUESTION'));
   } finally { f.close(); }

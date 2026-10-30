@@ -19,7 +19,7 @@ function fixture(mode: string) {
   });
   const args = ['--import', new URL('./fixtures/search-cli-preload.mjs', import.meta.url).href, 'src/cli.ts'];
   const event = { post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: 9, group_id: 101,
-    message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: mode === 'deep' ? 'Agent memory retries workflow evaluation' : 'Agent memory ' + '请依据公开资料解释长期记忆的访问范围。'.repeat(20) } }] };
+    message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: mode === 'deep' ? 'Agent memory retries workflow evaluation' : mode === 'long' ? 'Agent memory ' + '请依据公开资料解释长期记忆的访问范围。'.repeat(20) : 'Agent memory' } }] };
   return { directory, env, args, event, records: () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)),
     close: () => rmSync(directory, { recursive: true, force: true }) };
 }
@@ -56,6 +56,7 @@ for (const mode of ['long', 'deep']) {
 test('real CLI shutdown cancels an in-flight public request', async () => {
   const f = fixture('cancel');
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  const sentMessages: unknown[] = [];
   let child: ReturnType<typeof spawn> | undefined;
   try {
     await once(server, 'listening');
@@ -63,7 +64,10 @@ test('real CLI shutdown cancels an in-flight public request', async () => {
     assert(address && typeof address !== 'string');
     f.env.ONEBOT_WS_URL = `ws://127.0.0.1:${address.port}`;
     f.env.ONEBOT_TOKEN = 'synthetic';
-    server.on('connection', socket => socket.send(JSON.stringify(f.event)));
+    server.on('connection', socket => {
+      socket.on('message', raw => { const message = JSON.parse(raw.toString()); if (message.action === 'send_group_msg') sentMessages.push(message); });
+      socket.send(JSON.stringify(f.event));
+    });
     child = spawn(process.execPath, [...f.args, 'run', '--db', join(f.directory, 'knowledge.sqlite'), '--group', '101', '--self', '42'],
       { env: f.env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let stderr = '';
@@ -77,6 +81,7 @@ test('real CLI shutdown cancels an in-flight public request', async () => {
     const records = f.records();
     assert.equal(records.filter(item => item.kind === 'search').length, 1);
     assert(records.some(item => item.kind === 'request-destroyed' && /cancelled/i.test(item.message)), 'CLI shutdown did not cancel the public request');
+    assert.equal(sentMessages.length, 0, 'CLI shutdown sent a group reply');
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) { child.kill(); await once(child, 'close'); }
     for (const socket of server.clients) socket.terminate();

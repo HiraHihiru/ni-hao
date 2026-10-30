@@ -7,7 +7,7 @@
 - `public-link-import` import-links 获取公开页面并入库。
 - `web-supplement` 本地资料不足时使用搜索和网页证据回答。
 - `public-page-body` HTML 优先提取顶层 main 或 role=main 正文；没有时保留全部顶层 article，再回退到 body。移除导航等模板内容，嵌套正文不重复。
-- `web-excerpt` 联网补充从完整正文选择相关片段，并保留分散覆盖；每页最多 3500 字符，避免只取开头而漏掉后段依据。
+- `web-excerpt` 联网补充从完整正文选择相关片段，并保留分散覆盖；每页最多 6000 字符，避免只取开头而漏掉后段依据。
 - `web-boundary` 查询词投影、地址检查、跳转、响应上限和错误分类。
 
 ## How to get to it (user POV)
@@ -25,7 +25,7 @@ Preconditions:
 
 - 运行 `node .agents/skills/verify-qqbot/scripts/verify.mjs run`，查看本轮 tests 中 public-web、importer、assistant 的边界结果，以及 `web-case-offline` 的公开代表用例。
 - 单独执行 `node .agents/skills/verify-qqbot/scripts/web-case.mjs` 可复跑同一离线用例。它在空知识库上驱动真实 Assistant、PublicSupplement、TavilySearch 和 `PublicHttpFetcher.forTesting`，用假 DNS、Tavily JSON 与 HTML 走生产摘录和引用链路，捕获传输不连接 QQ，并核对 `sent` 账本。
-- 在 tests 输出核对 `test/public-web.test.ts` 的五项正文回归均通过：长文章后段与纯文本尾段进入证据、main 不被前置 teaser article 遮蔽、main 内后续 article 不丢失、无 main 时保留全部顶层 article 且嵌套不重复。长页场景还须保持每条摘录不超过 3500 字符、对外查询只含允许的公共词。
+- 在 tests 输出核对 `test/public-web.test.ts` 的五项正文回归均通过：长文章后段与纯文本尾段进入证据、main 不被前置 teaser article 遮蔽、main 内后续 article 不丢失、无 main 时保留全部顶层 article 且嵌套不重复。长页场景还须保持每条摘录不超过 6000 字符、对外查询只含允许的公共词。
 - 查看 `features.json`。`capturedTransportOfflineQa` 表示假网络下的真实问答链路通过；publicLinkImport 必须为 NOT_DRIVEN_REQUIRES_PUBLIC_NETWORK，liveSearch 必须为 NOT_DRIVEN_REQUIRES_TAVILY，liveReplay 必须为 NOT_DRIVEN_REQUIRES_PROVIDER_CREDENTIALS，不能据离线结果改为 VERIFIED。
 - 需要真实搜索联调时显式执行 `node .agents/skills/verify-qqbot/scripts/web-case.mjs --live`。它只跑一个用例的一次 replay，不加 `--demo`，保留 provider 环境并清除 `ONEBOT_*`；核对用例声明的必需概念词（公开代表用例为 `最小权限`）和至少一个实际引用的公开 HTTPS 来源，不要求夹具措辞或 URL，也不额外抓取引用页面。
 - 需要真实联调时先按应用 `docs/configuration.md` 配置仓库外凭据，再使用实际 import-links 与不带 demo 的 replay。捕获命令、入库后的只读状态、实际回答及其可访问来源。
@@ -36,11 +36,11 @@ Preconditions:
 - 链接导入需要公开网络，但不需要 Tavily 凭据。搜索补充需要 Tavily，二者的缺失前提不同。
 - 本地假搜索与假 DNS 是生产网络边界替身，不是已经接入真实搜索服务的证据。默认 `web-case` 通过只证明 Assistant 到抓取器的真实代码链路，不证明 Tavily 账户或真实网页可用。
 - `--live` 仍是捕获式 QQ 传输的真实模型/搜索回放，不是 QQ 发送或长时间运行证明；失败时保留证据并由操作员检查前提，不自动重试或改用 demo。收到中断、超时或输出超限时只终止本轮子进程树，不按进程名结束其他进程。
-- 正文提取同时用于链接导入与搜索补充；3500 字符摘录限额只用于补充证据，不代表链接导入只保存网页开头。选段是有界启发式，不能保证覆盖任意长页的所有事实；证据仍不足时允许明确不知道。
+- 正文提取同时用于链接导入与搜索补充；6000 字符摘录限额只用于补充证据，不代表链接导入只保存网页开头。选段是有界启发式，不能保证覆盖任意长页的所有事实；证据仍不足时允许明确不知道。
 - 安全策略拒绝的地址和查询应保留拒绝结果，不能关闭边界让场景通过。
 
 ## Agent 迁移范围
 
-默认离线 web-case 使用 `act()` 合成 Agent，经 AI SDK 的四步工具循环完成空本地检索、公开搜索和基于网页证据的回答；同一用例还驱动真实 Assistant、补充器、Tavily 请求构造、网页抓取、摘录、引用渲染和捕获式账本。模型调用记录保留各动作及产生最终回答的调用。验证还确认 Agent 的 `proposedQuery` 和取消信号透传给补充器、实际请求在预算内并只访问当前用例网页。合成 `answer()` 仍供传统回答路径使用。显式 `--live` 使用真实配置的 Agent，但单次成功仍不证明稳定性。
+默认离线 web-case 使用 `act()` 合成 Agent，经 AI SDK 的八步工具循环完成空本地检索、公开搜索和基于网页证据的回答；同一用例还驱动真实 Assistant、补充器、Tavily 请求构造、网页抓取、摘录、引用渲染和捕获式账本。模型调用记录保留各动作及产生最终回答的调用。验证还确认 Agent 的 `proposedQuery` 和取消信号透传给补充器、实际请求在预算内并只访问当前用例网页。合成 `answer()` 仍供传统回答路径使用。显式 `--live` 使用真实配置的 Agent，但单次成功仍不证明稳定性。
 
 离线问答验收按证据、来源、回答和预算判定，不要求固定搜索词或模型调用位置。动态查询测试检查明显凭据和模型新增词的外发边界；合成 Agent 回放覆盖工具选择和停止。它不证明 ChatGPT 原生提供 tools，也不证明真实模型决策质量。真实重复任务评估、引用消息上下文须另做验收，见[验证迁移说明](../../../../docs/agent-verification.md)。

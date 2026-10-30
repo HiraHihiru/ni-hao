@@ -26,7 +26,7 @@ Preconditions:
 - 查看 duplicate-after-restart 日志，kind 为 duplicate。
 - 查看 other-group 日志，kind 为 ignored。
 - 查看 synthetic-agent-replay 日志，mode 为 synthetic-agent-and-transport、kind 为 replied，回答含导入资料的结论与来源；features.json 的 agentActions 标明合成 Agent。
-- `database-after.json` 中应有四条不同的已回复消息（含额外 Agent 回放），不包含其他群事件；重复回放不增加记录。
+- 对照 manifest.json 中实际成功的回答场景，核对 database-after.json 的独立消息均为 sent，并包含额外 Agent 回放；不包含其他群事件，重复回放不增加记录。消息总数由 helper 的断言核验，不在地图中另存固定数字。
 - `network-summary.json` 的 cliNetworkAttempts 为 0；模型与 QQ 传输按 synthetic 标记。
 
 ## Gotchas

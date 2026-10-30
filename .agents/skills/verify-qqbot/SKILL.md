@@ -36,6 +36,8 @@ node .agents/skills/verify-qqbot/scripts/web-case.mjs --live
 
 主入口为 `node .agents/skills/verify-qqbot/scripts/verify.mjs run`。输出 JSON 给出本轮唯一 `evidence` 路径和 `VERIFIED_OFFLINE` 或 `FAILED`。
 
+每个子命令向 stderr 写入 verification-progress JSON 行，phase 为 start 或 finish。finish 带阶段耗时 durationMs、退出码和 passed 或 failed；预期拒绝的非零退出码也可为 passed。stdout 仍只有最终结果 JSON。按进度等待当前命令，失败后再读取对应日志，避免反复读取整个 manifest。阶段耗时也保存在 manifest 的命令记录中。
+
 驱动复用应用的 TypeScript 检查、全部 `test/*.test.ts` 和 `scripts/verify-cli.mjs`，包括 ChatGPT Responses 的合成 SSE 和邻接列表检索回归。额外从真实 CLI 驱动 Markdown 导入、空文档与非法格式拒绝、@ 提问回放、进程重启后的去重、其他群隔离、同源资料更新和精选问答导入。Windows 上使用合成配置启动真实前台启动器，确认鉴权、connected、ready 和带日期日志，随后终止自有树并重新取得运行锁。实际参数、stdout、stderr、退出码和每条命令的健康检查记录在 `manifest.json` 和编号日志中。副作用通过第二个只读 SQLite 视图确认，不通过内部写入函数伪造状态。
 
 `run` 还在独立数据库上驱动 model-check 的合成代表问题、错误群失败与 diagnose 的只读查询，确认这些命令不创建消息账本记录。model-acceptance.json 和 diagnosis.json 保留结果。真实模型验收需要另行加载个人配置执行 model-check，不属于默认离线运行。
@@ -104,3 +106,11 @@ Test-Path (Join-Path $proof.evidence 'result.json')
 - `scripts/child-capture.mjs` 由 `verify.mjs` 与 `web-case.mjs` 共用，按字节上限保留子进程输出，记录总量与截断，并只终止本轮拥有的进程树。
 
 应用命令、路径或可见行为变化后，用 `$maintain-verification-skill` 更新本技能与功能地图，再重新执行受影响的用户路径。
+
+## 维护本技能
+
+开始维护时，按功能地图列出离线入口与真实外部入口，为每个入口记录所需前提、实际尝试、证据和状态。默认 run 只完成离线范围。若请求完整维护而真实入口未驱动，按维护技能报告 blocked，并列出已通过的离线范围与未完成项；已证明的局部修正不能代替整轮完成。
+
+当前 shell 未加载配置，只能说明该进程未配置。沿配置文档定位已授权的仓库外配置，核对前提；未尝试时记录未驱动，不标为 verified-unreachable。只有实际尝试过入口并发现具体授权、系统或外部状态限制，才记录 verified-unreachable。另开真实服务验收时保留独立证据，默认离线 helper 继续清除凭据。
+
+编辑在独立检出完成。Windows 中文修改优先使用 apply_patch；使用脚本时显式指定 UTF-8 文件编码，避免依赖 PowerShell 到 Python 标准输入的默认编码。编辑命令失败后先检查目标文件和 git diff，确认修改成功，再执行 git diff --check 并驱动验证。把需要的修改收敛后执行一轮完整验证；仅在后续改动、失败或未解决疑点要求时补跑。

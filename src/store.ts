@@ -3,6 +3,8 @@ import { existsSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { groupScope } from './domain.ts';
 import type { Evidence, GroupScope, MessageState, Question, RuntimeDiagnosticSnapshot, TraceEvent, SourceInput } from './domain.ts';
+import { conversationKey, conversationSchema, CONVERSATION_TTL_MS, CONVERSATION_CAP } from './conversation.ts';
+import type { ConversationState } from './conversation.ts';
 import { SEARCH_BUDGET, SEARCH_TRACE_LIMIT } from './search-budget.ts';
 
 const nextStates: Record<MessageState, readonly MessageState[]> = { processing: ['sending', 'failed'], sending: ['sent', 'uncertain', 'failed'], sent: [], uncertain: [], failed: [] };
@@ -64,7 +66,12 @@ export class KnowledgeStore {
       CREATE INDEX IF NOT EXISTS source_scope ON sources(scope);
       CREATE TABLE IF NOT EXISTS messages(key TEXT PRIMARY KEY, scope TEXT NOT NULL, message_id TEXT NOT NULL, question TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 1);
       CREATE TABLE IF NOT EXISTS message_diagnostics(message_key TEXT NOT NULL REFERENCES messages(key) ON DELETE CASCADE, sequence INTEGER NOT NULL, stage TEXT NOT NULL, result TEXT NOT NULL, duration_ms INTEGER NOT NULL, evidence_ids TEXT NOT NULL, error_category TEXT, recorded_at INTEGER NOT NULL, PRIMARY KEY(message_key,sequence));
-      CREATE TABLE IF NOT EXISTS runtime_diagnostic(id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);`);
+      CREATE TABLE IF NOT EXISTS runtime_diagnostic(id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS conversations(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);`);
+    if (!options.readonly) {
+      const columns = new Set(this.db.prepare('PRAGMA table_info(messages)').all().map(row => row.name));
+      if (!columns.has('sender_id')) this.db.exec('ALTER TABLE messages ADD COLUMN sender_id TEXT');
+    }
   }
 
   databasePath(): string { return this.filename; }
@@ -174,7 +181,7 @@ export class KnowledgeStore {
   }
 
   claim(question: Question): boolean {
-    return this.db.prepare("INSERT OR IGNORE INTO messages(key,scope,message_id,question,state) VALUES(?,?,?,?,'processing')").run(question.key, question.group, question.messageId, question.text).changes === 1;
+    return this.db.prepare("INSERT OR IGNORE INTO messages(key,scope,message_id,question,sender_id,state) VALUES(?,?,?,?,?,'processing')").run(question.key, question.group, question.messageId, question.text, question.senderId ?? null).changes === 1;
   }
 
   state(key: string): MessageState | undefined {
@@ -191,11 +198,44 @@ export class KnowledgeStore {
   recover(): Question[] {
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      this.db.exec("DELETE FROM conversations WHERE key IN (SELECT json_array(substr(key,1,instr(key,':')-1),scope,sender_id) FROM messages WHERE state='sending' AND sender_id IS NOT NULL);");
       this.db.exec("UPDATE messages SET state='uncertain' WHERE state='sending'; UPDATE messages SET state='failed' WHERE state='processing' AND attempts>=2;");
-      const rows = this.db.prepare("SELECT key,scope,message_id,question FROM messages WHERE state='processing' AND attempts<2").all();
+      const rows = this.db.prepare("SELECT key,scope,message_id,question,sender_id FROM messages WHERE state='processing' AND attempts<2").all();
       this.db.exec("UPDATE messages SET attempts=attempts+1 WHERE state='processing' AND attempts<2;");
       this.db.exec('COMMIT');
-      return rows.map(row => ({ key: String(row.key), group: groupScope(String(row.scope)), messageId: String(row.message_id), text: String(row.question) }));
+      return rows.map(row => ({ key: String(row.key), group: groupScope(String(row.scope)), messageId: String(row.message_id), text: String(row.question), ...(typeof row.sender_id === 'string' ? { senderId: row.sender_id } : {}) }));
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  readConversation(key: string, now = Date.now()): ConversationState {
+    this.db.prepare('DELETE FROM conversations WHERE updated_at<=?').run(now - CONVERSATION_TTL_MS);
+    const row = this.db.prepare('SELECT value FROM conversations WHERE key=?').get(key);
+    if (!row) return { history: [] };
+    try { return conversationSchema.parse(JSON.parse(String(row.value))); }
+    catch { this.db.prepare('DELETE FROM conversations WHERE key=?').run(key); return { history: [] }; }
+  }
+
+  markUncertain(question: Question, selfId: string): void {
+    const key = conversationKey(selfId, question);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.transition(question.key, 'sending', 'uncertain');
+      if (key) this.db.prepare('DELETE FROM conversations WHERE key=?').run(key);
+      this.db.exec('COMMIT');
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  confirmSent(question: Question, selfId: string, state: ConversationState, now = Date.now()): boolean {
+    const key = conversationKey(selfId, question);
+    const value = conversationSchema.parse(state);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (!this.transition(question.key, 'sending', 'sent')) { this.db.exec('ROLLBACK'); return false; }
+      this.db.prepare('DELETE FROM conversations WHERE updated_at<=?').run(now - CONVERSATION_TTL_MS);
+      if (key) this.db.prepare('INSERT INTO conversations(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').run(key, JSON.stringify(value), now);
+      this.db.prepare('DELETE FROM conversations WHERE key IN (SELECT key FROM conversations ORDER BY updated_at DESC,key DESC LIMIT -1 OFFSET ?)').run(CONVERSATION_CAP);
+      this.db.exec('COMMIT');
+      return true;
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
 

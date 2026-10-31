@@ -35,7 +35,7 @@ export class ChatGPTPlanModel {
   }
 
   private async generate(question: string, evidence: readonly Evidence[], agent: boolean, step: number, context?: AgentContext, signal?: AbortSignal): Promise<unknown> {
-    const [system, input] = groundedMessages(question, evidence);
+    const [system, input] = groundedMessages(question, evidence, context);
     const result = await generateText({
       model: this.model,
       system: agent ? agentInstructions(step, context) : system.content,

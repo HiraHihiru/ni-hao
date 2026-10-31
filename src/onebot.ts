@@ -28,5 +28,5 @@ export function parseGroupEvent(raw: unknown, allowed: ReadonlySet<GroupScope>, 
   }
   const text = parts.join('').trim();
   if (!addressed || !text || text.length > 4000) return null;
-  return { key: `${selfId}:${groupId}:${messageId}`, group, messageId, text };
+  return { key: `${selfId}:${groupId}:${messageId}`, group, messageId, senderId, text };
 }

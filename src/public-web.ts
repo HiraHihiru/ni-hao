@@ -58,6 +58,8 @@ function hasPrivateCredential(value: string): boolean {
 }
 
 export class SafePublicQuery {
+  value(): string { return queryValues.get(this)!; }
+
   private constructor(value: string, guard: symbol) {
     if (guard !== queryGuard || !isSafeQuery(value)) {
       throw new PublicWebError("denied", "SafePublicQuery must be created by the public query planner");

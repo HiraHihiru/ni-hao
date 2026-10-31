@@ -13,10 +13,20 @@ export const modelResultSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('unknown') }),
 ]);
 
+const noLinksOrPaths = (value: string) => !/\b[a-z][a-z0-9+.-]*:\/\/|https?:|www\.|(?:[A-Za-z]:[\\/]|\\\\)|(?:^|\s)\/[^\s]+/i.test(value);
+const nonCitationText = z.string().trim().min(1).max(500).refine(noLinksOrPaths);
+const chatSchema = z.object({ kind: z.literal('chat'), text: nonCitationText }).strict();
+const clarifySchema = z.object({
+  kind: z.literal('clarify'), text: nonCitationText,
+  options: z.array(z.string().trim().min(1).max(160).refine(noLinksOrPaths)).min(2).max(5).refine(values => new Set(values).size === values.length),
+}).strict();
+export const agentTerminalSchema = z.discriminatedUnion('kind', [answeredSchema, z.object({ kind: z.literal('need-more') }), z.object({ kind: z.literal('unknown') }), chatSchema, clarifySchema]);
+
 export const agentActionSchema = z.discriminatedUnion('kind', [
   answeredSchema,
   z.object({ kind: z.literal('need-more') }),
   z.object({ kind: z.literal('unknown') }),
+  chatSchema, clarifySchema,
   z.object({ kind: z.literal('search'), query: z.string().max(160) }),
   z.object({ kind: z.literal('local-search') }),
   z.object({ kind: z.literal('invalid') }),

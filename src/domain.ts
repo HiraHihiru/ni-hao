@@ -18,6 +18,7 @@ export interface Question {
   key: string;
   group: GroupScope;
   messageId: string;
+  senderId?: string;
   text: string;
 }
 
@@ -34,8 +35,9 @@ export type ModelResult =
   | { kind: 'need-more' }
   | { kind: 'unknown' };
 
-export type AgentAction = ModelResult | { kind: 'search'; query: string } | { kind: 'local-search' } | { kind: 'invalid' };
-export interface AgentContext { toolsUsed: readonly string[]; lastToolResult?: 'evidence' | 'empty' | 'denied' | 'failed'; lastActionInvalid?: boolean; }
+export type AgentTerminal = ModelResult | { kind: 'chat'; text: string } | { kind: 'clarify'; text: string; options: string[] };
+export type AgentAction = AgentTerminal | { kind: 'search'; query: string } | { kind: 'local-search' } | { kind: 'invalid' };
+export interface AgentContext { conversation?: import('./conversation.ts').ConversationState; toolsUsed: readonly string[]; lastToolResult?: 'evidence' | 'empty' | 'denied' | 'failed'; lastActionInvalid?: boolean; }
 
 export interface AnswerModel {
   answer(question: string, evidence: readonly Evidence[], signal?: AbortSignal): Promise<ModelResult>;

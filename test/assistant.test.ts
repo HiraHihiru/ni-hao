@@ -57,7 +57,7 @@ test('unused evidence is absent from displayed citations', async () => {
 
 test('model failure is different from insufficient evidence', async () => {
   const f = fixture({ async answer() { throw new Error('sensitive-provider-diagnostic'); } });
-  try { await f.app.handle(event()); assert.match(f.sent[0]!, /暂时不可用/); assert(!f.sent[0]!.includes('sensitive-provider-diagnostic')); } finally { f.close(); }
+  try { await f.app.handle(event()); assert.match(f.sent[0]!, /本次处理失败/); assert(!f.sent[0]!.includes('sensitive-provider-diagnostic')); } finally { f.close(); }
 });
 
 test('ambiguous send is recorded and is never automatically repeated', async () => {
@@ -301,7 +301,7 @@ test('turn deadline aborts model work and prevents later actions', async () => {
     await app.handle(event());
     assert.equal(calls, 1);
     assert.equal(f.store.diagnostics(group, '9')?.some(item => item.stage === 'model' && item.result === 'cancelled'), true);
-    assert.match(replies[0]!, /暂时不可用/);
+    assert.match(replies[0]!, /超时/);
   } finally { f.close(); }
 });
 

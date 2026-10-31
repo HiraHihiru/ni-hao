@@ -11,6 +11,7 @@ import type { AnswerModel, AgentContext, Question, SendResult } from '../src/dom
 import { boundedConversation, confirmedConversation, conversationKey, CONVERSATION_CAP, CONVERSATION_TTL_MS, resolveConversation } from '../src/conversation.ts';
 import { agentActionSchema } from '../src/model-schema.ts';
 import { CommandCodeModel } from '../src/model.ts';
+import { ModelFailureError } from '../src/model-failure.ts';
 import { ChatGPTPlanModel } from '../src/chatgpt-provider.ts';
 import { PublicHttpFetcher, TavilySearch } from '../src/public-web.ts';
 import { PublicSupplement } from '../src/supplement.ts';
@@ -102,6 +103,41 @@ test('same sender waits for confirmed clarification while other sender, group an
     assert.deepEqual(seen.at(-1)!.context.conversation?.pending, pending);
     assert.equal((await app.handle(event(2, '第二个'))).kind, 'duplicate');
   } finally { release(); f.close(); }
+});
+
+test('a confirmed model failure notice preserves pending history and a later ordinal resumes', async () => {
+  const f = fixture();
+  const key = conversationKey('42', q(1))!;
+  const replies: string[] = [];
+  const seen: string[] = [];
+  let fail = true;
+  try {
+    f.store.importSource(group, { key: 'memory', title: '长期记忆', text: '长期记忆保留跨会话信息。', kind: 'local' });
+    const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
+      model: { answer: noAnswer, async act(text, evidence) {
+        seen.push(text);
+        if (text === pending.originalQuestion) return clarify;
+        if (fail) { fail = false; throw new ModelFailureError({ kind: 'request', code: 'http', httpStatus: 429 }); }
+        return !evidence.length ? { kind: 'local-search' } : { kind: 'answered', text: evidence[0]!.text, evidenceIds: [evidence[0]!.id] };
+      } },
+      transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: 'ok' }; } },
+    });
+    await app.handle(event(1, pending.originalQuestion));
+    const before = JSON.stringify(f.store.readConversation(key));
+    const db = new DatabaseSync(f.filename);
+    const timestamp = Date.now() - 60_000;
+    db.prepare('UPDATE conversations SET updated_at=? WHERE key=?').run(timestamp, key);
+    await app.handle(event(2, '第二个'));
+    assert.match(replies[1]!, /受限/);
+    assert.equal(db.prepare('SELECT updated_at FROM conversations WHERE key=?').get(key)?.updated_at, timestamp);
+    db.close();
+    assert.equal(JSON.stringify(f.store.readConversation(key)), before);
+    await app.handle(event(3, '第二个'));
+    assert.match(seen[2]!, /长期记忆/);
+    assert.match(replies[2]!, /长期记忆保留跨会话信息/);
+    assert.match(replies[2]!, /来源/);
+    assert(f.store.diagnostics(group, '3')?.some(stage => stage.stage === 'retrieval' && stage.result === 'ok'));
+  } finally { f.close(); }
 });
 
 test('failed sends preserve last confirmed state; unknown and crashed sending sever it', async () => {
@@ -268,4 +304,37 @@ test('both provider protocols receive bounded conversation only as low-trust use
   const oversized = { toolsUsed: [], conversation: { history: [{ role: 'user' as const, text: 'x'.repeat(8001) }] } };
   await assert.rejects(command.act('问题', [], 1, oversized));
   await assert.rejects(chatgpt.act('问题', [], 1, oversized));
+});
+
+test('confirmed user restrictions close old clarification before a later ordinal', async () => {
+  for (const scenario of ['no-web', 'query-denied'] as const) {
+    const f = fixture();
+    const key = conversationKey('42', q(1))!;
+    const seen: string[] = [];
+    const replies: string[] = [];
+    let publicCalls = 0;
+    const nextQuestion = scenario === 'no-web' ? '新问题，不要联网' : '新的 TypeScript 问题';
+    try {
+      const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
+        model: { answer: noAnswer, async act(question) {
+          seen.push(question);
+          if (question === pending.originalQuestion) return clarify;
+          if (question === nextQuestion) return { kind: 'search', query: scenario === 'no-web' ? nextQuestion : 'LangGraph' };
+          return { kind: 'unknown' };
+        } },
+        supplement: { async retrieve() { publicCalls++; return { kind: 'empty' }; } },
+        transport: { async send(_question, text) { replies.push(text); return { kind: 'confirmed', messageId: 'ok' }; } },
+      });
+      await app.handle(event(901, pending.originalQuestion));
+      assert(f.store.readConversation(key).pending);
+      await app.handle(event(902, nextQuestion));
+      assert.match(replies[1]!, scenario === 'no-web' ? /按照你的要求未联网/ : /数据边界/);
+      assert.equal(publicCalls, 0);
+      const state = f.store.readConversation(key);
+      assert.equal(state.pending, undefined, scenario);
+      assert.equal(state.history.length, 4, scenario);
+      await app.handle(event(903, '第二个'));
+      assert.equal(seen.at(-1), '第二个', scenario);
+    } finally { f.close(); }
+  }
 });

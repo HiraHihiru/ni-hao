@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ChatGPTPlanModel } from '../src/chatgpt.ts';
 import { CommandCodeModel } from '../src/model.ts';
+import { ModelFailureError } from '../src/model-failure.ts';
 import type { Evidence } from '../src/domain.ts';
 import { streamResponse } from '../vendor/siwc-local/dist/responses.js';
 
@@ -25,7 +26,7 @@ test('real SDK sends Luna low over Responses and requires a completed stream', a
     const model = new ChatGPTPlanModel({ streamResponse: options => streamResponse('SYNTHETIC_TEST_TOKEN', options, options.signal!) });
     assert.equal((await model.answer('记忆用途？', evidence)).kind, 'answered');
     completed = false;
-    await assert.rejects(model.answer('记忆用途？', evidence), error => (error as { code: string }).code === 'stream_interrupted');
+    await assert.rejects(model.answer('记忆用途？', evidence), error => error instanceof ModelFailureError && error.failure.kind === 'request' && error.failure.code === 'stream');
   } finally { globalThis.fetch = previousFetch; }
 });
 
@@ -53,15 +54,15 @@ test('ChatGPT agent accepts identical repeated actions but rejects conflicting a
   const repeated = new ChatGPTPlanModel({ async streamResponse() { return { text: '{"kind":"local-search"}{"kind":"local-search"}' }; } });
   assert.deepEqual(await repeated.act('问题', [], 1, { toolsUsed: [] }), { kind: 'local-search' });
   const conflicting = new ChatGPTPlanModel({ async streamResponse() { return { text: '{"kind":"local-search"}{"kind":"unknown"}' }; } });
-  assert.deepEqual(await conflicting.act('问题', [], 1, { toolsUsed: [] }), { kind: 'invalid' });
+  assert.deepEqual(await conflicting.act('问题', [], 1, { toolsUsed: [] }), { kind: 'invalid', failure: { kind: 'format', code: 'invalid-action' } });
 });
 
 test('invalid plan output and upstream failure fail closed without provider fallback', async () => {
   let calls = 0;
   const malformed = new ChatGPTPlanModel({ async streamResponse() { calls++; return { text: '{"kind":"answered","text":"无引用"}' }; } });
-  await assert.rejects(malformed.answer('问题', evidence), /Invalid grounded answer/);
+  await assert.rejects(malformed.answer('问题', evidence), error => error instanceof ModelFailureError && error.failure.kind === 'format');
   const failing = new ChatGPTPlanModel({ async streamResponse() { calls++; throw new Error('subscription_sharing_usage_limit_exceeded'); } });
-  await assert.rejects(failing.answer('问题', evidence), /subscription_sharing_usage_limit_exceeded/);
+  await assert.rejects(failing.answer('问题', evidence), error => error instanceof ModelFailureError && error.failure.kind === 'request' && !error.message.includes('subscription_sharing_usage_limit_exceeded'));
   assert.equal(calls, 2);
 });
 
@@ -70,17 +71,17 @@ test('overlarge input and cancelled requests never reach the plan service', asyn
   const client = { async streamResponse() { calls++; return { text: '{"kind":"unknown"}' }; } };
   await assert.rejects(new ChatGPTPlanModel(client).answer('a'.repeat(4001), evidence), /context limit/);
   const controller = new AbortController(); controller.abort();
-  await assert.rejects(new ChatGPTPlanModel(client, controller.signal).answer('问题', evidence), { name: 'AbortError' });
+  await assert.rejects(new ChatGPTPlanModel(client, controller.signal).answer('问题', evidence), error => error instanceof ModelFailureError && error.failure.kind === 'cancelled');
   assert.equal(calls, 0);
 });
 
-test('stream output cap aborts the request and never accepts a partial answer', async () => {
+test('stream output cap aborts the request without reporting user cancellation', async () => {
   const model = new ChatGPTPlanModel({ async streamResponse(options) {
-    assert.throws(() => options.onDelta!('a'.repeat(32 * 1024 + 1)), /response exceeds limit/);
+    assert.throws(() => options.onDelta!('a'.repeat(32 * 1024 + 1)), error => error instanceof ModelFailureError && error.failure.kind === 'format');
     assert.equal(options.signal!.aborted, true);
     return { text: '{"kind":"unknown"}' };
   } });
-  await assert.rejects(model.answer('问题', evidence), { name: 'AbortError' });
+  await assert.rejects(model.answer('问题', evidence), error => error instanceof ModelFailureError && error.failure.kind === 'format' && error.failure.code === 'output-limit');
 });
 
 test('CommandCode uses SDK structured output with retries disabled and keeps service failures', async () => {
@@ -103,12 +104,14 @@ test('CommandCode uses SDK structured output with retries disabled and keeps ser
     calls++;
     return new Response('failure', { status: 503 });
   });
-  await assert.rejects(failing.answer('问题', evidence), /Service returned HTTP 503/);
+  await assert.rejects(failing.answer('问题', evidence), error => error instanceof ModelFailureError && error.failure.kind === 'request' && error.failure.code === 'http' && error.failure.httpStatus === 503);
   assert.equal(calls, 2);
 });
 
 test('CommandCode converts structured parse failures into invalid agent actions', async () => {
   const model = new CommandCodeModel({ apiKey: 'synthetic-key', baseUrl: 'https://example.org/v1', model: 'synthetic-model' }, async () =>
     Response.json({ choices: [{ message: { content: 'not json' } }] }));
-  assert.deepEqual(await model.act('问题', evidence, 1, { toolsUsed: [] }), { kind: 'invalid' });
+  const result = await model.act('问题', evidence, 1, { toolsUsed: [] });
+  assert.equal(result.kind, 'invalid');
+  assert.deepEqual(result.kind === 'invalid' ? result.failure : undefined, { kind: 'format', code: 'invalid-action' });
 });

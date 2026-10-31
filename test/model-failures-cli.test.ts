@@ -30,9 +30,32 @@ test('CLI distinguishes conflicting model actions from an unavailable search ser
   const { reply, diagnosis } = replayFailure('format');
   assert.match(reply.text, /格式/);
   assert.doesNotMatch(reply.text, /检索服务暂时不可用/);
-  assert(diagnosis.stages.some((stage: { stage: string; result: string }) => stage.stage === 'model' && stage.result === 'invalid'));
+  const invalid = diagnosis.stages.filter((stage: { stage: string; result: string }) => stage.stage === 'model' && stage.result === 'invalid');
+  assert.equal(invalid.length, 8);
+  assert(invalid.every((stage: { failure?: { kind?: string } }) => stage.failure?.kind === 'format'));
   assert.equal(diagnosis.stages.filter((stage: { stage: string }) => stage.stage === 'supplement').length, 0);
   assert.doesNotMatch(JSON.stringify(diagnosis), /SECRET_CANARY|Bearer|博丽灵梦|failure-model/);
+});
+
+test('CLI recovers from empty non-stop model output within the action budget', () => {
+  const { reply, diagnosis } = replayFailure('no-output');
+  assert.doesNotMatch(reply.text, /格式|不可用|模型请求/);
+  assert.match(reply.text, /不知道/);
+  const invalid = diagnosis.stages.filter((stage: { stage: string; result: string }) => stage.stage === 'model' && stage.result === 'invalid');
+  assert.equal(invalid.length, 1);
+  assert.equal((invalid[0] as { failure?: { code?: string } }).failure?.code, 'no-output');
+  assert.equal(diagnosis.stages.filter((stage: { stage: string }) => stage.stage === 'supplement').length, 0);
+});
+
+test('CLI rejects conflicting output before a later valid action executes', () => {
+  const { reply, diagnosis } = replayFailure('conflict-recover');
+  assert.doesNotMatch(reply.text, /SECRET_CANARY|格式|公开检索/);
+  const invalid = diagnosis.stages.findIndex((stage: { stage: string; result: string }) => stage.stage === 'model' && stage.result === 'invalid');
+  const retrieval = diagnosis.stages.findIndex((stage: { stage: string }) => stage.stage === 'retrieval');
+  assert(invalid >= 0);
+  assert(retrieval > invalid);
+  assert.equal(diagnosis.stages.filter((stage: { stage: string }) => stage.stage === 'supplement').length, 0);
+  assert.doesNotMatch(JSON.stringify(diagnosis), /SECRET_CANARY/);
 });
 
 test('CLI identifies a model request failure without blaming retrieval or leaking its body', () => {
@@ -41,4 +64,12 @@ test('CLI identifies a model request failure without blaming retrieval or leakin
   assert.doesNotMatch(reply.text, /检索/);
   assert.match(JSON.stringify(diagnosis), /429/);
   assert.doesNotMatch(JSON.stringify(diagnosis), /SECRET_CANARY|Bearer|PRIVATE_PROMPT|failure-model/);
+});
+
+test('CLI accepts a valid unknown on the last step after seven invalid actions', () => {
+  const { reply, diagnosis } = replayFailure('last-unknown');
+  assert.match(reply.text, /不知道/);
+  assert.doesNotMatch(reply.text, /格式|模型请求/);
+  assert.equal(diagnosis.stages.filter((stage: { result: string }) => stage.result === 'invalid').length, 7);
+  assert.equal(diagnosis.stages.filter((stage: { stage: string; result: string }) => stage.stage === 'model' && stage.result === 'started').length, 8);
 });

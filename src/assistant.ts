@@ -7,6 +7,7 @@ import { KnowledgeStore } from './store.ts';
 import { parseGroupEvent } from './onebot.ts';
 import { hasValidAnswerEvidence } from './answer-evidence.ts';
 import { SafePublicQuery } from './public-web.ts';
+import { SEARCH_BUDGET } from './search-budget.ts';
 
 interface AssistantOptions {
   store: KnowledgeStore;
@@ -43,9 +44,17 @@ function render(text: string, ids: readonly string[], evidence: readonly Evidenc
 }
 
 function mergeEvidence(current: readonly Evidence[], added: readonly Evidence[]): Evidence[] {
-  const merged = new Map(current.map(item => [item.id, item]));
-  for (const item of added) if (!merged.has(item.id)) merged.set(item.id, item);
-  return [...merged.values()].slice(0, 7);
+  const merged = new Map<string, Evidence>();
+  let used = 0;
+  for (const item of [...current, ...added]) {
+    if (merged.has(item.id) || merged.size >= SEARCH_BUDGET.evidenceCount) continue;
+    const room = SEARCH_BUDGET.evidenceChars - used;
+    if (room <= 0) break;
+    const text = item.text.slice(0, Math.min(SEARCH_BUDGET.excerptChars, room));
+    merged.set(item.id, { ...item, text });
+    used += text.length;
+  }
+  return [...merged.values()];
 }
 
 export class Assistant {
@@ -74,7 +83,7 @@ export class Assistant {
 
   private async process(question: Question, signal?: AbortSignal): Promise<TurnResult> {
     const { store, model, supplement, transport } = this.options;
-    const deadlineSignal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(this.options.turnTimeoutMs ?? 45_000)]);
+    const deadlineSignal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(this.options.turnTimeoutMs ?? SEARCH_BUDGET.turnMs)]);
     let text = '现有证据不足以支持可靠答案，暂时不知道。';
     const trace = (stage: TraceEvent['stage'], result: TraceEvent['result'], started: number, evidenceIds: readonly string[] = [], errorCategory?: TraceEvent['errorCategory']) => {
       try { store.recordTrace(question.key, { stage, result, durationMs: performance.now() - started, evidenceIds, ...(errorCategory ? { errorCategory } : {}) }); }
@@ -95,7 +104,7 @@ export class Assistant {
       let started = performance.now();
       let evidence: Evidence[] = [];
       if (!model.act) {
-        try { evidence = store.retrieve(question.group, question.text, 4); }
+        try { evidence = mergeEvidence([], store.retrieve(question.group, question.text, 4)); }
         catch (error) { trace('retrieval', signal?.aborted ? 'cancelled' : 'failed', started, [], signal?.aborted ? 'cancelled' : 'retrieval'); throw error; }
         trace('retrieval', evidence.length ? 'ok' : 'empty', started, evidence.map(item => item.id));
       }
@@ -170,10 +179,10 @@ export class Assistant {
             lastToolResult = result.kind;
             trace('supplement', result.kind === 'evidence' ? 'ok' : result.kind, started, result.kind === 'evidence' ? result.evidence.map(item => item.id) : [], result.kind === 'failed' ? 'supplement' : undefined);
             if (result.kind === 'failed') { publicSearchFailed = true; return { done: false }; }
-            if (result.kind === 'empty' && step === 4) { text = '公开检索没有找到资料，现有证据不足以回答。'; finished = true; return { done: true }; }
+            if (result.kind === 'empty' && step === SEARCH_BUDGET.steps) { text = '公开检索没有找到资料，现有证据不足以回答。'; finished = true; return { done: true }; }
             if (result.kind !== 'evidence') return { done: false };
             evidence = mergeEvidence(evidence, result.evidence);
-            if (step === 4) { text = publicSearchFailed ? '公开检索服务暂时不可用，现有证据不足以回答。' : '证据不足或已达到检索步数上限，暂时不知道。'; finished = true; return { done: true }; }
+            if (step === SEARCH_BUDGET.steps) { text = publicSearchFailed ? '公开检索服务暂时不可用，现有证据不足以回答。' : '证据不足或已达到检索步数上限，暂时不知道。'; finished = true; return { done: true }; }
             return { done: false };
           } catch (error) {
             toolFailure = { error }; finished = true;
@@ -182,7 +191,7 @@ export class Assistant {
         };
         await generateText({
           model: actionModel, prompt: 'Answer the current group question using scoped evidence.', maxRetries: 0,
-          abortSignal: deadlineSignal, stopWhen: [isStepCount(4), () => finished],
+          abortSignal: deadlineSignal, stopWhen: [isStepCount(SEARCH_BUDGET.steps), () => finished],
           tools: {
             localSearch: tool({ description: 'Search knowledge visible to this group.', inputSchema: z.object({}), execute: () => executeAction({ kind: 'local-search' }) }),
             publicSearch: tool({ description: 'Search public sources using a permitted query.', inputSchema: z.object({ query: z.string().max(160) }), execute: ({ query }) => executeAction({ kind: 'search', query }) }),
@@ -205,7 +214,7 @@ export class Assistant {
           if (result.kind === 'denied') text = '现有知识不足，而且无法形成符合数据边界的联网查询。暂时不知道。';
           else if (result.kind === 'empty') text = '知识库和公开检索都没有找到可靠依据，暂时不知道。';
           else {
-            evidence = [...evidence, ...result.evidence].slice(0, 7);
+            evidence = mergeEvidence(evidence, result.evidence);
             answer = await askModel(evidence);
             text = answer.kind === 'answered' ? render(answer.text, answer.evidenceIds, evidence) : '知识库和公开资料仍不足以支持可靠答案，暂时不知道。';
           }

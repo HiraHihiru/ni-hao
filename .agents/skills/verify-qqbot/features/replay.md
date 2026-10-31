@@ -49,12 +49,12 @@ helper 在独立合成知识上执行 representative-model-check 和 model-check
 
 ## 检索列表与上下文
 
-`test/store.test.ts` 从合成文档复现“标题与列表分块后漏掉答案”的问题，检查具体列表能胜过宽泛背景段、邻接内容不跨来源或章节、不跨群、每段不超过 1200 字符，四段本地资料加三段网页仍在 16000 字符预算内。它不导入真实个人笔记，也不替代真实模型回答。features.json 的 retrieval 应明确记录这组回归已执行。
+`test/store.test.ts` 从合成文档复现“标题与列表分块后漏掉答案”的问题，检查具体列表能胜过宽泛背景段、邻接内容不跨来源或章节、不跨群、每段不超过 1200 字符，四段本地资料加五段网页仍在 48000 字符预算内。它不导入真实个人笔记，也不替代真实模型回答。features.json 的 retrieval 应明确记录这组回归已执行。
 
 ## Agent 行为与证明范围
 
-Assistant 使用 AI SDK 的 `generateText` 工具循环和步数限制执行最多四个动作。CommandCode 使用 SDK provider 的 schema 结构化输出；ChatGPT 由文本兼容桥输出动作 JSON，再由 Assistant 的 SDK 工具 schema 校验并执行。ChatGPT 不原生提供 tools。`--agent-demo` 证明合成的“本地检索 → 回答”路径能经过 CLI、来源渲染和账本；离线 web-case 另证明“本地空检索 → 公开搜索 → 带网页引用回答”的完整假网络路径。两者都不验证真实模型的工具选择质量，也不覆盖所有 Agent 分支。
+Assistant 使用 AI SDK 的 `generateText` 工具循环和步数限制执行最多八个动作。CommandCode 使用 SDK provider 的 schema 结构化输出；ChatGPT 由文本兼容桥输出动作 JSON，再由 Assistant 的 SDK 工具 schema 校验并执行。ChatGPT 不原生提供 tools。`--agent-demo` 证明合成的“本地检索 → 回答”路径能经过 CLI、来源渲染和账本；离线 web-case 另证明“本地空检索 → 公开搜索 → 带网页引用回答”的完整假网络路径。两者都不验证真实模型的工具选择质量，也不覆盖所有 Agent 分支。
 
-完整 `run` 的 `test/assistant.test.ts` 另用合成模型覆盖：不同检索顺序下保留本地和网页证据、联网失败后保留有依据的本地回答并提示、空本地资料后连续 unknown 的有界联网兜底、明确只查知识库时不搜索、无效动作在预算内重新生成、最多四步，以及整轮期限取消后不再执行后续动作。`test/chatgpt.test.ts` 覆盖文本动作、相同动作重复输出与冲突动作拒绝。结合 tests 日志判断这些断言，不能只凭 agentActions 的 CLI 标记宣称全部通过。
+完整 `run` 的 `test/assistant.test.ts` 另用合成模型覆盖：不同检索顺序下保留本地和网页证据、联网失败后保留有依据的本地回答并提示、空本地资料后连续 unknown 的有界联网兜底、明确只查知识库时不搜索、无效动作在预算内重新生成、最多八步，以及整轮期限取消后不再执行后续动作。`test/chatgpt.test.ts` 覆盖文本动作、相同动作重复输出与冲突动作拒绝。结合 tests 日志判断这些断言，不能只凭 agentActions 的 CLI 标记宣称全部通过。
 
 当前工具不读取引用群消息、邻近聊天或长期记忆。真实模型的重复任务评估与 Agent 版群内验收仍须另做，见[Agent 验证说明](../../../../docs/agent-verification.md)。

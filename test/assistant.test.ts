@@ -8,6 +8,7 @@ import type { AnswerModel, Evidence, Transport } from '../src/domain.ts';
 import { KnowledgeStore } from '../src/store.ts';
 import { Assistant } from '../src/assistant.ts';
 import { DemoModel, CommandCodeModel } from '../src/model.ts';
+import { SEARCH_BUDGET } from '../src/search-budget.ts';
 
 const group = groupScope('101');
 function event(messageId = 9, groupId = 101, addressed = true, userId = 7) {
@@ -86,7 +87,10 @@ test('citation headings never expose local absolute paths', async () => {
 test('oversized evidence cannot cross the model request boundary', async () => {
   let called = false;
   const model = new CommandCodeModel({ apiKey: 'synthetic-key', model: 'model', baseUrl: 'https://example.org' }, async () => { called = true; return Response.json({}); });
-  await assert.rejects(model.answer('memory', [{ id: 'id', title: 'title', locator: 'section', text: 'x'.repeat(4001), kind: 'local' }]));
+  const item = (id: string, length: number): Evidence => ({ id, title: 'title', locator: 'section', text: 'x'.repeat(length), kind: 'local' });
+  await assert.rejects(model.answer('memory', [item('id', SEARCH_BUDGET.excerptChars + 1)]));
+  await assert.rejects(model.answer('memory', Array.from({ length: SEARCH_BUDGET.evidenceCount + 1 }, (_, index) => item(`id-${index}`, 1))));
+  await assert.rejects(model.answer('memory', Array.from({ length: Math.ceil(SEARCH_BUDGET.evidenceChars / SEARCH_BUDGET.excerptChars) + 1 }, (_, index) => item(`id-${index}`, SEARCH_BUDGET.excerptChars))));
   assert.equal(called, false);
 });
 
@@ -317,6 +321,79 @@ test('repeated local search receives bounded tool state instead of leaking an in
     assert(!replies[0]!.includes('Agent重复请求'));
   } finally { f.close(); }
 });
+
+test('repeated public searches stop within the production step budget', async () => {
+  const f = fixture(); let steps = 0; let searches = 0; const replies: string[] = [];
+  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
+    model: { async answer() { return { kind: 'unknown' }; }, async act() { steps++; return { kind: 'search', query: 'memory' }; } },
+    supplement: { async retrieve() { searches++; return { kind: 'empty' }; } },
+    transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
+  });
+  try {
+    await app.handle(event());
+    assert(steps > 4 && steps <= SEARCH_BUDGET.steps);
+    assert.equal(searches, steps);
+    assert.equal(replies.length, 1);
+    assert.match(replies[0]!, /没有找到资料/);
+  } finally { f.close(); }
+});
+
+test('agent can use new evidence after four earlier tool steps', async () => {
+  const f = fixture(); let steps = 0; let searches = 0; let captured: readonly Evidence[] = []; const replies: string[] = [];
+  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
+    model: { async answer() { return { kind: 'unknown' }; }, async act(_q, evidence) {
+      steps++; captured = evidence;
+      if (steps === 1) return { kind: 'local-search' };
+      if (steps <= 5) return { kind: 'search', query: 'memory' };
+      const web = evidence.find(item => item.kind === 'web');
+      return { kind: 'answered', text: '新证据支持回答。', evidenceIds: web ? [web.id] : [] };
+    } },
+    supplement: { async retrieve() { searches++; return searches < 4 ? { kind: 'empty' } : { kind: 'evidence', evidence: [{ id: 'web:new', title: 'New source', locator: 'page', text: '新的公开依据', kind: 'web', url: 'https://example.org/new' }] }; } },
+    transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
+  });
+  try {
+    await app.handle(event());
+    assert.equal(steps, 6);
+    assert.equal(searches, 4);
+    assert(captured.some(item => item.kind === 'web'));
+    assert.match(replies[0]!, /新证据支持回答/);
+    assert.match(replies[0]!, /https:\/\/example\.org\/new/);
+  } finally { f.close(); }
+});
+
+for (const itemChars of [100, 7000]) {
+test(`supplement items of ${itemChars} characters are bounded before the model while local evidence survives`, async () => {
+  const f = fixture(); let steps = 0; let captured: readonly Evidence[] = []; const replies: string[] = [];
+  const web = Array.from({ length: 14 }, (_, index) => ({ id: `web:${index}`, title: 'Web source', locator: 'page', text: 'w'.repeat(itemChars), kind: 'web' as const, url: `https://example.org/${index}` }));
+  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
+    model: { async answer() { return { kind: 'unknown' }; }, async act(_q, evidence) {
+      steps++;
+      if (steps === 1) return { kind: 'local-search' };
+      if (steps === 2) return { kind: 'search', query: 'memory' };
+      captured = evidence;
+      return { kind: 'answered', text: '有界证据支持回答。', evidenceIds: evidence.map(item => item.id) };
+    } },
+    supplement: { async retrieve() { return { kind: 'evidence', evidence: web }; } },
+    transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
+  });
+  try {
+    await app.handle(event());
+    const total = captured.reduce((size, item) => size + item.text.length, 0);
+    assert.equal(steps, 3);
+    assert(captured.length <= SEARCH_BUDGET.evidenceCount);
+    assert(total <= SEARCH_BUDGET.evidenceChars);
+    if (itemChars === 100) assert.equal(captured.length, 12);
+    else assert.equal(total, 48_000);
+    assert(captured.every(item => item.text.length <= SEARCH_BUDGET.excerptChars));
+    assert(captured.some(item => item.kind === 'local'));
+    assert.equal(new Set(captured.map(item => item.id)).size, captured.length);
+    assert(captured.every(item => item.id.startsWith('web:') ? web.some(source => source.id === item.id) : item.kind === 'local'));
+    assert(web.every(item => item.text.length === itemChars));
+    assert.match(replies[0]!, /有界证据支持回答/);
+    assert.match(replies[0]!, /https:\/\/example\.org\/0/);
+  } finally { f.close(); }
+});
+}
 
 test('a thrown SDK tool failure stops further model calls and preserves failure diagnosis', async () => {
   const f = fixture(); let calls = 0; const replies: string[] = [];

@@ -3,6 +3,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { groupScope } from './domain.ts';
 import type { Evidence, GroupScope, MessageState, Question, RuntimeDiagnosticSnapshot, TraceEvent, SourceInput } from './domain.ts';
+import { SEARCH_BUDGET, SEARCH_TRACE_LIMIT } from './search-budget.ts';
 
 const nextStates: Record<MessageState, readonly MessageState[]> = { processing: ['sending', 'failed'], sending: ['sent', 'uncertain', 'failed'], sent: [], uncertain: [], failed: [] };
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -136,8 +137,8 @@ export class KnowledgeStore {
     const sequence = Number(this.db.prepare('SELECT COALESCE(MAX(sequence),0)+1 AS next FROM message_diagnostics WHERE message_key=?').get(key)?.next ?? 1);
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      this.db.prepare('INSERT INTO message_diagnostics VALUES(?,?,?,?,?,?,?,?)').run(key, sequence, event.stage, event.result, Math.max(0, Math.min(600000, Math.round(event.durationMs))), JSON.stringify(event.evidenceIds.slice(0, 7).map(id => id.slice(0, 100))), event.errorCategory ?? null, Date.now());
-      this.db.prepare('DELETE FROM message_diagnostics WHERE message_key=? AND sequence<=?').run(key, sequence - 12);
+      this.db.prepare('INSERT INTO message_diagnostics VALUES(?,?,?,?,?,?,?,?)').run(key, sequence, event.stage, event.result, Math.max(0, Math.min(600000, Math.round(event.durationMs))), JSON.stringify(event.evidenceIds.slice(0, SEARCH_BUDGET.evidenceCount).map(id => id.slice(0, 100))), event.errorCategory ?? null, Date.now());
+      this.db.prepare('DELETE FROM message_diagnostics WHERE message_key=? AND sequence<=?').run(key, sequence - SEARCH_TRACE_LIMIT);
       this.db.exec('COMMIT');
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
@@ -152,7 +153,7 @@ export class KnowledgeStore {
     const message = this.messageRecord(group, messageId);
     if (!message) return undefined;
     try {
-      const rows = this.db.prepare('SELECT stage,result,duration_ms,evidence_ids,error_category,recorded_at FROM message_diagnostics WHERE message_key=? ORDER BY sequence LIMIT 12').all(message.key);
+      const rows = this.db.prepare(`SELECT stage,result,duration_ms,evidence_ids,error_category,recorded_at FROM message_diagnostics WHERE message_key=? ORDER BY sequence LIMIT ${SEARCH_TRACE_LIMIT}`).all(message.key);
       return rows.map(row => ({ stage: String(row.stage) as TraceEvent['stage'], result: String(row.result) as TraceEvent['result'], durationMs: Number(row.duration_ms), evidenceIds: JSON.parse(String(row.evidence_ids)) as string[], recordedAt: Number(row.recorded_at), ...(row.error_category ? { errorCategory: String(row.error_category) as NonNullable<TraceEvent['errorCategory']> } : {}) }));
     } catch { return undefined; }
   }

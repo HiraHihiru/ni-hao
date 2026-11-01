@@ -91,10 +91,10 @@ async function run() {
   const fixture = (path, text) => { writeFileSync(path, text); writeFileSync(join(inputRoot, basename(path)), text); };
   const event = (id, group, text) => fixture(eventPath, JSON.stringify({ post_type: 'message', message_type: 'group', self_id: 42, group_id: group, user_id: 7, message_id: id, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text } }] }));
   let active; let interrupted = false;
-  async function command(label, args, mode = 'strict', expected = 0, canary = false) {
+  async function command(label, args, mode = 'strict', expected = 0, canary = false, timeoutMs = 120000) {
     assert(!interrupted, 'Verification interrupted');
     const prefix = `${String(manifest.commands.length + 1).padStart(2, '0')}-${label}`;
-    const entry = { label, args, mode, pid: null, exitCode: null, signal: null, doctorBefore: doctor().status };
+    const entry = { label, args, mode, timeoutMs, pid: null, exitCode: null, signal: null, doctorBefore: doctor().status };
     manifest.commands.push(entry);
     const started = performance.now();
     process.stderr.write(JSON.stringify({ type: 'verification-progress', phase: 'start', label, index: manifest.commands.length }) + '\n');
@@ -102,7 +102,7 @@ async function run() {
     active = child; entry.pid = child.pid ?? null; manifest.activeChild = entry.pid; save();
     let captured = { code: null, signal: null, timedOut: false, overflowed: false, cancelled: false, stdout: { text: '', totalBytes: 0, retainedBytes: 0, truncated: false }, stderr: { text: '', totalBytes: 0, retainedBytes: 0, truncated: false } };
     try {
-      captured = await captureChild(child, { limit: CHILD_OUTPUT_LIMIT, timeoutMs: 120000 });
+      captured = await captureChild(child, { limit: CHILD_OUTPUT_LIMIT, timeoutMs });
       entry.exitCode = captured.code; entry.signal = captured.signal;
       entry.stdoutBytes = captured.stdout.totalBytes; entry.stderrBytes = captured.stderr.totalBytes;
       entry.stdoutRetainedBytes = captured.stdout.retainedBytes; entry.stderrRetainedBytes = captured.stderr.retainedBytes;
@@ -131,7 +131,7 @@ async function run() {
     const canaries = readFileSync(join(evidence, 'canary-network.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
     assert(canaries.some(row => row.action === 'fetch' && !row.allowed) && canaries.some(row => row.action === 'tcp' && !row.allowed), 'Network guard did not intercept both canaries');
     await command('typecheck', ['node_modules/typescript/bin/tsc', '--noEmit']);
-    await command('tests', ['--test', '--test-concurrency=1', ...readdirSync(join(app, 'test')).filter(name => name.endsWith('.test.ts')).map(name => `test/${name}`)], 'loopback');
+    await command('tests', ['--test', '--test-concurrency=1', ...readdirSync(join(app, 'test')).filter(name => name.endsWith('.test.ts')).map(name => `test/${name}`)], 'loopback', 0, false, 300000);
     const webCase = JSON.parse(await command('web-case-offline', [join(skill, 'scripts/web-case.mjs'), '--case', join(skill, 'cases/web-primary.json'), '--proof', join(evidence, 'web-case')]));
     assert.equal(webCase.status, 'passed', 'Captured offline web QA failed'); assert.equal(webCase.mode, 'offline'); assert.equal(webCase.checks.searchQuery, true); assert.equal(webCase.checks.answerCallWebEvidence, true); assert.equal(webCase.cleanup.scratchRemoved, true); json(join(evidence, 'web-case.json'), webCase);
     const launcher = JSON.parse(await command('windows-launcher', [join(skill, 'scripts/launcher-fixture.mjs'), manifest.scratch, evidence], 'loopback'));

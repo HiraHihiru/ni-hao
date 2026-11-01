@@ -102,15 +102,27 @@ node src/cli.ts diagnose --db C:\qqbot-ops\data\knowledge.sqlite --group 101 --m
 
 `process` 表示记录中 PID 是否存在。`runtimeStatus` 区分没有记录、不同数据库副本、进程停止、进程已被替换、心跳过期和新鲜进程观察。Windows 使用进程启动时间，Linux 使用系统启动标识与进程启动时钟校验身份，防止 PID 复用。无法取得身份时返回 unavailable。心跳超过 15 秒或时间落在未来时为 stale；每 2 秒更新一次。只有新鲜运行观察才显示当前 `connection`，旧连接记录放在 `lastConnection`。这些字段不证明模型额度可用。
 
-`ledgerState` 是消息账本中的处理或发送状态。`stages` 保留最近 12 条阶段事件，包含检索证据 ID、模型结果、耗时、时间和固定失败类别。诊断 JSON 使用 `errorCategory` 字段。`started` 表示阶段尚未记录完成。`confirmed` 对应发送回执；发送不明仍由账本记录为 uncertain，不自动重发。
+`ledgerState` 是消息账本中的处理或发送状态。`stages` 保留最近 34 条阶段事件（覆盖 8 步 Agent 循环），包含检索证据 ID、模型结果、耗时、时间和固定失败类别。诊断 JSON 使用 `errorCategory` 字段。`started` 表示阶段尚未记录完成。`confirmed` 对应发送回执；发送不明仍由账本记录为 uncertain，不自动重发。
 
 按阶段判断故障位置：
 
 | 诊断结果 | 含义 | 下一步 |
 | --- | --- | --- |
-| `stage` 为 `model`，`result` 为 `failed`，`errorCategory` 为 `model` | 模型服务调用失败 | 检查当前模型供应商的网络、授权和服务额度。 |
+| `stage` 为 `model`，`result` 为 `invalid` | 没有得到符合协议的模型动作 | 查看 `failure.code`；程序在剩余动作预算内重新生成，预算耗尽才发送格式失败提示。 |
+| `stage` 为 `model`，`result` 为 `failed` | 模型阶段抛出异常 | 查看安全 `failure` 分类；只有旧的 `errorCategory=model` 时，无法据此断定是网络或额度问题。 |
+| `failure.kind` 为 `request`、`code` 为 `http`、`httpStatus` 为 `429` | 模型请求受到上游限制 | 检查服务用量和请求限制；HTTP 状态本身不能区分限流与套餐额度。 |
 | `stage` 为 `supplement`，`result` 为 `failed` | 联网补充检索失败 | 检查搜索服务配置、网络和服务额度。 |
 | 消息为 `not-recorded` | 该数据库没有这条消息的处理记录 | 核对是否选了运行实例使用的数据库，并检查 NapCat 是否上报了带机器人目标的结构化 `at` 段。不能据此断定模型失败。 |
+
+新记录可附带 `failure`，形如 `{"kind":"format","code":"no-output"}` 或 `{"kind":"request","code":"http","httpStatus":429}`。`kind` 区分格式、请求、内部处理与取消，`code` 是固定应用错误码。诊断只重建允许字段，不保存异常文字、原始响应、问题、令牌或任意供应商字段。通过本条消息 ID 和阶段顺序关联故障，不把原始异常当作日志写入。
+
+实际 HTTP 响应或已知 OpenAI API 错误实例只保存有效状态。取消、超时和流中断转换为固定应用分类。未知请求错误保留 `request-failed`，不能仅凭任意异常对象自称的错误码或状态推断原因。HTTP429 仍只说明请求受限。
+
+格式错误与请求错误采用不同的固定回复。模型没有生成动作或返回冲突 JSON 时，程序继续使用原有的最多八步预算，拒绝执行未通过校验的动作。模型请求失败、本地资料检索失败和公开检索失败分别报告所属阶段。正常回答的事实引用仍须通过验证。
+
+`ledgerState=sent` 也可能表示故障通知已确认送达，不表示模型成功。故障通知不追加短会话历史，不覆盖待澄清候选，也不延长原会话期限。
+
+数据库增加可空的 `failure_json` 列，仅在可写打开时迁移。`diagnose` 读取缺少该列的旧库时仍返回原阶段记录，不修改结构。旧记录没有详情时不补写推测原因；损坏或越界的详情只被丢弃，不隐藏原阶段记录。
 
 诊断结果中的 `not-recorded` 也可能表示问题没有进入处理流程。检查收到的原始事件结构时，确认 `message` 数组含有指向机器人的 `at` 段；只看消息文本里的 `@` 不够。
 

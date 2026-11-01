@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { SEARCH_BUDGET } from '../src/search-budget.ts';
 
 interface WebCaseReport {
   schemaVersion: number;
@@ -77,7 +78,7 @@ test('offline case drives the real assistant, supplement, search and fetcher cha
     assert(report.capturedRequests.some(item => item.method === 'POST' && item.hostname === 'api.tavily.com'));
     assert(report.capturedRequests.filter(item => item.method === 'POST').every(item => Boolean(item.query?.trim())));
     assert(report.capturedRequests.some((item) => item.method === 'GET' && item.hostname === 'docs.example' && item.path === '/mcp-permissions'));
-    assert(report.supplement.sources.every((item) => item.url.startsWith('https://') && item.chars > 0 && item.chars <= 3500));
+    assert(report.supplement.sources.every((item) => item.url.startsWith('https://') && item.chars > 0 && item.chars <= SEARCH_BUDGET.excerptChars));
     assert(report.answerSource.citedHttpsSources.includes('https://docs.example/mcp-permissions'));
     assert.equal(report.cleanup.scratchRemoved, true);
     assert.equal(existsSync(scratch), false);
@@ -124,7 +125,7 @@ test('offline verdict accepts alternate bounded traces and rejects broken eviden
       ['unapproved address', input => { input.requests.push({ method: 'GET', hostname: '127.0.0.1', path: '/' }); }],
       ['empty query', input => { input.requests.find(item => item.method === 'POST')!.query = ''; }],
       ['excess model calls', input => { input.modelCalls.push(...structuredClone(input.modelCalls), ...structuredClone(input.modelCalls)); }],
-      ['excess searches', input => { const request = input.requests.find(item => item.method === 'POST')!; input.requests.push({ ...request }, { ...request }); }],
+      ['excess searches', input => { const request = input.requests.find(item => item.method === 'POST')!; input.requests.push(...Array.from({ length: SEARCH_BUDGET.steps }, () => ({ ...request }))); }],
       ['duplicate send', input => { input.ledger.sent = 2; }],
       ['forged displayed citation', input => { input.outcome.text += '\nhttps://forged.example/source'; }],
       ['final refusal', input => { input.modelCalls.at(-1)!.resultKind = 'unknown'; }],

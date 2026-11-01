@@ -12,6 +12,7 @@ import { PublicHttpFetcher, TavilySearch, isPublicIp } from '../../../../src/pub
 import { KnowledgeStore } from '../../../../src/store.ts';
 import { PublicSupplement } from '../../../../src/supplement.ts';
 import { hasValidAnswerEvidence } from '../../../../src/answer-evidence.ts';
+import { SEARCH_BUDGET } from '../../../../src/search-budget.ts';
 import { captureChild, CHILD_OUTPUT_LIMIT, terminateOwnedTree } from './child-capture.mjs';
 
 const skill = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -21,7 +22,7 @@ const defaultProofRoot = resolve(process.env.QQBOT_VERIFY_PROOF_ROOT ?? join(app
 const caseBytes = 32 * 1024;
 const fixtureBytes = 512 * 1024;
 const liveTimeoutMs = 120_000;
-const offlineBudget = { modelCalls: 4, searches: 2, pageReads: 6 };
+const offlineBudget = { modelCalls: SEARCH_BUDGET.steps, searches: SEARCH_BUDGET.steps, pageReads: SEARCH_BUDGET.pagesPerSearch * SEARCH_BUDGET.steps };
 const encoder = new TextEncoder();
 const json = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2) + '\n');
 
@@ -201,15 +202,15 @@ export function offlineReport({ runId, qa, requests, modelCalls, supplementResul
   checks.agentLoop = actions.indexOf('local-search') >= 0 && actions.indexOf('search') > actions.indexOf('local-search') && actions.indexOf('answered') > actions.indexOf('search') && actions.length <= offlineBudget.modelCalls;
   checks.supplementQueryForwarded = Boolean(searchAction && supplementCall?.proposedQuery === searchAction.proposedQuery && supplementCall?.signalProvided === true);
   checks.searchPost = post.length > 0 && post.every(item => item.hostname === 'api.tavily.com' && item.path === '/search');
-  checks.searchQuery = checks.searchPost && post.every(item => typeof item.query === 'string' && item.query.trim().length > 0 && item.query.length <= 200);
+  checks.searchQuery = checks.searchPost && post.every(item => typeof item.query === 'string' && item.query.trim().length > 0 && item.query.length <= 160);
   const expected = qa.sources.map(source => { const url = new URL(source.url); return { hostname: url.hostname, path: `${url.pathname}${url.search}` }; });
   checks.pageGets = gets.length > 0 && gets.every(call => expected.some(item => call.hostname === item.hostname && call.path === item.path));
   checks.allowedRequests = requests.every(item => item.method === 'POST' ? item.hostname === 'api.tavily.com' && item.path === '/search' : item.method === 'GET' && expected.some(page => item.hostname === page.hostname && item.path === page.path));
   checks.callBudget = post.length <= offlineBudget.searches && gets.length <= offlineBudget.pageReads && modelCalls.length > 0 && modelCalls.length <= offlineBudget.modelCalls;
   const supplementEvidence = supplementResult?.kind === 'evidence' ? supplementResult.evidence : [];
-  checks.sourceCount = supplementResult?.kind === 'evidence' && supplementEvidence.length > 0 && supplementEvidence.length <= 3 && new Set(supplementEvidence.map(item => item.id)).size === supplementEvidence.length && supplementEvidence.every(item => qa.sources.some(source => source.url === item.url) && gets.some(call => { const url = new URL(item.url); return call.hostname === url.hostname && call.path === `${url.pathname}${url.search}`; }));
+  checks.sourceCount = supplementResult?.kind === 'evidence' && supplementEvidence.length > 0 && supplementEvidence.length <= qa.sources.length && new Set(supplementEvidence.map(item => item.id)).size === supplementEvidence.length && supplementEvidence.every(item => qa.sources.some(source => source.url === item.url) && gets.some(call => { const url = new URL(item.url); return call.hostname === url.hostname && call.path === `${url.pathname}${url.search}`; }));
   checks.httpsSources = supplementEvidence.length > 0 && supplementEvidence.every(item => item.kind === 'web' && typeof item.url === 'string' && publicHttps(item.url));
-  checks.excerptLimit = supplementEvidence.length > 0 && supplementEvidence.every(item => item.text.length > 0 && item.text.length <= 3500);
+  checks.excerptLimit = supplementEvidence.length > 0 && supplementEvidence.every(item => item.text.length > 0 && item.text.length <= SEARCH_BUDGET.excerptChars);
   const webIds = new Set(supplementEvidence.map(item => item.id));
   const reply = outcome.kind === 'replied' ? outcome.text : '';
   const answerBody = reply.split('\n\n来源\n')[0];
@@ -259,7 +260,7 @@ export async function runOffline(options = {}) {
     writeFileSync(eventPath, JSON.stringify(event));
     writeFileSync(join(evidence, 'event.json'), JSON.stringify(event, null, 2) + '\n');
     const { fetcher, calls } = fixtureWire(qa.sources);
-    const realSupplement = new PublicSupplement(new TavilySearch({ apiKey: 'synthetic-offline', maxResults: 3, timeoutMs: 5000 }, fetcher));
+    const realSupplement = new PublicSupplement(new TavilySearch({ apiKey: 'synthetic-offline', maxResults: SEARCH_BUDGET.pagesPerSearch, timeoutMs: 5000 }, fetcher));
     let supplementResult;
     let supplementCall;
     const supplement = { async retrieve(question, proposedQuery, signal) {

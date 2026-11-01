@@ -1,3 +1,5 @@
+import type { FailureDetail, FormatFailureDetail } from './model-failure.ts';
+
 export type GroupScope = string & { readonly __group: unique symbol };
 
 export function groupScope(value: string): GroupScope {
@@ -18,6 +20,7 @@ export interface Question {
   key: string;
   group: GroupScope;
   messageId: string;
+  senderId?: string;
   text: string;
 }
 
@@ -34,8 +37,9 @@ export type ModelResult =
   | { kind: 'need-more' }
   | { kind: 'unknown' };
 
-export type AgentAction = ModelResult | { kind: 'search'; query: string } | { kind: 'local-search' } | { kind: 'invalid' };
-export interface AgentContext { toolsUsed: readonly string[]; lastToolResult?: 'evidence' | 'empty' | 'denied' | 'failed'; lastActionInvalid?: boolean; }
+export type AgentTerminal = ModelResult | { kind: 'chat'; text: string } | { kind: 'clarify'; text: string; options: string[] };
+export type AgentAction = AgentTerminal | { kind: 'search'; query: string } | { kind: 'local-search' } | { kind: 'invalid'; failure?: FormatFailureDetail };
+export interface AgentContext { conversation?: import('./conversation.ts').ConversationState; toolsUsed: readonly string[]; lastToolResult?: 'evidence' | 'empty' | 'denied' | 'failed'; lastActionInvalid?: boolean; }
 
 export interface AnswerModel {
   answer(question: string, evidence: readonly Evidence[], signal?: AbortSignal): Promise<ModelResult>;
@@ -66,7 +70,7 @@ export interface Supplement {
 }
 
 export type TraceStage = 'retrieval' | 'model' | 'supplement' | 'send';
-export type TraceResult = 'started' | 'ok' | 'empty' | 'denied' | 'failed' | 'cancelled' | 'rejected' | 'confirmed' | 'uncertain' | 'answered' | 'need-more' | 'unknown';
+export type TraceResult = 'started' | 'ok' | 'empty' | 'denied' | 'invalid' | 'failed' | 'cancelled' | 'rejected' | 'confirmed' | 'uncertain' | 'answered' | 'need-more' | 'unknown';
 export type TraceErrorCategory = 'retrieval' | 'model' | 'supplement' | 'send' | 'citation' | 'cancelled';
 export interface TraceEvent {
   stage: TraceStage;
@@ -74,6 +78,7 @@ export interface TraceEvent {
   durationMs: number;
   evidenceIds: readonly string[];
   errorCategory?: TraceErrorCategory;
+  failure?: FailureDetail;
   recordedAt?: number;
 }
 export interface AcceptanceCaseV1 {

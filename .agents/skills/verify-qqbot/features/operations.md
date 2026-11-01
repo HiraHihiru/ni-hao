@@ -24,6 +24,10 @@ Windows 上默认 helper 自动驱动真实 PowerShell 启动器，使用独立�
 
 helper 的 diagnose-readonly 检查没有记录的消息返回 not-recorded，账本不变。test/diagnostics.test.ts 另行检查活动 WAL、过期心跳、具有真实快照内容的备份副本、旧数据库、模型恢复期间仍为 starting，以及阶段记录有界且不包含正文。
 
+`test/model-failures-cli.test.ts` 通过实际 `replay` 和 `diagnose` CLI 注入冲突 JSON、空模型输出和 HTTP429，检查格式错误的有界恢复、请求失败的安全状态码以及不误报检索故障。`test/model-failures.test.ts` 检查安全详情的持久化、只读旧库兼容与恶意异常字段不会进入诊断。`test/conversation.test.ts` 检查故障通知确认后，原候选、历史和会话期限保持不变，随后序号仍可接续。
+
+旧轨迹没有 `failure` 时，不能推断历史异常的具体原因。合成故障只证明分类、恢复和诊断链路，不证明真实供应商或模型质量已经恢复。
+
 ## Gotchas
 
 - 备份成功不等于生产恢复完成。恢复演练使用独立目标，不覆盖运行库。

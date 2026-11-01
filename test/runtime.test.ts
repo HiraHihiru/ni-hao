@@ -48,7 +48,7 @@ test('the run CLI connects and stops on a real termination signal', { skip: proc
   const directory = mkdtempSync(join(tmpdir(), 'run-cli-test-'));
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 }); await once(server, 'listening');
   const address = server.address(); assert(address && typeof address !== 'string');
-  const child = spawn(process.execPath, ['src/cli.ts', 'run', '--db', join(directory, 'db.sqlite'), '--group', '101', '--self', '42'], { env: { ...process.env, COMMANDCODE_API_KEY: 'synthetic-key', ONEBOT_TOKEN: 'synthetic-token', ONEBOT_WS_URL: `ws://127.0.0.1:${address.port}` }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, ['src/cli.ts', 'run', '--db', join(directory, 'db.sqlite'), '--group', '101', '--self', '42'], { env: { ...process.env, QQBOT_MODEL_PROVIDER: 'commandcode', COMMANDCODE_API_KEY: 'synthetic-key', ONEBOT_TOKEN: 'synthetic-token', ONEBOT_WS_URL: `ws://127.0.0.1:${address.port}` }, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
   try {
     await new Promise<void>((resolve, reject) => {

@@ -63,7 +63,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\start.ps1 `
 
 ## 排查没有回复
 
-按 QQ 登录、OneBot 连接和模型调用三层排查。`doctor` 只报告配置项和本地会话授权是否存在。它不验证 QQ 账号在线、OneBot 可达或模型额度可用。运行日志中的 `ready` 表示 OneBot 连接已建立且恢复流程已完成，也不代表 QQ 在线或模型调用成功。
+按 QQ 登录、OneBot 连接和模型调用三层排查。`doctor` 只报告配置项是否存在；它不验证 QQ 账号在线、OneBot 可达或模型 API 可用。运行日志中的 `ready` 表示 OneBot 连接已建立且恢复流程已完成，也不代表 QQ 在线或模型调用成功。
 
 ### 检查 QQ 登录和 OneBot 连接
 
@@ -116,7 +116,7 @@ node src/cli.ts diagnose --db C:\qqbot-ops\data\knowledge.sqlite --group 101 --m
 
 新记录可附带 `failure`，形如 `{"kind":"format","code":"no-output"}` 或 `{"kind":"request","code":"http","httpStatus":429}`。`kind` 区分格式、请求、内部处理与取消，`code` 是固定应用错误码。诊断只重建允许字段，不保存异常文字、原始响应、问题、令牌或任意供应商字段。通过本条消息 ID 和阶段顺序关联故障，不把原始异常当作日志写入。
 
-已知 ChatGPT SDK 错误实例可映射为 `authorization`、`usage-limit`、`connection-busy`、`network` 或 `stream`。这些是应用的有限分类，不是供应商原文。未知请求错误保留 `request-failed`，不能仅凭任意异常对象自称的错误码或状态推断原因。`http` 优先保存实际有效状态，HTTP429 仍只说明请求受限。
+实际 HTTP 响应或已知 OpenAI API 错误实例只保存有效状态。取消、超时和流中断转换为固定应用分类。未知请求错误保留 `request-failed`，不能仅凭任意异常对象自称的错误码或状态推断原因。HTTP429 仍只说明请求受限。
 
 格式错误与请求错误采用不同的固定回复。模型没有生成动作或返回冲突 JSON 时，程序继续使用原有的最多八步预算，拒绝执行未通过校验的动作。模型请求失败、本地资料检索失败和公开检索失败分别报告所属阶段。正常回答的事实引用仍须通过验证。
 

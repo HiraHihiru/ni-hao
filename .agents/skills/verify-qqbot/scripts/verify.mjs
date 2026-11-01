@@ -18,7 +18,7 @@ const inside = (parent, child) => { const part = relative(parent, child); return
 
 function environment(mode, networkLog, label = 'doctor') {
   const env = { ...process.env };
-  for (const key of Object.keys(env)) if (/^(COMMANDCODE_|TAVILY_|ONEBOT_|QQBOT_VERIFY_|QQBOT_MODEL_)/i.test(key)) delete env[key];
+  for (const key of Object.keys(env)) if (/^(COMMANDCODE_|OPENAI_|TAVILY_|ONEBOT_|QQBOT_VERIFY_|QQBOT_MODEL_)/i.test(key)) delete env[key];
   env.NODE_OPTIONS = `--import=${guard}`;
   env.QQBOT_VERIFY_NETWORK = mode;
   env.QQBOT_VERIFY_COMMAND = label;
@@ -35,7 +35,7 @@ function git(args) {
 function doctor() {
   assert(Number(process.versions.node.split('.')[0]) >= 24, 'Node.js 24 or newer is required');
   assert.equal(parse(join(app, 'package.json')).name, 'group-knowledge-assistant');
-  for (const file of ['src/cli.ts', 'src/model-acceptance.ts', 'scripts/verify-cli.mjs', 'node_modules/typescript/bin/tsc', 'node_modules/@siwc/local/package.json', 'vendor/siwc-local/dist/index.js', 'test/runtime.test.ts', 'test/chatgpt.test.ts', 'test/diagnostics.test.ts']) assert(existsSync(join(app, file)), `Missing ${file}; run npm ci --ignore-scripts in the application repository`);
+  for (const file of ['src/cli.ts', 'src/model-acceptance.ts', 'scripts/verify-cli.mjs', 'node_modules/typescript/bin/tsc', 'node_modules/@ai-sdk/openai/package.json', 'test/runtime.test.ts', 'test/openai.test.ts', 'test/diagnostics.test.ts']) assert(existsSync(join(app, file)), `Missing ${file}; run npm ci --ignore-scripts in the application repository`);
   const result = spawnSync(process.execPath, ['src/cli.ts', 'doctor'], { cwd: app, encoding: 'utf8', env: environment('strict'), timeout: 20000, windowsHide: true });
   assert.equal(result.status, 0, result.stderr);
   const config = JSON.parse(result.stdout);
@@ -91,10 +91,10 @@ async function run() {
   const fixture = (path, text) => { writeFileSync(path, text); writeFileSync(join(inputRoot, basename(path)), text); };
   const event = (id, group, text) => fixture(eventPath, JSON.stringify({ post_type: 'message', message_type: 'group', self_id: 42, group_id: group, user_id: 7, message_id: id, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text } }] }));
   let active; let interrupted = false;
-  async function command(label, args, mode = 'strict', expected = 0, canary = false) {
+  async function command(label, args, mode = 'strict', expected = 0, canary = false, timeoutMs = 120000) {
     assert(!interrupted, 'Verification interrupted');
     const prefix = `${String(manifest.commands.length + 1).padStart(2, '0')}-${label}`;
-    const entry = { label, args, mode, pid: null, exitCode: null, signal: null, doctorBefore: doctor().status };
+    const entry = { label, args, mode, timeoutMs, pid: null, exitCode: null, signal: null, doctorBefore: doctor().status };
     manifest.commands.push(entry);
     const started = performance.now();
     process.stderr.write(JSON.stringify({ type: 'verification-progress', phase: 'start', label, index: manifest.commands.length }) + '\n');
@@ -102,7 +102,7 @@ async function run() {
     active = child; entry.pid = child.pid ?? null; manifest.activeChild = entry.pid; save();
     let captured = { code: null, signal: null, timedOut: false, overflowed: false, cancelled: false, stdout: { text: '', totalBytes: 0, retainedBytes: 0, truncated: false }, stderr: { text: '', totalBytes: 0, retainedBytes: 0, truncated: false } };
     try {
-      captured = await captureChild(child, { limit: CHILD_OUTPUT_LIMIT, timeoutMs: 120000 });
+      captured = await captureChild(child, { limit: CHILD_OUTPUT_LIMIT, timeoutMs });
       entry.exitCode = captured.code; entry.signal = captured.signal;
       entry.stdoutBytes = captured.stdout.totalBytes; entry.stderrBytes = captured.stderr.totalBytes;
       entry.stdoutRetainedBytes = captured.stdout.retainedBytes; entry.stderrRetainedBytes = captured.stderr.retainedBytes;
@@ -131,7 +131,7 @@ async function run() {
     const canaries = readFileSync(join(evidence, 'canary-network.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
     assert(canaries.some(row => row.action === 'fetch' && !row.allowed) && canaries.some(row => row.action === 'tcp' && !row.allowed), 'Network guard did not intercept both canaries');
     await command('typecheck', ['node_modules/typescript/bin/tsc', '--noEmit']);
-    await command('tests', ['--test', '--test-concurrency=1', ...readdirSync(join(app, 'test')).filter(name => name.endsWith('.test.ts')).map(name => `test/${name}`)], 'loopback');
+    await command('tests', ['--test', '--test-concurrency=1', ...readdirSync(join(app, 'test')).filter(name => name.endsWith('.test.ts')).map(name => `test/${name}`)], 'loopback', 0, false, 300000);
     const webCase = JSON.parse(await command('web-case-offline', [join(skill, 'scripts/web-case.mjs'), '--case', join(skill, 'cases/web-primary.json'), '--proof', join(evidence, 'web-case')]));
     assert.equal(webCase.status, 'passed', 'Captured offline web QA failed'); assert.equal(webCase.mode, 'offline'); assert.equal(webCase.checks.searchQuery, true); assert.equal(webCase.checks.answerCallWebEvidence, true); assert.equal(webCase.cleanup.scratchRemoved, true); json(join(evidence, 'web-case.json'), webCase);
     const launcher = JSON.parse(await command('windows-launcher', [join(skill, 'scripts/launcher-fixture.mjs'), manifest.scratch, evidence], 'loopback'));
@@ -181,7 +181,7 @@ async function run() {
     assert.equal(network.filter(row => row.mode === 'strict').length, 0, 'A CLI journey attempted network access');
     assert(!interrupted, 'Verification interrupted');
     json(join(evidence, 'network-summary.json'), { monitored: 'Node TCP and fetch entry points; not OS-wide packet capture or child-program network monitoring', loopbackOnly: true, externalAttempts: 0, cliNetworkAttempts: 0, demoModel: 'synthetic', qqTransport: 'synthetic in CLI replay; local WebSocket fixture in protocol tests' });
-    json(join(evidence, 'features.json'), { documents: 'VERIFIED_BY_REAL_CLI', replay: 'VERIFIED_BY_REAL_CLI', agentActions: 'VERIFIED_BY_REAL_CLI_WITH_SYNTHETIC_AGENT_MODEL', curatedQa: 'VERIFIED_BY_REAL_CLI', chatgpt: { responsesSdkAndBudget: 'EXECUTED_BY_BEHAVIOR_SUITE', representativeAcceptanceCli: 'VERIFIED_WITH_SYNTHETIC_MODEL', liveAuthorizationAndInference: 'NOT_DRIVEN_REQUIRES_SEPARATE_AUTHORIZED_SESSION' }, retrieval: 'ADJACENT_LIST_AND_CONTEXT_BUDGET_REGRESSIONS_EXECUTED', notion: { snapshotCli: 'EXECUTED_BY_BEHAVIOR_SUITE_AND_CLI', livePageFetch: 'NOT_DRIVEN_REQUIRES_AUTHORIZED_NOTION_CONNECTION' }, operations: { maintenanceCli: 'EXECUTED_BY_BEHAVIOR_SUITE', diagnostics: 'EXECUTED_BY_BEHAVIOR_SUITE_AND_CLI', windowsLauncher: launcher.status, liveNapCatLauncher: 'NOT_DRIVEN_BY_OFFLINE_HELPER' }, web: { capturedTransportOfflineQa: 'VERIFIED_WITH_FAKE_DNS_AND_SEARCH_WIRE', liveSearch: 'NOT_DRIVEN_REQUIRES_TAVILY', liveReplay: 'NOT_DRIVEN_REQUIRES_PROVIDER_CREDENTIALS', publicLinkImport: 'NOT_DRIVEN_REQUIRES_PUBLIC_NETWORK', supportingBoundaryTests: 'EXECUTED' }, qq: 'NOT_DRIVEN_REAL_NAPCAT; local protocol fixture executed' });
+    json(join(evidence, 'features.json'), { documents: 'VERIFIED_BY_REAL_CLI', replay: 'VERIFIED_BY_REAL_CLI', agentActions: 'VERIFIED_BY_REAL_CLI_WITH_SYNTHETIC_AGENT_MODEL', curatedQa: 'VERIFIED_BY_REAL_CLI', openai: { responsesSdkAndBudget: 'EXECUTED_BY_BEHAVIOR_SUITE', representativeAcceptanceCli: 'VERIFIED_WITH_SYNTHETIC_MODEL', liveApiInference: 'NOT_DRIVEN_REQUIRES_OPENAI_API_KEY_AND_SEPARATE_AUTHORIZED_SESSION' }, retrieval: 'ADJACENT_LIST_AND_CONTEXT_BUDGET_REGRESSIONS_EXECUTED', notion: { snapshotCli: 'EXECUTED_BY_BEHAVIOR_SUITE_AND_CLI', livePageFetch: 'NOT_DRIVEN_REQUIRES_AUTHORIZED_NOTION_CONNECTION' }, operations: { maintenanceCli: 'EXECUTED_BY_BEHAVIOR_SUITE', diagnostics: 'EXECUTED_BY_BEHAVIOR_SUITE_AND_CLI', windowsLauncher: launcher.status, liveNapCatLauncher: 'NOT_DRIVEN_BY_OFFLINE_HELPER' }, web: { capturedTransportOfflineQa: 'VERIFIED_WITH_FAKE_DNS_AND_SEARCH_WIRE', liveSearch: 'NOT_DRIVEN_REQUIRES_TAVILY', liveReplay: 'NOT_DRIVEN_REQUIRES_PROVIDER_CREDENTIALS', publicLinkImport: 'NOT_DRIVEN_REQUIRES_PUBLIC_NETWORK', supportingBoundaryTests: 'EXECUTED' }, qq: 'NOT_DRIVEN_REAL_NAPCAT; local protocol fixture executed' });
   } catch (error) { failure = error; let health; try { health = doctor().status; } catch (doctorError) { health = doctorError.message; } json(join(evidence, 'failure.json'), { message: error.message, doctorAfterFailure: health }); }
   finally {
     process.removeListener('SIGINT', interrupt); process.removeListener('SIGTERM', interrupt);

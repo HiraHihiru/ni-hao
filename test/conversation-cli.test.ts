@@ -12,7 +12,7 @@ test('CLI greets without citations and resumes a clarification in a new process'
   writeFileSync(log, '');
   const env = { ...process.env };
   for (const key of Object.keys(env)) if (/^(COMMANDCODE_|TAVILY_|ONEBOT_|QQBOT_MODEL_)/i.test(key)) delete env[key];
-  Object.assign(env, { COMMANDCODE_API_KEY: 'synthetic', COMMANDCODE_MODEL: 'synthetic', COMMANDCODE_BASE_URL: 'https://conversation-model.invalid', QQBOT_CONVERSATION_LOG: log });
+  Object.assign(env, { QQBOT_MODEL_PROVIDER: 'commandcode', COMMANDCODE_API_KEY: 'synthetic', COMMANDCODE_MODEL: 'synthetic', COMMANDCODE_BASE_URL: 'https://conversation-model.invalid', QQBOT_CONVERSATION_LOG: log });
   const run = (args: string[]) => {
     const child = spawnSync(process.execPath, ['--import', new URL('./fixtures/conversation-cli-preload.mjs', import.meta.url).href, 'src/cli.ts', ...args], { env, encoding: 'utf8', timeout: 20000, windowsHide: true });
     assert.equal(child.status, 0, child.stderr);

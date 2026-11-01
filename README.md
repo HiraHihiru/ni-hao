@@ -26,7 +26,7 @@ node src/cli.ts doctor
 
 示例群号和机器人标识都是合成数据。`import` 支持 Markdown 和纯文本。重复导入返回 `unchanged`，修改内容后返回 `updated`。回放同一事件返回 `duplicate`。
 
-移除 `--demo` 后，回放使用已配置的真实模型和合成 QQ 传输。默认模型接口为 CommandCode；`QQBOT_MODEL_PROVIDER=chatgpt` 使用单独授权的 GPT-6 Luna 低推理档。配置方式见 [本地配置说明](docs/configuration.md)。回放仍不会向 QQ 发消息。
+移除 `--demo` 后，回放使用已配置的真实模型和合成 QQ 传输。默认使用 OpenAI Responses API，提供 `OPENAI_API_KEY` 后调用 `gpt-6-luna` 低推理档，不需要账号登录。自定义接口地址和模型见[本地配置说明](docs/configuration.md)。回放仍不会向 QQ 发消息。
 
 完整离线验证由本仓库的 [.agents/skills/verify-qqbot](.agents/skills/verify-qqbot/SKILL.md) 维护，CI 使用相同的 `npm run verify`。证据位于 outputs/qqbot-verification，个人凭据和实际群助手不参与该命令。
 

@@ -1,17 +1,19 @@
 import type { AgentAction, AgentContext, AnswerModel, Evidence, ModelResult } from './domain.ts';
-import { generateText, NoObjectGeneratedError, NoOutputGeneratedError, Output } from 'ai';
+import { generateText, streamText, NoObjectGeneratedError, NoOutputGeneratedError, Output, APICallError } from 'ai';
+import { createOpenAI } from '@ai-sdk/openai';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { LanguageModelV4 } from '@ai-sdk/provider';
+import { z } from 'zod';
 import { agentActionSchema, modelResultSchema } from './model-schema.ts';
 import { SEARCH_BUDGET } from './search-budget.ts';
 import { conversationSchema } from './conversation.ts';
 import { ModelFailureError } from './model-failure.ts';
 import type { FailureDetail } from './model-failure.ts';
 
-export function configuredModelIdentity(): { provider: 'chatgpt' | 'commandcode'; model: string } {
-  const provider = process.env.QQBOT_MODEL_PROVIDER ?? 'commandcode';
-  if (provider === 'chatgpt') return { provider, model: 'gpt-6-luna' };
-  if (provider !== 'commandcode') throw new Error('Unknown QQBOT_MODEL_PROVIDER');
+export function configuredModelIdentity(): { provider: 'openai' | 'commandcode'; model: string } {
+  const provider = process.env.QQBOT_MODEL_PROVIDER ?? 'openai';
+  if (provider === 'openai') return { provider, model: process.env.OPENAI_MODEL ?? 'gpt-6-luna' };
+  if (provider !== 'commandcode') throw new Error(`Unsupported QQBOT_MODEL_PROVIDER: ${provider}. Use openai or commandcode.`);
   return { provider, model: process.env.COMMANDCODE_MODEL ?? 'z-ai/glm-5.3-flash' };
 }
 
@@ -54,7 +56,7 @@ export function agentInstructions(step: number, context?: AgentContext): string 
 export function classifyFormatFailure(error: unknown): FailureDetail | undefined {
   if (NoOutputGeneratedError.isInstance(error)) return { kind: 'format', code: 'no-output' };
   if (error instanceof SyntaxError) return { kind: 'format', code: 'invalid-json' };
-  if (NoObjectGeneratedError.isInstance(error)) return { kind: 'format', code: 'invalid-action' };
+  if (NoObjectGeneratedError.isInstance(error)) return { kind: 'format', code: error.text?.trim() ? 'invalid-action' : 'no-output' };
   return undefined;
 }
 
@@ -79,6 +81,101 @@ export async function boundedJson(response: Response, maxBytes = 1024 * 1024): P
     reader.releaseLock();
   }
   return JSON.parse(Buffer.concat(parts).toString('utf8')) as unknown;
+}
+
+export class OpenAIModel implements AnswerModel {
+  private config: ModelConfig;
+  private model: LanguageModelV4;
+  private request: typeof fetch;
+
+  constructor(config: ModelConfig, request: typeof fetch = fetch) {
+    const url = new URL(config.baseUrl);
+    if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Model endpoint must be HTTPS without credentials');
+    if (!config.apiKey || !config.model || !Number.isFinite(config.timeoutMs ?? 45000) || (config.timeoutMs ?? 45000) <= 0) throw new Error('Invalid model configuration');
+    this.config = { ...config };
+    this.request = request;
+    const provider = createOpenAI({
+      baseURL: config.baseUrl.replace(/\/$/, ''), apiKey: config.apiKey,
+      fetch: async (input, init) => {
+        if (init?.signal?.aborted) throw init.signal.reason ?? new DOMException('The operation was aborted', 'AbortError');
+        const response = await this.request(input, { ...init, redirect: 'error' });
+        if (!response.ok) throw new ModelFailureError({ kind: 'request', code: 'http', httpStatus: response.status });
+        if (!response.body) throw new ModelFailureError({ kind: 'request', code: 'request-failed' });
+        const reader = response.body.getReader();
+        let size = 0;
+        const body = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            try {
+              const item = await reader.read();
+              if (item.done) { controller.close(); reader.releaseLock(); return; }
+              size += item.value.byteLength;
+              if (size > 1024 * 1024) {
+                await reader.cancel().catch(() => undefined);
+                controller.error(new ModelFailureError({ kind: 'format', code: 'output-limit' }));
+                reader.releaseLock();
+                return;
+              }
+              controller.enqueue(item.value);
+            } catch { controller.error(new ModelFailureError({ kind: 'request', code: 'stream' })); }
+          },
+          async cancel(reason) { await reader.cancel(reason).catch(() => undefined); reader.releaseLock(); },
+        });
+        return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+      },
+    });
+    this.model = provider.responses(config.model);
+  }
+
+  async answer(question: string, evidence: readonly Evidence[], signal?: AbortSignal): Promise<ModelResult> {
+    return await this.requestModel(question, evidence, false, 0, undefined, signal) as ModelResult;
+  }
+
+  async act(question: string, evidence: readonly Evidence[], step: number, context: AgentContext, signal?: AbortSignal): Promise<AgentAction> {
+    try { return await this.requestModel(question, evidence, true, step, context, signal) as AgentAction; }
+    catch (error) {
+      if (error instanceof ModelFailureError && error.failure.kind === 'format') return { kind: 'invalid', failure: error.failure };
+      throw error;
+    }
+  }
+
+  private async requestModel(question: string, evidence: readonly Evidence[], agent: boolean, step: number, context?: AgentContext, signal?: AbortSignal): Promise<unknown> {
+    const messages = groundedMessages(question, evidence, context);
+    const instructions = `${agent ? agentInstructions(step, context) : messages[0].content}\n将应答对象放在JSON对象的result字段中，例如 {"result":{"kind":"unknown"}}。`;
+    const output = agent ? agentActionSchema : modelResultSchema;
+    const deadline = new AbortController();
+    let timedOut = false;
+    let streamError: unknown;
+    const timer = setTimeout(() => { timedOut = true; deadline.abort(); }, this.config.timeoutMs ?? 45000);
+    timer.unref?.();
+    try {
+      const abortSignal = AbortSignal.any([...(this.config.signal ? [this.config.signal] : []), ...(signal ? [signal] : []), deadline.signal]);
+      abortSignal.throwIfAborted();
+      const result = streamText({
+        model: this.model, system: instructions, prompt: messages[1].content,
+        output: Output.object({ schema: z.object({ result: output }) }), maxOutputTokens: 1800, maxRetries: 0,
+        streamRetries: 0,
+        onError: ({ error }) => { streamError ??= error; },
+        providerOptions: { openai: { store: false, reasoningEffort: 'low' } },
+        abortSignal,
+      });
+      const [value, finishReason] = await Promise.all([result.output, result.finishReason]);
+      if (streamError) throw streamError;
+      if (finishReason !== 'stop') throw new ModelFailureError({ kind: 'request', code: 'stream' });
+      return value.result;
+    } catch (caught) {
+      if (this.config.signal?.aborted || signal?.aborted) throw new ModelFailureError({ kind: 'cancelled', code: 'cancelled' });
+      if (timedOut) throw new ModelFailureError({ kind: 'request', code: 'timeout' });
+      const error = streamError ?? caught;
+      if (error instanceof ModelFailureError) throw error;
+      if (APICallError.isInstance(error) && error.cause instanceof ModelFailureError) throw error.cause;
+      if (APICallError.isInstance(error) && Number.isInteger(error.statusCode) && error.statusCode! >= 400 && error.statusCode! <= 599) {
+        throw new ModelFailureError({ kind: 'request', code: 'http', httpStatus: error.statusCode! });
+      }
+      const format = classifyFormatFailure(error);
+      if (format) throw new ModelFailureError(format);
+      throw new ModelFailureError({ kind: 'request', code: 'request-failed' });
+    } finally { clearTimeout(timer); }
+  }
 }
 
 export class CommandCodeModel implements AnswerModel {

@@ -4,13 +4,17 @@
 
 ## 模型与搜索
 
-设置 `QQBOT_MODEL_PROVIDER=chatgpt` 可改用单独授权的 ChatGPT 套餐，固定选择 `gpt-6-luna`、`low` 推理。该模式不读取 CommandCode 凭据，也不在失败时回退其他供应商。未设置时仍使用原 CommandCode 模式。运行时不会因为群提问打开登录页。
+默认模型供应商为 OpenAI。设置 `OPENAI_API_KEY`，可选设置 `OPENAI_MODEL`（默认 `gpt-6-luna`）和 `OPENAI_BASE_URL`（用于自定义 HTTPS 兼容端点）。推理固定为 `low`。示例值仅作格式说明：
 
-ChatGPT 使用官方 Sign in with ChatGPT DevKit 的本地运行时，OAuth 令牌通过 Windows 当前用户 DPAPI 加密，保存在 `%LOCALAPPDATA%/GroupKnowledgeAssistant/chatgpt`，不读取 Codex 的令牌文件。授权、可用模型列表与实际推理成功是三项独立检查。需要网络代理时，通过启动进程的 `HTTPS_PROXY`、`HTTP_PROXY` 和 `NODE_USE_ENV_PROXY=1` 配置，避免把代理设置写入凭据或项目文件。
+```powershell
+$env:OPENAI_API_KEY = 'sk-example-replace-me'
+$env:OPENAI_MODEL = 'gpt-6-luna'
+$env:OPENAI_BASE_URL = 'https://api.example.com/v1'
+```
 
-首次授权或需要重新登录时，从应用目录执行 `node scripts/chatgpt-login.mjs`，在浏览器选择账号并允许套餐使用。命令不会进行模型推理。用量入口为 https://chatgpt.com/settings/usage 。
+`OPENAI_BASE_URL` 未设置时使用官方 API 地址；自定义地址必须是 HTTPS。该集成使用 `@ai-sdk/openai` 的 Responses API。若旧配置设置了 `QQBOT_MODEL_PROVIDER=chatgpt`，请改为 `QQBOT_MODEL_PROVIDER=openai`；旧 OAuth 登录和本地 ChatGPT 会话不再使用。
 
-每次推理最多等待 45 秒，输出流上限为 32 KiB。AI SDK 负责结构化输出 schema 和最多八步的 Agent 循环。CommandCode 经 SDK provider 生成结构化动作；ChatGPT 使用文本兼容桥输出动作 JSON，不原生提供 tools。应用桥接动作并执行本地检索或公开搜索；OAuth、查询边界、证据检查和引用渲染仍由应用负责，模型没有直接群消息发送权限。第三方 SDK 来源和唯一修改见 `vendor/siwc-local/README.md`。套餐额度由 ChatGPT 账号管理。
+CommandCode 仍可显式选择：设置 `QQBOT_MODEL_PROVIDER=commandcode` 并提供 `COMMANDCODE_API_KEY`。可用 `COMMANDCODE_MODEL` 与 `COMMANDCODE_BASE_URL` 配置模型及兼容接口。两种供应商均不会在失败时自动回退到另一方。
 
 检索预算集中在 `src/search-budget.ts`。当前默认值如下。
 
@@ -35,7 +39,8 @@ ChatGPT 使用官方 Sign in with ChatGPT DevKit 的本地运行时，OAuth 令�
 
 这些数值是本次选定的有界运行起点，尚未经过回答质量优化。
 
-`COMMANDCODE_API_KEY` 是模型服务凭据。`COMMANDCODE_MODEL` 默认采用 `z-ai/glm-5.3-flash`。`COMMANDCODE_BASE_URL` 默认使用现有 CommandCode 兼容接口。
+
+每次推理最多等待 45 秒，Responses 响应流上限为 1 MiB，生成上限为 1800 tokens。AI SDK 负责流式 Responses、结构化动作和最多八步的 Agent 循环。只有正常完成的响应才可使用，截断响应即使含合法 JSON 也拒绝。当前 provider 输入仍是应用生成的动作 JSON，不代表应用已使用原生 tools 接口。查询边界、证据检查和引用渲染仍由应用负责，模型没有直接群消息发送权限。
 
 联网补充使用 Tavily Search API。配置 `TAVILY_API_KEY` 后，应用可以调用搜索并读取结果网页。未配置时，知识足够的提问仍可回答，知识不足的提问会明确报告外部服务不可用。真实搜索尚需使用可用凭据单独验证。
 

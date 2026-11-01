@@ -12,7 +12,8 @@ import { boundedConversation, confirmedConversation, conversationKey, CONVERSATI
 import { agentActionSchema } from '../src/model-schema.ts';
 import { CommandCodeModel } from '../src/model.ts';
 import { ModelFailureError } from '../src/model-failure.ts';
-import { ChatGPTPlanModel } from '../src/chatgpt-provider.ts';
+import { OpenAIModel } from '../src/model.ts';
+import { openaiResponse } from './fixtures/openai-response.ts';
 import { PublicHttpFetcher, TavilySearch } from '../src/public-web.ts';
 import { PublicSupplement } from '../src/supplement.ts';
 
@@ -294,16 +295,17 @@ test('both provider protocols receive bounded conversation only as low-trust use
     assert.deepEqual(JSON.parse(request.messages.find((m: { role: string }) => m.role === 'user').content).conversation, conversation);
     return Response.json({ choices: [{ message: { content: JSON.stringify(clarify) } }] });
   });
-  const chatgpt = new ChatGPTPlanModel({ async streamResponse(options) {
-    assert.doesNotMatch(options.instructions!, /PRIVATE_HISTORY/);
-    assert.match(JSON.stringify(options.input), /PRIVATE_HISTORY/);
-    return { text: JSON.stringify(clarify) };
-  } });
+  const openai = new OpenAIModel({ apiKey: 'synthetic', model: 'synthetic', baseUrl: 'https://example.invalid' }, async (_url, options) => {
+    const request = JSON.parse(String(options?.body));
+    assert.doesNotMatch(JSON.stringify(request.input.filter((message: { role: string }) => message.role === 'system' || message.role === 'developer')), /PRIVATE_HISTORY/);
+    assert.match(JSON.stringify(request.input), /PRIVATE_HISTORY/);
+    return openaiResponse(clarify);
+  });
   assert.equal((await command.act('问题', [], 1, context)).kind, 'clarify');
-  assert.equal((await chatgpt.act('问题', [], 1, context)).kind, 'clarify');
+  assert.equal((await openai.act('问题', [], 1, context)).kind, 'clarify');
   const oversized = { toolsUsed: [], conversation: { history: [{ role: 'user' as const, text: 'x'.repeat(8001) }] } };
   await assert.rejects(command.act('问题', [], 1, oversized));
-  await assert.rejects(chatgpt.act('问题', [], 1, oversized));
+  await assert.rejects(openai.act('问题', [], 1, oversized));
 });
 
 test('confirmed user restrictions close old clarification before a later ordinal', async () => {

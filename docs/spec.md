@@ -1,5 +1,7 @@
 # TypeScript 群知识助手首版规格
 
+本文保留首版立项时的方案与用户故事。当前模型接入已改为默认 OpenAI Responses API key，CommandCode 需要显式选择；账号登录流程已移除。现行部署配置与验收以[配置说明](configuration.md)和[Agent 验证范围](agent-verification.md)为准。
+
 ## Problem Statement
 
 AI Agent 开发与使用经验分散在文档、链接和精选问答中。群友遇到问题时难以找到已有答案，也难以判断模型回答是否有依据。需要在 QQ 测试群内直接提问、查找已有知识并在必要时联网补充，且每个采用的来源可追溯。

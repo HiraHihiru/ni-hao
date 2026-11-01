@@ -14,7 +14,7 @@ function fixture(mode: string) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) if (/^(COMMANDCODE_|TAVILY_|ONEBOT_|QQBOT_MODEL_)/i.test(key)) delete env[key];
   Object.assign(env, {
-    COMMANDCODE_API_KEY: 'synthetic', COMMANDCODE_MODEL: 'synthetic', COMMANDCODE_BASE_URL: 'https://synthetic-model.invalid',
+    QQBOT_MODEL_PROVIDER: 'commandcode', COMMANDCODE_API_KEY: 'synthetic', COMMANDCODE_MODEL: 'synthetic', COMMANDCODE_BASE_URL: 'https://synthetic-model.invalid',
     TAVILY_API_KEY: 'synthetic', QQBOT_SEARCH_FIXTURE_MODE: mode, QQBOT_SEARCH_FIXTURE_LOG: log,
   });
   const args = ['--import', new URL('./fixtures/search-cli-preload.mjs', import.meta.url).href, 'src/cli.ts'];

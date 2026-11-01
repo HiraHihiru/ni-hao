@@ -4,6 +4,7 @@ import { groupScope } from './domain.ts';
 import { KnowledgeStore } from './store.ts';
 import { hasValidAnswerEvidence } from './answer-evidence.ts';
 import { SEARCH_BUDGET } from './search-budget.ts';
+import { ModelFailureError, sanitizeFailure } from './model-failure.ts';
 
 function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value); }
 
@@ -28,7 +29,10 @@ export async function modelAcceptance(database: string, scope: string, filename:
     const evidence = store.retrieve(groupScope(scope), input.question, 4);
     let answer;
     try { answer = await model.answer(input.question, evidence); }
-    catch { throw new Error('Model acceptance model call failed'); }
+    catch (error) {
+      return { schemaVersion: 1, status: 'failed', checks: { answerTerms: false, citations: false, expectedSource: false }, evidenceIds: [],
+        failure: error instanceof ModelFailureError ? sanitizeFailure(error.failure) ?? { kind: 'internal', code: 'unexpected' } : { kind: 'internal', code: 'unexpected' } };
+    }
     const citationsValid = answer.kind === 'answered' && hasValidAnswerEvidence(answer.text, answer.evidenceIds, evidence);
     const cited = answer.kind === 'answered' ? answer.evidenceIds.map(id => evidence.find(item => item.id === id)) : [];
     const expectedSource = cited.some(item => item?.url === input.expectedSourceUrl);

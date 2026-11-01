@@ -24,15 +24,18 @@ interface RuntimeOptions {
   selfId: string;
   url: string;
   token: string;
+  managedStartupId?: string;
   supplement?: Supplement;
   onStatus?: (status: string) => void;
 }
 
 export async function startRuntime(options: RuntimeOptions): Promise<{ close(): Promise<void> }> {
+  if (options.managedStartupId !== undefined && !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(options.managedStartupId)) throw new Error('Invalid managed startup identity');
   const now = Date.now();
   const snapshot: RuntimeDiagnosticSnapshot = {
     instanceId: randomUUID(), pid: process.pid, processIdentity: readProcessIdentity(process.pid),
     databasePathHash: databaseIdentity(options.store.databasePath()),
+    ...(options.managedStartupId ? { managedStartupId: options.managedStartupId } : {}),
     startedAt: now, heartbeatAt: now, connection: 'connecting', lifecycle: 'starting',
     ...configuredModelIdentity(),
     ...sourceVersion(),

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { syntheticEnv } from './fixtures/synthetic-env.ts';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { WebSocketServer } from 'ws';
@@ -11,12 +12,7 @@ function fixture(mode: string) {
   const directory = mkdtempSync(join(tmpdir(), 'qqbot-search-cli-'));
   const log = join(directory, 'requests.jsonl');
   writeFileSync(log, '');
-  const env = { ...process.env };
-  for (const key of Object.keys(env)) if (/^(COMMANDCODE_|TAVILY_|ONEBOT_|QQBOT_MODEL_)/i.test(key)) delete env[key];
-  Object.assign(env, {
-    QQBOT_MODEL_PROVIDER: 'commandcode', COMMANDCODE_API_KEY: 'synthetic', COMMANDCODE_MODEL: 'synthetic', COMMANDCODE_BASE_URL: 'https://synthetic-model.invalid',
-    TAVILY_API_KEY: 'synthetic', QQBOT_SEARCH_FIXTURE_MODE: mode, QQBOT_SEARCH_FIXTURE_LOG: log,
-  });
+  const env = syntheticEnv(process.env, { COMMANDCODE_BASE_URL: 'https://synthetic-model.invalid', TAVILY_API_KEY: 'synthetic', QQBOT_SEARCH_FIXTURE_MODE: mode, QQBOT_SEARCH_FIXTURE_LOG: log });
   const args = ['--import', new URL('./fixtures/search-cli-preload.mjs', import.meta.url).href, 'src/cli.ts'];
   const event = { post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: 9, group_id: 101,
     message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: mode === 'deep' ? 'Agent memory retries workflow evaluation' : mode === 'long' ? 'Agent memory ' + '请依据公开资料解释长期记忆的访问范围。'.repeat(20) : 'Agent memory' } }] };

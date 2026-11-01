@@ -1,6 +1,6 @@
 # 本地运维
 
-本文只覆盖第一阶段的两项能力：SQLite 维护命令与前台启动器。它不提供 Windows 服务、计划任务、自动重启、开机自启、日志轮转、备份保留策略或生产恢复流程。
+本文覆盖 SQLite 维护命令、前台启动器和 Windows 手动运维入口。它不提供 Windows 服务、计划任务、自动重启、开机自启、日志轮转或备份保留策略。
 
 配置文件、日志、数据库和备份都应放在仓库之外，并且不要提交到 git。运行环境为 Node.js 24，先在应用目录执行 `npm ci`。
 
@@ -60,6 +60,51 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\start.ps1 `
 使用 Ctrl+C 停止。Windows 控制台会向进程发送控制事件，行为与 POSIX 信号不完全相同，最后几行日志或退出记录可能缺失。关闭控制台窗口也可能直接结束子进程。启动器不按进程名结束任何进程。
 
 启动器有意把子进程的标准错误合并进同一条标准输出流，不做独立机器告警流。PowerShell 5.1 的管道会合并标准错误，某些原生错误行可能带上命令名前缀。时间戳是启动器收到该行的时刻，不是运行时事件的原始时刻。需要事件顺序时以原有 JSON 消息的顺序为准，日志路径的日期只表示启动日期。
+
+## 手动管理 Windows 实例
+
+使用 `scripts/ops.ps1` 手动执行 `status`、`start`、`stop`、`restart` 和 `check-model`。它复用前台启动器和应用诊断，不注册后台服务。先在仓库外创建配置文件、日志目录和状态目录，再保存严格 JSON 部署清单。清单不接受凭据、命令或未声明字段。
+
+```json
+{
+  "schemaVersion": 1,
+  "deploymentId": "local-main",
+  "applicationRoot": "C:\\apps\\qqbot",
+  "configPath": "C:\\qqbot-ops\\config.ps1",
+  "database": "C:\\qqbot-ops\\data\\knowledge.sqlite",
+  "group": "101",
+  "selfId": "42",
+  "logDirectory": "C:\\qqbot-ops\\logs",
+  "stateDirectory": "C:\\qqbot-ops\\state",
+  "acceptanceCasePath": "C:\\qqbot-ops\\case.json"
+}
+```
+
+`applicationRoot` 必须是当前脚本所在应用目录，其余路径必须是仓库外的绝对本地路径。`acceptanceCasePath` 可省略，执行 `check-model` 时才需要。每个部署使用固定且唯一的 `deploymentId` 和 `stateDirectory`。不要手工编辑运行中的 ownership receipt。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\ops.ps1 --help
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\ops.ps1 status -ManifestPath C:\qqbot-ops\deployment.json
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\ops.ps1 start -ManifestPath C:\qqbot-ops\deployment.json
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\ops.ps1 restart -ManifestPath C:\qqbot-ops\deployment.json
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\ops.ps1 stop -ManifestPath C:\qqbot-ops\deployment.json
+```
+
+`status` 不加载或执行配置，不创建数据库、日志、状态目录或锁文件。它只读取清单、现有运行诊断和 receipt，返回 `owned` 和 `diagnosis`。缺失数据库返回 `not-recorded`。观察到新鲜进程和 `ready` 也不能证明 QQ 在线或模型额度可用。
+
+`start` 只加载清单中显式指定的配置。它先获得部署操作锁，再启动本次专属 Windows Job 中的前台启动器。启动器在挂起状态下加入 Job 后才运行。应用仍通过 `RuntimeLease` 排除同库运行。每次启动生成非秘密的 UUID，通过 `QQBOT_MANAGED_STARTUP_ID` 传给运行快照。只有新鲜 `ready` 快照的 UUID、进程创建时间和 Job 归属全部匹配本次启动，才原子保存 receipt，然后释放启动 Job 的退出清理限制。成功后退出运维命令，机器人继续运行。
+
+现有进程、不同工具启动的实例、缺失 receipt 或不匹配的启动 UUID 都不会被收养。重复 `start` 返回固定错误码。失败或超时会终止本次持有 Job 的成员并等待成员退出，不碰已有运行实例。配置脚本仍是操作者信任的可执行 PowerShell，不能在其中覆盖内部 `QQBOT_MANAGED_STARTUP_ID`。
+
+`stop` 要求 receipt 与当前数据库路径标识、运行实例、启动 UUID 和进程创建时间一致。它持有 Win32 进程 HANDLE，用同一 HANDLE 检查创建时间并强制终止，避免读取 PID 后误杀复用该 PID 的其他进程。它不按进程名结束进程，也不终止未知进程树。缺失或错误的 ownership 一律拒绝。`restart` 等待该 Node 进程退出并能重新取得现有 SQLite lease 后，才启动新实例。前台启动器随 Node 退出。
+
+Windows 的 `stop` 是 `TerminateProcess` 强制停止，不是优雅信号关闭。停止时最后几条日志可能缺失。未确认发送继续使用既有恢复和 `uncertain` 规则，不自动重发。没有 receipt 的历史实例请使用原有控制台管理，运维脚本不提供接管功能。
+
+`check-model` 显式加载清单配置并调用一次真实 `model-check`，使用 `acceptanceCasePath`，消耗模型额度。它不连接 OneBot、不发送 QQ 消息、不自动重试。输出保留安全的 `report` 验收报告，失败时也保留 `failure.kind`、`code` 和有效 `httpStatus`。它不转发配置输出、原始模型错误或环境值。HTTP429 只说明请求受限，不推断订阅额度。需要直接运行应用命令时，按[模型验收说明](model-acceptance.md)操作。
+
+操作输出为单个 JSON，成功包含 `ok=true`，失败包含 `ok=false` 和 `code`，退出码非零。常见拒绝包括 `INVALID_MANIFEST`、`OPERATION_BUSY`、`RUNTIME_ALREADY_PRESENT`、`OWNERSHIP_REQUIRED`、`START_TIMEOUT` 和 `MODEL_CHECK_FAILED`。生命周期操作可用 `-TimeoutSeconds 2..30` 指定等待上限，默认 20 秒。`check-model` 默认 60 秒，允许 `2..90`，给应用默认 45 秒的模型请求保留结束时间。诊断 helper 和启动失败清理各有独立的短时上限，所以整个命令耗时可能略长。
+
+`test/ops.test.ts` 使用真实 PowerShell 入口、独立临时目录与回环 OneBot 替身验证上述生命周期和拒杀边界。模型检查使用合成 fetch 响应验证一次调用与安全失败，不代表真实模型或 NapCat 验收。
 
 ## 排查没有回复
 

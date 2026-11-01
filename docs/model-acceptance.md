@@ -29,6 +29,8 @@ node src/cli.ts model-check --db C:\qqbot-ops\data\knowledge.sqlite --group 101 
 
 成功时返回 status=passed、mode=live-model、provider、model，以及三项 checks。答案必须包含所需词，引用必须来自实际检索结果并符合群回复的来源规则，且必须使用预期来源。失败时返回非零退出码。
 
+模型调用抛出异常时，命令仍输出 schemaVersion=1 的 JSON 报告，status=failed，三项 checks 均为 false，evidenceIds 为空，并返回退出码 1。可选的 failure 只包含固定分类和允许的 HTTP 状态。例如 HTTP429 返回 `{"kind":"request","code":"http","httpStatus":429}`。HTTP429 本身不能区分限流与额度。未知异常仅返回 `{"kind":"internal","code":"unexpected"}`，不输出原始异常、响应正文或凭据。成功报告保留原字段，不附加 failure。
+
 命令只读检索当前群的知识，不联网补充，不写消息账本，也不调用 QQ 发送接口。报告不输出问题、答案或证据正文。它会消耗一次所选模型的额度，失败不会自动换模型或重试。
 
 使用 `--demo` 时输出 mode=synthetic-offline-demo，只验证检索和验收规则，不证明真实模型可用。`npm run verify` 在合成知识上同时检查成功、错误群和账本不变。

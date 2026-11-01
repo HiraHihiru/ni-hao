@@ -92,6 +92,7 @@ export interface AcceptanceReportV1 {
   status: 'passed' | 'failed';
   checks: { answerTerms: boolean; citations: boolean; expectedSource: boolean };
   evidenceIds: string[];
+  failure?: FailureDetail;
 }
 export type RuntimeConnection = 'connecting' | 'connected' | 'disconnected' | 'unknown';
 export type RuntimeLifecycle = 'starting' | 'ready' | 'stopping';
@@ -99,6 +100,7 @@ export interface RuntimeDiagnosticSnapshot {
   instanceId: string;
   pid: number;
   processIdentity: string | null;
+  managedStartupId?: string;
   databasePathHash: string;
   startedAt: number;
   heartbeatAt: number;

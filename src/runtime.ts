@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { configuredModelIdentity } from './model.ts';
-import { readProcessIdentity } from './process-identity.ts';
+import { observeProcessIdentity } from './process-identity.ts';
 
 function sourceVersion(): { gitRevision: string | null; gitDirty: boolean | null } {
   try {
@@ -31,9 +31,11 @@ interface RuntimeOptions {
 
 export async function startRuntime(options: RuntimeOptions): Promise<{ close(): Promise<void> }> {
   if (options.managedStartupId !== undefined && !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(options.managedStartupId)) throw new Error('Invalid managed startup identity');
+  const observation = observeProcessIdentity(process.pid);
+  if (observation.kind !== 'observed') console.error(JSON.stringify({ type: 'process-identity', observation }));
   const now = Date.now();
   const snapshot: RuntimeDiagnosticSnapshot = {
-    instanceId: randomUUID(), pid: process.pid, processIdentity: readProcessIdentity(process.pid),
+    instanceId: randomUUID(), pid: process.pid, processIdentity: observation.kind === 'observed' ? observation.identity : null,
     databasePathHash: databaseIdentity(options.store.databasePath()),
     ...(options.managedStartupId ? { managedStartupId: options.managedStartupId } : {}),
     startedAt: now, heartbeatAt: now, connection: 'connecting', lifecycle: 'starting',

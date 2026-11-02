@@ -8,14 +8,14 @@ import { spawnSync } from 'node:child_process';
 import { groupScope } from '../src/domain.ts';
 import type { RuntimeDiagnosticSnapshot } from '../src/domain.ts';
 import { databaseIdentity, KnowledgeStore } from '../src/store.ts';
-import { diagnose } from '../src/diagnostics.ts';
+import { diagnose, classifyRuntime } from '../src/diagnostics.ts';
 import { modelAcceptance } from '../src/model-acceptance.ts';
 import { Assistant } from '../src/assistant.ts';
 import { DemoModel } from '../src/model.ts';
 import { startRuntime } from '../src/runtime.ts';
 import { WebSocketServer } from 'ws';
 import { setTimeout as delay } from 'node:timers/promises';
-import { readProcessIdentity } from '../src/process-identity.ts';
+import { observeProcessIdentity } from '../src/process-identity.ts';
 import { SEARCH_TRACE_LIMIT } from '../src/search-budget.ts';
 
 function fixture() {
@@ -47,28 +47,24 @@ test('diagnose missing and legacy databases is read-only and reports no trace', 
   rmSync(directory, { recursive: true, force: true });
 });
 
-test('diagnose reads WAL snapshot and distinguishes active, stale, and copied runtime rows', async () => {
+test('diagnose reads persisted WAL data read-only with aliases and copied paths', async () => {
   const f = fixture();
   try {
-    const snapshot: RuntimeDiagnosticSnapshot = { instanceId: 'instance', pid: process.pid, processIdentity: readProcessIdentity(process.pid), databasePathHash: '', startedAt: Date.now(), heartbeatAt: Date.now(), connection: 'connected', lifecycle: 'ready', provider: 'synthetic', model: 'synthetic', gitRevision: null, gitDirty: null };
-    assert(snapshot.processIdentity);
+    const snapshot: RuntimeDiagnosticSnapshot = { instanceId: 'instance', pid: process.pid, processIdentity: 'synthetic-start', databasePathHash: '', startedAt: Date.now(), heartbeatAt: Date.now(), connection: 'connected', lifecycle: 'ready', provider: 'synthetic', model: 'synthetic', gitRevision: null, gitDirty: null };
     f.store.saveRuntimeSnapshot({ ...snapshot, databasePathHash: databaseIdentity(f.database) });
     f.store.claim({ key: '42:101:9', group: f.group, messageId: '9', text: 'PRIVATE_QUESTION' });
     f.store.recordTrace('42:101:9', { stage: 'retrieval', result: 'ok', durationMs: 3, evidenceIds: ['evidence-id'] });
     assert(existsSync(`${f.database}-wal`));
     const bytesBefore = readFileSync(f.database);
     const active = diagnose(f.database, '101', '9');
-    assert.equal(active.process, 'alive'); assert.equal(active.connection, 'connected'); assert.equal(active.status, 'recorded');
-    assert.equal(active.runtimeStatus, 'observed-live');
-    if (process.platform === 'win32') assert.equal(diagnose(f.database.toUpperCase(), '101', '9').runtimeStatus, 'observed-live');
+    assert.equal(active.status, 'recorded');
+    assert.equal(active.runtime!.processIdentity, 'synthetic-start');
+    assert.equal(active.runtime!.instanceId, 'instance');
+    assert.equal(active.ledgerState, 'processing');
+    assert.equal(active.stages[0]!.result, 'ok');
+    if (process.platform === 'win32') assert.deepEqual(diagnose(f.database.toUpperCase(), '101', '9').runtime, active.runtime);
     assert(!JSON.stringify(active).includes('PRIVATE_QUESTION')); assert(!JSON.stringify(active).includes('grounded details'));
     assert.deepEqual(readFileSync(f.database), bytesBefore);
-    f.store.saveRuntimeSnapshot({ ...snapshot, databasePathHash: databaseIdentity(f.database), processIdentity: 'different-process-start' });
-    assert.equal(diagnose(f.database, '101', '9').runtimeStatus, 'process-replaced');
-    f.store.saveRuntimeSnapshot({ ...snapshot, databasePathHash: databaseIdentity(f.database), heartbeatAt: Date.now() - 120000 });
-    const stale = diagnose(f.database, '101', '9');
-    assert((stale.heartbeatAgeMs ?? 0) >= 120000);
-    assert.equal(stale.runtimeStatus, 'stale'); assert.equal(stale.connection, 'unknown');
     const copied = join(f.directory, 'copy.sqlite');
     const source = new DatabaseSync(f.database, { readOnly: true });
     try { await backup(source, copied); } finally { source.close(); }
@@ -154,7 +150,7 @@ test('runtime heartbeat stays starting through recovery and records ready only a
     assert.equal(f.store.diagnostics(f.group, '9')!.at(-1)!.result, 'started');
     release(); runtime = await pending;
     const ready = diagnose(f.database, '101', '9');
-    assert.equal(ready.lifecycle, 'ready'); assert.equal(ready.runtimeStatus, 'observed-live'); assert.equal(ready.ledgerState, 'sent');
+    assert.equal(ready.lifecycle, 'ready'); assert.equal(ready.ledgerState, 'sent');
     await runtime.close();
     assert.equal(diagnose(f.database, '101', '9').runtimeStatus, 'not-running');
   } finally {
@@ -174,5 +170,45 @@ test('trace retention keeps the latest terminal event and remains group scoped',
     assert.equal(trace.length, SEARCH_TRACE_LIMIT); assert.equal(trace.at(-1)!.result, 'confirmed');
     assert.deepEqual(diagnose(f.database, '102', '9').stages, []);
     assert(!JSON.stringify(trace).includes('PRIVATE_QUESTION'));
+  } finally { f.close(); }
+});
+
+const policyEvidence = { platform: 'win32', durationMs: 1, exitStatus: null, signal: null, errorCode: null } as const;
+const policySnapshot: RuntimeDiagnosticSnapshot = { instanceId: 'policy', pid: 123, processIdentity: 'identity', databasePathHash: 'hash', startedAt: 1000, heartbeatAt: 2000, connection: 'connected', lifecycle: 'ready', provider: 'synthetic', model: 'synthetic', gitRevision: null, gitDirty: null };
+test('runtime status policy is deterministic and fail closed', () => {
+  const observed = { kind: 'observed', identity: 'identity', evidence: policyEvidence } as const;
+  const cases = [
+    { status: 'observed-live' },
+    { status: 'not-running', snapshot: { ...policySnapshot, lifecycle: 'stopping' as const }, observation: null },
+    { status: 'not-running', alive: false },
+    { status: 'unavailable', alive: undefined },
+    { status: 'unavailable', snapshot: { ...policySnapshot, processIdentity: null } },
+    { status: 'unavailable', observation: { kind: 'timeout', evidence: policyEvidence } as const },
+    { status: 'unavailable', observation: { kind: 'failed', reason: 'exit', evidence: policyEvidence } as const },
+    { status: 'unavailable', observation: { kind: 'missing', evidence: policyEvidence } as const },
+    { status: 'process-replaced', observation: { ...observed, identity: 'replacement' } },
+    { status: 'stale', now: 1999 },
+    { status: 'stale', now: 17001 },
+    { status: 'different-database', matches: false, alive: false },
+  ];
+  for (const row of cases) {
+    const result = classifyRuntime(row.snapshot ?? policySnapshot, row.matches ?? true, 'alive' in row ? row.alive : true, 'observation' in row ? row.observation! : observed, row.now ?? 2000);
+    assert.equal(result.runtimeStatus, row.status, JSON.stringify(row));
+    assert.equal(result.connection, row.status === 'observed-live' ? 'connected' : 'unknown');
+  }
+  assert.equal(classifyRuntime(undefined, false, undefined, null, 2000).runtimeStatus, 'not-recorded');
+});
+
+test('real process adapter and diagnose wiring report current owned runtime', { skip: process.platform !== 'linux' && process.platform !== 'win32' ? 'Requires Linux procfs or Windows PowerShell' : false }, () => {
+  const f = fixture();
+  try {
+    const observation = observeProcessIdentity(process.pid);
+    assert.equal(observation.kind, 'observed', JSON.stringify(observation));
+    if (observation.kind !== 'observed') throw Error('Real process identity unavailable');
+    f.store.saveRuntimeSnapshot({ ...policySnapshot, pid: process.pid, processIdentity: observation.identity, databasePathHash: databaseIdentity(f.database), heartbeatAt: Date.now() });
+    const result = diagnose(f.database, '101', '9');
+    assert.equal(result.runtimeStatus, 'observed-live', JSON.stringify(result));
+    assert.equal(result.processObservation?.kind, 'observed', JSON.stringify(result));
+    assert.equal(result.connection, 'connected');
   } finally { f.close(); }
 });

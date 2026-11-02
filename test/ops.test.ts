@@ -48,7 +48,8 @@ test('Windows ops owns only its startup, checks live handles, and cleans failed 
     assert.equal(existsSync(marker), false); assert.equal(existsSync(database), false);
     assert.deepEqual(readdirSync(logs), []); assert.deepEqual(readdirSync(state), []);
     assert.equal((await ops('status', 60)).code, 'INVALID_ARGUMENT');
-    assert.equal((await ops('start')).status, 'ready'); assert.equal(authenticated, 1);
+    const started = await ops('start');
+    assert.equal(started.status, 'ready', JSON.stringify({ started, logs: readdirSync(logs).map(name => readFileSync(join(logs, name), 'utf8').slice(-16384)) })); assert.equal(authenticated, 1);
     const first = await ops('status'); assert.equal(first.owned, true); assert.equal(first.diagnosis.lifecycle, 'ready');
     const receipt = JSON.parse(readFileSync(receiptPath, 'utf8')); assert.equal(receipt.managedStartupId, first.diagnosis.runtime.managedStartupId);
     originalReceipt = readFileSync(receiptPath, 'utf8');

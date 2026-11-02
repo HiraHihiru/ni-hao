@@ -9,6 +9,7 @@
 - 并发发布仅一个成功，临时文件清理失败必须明确报告。
 - Windows 前台启动器保留真实 ready 输出、退出码和带时间戳的单次日志。
 - diagnose 只读区分 PID、连接、心跳和单条消息账本及阶段；旧版本没有阶段记录时不编造诊断。
+- 有效 SQLite 尚无 `messages` 表时，diagnose 返回 `runtimeStatus=schema-incomplete`，不推断运行实例或创建表。错误的现有账本结构、损坏数据库和读取权限错误仍报告失败。
 - `ops.ps1` 通过仓库外无密钥部署清单提供 status、start、stop、restart 和 check-model。只管理本工具启动、receipt 与运行快照均匹配的实例。
 
 ## How to get to it (user POV)
@@ -30,6 +31,10 @@ helper 的 diagnose-readonly 检查没有记录的消息返回 not-recorded，�
 旧轨迹没有 `failure` 时，不能推断历史异常的具体原因。合成故障只证明分类、恢复和诊断链路，不证明真实供应商或模型质量已经恢复。
 
 Windows 上 `test/ops.test.ts` 通过真实 PowerShell 启动器和本机 OneBot 夹具验证只读 status 不执行配置、不创建业务数据，start 幂等、restart 更换实例、错误 receipt 不停止真实实例或 decoy，以及失败启动和配置超时的自有进程清理。测试还验证 check-model 的成功和 HTTP429 安全 JSON，单次调用不重试。startup nonce、进程创建身份与持有的原生句柄共同约束停止对象；现有生产实例没有本工具的 receipt 时不能被收养。其他平台明确跳过 Windows 运维测试，不声称已执行。
+
+`test/ops-startup.test.ts` 通过测试专用预加载在原生可写 SQLite 首次建表前暂停。真实 PowerShell `start` 等待期间，status 和 diagnose 返回 schema-incomplete，且没有 receipt。释放暂停后必须就绪并匹配归属，停止后运行锁可重新获取；持续暂停必须触发原有超时并清理自有进程。预先存在的空库、无关表、错误账本结构和损坏文件均在执行配置前被拒绝，数据库字节保持不变。原有 messages-only 旧库只读兼容仍由 diagnostics 测试覆盖。
+
+释放暂停用例同时覆盖长路径和 Windows 原生 8dot3 别名，核对路径写法不同但文件系统身份相同；等待 marker 时若启动提前结束，会在清理前输出有界的合成启动结果与日志尾部，并通过真实合成启动失败验证该诊断。
 
 ## Gotchas
 

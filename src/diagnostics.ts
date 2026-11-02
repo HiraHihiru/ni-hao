@@ -14,6 +14,7 @@ export function diagnose(database: string, scope: string, messageId: string) {
   if (!existsSync(filename)) return { status: 'not-recorded', runtimeStatus: 'not-recorded', process: 'unknown', heartbeatAgeMs: null, connection: 'unknown', lifecycle: 'unknown', ledgerState: null, stages: [] };
   const store = new KnowledgeStore(filename, { readonly: true });
   try {
+    if (!store.hasMessageLedger()) return { status: 'not-recorded', runtimeStatus: 'schema-incomplete', process: 'unknown', heartbeatAgeMs: null, connection: 'unknown', lastConnection: 'unknown', lifecycle: 'unknown', ledgerState: null, attempts: null, stages: [], runtime: null };
     const snapshot = store.runtimeSnapshot();
     const valid = snapshot?.databasePathHash === databaseIdentity(filename) ? snapshot : undefined;
     const heartbeatAgeMs = valid ? Date.now() - valid.heartbeatAt : null;

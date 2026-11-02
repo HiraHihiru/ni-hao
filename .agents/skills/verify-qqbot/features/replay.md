@@ -25,6 +25,7 @@ Preconditions:
 - 查看 mention-answer 日志，kind 为 replied，包含长期记忆结论、“来源”、资料标题和章节，不能出现临时绝对路径。
 - 查看 duplicate-after-restart 日志，kind 为 duplicate。
 - 查看 other-group 日志，kind 为 ignored。
+- 查看 ordinal-without-mention 和 new-without-mention 日志，kind 均为 ignored，且消息账本没有增加记录。
 - 查看 synthetic-agent-replay 日志，mode 为 synthetic-agent-and-transport、kind 为 replied，回答含导入资料的结论与来源；features.json 的 agentActions 标明合成 Agent。
 - 对照 manifest.json 中实际成功的回答场景，核对 database-after.json 的独立消息均为 sent，并包含额外 Agent 回放；不包含其他群事件，重复回放不增加记录。消息总数由 helper 的断言核验，不在地图中另存固定数字。
 - `network-summary.json` 的 cliNetworkAttempts 为 0；模型与 QQ 传输按 synthetic 标记。
@@ -34,6 +35,7 @@ Preconditions:
 - `replay --demo` 和 `--agent-demo` 不连接真实 QQ，也不验证真实模型质量。
 - 不带这两个合成标志会使用真实模型，知识不足还可能联网；默认离线 helper 不执行这条路径。
 - OneBot 消息需要数组格式。仅构造内部 Question 或直接设置消息状态不能代替用户入口证明。
+- 回复候选序号仍须结构化 @ 机器人。未 @ 的 `1`、`/new` 均不进入助手；当前没有群内 `/new` 重置命令，即使加 @ 也只是普通提问。
 
 ## OpenAI Responses 模型
 
@@ -67,3 +69,9 @@ Assistant 使用 AI SDK 的 `generateText` 工具循环和步数限制执行最�
 短会话的用户与群隔离、大小及期限、发送失败与未知投递、恢复和并发由 `test/conversation.test.ts` 覆盖。两种模型适配器还需证明有界会话进入实际模型请求。模型对寒暄、歧义、多方案和部分覆盖的真实判断质量不由合成输出证明。
 
 这些测试随 `verify.mjs run` 的行为套件执行。完整结果必须同时保留知识回答的引用与公开搜索外发边界，不能通过放松所有回答的来源校验来让寒暄用例通过。状态规则与 SDK 取舍见[短会话与回答类型](../../../../docs/conversations.md)。
+
+## 失败反馈与会话保持
+
+完整 `run` 的 `test/model-failures-cli.test.ts` 从实际 replay 和 diagnose 入口验证空输出恢复、冲突动作拒绝、HTTP429 安全分类，以及第八步仍可返回有效 unknown。结合阶段记录中的 `failure.kind`、`failure.code` 和合法 `httpStatus` 判断失败位置；`sent` 也可能是故障通知送达，不能据此认定模型成功。
+
+`test/conversation.test.ts` 验证故障通知不追加历史、不覆盖待澄清候选、不延长会话期限，之后的序号仍可接续。`test/model-failures.test.ts` 验证恶意异常字段不进入回复、持久化或诊断。上述合成故障证明分类与状态保持，不证明真实供应商稳定性。详细运维入口见[启动与数据库维护](operations.md)。

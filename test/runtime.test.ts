@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { syntheticEnv } from './fixtures/synthetic-env.ts';
 import { spawn } from 'node:child_process';
 import { WebSocketServer } from 'ws';
 import { KnowledgeStore } from '../src/store.ts';
@@ -48,13 +49,16 @@ test('the run CLI connects and stops on a real termination signal', { skip: proc
   const directory = mkdtempSync(join(tmpdir(), 'run-cli-test-'));
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 }); await once(server, 'listening');
   const address = server.address(); assert(address && typeof address !== 'string');
-  const child = spawn(process.execPath, ['src/cli.ts', 'run', '--db', join(directory, 'db.sqlite'), '--group', '101', '--self', '42'], { env: { ...process.env, QQBOT_MODEL_PROVIDER: 'commandcode', COMMANDCODE_API_KEY: 'synthetic-key', ONEBOT_TOKEN: 'synthetic-token', ONEBOT_WS_URL: `ws://127.0.0.1:${address.port}` }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, ['src/cli.ts', 'run', '--db', join(directory, 'db.sqlite'), '--group', '101', '--self', '42'], { env: syntheticEnv(process.env, { ONEBOT_TOKEN: 'synthetic-token', ONEBOT_WS_URL: `ws://127.0.0.1:${address.port}` }), stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
   try {
     await new Promise<void>((resolve, reject) => {
       child.stdout.on('data', data => { output += data.toString(); if (output.includes('"status":"ready"')) resolve(); });
       child.once('exit', code => reject(new Error(`CLI exited before ready: ${code}`)));
     });
+    const ready = output.trim().split('\n').map(line => JSON.parse(line)).find(event => event.type === 'runtime' && event.status === 'ready');
+    assert.equal(ready.provider, 'commandcode');
+    assert.equal(ready.model, 'synthetic');
     const exited = once(child, 'exit'); child.kill('SIGTERM'); const [code] = await exited; assert.equal(code, 0); assert.match(output, /"status":"closed"/);
   } finally { if (child.exitCode === null) child.kill('SIGKILL'); for (const peer of server.clients) peer.terminate(); await new Promise<void>(resolve => server.close(() => resolve())); rmSync(directory, { recursive: true, force: true }); }
 });

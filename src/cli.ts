@@ -95,6 +95,7 @@ async function main(): Promise<void> {
       let runtime: Awaited<ReturnType<typeof startRuntime>> | undefined;
       try {
         runtime = await startRuntime({ store, model, group, selfId: values.self, url, token,
+          managedStartupId: process.env.QQBOT_MANAGED_STARTUP_ID,
           supplement: configuredSupplement(),
           onStatus(status) { console.log(JSON.stringify({ type: 'connection', status })); },
         });

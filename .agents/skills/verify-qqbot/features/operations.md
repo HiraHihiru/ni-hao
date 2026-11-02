@@ -9,6 +9,7 @@
 - 并发发布仅一个成功，临时文件清理失败必须明确报告。
 - Windows 前台启动器保留真实 ready 输出、退出码和带时间戳的单次日志。
 - diagnose 只读区分 PID、连接、心跳和单条消息账本及阶段；旧版本没有阶段记录时不编造诊断。
+- `ops.ps1` 通过仓库外无密钥部署清单提供 status、start、stop、restart 和 check-model。只管理本工具启动、receipt 与运行快照均匹配的实例。
 
 ## How to get to it (user POV)
 
@@ -28,8 +29,11 @@ helper 的 diagnose-readonly 检查没有记录的消息返回 not-recorded，�
 
 旧轨迹没有 `failure` 时，不能推断历史异常的具体原因。合成故障只证明分类、恢复和诊断链路，不证明真实供应商或模型质量已经恢复。
 
+Windows 上 `test/ops.test.ts` 通过真实 PowerShell 启动器和本机 OneBot 夹具验证只读 status 不执行配置、不创建业务数据，start 幂等、restart 更换实例、错误 receipt 不停止真实实例或 decoy，以及失败启动和配置超时的自有进程清理。测试还验证 check-model 的成功和 HTTP429 安全 JSON，单次调用不重试。startup nonce、进程创建身份与持有的原生句柄共同约束停止对象；现有生产实例没有本工具的 receipt 时不能被收养。其他平台明确跳过 Windows 运维测试，不声称已执行。
+
 ## Gotchas
 
 - 备份成功不等于生产恢复完成。恢复演练使用独立目标，不覆盖运行库。
 - 备份发布后清理失败会返回非零，并保留已发布快照及明确路径；不能将这种情况描述为没有生成备份。
 - 启动器有意合并子进程 stdout 和 stderr，保留退出码。它不提供服务、计划任务、自动重启或开机自启。
+- ops 的 status、ready 和配置存在不代表 QQ 在线或模型健康。check-model 调用实际配置模型并消耗一次额度，默认离线套件只使用合成模型边界。Windows stop 为受归属约束的强制终止，发送不明仍按现有账本恢复规则处理，不自动重发。

@@ -12,6 +12,7 @@ description: Verify apps/qqbot through its real import and replay CLI, existing 
 需要 Node.js 24 和应用已有依赖。从应用仓库根目录执行下面命令。脚本通过自身路径定位应用，使用独立的临时数据库，不使用生产数据目录。
 
 ```powershell
+node .agents/skills/verify-qqbot/scripts/preflight.mjs --scope core
 node .agents/skills/verify-qqbot/scripts/verify.mjs doctor
 node .agents/skills/verify-qqbot/scripts/verify.mjs run
 node .agents/skills/verify-qqbot/scripts/web-case.mjs
@@ -21,6 +22,8 @@ node .agents/skills/verify-qqbot/scripts/web-case.mjs --live
 依赖缺失时，在应用仓库根目录执行 `npm ci --ignore-scripts`，然后重新运行 doctor。安装依赖可能访问 npm，不属于应用离线取证阶段。
 
 `run` 完整执行启动检查、类型检查、现有测试、现有 `scripts/verify-cli.mjs`、实际 CLI 场景和清理。临时目录最初为空，实际 `import` 命令创建数据库结构并导入合成资料。导入成功、只读查询发现资料和分块，并且消息回放产生有来源的回答，才构成可用性证明。
+
+Windows 行为套件同时通过真实 PowerShell 和回环 OneBot 驱动手动 ops 入口，核对实例归属、拒绝错误停止、启停和重启、配置超时清理，以及 check-model 安全报告。详见[运维功能地图](features/operations.md)。该入口不运行用户部署或真实 QQ 服务。
 
 `web-case.mjs` 默认离线用例不读取个人凭据，也不需要真实网络；`--live` 是单独的真实模型与 Tavily 联调入口，不属于 `run`。
 
@@ -99,6 +102,7 @@ Test-Path (Join-Path $proof.evidence 'result.json')
 
 ## Helpers
 
+- `scripts/preflight.mjs --scope core|full [--routes <json>]` 在源码分工和应用驱动前检查前提。core 只因 Node、依赖或 doctor 失败而阻塞；full 另要求模型、搜索配置和公开网络、Notion、隔离 QQ 会话的路线声明。路线文件仅接受 `publicNetwork`、`notion`、`qqFixture` 三个键，值为 `present`、`missing` 或 `unknown`。这是计划声明，不是实测结果。输出始终保留 execution=NOT_RUN、changeReadiness=NOT_ASSESSED 和 externalCoverage=NOT_VERIFIED。退出码 0 表示声明范围的前提齐全，2 表示前提未齐，1 表示输入无效；不调用模型或发送群消息。
 - `scripts/verify.mjs` 通过上述 `node` 命令执行。支持 `doctor`、`run`、`cleanup`，不依赖当前工作目录。
 - `scripts/network-guard.mjs` 由 helper 通过 Node `--import` 加载。它拦截网络入口，允许策略与日志位置由本轮 helper 设置，不独立启动服务。
 - `scripts/launcher-fixture.mjs` 由 `run` 自动调用，接收同一轮拥有的 scratch 与 evidence 路径；它不作为使用个人配置的启动入口。
@@ -109,7 +113,11 @@ Test-Path (Join-Path $proof.evidence 'result.json')
 
 ## 维护本技能
 
-开始维护时，按功能地图列出离线入口与真实外部入口，为每个入口记录所需前提、实际尝试、证据和状态。默认 run 只完成离线范围。若请求完整维护而真实入口未驱动，按维护技能报告 blocked，并列出已通过的离线范围与未完成项；已证明的局部修正不能代替整轮完成。
+开始维护时先声明 core 修正还是 full 外部验收，运行 preflight 后再分配源码核对。覆盖全部功能文件，但按源码归属和近期变更分组；小范围可由协调器直接阅读，不固定每文件一个代理。
+
+分别报告变更可交付性与外部验收覆盖。变更只能在其所有受影响路径已通过后报告 changed 并开 PR；缺少无关外部前提不阻止已证明的文档、地图或工具修正。外部路径未全部实测时，明确标为 partial，并列出未执行、缺少前提或实际失败的路径。不能把 partial 写成整张地图通过，也不能通过修改文档掩盖产品回归。
+
+受影响路径验证失败、未执行或无法安全取证时，相关修正仍为 blocked，不发布该修正。只有 core 与声明的真实外部路径均有本轮证据，才可报告 full 验收完成。默认 run 只完成离线范围，新增真实入口或改变其契约时必须另行实际驱动。
 
 当前 shell 未加载配置，只能说明该进程未配置。沿配置文档定位已授权的仓库外配置，核对前提；未尝试时记录未驱动，不标为 verified-unreachable。只有实际尝试过入口并发现具体授权、系统或外部状态限制，才记录 verified-unreachable。另开真实服务验收时保留独立证据，默认离线 helper 继续清除凭据。
 

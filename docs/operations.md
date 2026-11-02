@@ -151,6 +151,10 @@ node src/cli.ts diagnose --db C:\qqbot-ops\data\knowledge.sqlite --group 101 --m
 
 `process` 表示记录中 PID 是否存在。`runtimeStatus` 区分没有记录、不同数据库副本、进程停止、进程已被替换、心跳过期和新鲜进程观察。Windows 使用进程启动时间，Linux 使用系统启动标识与进程启动时钟校验身份，防止 PID 复用。无法取得身份时返回 unavailable。心跳超过 15 秒或时间落在未来时为 stale；每 2 秒更新一次。只有新鲜运行观察才显示当前 `connection`，旧连接记录放在 `lastConnection`。这些字段不证明模型额度可用。
 
+`processObservation` 保留本次身份探测的 `kind` 和有界 `evidence`。未尝试探测时为 null。`observed` 带原有格式的 identity；其余结果为 missing、invalid-pid、unsupported、timeout 或 failed。failed 的 reason 区分 spawn、access、exit、output、io 和 exception。evidence 只包含平台、单调时钟耗时、退出码、白名单信号和错误码，不包含命令、路径、原始输出或异常文本。Windows 探测保持 5 秒超时和单次执行，输出上限为 4 KiB。进程存在但身份不可用时，runtimeStatus 仍为 unavailable。
+
+启动只探测一次自身身份。失败时 stderr 输出 `type=process-identity` 的同一安全 observation，心跳继续保留初始身份结果。该信息不写入新数据库列，也不改变就绪或归属判定。旧日志缺少 observation 时无法判断历史身份缺失的具体原因。
+
 `ledgerState` 是消息账本中的处理或发送状态。`stages` 保留最近 34 条阶段事件（覆盖 8 步 Agent 循环），包含检索证据 ID、模型结果、耗时、时间和固定失败类别。诊断 JSON 使用 `errorCategory` 字段。`started` 表示阶段尚未记录完成。`confirmed` 对应发送回执；发送不明仍由账本记录为 uncertain，不自动重发。
 
 按阶段判断故障位置：

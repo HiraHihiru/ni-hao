@@ -118,9 +118,10 @@ async function run() {
       try { entry.doctorAfterFailure = doctor().status; } catch (error) { entry.doctorAfterFailure = error.message; }
       save();
     }
-    assert(!captured.timedOut, `${label} exceeded the command timeout`);
-    assert(!captured.overflowed, `${label} exceeded the ${CHILD_OUTPUT_LIMIT}-byte output limit; retained ${captured.stdout.retainedBytes} stdout and ${captured.stderr.retainedBytes} stderr bytes`);
-    assert.equal(entry.exitCode, expected, `${label} failed; inspect ${prefix}.stderr.txt`);
+    const logs = `${prefix}.stdout.txt and ${prefix}.stderr.txt`;
+    assert(!captured.timedOut, `${label} exceeded the command timeout; inspect ${logs}`);
+    assert(!captured.overflowed, `${label} exceeded the ${CHILD_OUTPUT_LIMIT}-byte output limit; retained ${captured.stdout.retainedBytes} stdout and ${captured.stderr.retainedBytes} stderr bytes; inspect ${logs}`);
+    assert.equal(entry.exitCode, expected, `${label} failed; inspect ${logs}`);
     return captured.stdout.text;
   }
   const interrupt = () => { interrupted = true; terminateOwnedTree(active); };

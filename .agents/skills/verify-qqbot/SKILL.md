@@ -72,6 +72,7 @@ node .agents/skills/verify-qqbot/scripts/web-case.mjs --case .agents/skills/veri
 证据默认保存在应用仓库根目录 `outputs/qqbot-verification/` 下的唯一运行目录。兼容入口可通过 `QQBOT_VERIFY_PROOF_ROOT` 保留原技能包的证据位置。读取以下文件再报告结果。
 
 - `doctor.json`、`doctor-after.json` 和 `manifest.json` 记录应用、版本、命令、PID、退出码及运行身份。运行前后的源码摘要必须相同，避免只用提交号代表尚未提交的修改。
+- 失败消息同时指向编号 stdout 与 stderr；tests 的断言及 processObservation JSON 可能位于 stdout。先读两份日志再判定原因。
 - 编号 `*.stdout.txt` 与 `*.stderr.txt` 保留操作和结果。每个流最多保留 256 KiB 尾部，`manifest.json` 记录总字节、保留字节与截断标记；超出上限即终止本轮自有子进程并判失败。`inputs/` 保存本轮合成输入。
 - `database-seeded.json` 与 `database-after.json` 证明资料、更新后的正文和消息状态实际持久化。
 - `network.jsonl`、`network-summary.json` 和独立 canary 日志证明监测入口已启用。CLI 场景禁止 Node TCP 与 fetch 调用，测试套件只允许本机回环连接。canary 的预期拒绝与应用实际流量分开记录。

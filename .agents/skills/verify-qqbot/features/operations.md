@@ -24,7 +24,11 @@ Windows 上默认 helper 自动驱动真实 PowerShell 启动器，使用独立�
 
 上述夹具不是 NapCat。真实启动验收另需操作者授权的本机配置、可用 NapCat/OneBot、所选模型的有效配置和独占数据库。不得为了补验收打断正在使用的群助手。
 
-helper 的 diagnose-readonly 检查没有记录的消息返回 not-recorded，账本不变。test/diagnostics.test.ts 另行检查活动 WAL、过期心跳、具有真实快照内容的备份副本、旧数据库、模型恢复期间仍为 starting，以及阶段记录有界且不包含正文。
+helper 的 diagnose-readonly 检查没有记录的消息返回 not-recorded，账本不变。test/diagnostics.test.ts 另行检查真实持久化 WAL、快照和消息阶段、只读数据库字节、路径别名、备份副本、旧数据库和恢复期间的 starting 顺序。WAL 使用合成存储身份，不以真实 OS 身份成功作为前提；diagnose 仍可能观察 OS，但该结果不决定这些持久化断言。纯 classifyRuntime 表覆盖过期和未来心跳、停止、身份缺失或探测失败、PID 替换和复制库优先级。
+
+`test/process-observation.test.ts` 在全新 Node 子进程中预加载窄范围身份命令替身，覆盖超时及部分数字输出、ENOENT、非零退出、异常输出、信号、溢出和抛错。每例确认 hook 已命中及安全字段不泄漏 secret marker。`test/process-identity.test.ts` 独立要求真实 Windows 或 Linux 的自身稳定身份、自有活跃子进程和回收后 missing。Windows 精确对比独立持有的 GetProcessTimes 句柄创建时间和 ops 相同的 UTC ticks；Linux 对比 procfs。diagnostics 的单独真实接线测试要求 observed-live。支持的系统探测失败直接失败，不跳过或重试。
+
+`test/verify-failure-evidence.test.ts` 对真实 helper 注入失败 tests 子进程，确认失败消息同时指向已保留的 stdout 与 stderr，后续阶段未执行且 scratch 已清理。
 
 `test/model-failures-cli.test.ts` 通过实际 `replay` 和 `diagnose` CLI 注入冲突 JSON、空模型输出和 HTTP429，检查格式错误的有界恢复、请求失败的安全状态码以及不误报检索故障。`test/model-failures.test.ts` 检查安全详情的持久化、只读旧库兼容与恶意异常字段不会进入诊断。`test/conversation.test.ts` 检查故障通知确认后，原候选、历史和会话期限保持不变，随后序号仍可接续。
 

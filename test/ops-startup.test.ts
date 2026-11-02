@@ -35,6 +35,22 @@ function seed(database: string, sql: string | null) {
   try { if (sql) db.exec(sql); } finally { db.close(); }
 }
 
+test('diagnose reads a mixed-case legacy ledger without migration', () => {
+  const root = mkdtempSync(join(tmpdir(), 'qqbot-schema-legacy-'));
+  const database = join(root, 'knowledge.sqlite');
+  seed(database, "CREATE TABLE MeSsAgEs(key TEXT PRIMARY KEY,scope TEXT,message_id TEXT,state TEXT,attempts INTEGER); INSERT INTO MeSsAgEs VALUES('42:101:9','101','9','sent',1)");
+  const before = readFileSync(database);
+  const files = readdirSync(root).sort();
+  try {
+    const result = diagnose(database, '101', '9');
+    assert.equal(result.status, 'recorded');
+    assert.equal(result.ledgerState, 'sent');
+    assert.deepEqual(result.stages, []);
+    assert.deepEqual(readFileSync(database), before);
+    assert.deepEqual(readdirSync(root).sort(), files);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 for (const input of inputs) test(`diagnose preserves a pre-existing ${input.name} database`, () => {
   const root = mkdtempSync(join(tmpdir(), 'qqbot-schema-diagnose-'));
   const database = join(root, 'knowledge.sqlite');

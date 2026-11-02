@@ -79,6 +79,10 @@ export class KnowledgeStore {
 
   databasePath(): string { return this.filename; }
 
+  hasMessageLedger(): boolean {
+    return this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='messages' COLLATE NOCASE").get() !== undefined;
+  }
+
   importSource(group: GroupScope, input: SourceInput): { kind: 'imported' | 'updated' | 'unchanged'; sourceId: string; chunks: number } {
     if (!input.key || !input.title.trim() || input.text.length > 4 * 1024 * 1024 || /\b[A-Za-z]:[\\/]|\\\\/.test(input.title)) throw new Error('Invalid knowledge source');
     if (input.url) {

@@ -92,6 +92,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\ops.ps1 stop -
 
 `status` 不加载或执行配置，不创建数据库、日志、状态目录或锁文件。它只读取清单、现有运行诊断和 receipt，返回 `owned` 和 `diagnosis`。缺失数据库返回 `not-recorded`。观察到新鲜进程和 `ready` 也不能证明 QQ 在线或模型额度可用。
 
+有效 SQLite 数据库尚无 `messages` 表时，诊断返回 `runtimeStatus=schema-incomplete`，运行实例为 `null`，连接和生命周期为 `unknown`。首次启动创建数据库后、建表前可能短暂出现此状态。本次 `start` 继续等待，直到匹配的自有实例就绪或达到原有超时；等待期间不保存 receipt。启动前已有此类数据库时，`start` 仍拒绝启动，不执行配置或迁移数据库。已存在但结构错误的 `messages` 表、损坏数据库及读取权限错误仍作为诊断错误返回。
+
 `start` 只加载清单中显式指定的配置。它先获得部署操作锁，再启动本次专属 Windows Job 中的前台启动器。启动器在挂起状态下加入 Job 后才运行。应用仍通过 `RuntimeLease` 排除同库运行。每次启动生成非秘密的 UUID，通过 `QQBOT_MANAGED_STARTUP_ID` 传给运行快照。只有新鲜 `ready` 快照的 UUID、进程创建时间和 Job 归属全部匹配本次启动，才原子保存 receipt，然后释放启动 Job 的退出清理限制。成功后退出运维命令，机器人继续运行。
 
 现有进程、不同工具启动的实例、缺失 receipt 或不匹配的启动 UUID 都不会被收养。重复 `start` 返回固定错误码。失败或超时会终止本次持有 Job 的成员并等待成员退出，不碰已有运行实例。配置脚本仍是操作者信任的可执行 PowerShell，不能在其中覆盖内部 `QQBOT_MANAGED_STARTUP_ID`。
@@ -105,6 +107,8 @@ Windows 的 `stop` 是 `TerminateProcess` 强制停止，不是优雅信号关�
 操作输出为单个 JSON，成功包含 `ok=true`，失败包含 `ok=false` 和 `code`，退出码非零。常见拒绝包括 `INVALID_MANIFEST`、`OPERATION_BUSY`、`RUNTIME_ALREADY_PRESENT`、`OWNERSHIP_REQUIRED`、`START_TIMEOUT` 和 `MODEL_CHECK_FAILED`。生命周期操作可用 `-TimeoutSeconds 2..30` 指定等待上限，默认 20 秒。`check-model` 默认 60 秒，允许 `2..90`，给应用默认 45 秒的模型请求保留结束时间。诊断 helper 和启动失败清理各有独立的短时上限，所以整个命令耗时可能略长。
 
 `test/ops.test.ts` 使用真实 PowerShell 入口、独立临时目录与回环 OneBot 替身验证上述生命周期和拒杀边界。模型检查使用合成 fetch 响应验证一次调用与安全失败，不代表真实模型或 NapCat 验收。
+
+`test/ops-startup.test.ts` 在原生可写数据库首次建表前确定性暂停，检查等待期间的只读诊断与 receipt 缺失、释放后就绪和归属、停止后运行锁可重新获取，以及持续暂停超时后的自有进程清理。该测试也验证预先存在的空库、无关表、错误账本结构及损坏文件均在执行配置前被拒绝，数据库内容保持不变。
 
 ## 排查没有回复
 

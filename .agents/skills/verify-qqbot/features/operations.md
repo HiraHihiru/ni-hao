@@ -34,6 +34,8 @@ Windows 上 `test/ops.test.ts` 通过真实 PowerShell 启动器和本机 OneBot
 
 `test/ops-startup.test.ts` 通过测试专用预加载在原生可写 SQLite 首次建表前暂停。真实 PowerShell `start` 等待期间，status 和 diagnose 返回 schema-incomplete，且没有 receipt。释放暂停后必须就绪并匹配归属，停止后运行锁可重新获取；持续暂停必须触发原有超时并清理自有进程。预先存在的空库、无关表、错误账本结构和损坏文件均在执行配置前被拒绝，数据库字节保持不变。原有 messages-only 旧库只读兼容仍由 diagnostics 测试覆盖。
 
+释放暂停用例同时覆盖长路径和 Windows 原生 8dot3 别名，核对路径写法不同但文件系统身份相同；等待 marker 时若启动提前结束，会在清理前输出有界的合成启动结果与日志尾部，并通过真实合成启动失败验证该诊断。
+
 ## Gotchas
 
 - 备份成功不等于生产恢复完成。恢复演练使用独立目标，不覆盖运行库。

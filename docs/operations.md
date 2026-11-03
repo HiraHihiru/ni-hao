@@ -185,6 +185,10 @@ node src/cli.ts diagnose --db C:\qqbot-ops\data\knowledge.sqlite --group 101 --m
 
 运行快照记录实例 ID、PID、模型、Git 提交和 dirty 状态。启动日志的 ready 行也输出版本和模型。快照由 CLI 持有运行锁后写入，诊断使用普通 SQLite 只读连接，能读取活动 WAL，不创建数据库或迁移表。SQLite 可能管理自身的 WAL/SHM 协调文件，这不属于业务数据写入。复制到不同路径的数据库不会沿用原进程的健康判断。
 
+## 私有轨迹
+
+需要查看排队、模型提示词、证据、回复、真实 SDK 用量或离线重放一个回合时，按[查看私有轨迹并离线回放](tracing.md)启用。默认关闭，采集和 Phoenix 数据放在仓库外。`QQBOT_TRACE_CAPTURE_DIR` 与 `QQBOT_TRACE_ENDPOINT` 可由仓库外配置传给既有启动器；诊断和导入命令忽略这两个变量。完整内容会保留真实群文本，启用属于独立的运维选择，不自动重启实例。
+
 ## 验证范围
 
 `test/maintenance.test.ts` 通过实际 CLI 子进程覆盖只读检查、在线备份、覆盖拒绝、并发发布、无效输入、临时文件清理失败，以及原生备份进行中被确定暂停时的成功写入和事后快照校验。清理失败用测试专用预加载替换 `fs.unlinkSync`，备份进度用测试专用预加载包装 `node:sqlite` 的 `backup` 进度回调，仍然调用真实原生备份。Windows 前台启动器需要用本地 OneBot 测试夹具或受控的真实运行环境单独验收，不能以本机维护测试代替。

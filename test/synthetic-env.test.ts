@@ -13,12 +13,12 @@ test('synthetic CLI environment discards inherited providers and credentials wit
   const parent = { ...process.env, OPENAI_API_KEY: 'PERSONAL_CANARY', OPENAI_BASE_URL: 'https://personal.invalid', openai_model: 'personal',
     COMMANDCODE_API_KEY: 'PERSONAL_CANARY', COMMANDCODE_BASE_URL: 'https://personal.invalid', COMMANDCODE_MODEL: 'personal',
     TAVILY_API_KEY: 'PERSONAL_CANARY', ONEBOT_TOKEN: 'PERSONAL_CANARY', ONEBOT_WS_URL: 'ws://personal.invalid',
-    QQBOT_MODEL_PROVIDER: 'openai', QQBOT_MODEL_UNKNOWN: 'PERSONAL_CANARY', QQBOT_MANAGED_STARTUP_ID: 'PERSONAL_CANARY', FIXTURE_OPTION: 'preserved' };
+    QQBOT_MODEL_PROVIDER: 'openai', QQBOT_MODEL_UNKNOWN: 'PERSONAL_CANARY', QQBOT_TRACE_CAPTURE_DIR: 'PERSONAL_CANARY', QQBOT_TRACE_ENDPOINT: 'PERSONAL_CANARY', QQBOT_MANAGED_STARTUP_ID: 'PERSONAL_CANARY', FIXTURE_OPTION: 'preserved' };
   const before = { ...parent };
   const env = syntheticEnv(parent);
   assert.deepEqual(parent, before);
   assert.deepEqual({ ...process.env }, processBefore);
-  assert.deepEqual(Object.fromEntries(Object.entries(env).filter(([key]) => /^(OPENAI_|COMMANDCODE_|TAVILY_|ONEBOT_|QQBOT_MODEL_)/i.test(key))), {
+  assert.deepEqual(Object.fromEntries(Object.entries(env).filter(([key]) => /^(OPENAI_|COMMANDCODE_|TAVILY_|ONEBOT_|QQBOT_MODEL_|QQBOT_TRACE_)/i.test(key))), {
     QQBOT_MODEL_PROVIDER: 'commandcode', COMMANDCODE_API_KEY: 'synthetic', COMMANDCODE_MODEL: 'synthetic', COMMANDCODE_BASE_URL: 'https://synthetic-model.invalid',
   });
   assert.equal(env.FIXTURE_OPTION, 'preserved');

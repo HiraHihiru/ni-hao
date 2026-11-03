@@ -228,6 +228,11 @@ export class KnowledgeStore {
     catch { this.db.prepare('DELETE FROM conversations WHERE key=?').run(key); return { history: [] }; }
   }
 
+  observeConversation(key: string): ConversationState {
+    const row = this.db.prepare('SELECT value FROM conversations WHERE key=?').get(key);
+    return row ? conversationSchema.parse(JSON.parse(String(row.value))) : { history: [] };
+  }
+
   markUncertain(question: Question, selfId: string): void {
     const key = conversationKey(selfId, question);
     this.db.exec('BEGIN IMMEDIATE');

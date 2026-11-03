@@ -1,3 +1,5 @@
+import { captureManager, capturePort, captureRetrieve, observe, outcome, turnContext } from './turn-capture.ts';
+import type { TurnCapture } from './turn-capture.ts';
 import { generateText, isStepCount, tool } from 'ai';
 import type { LanguageModelV4 } from '@ai-sdk/provider';
 import { z } from 'zod';
@@ -74,22 +76,43 @@ export class Assistant {
     const question = parseGroupEvent(raw, this.options.groups, this.options.selfId);
     if (!question) return { kind: 'ignored' };
     if (!this.options.store.claim(question)) return { kind: 'duplicate' };
-    return this.enqueue(question, signal);
+    return this.enqueue(question, signal, 'incoming');
   }
 
   async recover(): Promise<TurnResult[]> {
     const results: TurnResult[] = [];
     for (const question of this.options.store.recover()) {
-      if (this.options.groups.has(question.group) && question.key.startsWith(`${this.options.selfId}:`)) results.push(await this.enqueue(question));
+      if (this.options.groups.has(question.group) && question.key.startsWith(`${this.options.selfId}:`)) results.push(await this.enqueue(question, undefined, 'recovery'));
       else this.options.store.transition(question.key, 'processing', 'failed');
     }
     return results;
   }
 
-  private enqueue(question: Question, signal?: AbortSignal): Promise<TurnResult> {
+  private enqueue(question: Question, signal?: AbortSignal, provenance: 'incoming' | 'recovery' = 'incoming'): Promise<TurnResult> {
+    const manager = captureManager();
+    let capture: TurnCapture | undefined;
+    try { capture = manager?.start(question, this.options.selfId, Boolean(this.options.model.act), Boolean(this.options.supplement), provenance); } catch { console.error('{"type":"trace-capture","status":"start-failed"}'); }
     const key = conversationKey(this.options.selfId, question) ?? question.key;
     const prior = this.sessions.get(key);
-    const current = (prior ? prior.catch(() => undefined) : Promise.resolve()).then(() => this.process(question, signal));
+    const execute = async () => {
+      let result: TurnResult = { kind: 'failed' };
+      const queue = capture ? manager?.queue() : undefined;
+      try {
+        await (prior ? prior.catch(() => undefined) : Promise.resolve());
+        queue?.end();
+        result = await this.process(question, signal);
+        return result;
+      }
+      finally {
+        if (capture && manager) {
+          const session = conversationKey(this.options.selfId, question);
+          let after;
+          try { after = session ? this.options.store.observeConversation(session) : { history: [] }; } catch { capture.incomplete('final-state-unavailable'); }
+          try { manager.end(capture, result, this.options.store.state(question.key), after); } catch { console.error('{"type":"trace-capture","status":"finalize-failed"}'); }
+        }
+      }
+    };
+    const current = capture && manager ? manager.run(capture, execute) : execute();
     this.sessions.set(key, current);
     void current.finally(() => { if (this.sessions.get(key) === current) this.sessions.delete(key); }).catch(() => undefined);
     return current;
@@ -97,9 +120,11 @@ export class Assistant {
 
   private async process(question: Question, signal?: AbortSignal): Promise<TurnResult> {
     const { store, model, supplement, transport } = this.options;
-    if (signal?.aborted) return { kind: 'failed' };
+    if (signal?.aborted) { outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'cancel' }); return { kind: 'failed' }; }
     const sessionKey = conversationKey(this.options.selfId, question);
     const conversation = sessionKey ? store.readConversation(sessionKey) : { history: [] };
+    const capture = turnContext.getStore();
+    if (capture) capture.body.conversation = structuredClone(conversation);
     const { localQuestion, publicOrigin, originalQuestion } = resolveConversation(question.text, conversation);
     let pending: PendingClarification | undefined;
     const deadlineSignal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(this.options.turnTimeoutMs ?? SEARCH_BUDGET.turnMs)]);
@@ -107,12 +132,14 @@ export class Assistant {
     let failure: FailureDetail | undefined;
     let failureNotice: string | undefined;
     let semantic = false;
+    let failureReason: 'model-error' | 'retrieval-error' | 'supplement-error' = 'model-error';
     const classifyFailure = (error: unknown): FailureDetail => {
       if (signal?.aborted) return { kind: 'cancelled', code: 'cancelled' };
       if (deadlineSignal.aborted) return { kind: 'request', code: 'timeout' };
       return error instanceof ModelFailureError ? error.failure : { kind: 'internal', code: 'unexpected' };
     };
     const trace = (stage: TraceEvent['stage'], result: TraceEvent['result'], started: number, evidenceIds: readonly string[] = [], errorCategory?: TraceEvent['errorCategory'], detail?: FailureDetail) => {
+      observe({ type: 'stage', stage, result, evidenceIds, ...(errorCategory ? { errorCategory } : {}), ...(detail ? { failure: detail } : {}) });
       try { store.recordTrace(question.key, { stage, result, durationMs: performance.now() - started, evidenceIds, ...(errorCategory ? { errorCategory } : {}), ...(detail ? { failure: detail } : {}) }); }
       catch { console.error(JSON.stringify({ type: 'diagnostic-write', status: 'failed' })); }
     };
@@ -130,7 +157,7 @@ export class Assistant {
       const started = performance.now();
       trace('model', 'started', started, evidence.map(item => item.id));
       try {
-        const answer = await cancellable(() => model.answer(localQuestion, evidence, deadlineSignal), deadlineSignal);
+        const answer = await cancellable(() => capturePort('answer', { question: localQuestion, evidence }, () => model.answer(localQuestion, evidence, deadlineSignal)), deadlineSignal);
         const rejected = answer.kind === 'answered' && !hasValidAnswerEvidence(answer.text, answer.evidenceIds, evidence);
         const ids = answer.kind === 'answered' ? answer.evidenceIds.filter(id => evidence.some(item => item.id === id)) : evidence.map(item => item.id);
         trace('model', rejected ? 'rejected' : answer.kind, started, ids, rejected ? 'citation' : undefined);
@@ -148,10 +175,11 @@ export class Assistant {
       let started = performance.now();
       let evidence: Evidence[] = [];
       if (!model.act) {
-        try { evidence = mergeEvidence([], store.retrieve(question.group, localQuestion, 4)); }
+        try { evidence = mergeEvidence([], captureRetrieve({ group: question.group, question: localQuestion, limit: 4 }, () => store.retrieve(question.group, localQuestion, 4))); }
         catch (error) {
           const detail = classifyFailure(error);
           trace('retrieval', detail.kind === 'cancelled' ? 'cancelled' : 'failed', started, [], detail.kind === 'cancelled' ? 'cancelled' : 'retrieval', detail);
+          failureReason = 'retrieval-error';
           recordSuppressedFailure(error, '知识库检索失败，请稍后重试。', '知识库检索超时，请稍后重试。');
           throw error;
         }
@@ -175,7 +203,7 @@ export class Assistant {
             trace('model', 'started', modelStarted, evidence.map(item => item.id));
             let action: AgentAction;
             try {
-              const result = await cancellable(() => model.act!(localQuestion, evidence.map(item => ({ ...item })), step, { toolsUsed: [...toolsUsed], conversation: structuredClone(conversation), ...(lastToolResult ? { lastToolResult } : {}), ...(lastActionInvalid ? { lastActionInvalid: true } : {}) }, deadlineSignal), deadlineSignal);
+              const result = await cancellable(() => capturePort('act', { question: localQuestion, evidence, step, context: { toolsUsed: [...toolsUsed], conversation: structuredClone(conversation), ...(lastToolResult ? { lastToolResult } : {}), ...(lastActionInvalid ? { lastActionInvalid: true } : {}) } }, () => model.act!(localQuestion, evidence.map(item => ({ ...item })), step, { toolsUsed: [...toolsUsed], conversation: structuredClone(conversation), ...(lastToolResult ? { lastToolResult } : {}), ...(lastActionInvalid ? { lastActionInvalid: true } : {}) }, deadlineSignal)), deadlineSignal);
               if (result.kind === 'invalid') {
                 const safe = sanitizeFailure(result.failure);
                 action = { kind: 'invalid', ...(safe?.kind === 'format' ? { failure: safe } : {}) };
@@ -218,6 +246,7 @@ export class Assistant {
             if (recoveredInvalid) { text = '现有证据不足以支持可靠答案，暂时不知道。'; failure = undefined; failureNotice = undefined; }
             if (action.kind === 'chat' || action.kind === 'clarify') {
               text = action.text;
+              outcome({ semantic: action.kind, delivery: 'not-attempted', reason: 'complete' });
               if (action.kind === 'clarify') {
                 pending = { originalQuestion, prompt: action.text, options: [...action.options] };
                 text += '\n' + action.options.map((option, index) => `${index + 1}. ${option}`).join('\n');
@@ -227,6 +256,7 @@ export class Assistant {
             }
             if (action.kind === 'answered') {
               const valid = hasValidAnswerEvidence(action.text, action.evidenceIds, evidence);
+              outcome({ semantic: valid ? 'answered' : 'failed', delivery: 'not-attempted', reason: valid ? 'complete' : 'citation' });
               text = render(action.text, action.evidenceIds, evidence);
               if (publicSearchFailed && valid) text += '\n\n公开检索暂时不可用，以上仅回答已有依据的部分。';
               semantic = valid;
@@ -236,6 +266,7 @@ export class Assistant {
               if (step < 3 && !noWeb && supplement && !evidence.length && toolsUsed.includes('local-search') && !toolsUsed.includes('public-search')) return { done: false };
               text = publicSearchFailed ? '公开检索服务暂时不可用，现有证据不足以回答。' : '现有证据不足以支持可靠答案，暂时不知道。';
               semantic = !publicSearchFailed;
+              outcome({ semantic: semantic ? 'unknown' : 'failed', delivery: 'not-attempted', reason: publicSearchFailed ? 'supplement-error' : 'complete' });
               finished = true; return { done: true };
             }
             if (action.kind === 'local-search') {
@@ -244,10 +275,11 @@ export class Assistant {
               started = performance.now();
               trace('retrieval', 'started', started);
               let localEvidence: Evidence[];
-              try { localEvidence = store.retrieve(question.group, localQuestion, 4); evidence = mergeEvidence(evidence, localEvidence); }
+              try { localEvidence = captureRetrieve({ group: question.group, question: localQuestion, limit: 4 }, () => store.retrieve(question.group, localQuestion, 4)); evidence = mergeEvidence(evidence, localEvidence); }
               catch (error) {
                 const detail = classifyFailure(error);
                 trace('retrieval', detail.kind === 'cancelled' ? 'cancelled' : 'failed', started, [], detail.kind === 'cancelled' ? 'cancelled' : 'retrieval', detail);
+                failureReason = 'retrieval-error';
                 recordSuppressedFailure(error, '知识库检索失败，请稍后重试。', '知识库检索超时，请稍后重试。');
                 throw error;
               }
@@ -255,18 +287,19 @@ export class Assistant {
               lastToolResult = localEvidence.length ? 'evidence' : 'empty';
               return { done: false };
             }
-            if (noWeb) { text = '按照你的要求未联网，现有知识不足以回答。'; semantic = true; finished = true; return { done: true }; }
-            if (!supplement) { text = '公开检索尚未配置，现有证据不足以回答。'; finished = true; return { done: true }; }
+            if (noWeb) { outcome({ semantic: 'unknown', delivery: 'not-attempted', reason: 'public-policy' }); text = '按照你的要求未联网，现有知识不足以回答。'; semantic = true; finished = true; return { done: true }; }
+            if (!supplement) { outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'missing-service' }); text = '公开检索尚未配置，现有证据不足以回答。'; finished = true; return { done: true }; }
             const plannedQuery = SafePublicQuery.fromProposal(publicOrigin, action.query);
-            if (!plannedQuery) { text = '无法形成符合数据边界的查询，暂时不知道。'; semantic = true; finished = true; return { done: true }; }
+            if (!plannedQuery) { outcome({ semantic: 'unknown', delivery: 'not-attempted', reason: 'public-policy' }); text = '无法形成符合数据边界的查询，暂时不知道。'; semantic = true; finished = true; return { done: true }; }
             started = performance.now();
             trace('supplement', 'started', started);
             let result;
             const query = plannedQuery.value();
-            try { result = await cancellable(() => supplement.retrieve(publicOrigin, query, deadlineSignal), deadlineSignal); }
+            try { result = await cancellable(() => capturePort('supplement', { question: publicOrigin, proposedQuery: query }, () => supplement.retrieve(publicOrigin, query, deadlineSignal)), deadlineSignal); }
             catch (error) {
               const detail = classifyFailure(error);
               trace('supplement', detail.kind === 'cancelled' ? 'cancelled' : 'failed', started, [], detail.kind === 'cancelled' ? 'cancelled' : 'supplement', detail);
+              failureReason = 'supplement-error';
               recordSuppressedFailure(error, '公开检索服务暂时不可用，请稍后重试。', '公开检索超时，请稍后重试。');
               throw error;
             }
@@ -285,6 +318,7 @@ export class Assistant {
           }
         };
         await generateText({
+          telemetry: { isEnabled: false, integrations: [] },
           model: actionModel, prompt: 'Answer the current group question using scoped evidence.', maxRetries: 0,
           abortSignal: deadlineSignal, stopWhen: [isStepCount(SEARCH_BUDGET.steps), () => finished],
           tools: {
@@ -295,46 +329,54 @@ export class Assistant {
           },
         });
         if (toolFailure) throw toolFailure.error;
+        if (!finished) outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'budget' });
         if (lastToolResult === 'failed' && text === '现有证据不足以支持可靠答案，暂时不知道。') text = '公开检索服务暂时不可用，现有证据不足以回答。';
         else if (lastToolResult === 'empty' && toolsUsed.at(-1) === 'public-search' && text === '现有证据不足以支持可靠答案，暂时不知道。') text = '公开检索没有找到资料，现有证据不足以回答。';
       } else if (answer.kind !== 'answered') {
+        outcome({ semantic: 'unknown', delivery: 'not-attempted', reason: supplement ? 'complete' : 'missing-service' });
         if (supplement) {
           started = performance.now();
           trace('supplement', 'started', started);
           let result;
-          try { result = await cancellable(() => supplement.retrieve(publicOrigin, undefined, deadlineSignal), deadlineSignal); }
+          try { result = await cancellable(() => capturePort('supplement', { question: publicOrigin }, () => supplement.retrieve(publicOrigin, undefined, deadlineSignal)), deadlineSignal); }
           catch (error) {
             const detail = classifyFailure(error);
             trace('supplement', detail.kind === 'cancelled' ? 'cancelled' : 'failed', started, [], detail.kind === 'cancelled' ? 'cancelled' : 'supplement', detail);
+            failureReason = 'supplement-error';
             recordSuppressedFailure(error, '公开检索服务暂时不可用，请稍后重试。', '公开检索超时，请稍后重试。');
             throw error;
           }
           trace('supplement', result.kind === 'evidence' ? 'ok' : result.kind, started, result.kind === 'evidence' ? result.evidence.map(item => item.id) : [], result.kind === 'failed' ? 'supplement' : undefined);
-          if (result.kind === 'failed') { failureNotice = '公开检索服务暂时不可用，请稍后重试。'; throw new Error('Web supplement unavailable'); }
-          if (result.kind === 'denied') { text = '现有知识不足，而且无法形成符合数据边界的联网查询。暂时不知道。'; semantic = true; }
+          if (result.kind === 'failed') { failureReason = 'supplement-error'; failureNotice = '公开检索服务暂时不可用，请稍后重试。'; throw new Error('Web supplement unavailable'); }
+          if (result.kind === 'denied') { outcome({ semantic: 'unknown', delivery: 'not-attempted', reason: 'public-policy' }); text = '现有知识不足，而且无法形成符合数据边界的联网查询。暂时不知道。'; semantic = true; }
           else if (result.kind === 'empty') { text = '知识库和公开检索都没有找到可靠依据，暂时不知道。'; semantic = true; }
           else {
             evidence = mergeEvidence(evidence, result.evidence);
             answer = await askModel(evidence);
             text = answer.kind === 'answered' ? render(answer.text, answer.evidenceIds, evidence) : '知识库和公开资料仍不足以支持可靠答案，暂时不知道。';
             semantic = answer.kind !== 'answered' || hasValidAnswerEvidence(answer.text, answer.evidenceIds, evidence);
+            outcome({ semantic: answer.kind === 'answered' ? semantic ? 'answered' : 'failed' : 'unknown', delivery: 'not-attempted', reason: semantic ? 'complete' : 'citation' });
           }
         } else { text = '现有知识库没有足够可靠依据。联网补充尚未配置，暂时不知道。'; semantic = true; }
       } else {
         text = render(answer.text, answer.evidenceIds, evidence);
         semantic = hasValidAnswerEvidence(answer.text, answer.evidenceIds, evidence);
+        outcome({ semantic: semantic ? 'answered' : 'failed', delivery: 'not-attempted', reason: semantic ? 'complete' : 'citation' });
       }
     } catch {
-      if (signal?.aborted) return { kind: 'failed' };
+      if (signal?.aborted) { outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'cancel' }); return { kind: 'failed' }; }
       semantic = false;
+      outcome({ semantic: 'failed', delivery: 'not-attempted', reason: deadlineSignal.aborted ? 'timeout' : failureReason });
       text = failureNotice ?? failureReply(failure ?? { kind: 'internal', code: 'unexpected' });
     }
-    if (signal?.aborted) return { kind: 'failed' };
+    if (signal?.aborted) { outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'cancel' }); return { kind: 'failed' }; }
     const sendStarted = performance.now();
     if (!store.transition(question.key, 'processing', 'sending')) return { kind: 'duplicate' };
     trace('send', 'started', sendStarted);
     try {
-      const result = await transport.send(question, text);
+      if (!capture?.body.outcome) outcome({ semantic: semantic ? 'answered' : 'failed', delivery: 'not-attempted', reason: semantic ? 'complete' : failure ? 'model-error' : 'budget' });
+      const result = await capturePort('send', { question, text }, () => transport.send(question, text));
+      if (capture?.body.outcome) capture.body.outcome.delivery = result.kind === 'confirmed' ? 'confirmed' : result.kind === 'unknown' ? 'unknown' : 'failed';
       if (result.kind === 'confirmed') {
         trace('send', 'confirmed', sendStarted);
         if (!store.confirmSent(question, this.options.selfId, semantic ? confirmedConversation(conversation, question.text, text, pending) : undefined)) { store.markUncertain(question, this.options.selfId); return { kind: 'uncertain' }; }
@@ -345,6 +387,7 @@ export class Assistant {
       else store.transition(question.key, 'sending', 'failed');
       return { kind: result.kind === 'unknown' ? 'uncertain' : 'failed' };
     } catch {
+      if (capture?.body.outcome && capture.body.outcome.delivery !== 'confirmed') capture.body.outcome.delivery = 'unknown';
       trace('send', 'uncertain', sendStarted, [], 'send');
       store.markUncertain(question, this.options.selfId);
       return { kind: 'uncertain' };

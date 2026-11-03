@@ -1,3 +1,5 @@
+import { configureCapture } from './turn-capture.ts';
+import { replayCapture } from './captured-replay.ts';
 import { readFileSync, statSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -40,13 +42,20 @@ let stoppedBySignal = false;
 async function main(): Promise<void> {
   const { values, positionals } = parseArgs({ options: {
     help: { type: 'boolean' }, db: { type: 'string' }, group: { type: 'string' }, self: { type: 'string' }, event: { type: 'string' }, demo: { type: 'boolean' }, 'agent-demo': { type: 'boolean' },
-    message: { type: 'string' },
+    message: { type: 'string' }, 'capture-dir': { type: 'string' }, 'trace-endpoint': { type: 'string' }, capture: { type: 'string' },
   }, allowPositionals: true, strict: true });
   const command = positionals[0];
   if (values.help || !command || command === 'help') {
-    console.log('群知识助手\nimport --db <file> --group <scope> <document.md|document.txt>\nimport-qa --db <file> --group <scope> <qa.json>\nimport-links --db <file> --group <scope> <links.txt>\nimport-notion --db <file> --group <scope> <notion-snapshot.json>\nreplay --db <file> --group <scope> --self <bot-id> --event <event.json> [--demo|--agent-demo]\nmodel-check --db <file> --group <scope> <case.json> [--demo]\ndiagnose --db <file> --group <scope> --message <id>\nrun --db <file> --group <scope> --self <bot-id>\ndoctor\nDemo modes use synthetic models and transport, not a live QQ connection.');
+    console.log('群知识助手\nimport --db <file> --group <scope> <document.md|document.txt>\nimport-qa --db <file> --group <scope> <qa.json>\nimport-links --db <file> --group <scope> <links.txt>\nimport-notion --db <file> --group <scope> <notion-snapshot.json>\nreplay --db <file> --group <scope> --self <bot-id> --event <event.json> [--demo|--agent-demo]\ntrace-replay --capture <capture.json>\nrun/replay tracing requires --capture-dir <absolute-private-dir> --trace-endpoint <http://127.0.0.1:port/v1/traces>\nmodel-check --db <file> --group <scope> <case.json> [--demo]\ndiagnose --db <file> --group <scope> --message <id>\nrun --db <file> --group <scope> --self <bot-id>\ndoctor\nDemo modes use synthetic models and transport, not a live QQ connection.');
     return;
   }
+  if (command === 'trace-replay') {
+    if (!values.capture || Object.keys(values).some(key => key !== 'capture') || positionals.length !== 1) throw new Error('trace-replay accepts only --capture; a scratch database is always created');
+    console.log(JSON.stringify(await replayCapture(resolve(values.capture))));
+    return;
+  }
+  if ((values['capture-dir'] || values['trace-endpoint']) && !['run', 'replay'].includes(command)) throw new Error('Tracing is supported only for run and replay');
+  if (values.capture) throw new Error('--capture is only for trace-replay');
   if (command === 'doctor') {
     const identity = configuredModelIdentity();
     console.log(JSON.stringify({ node: process.version, modelProvider: identity.provider, model: identity.model, modelConfigured: Boolean(identity.provider === 'openai' ? process.env.OPENAI_API_KEY : process.env.COMMANDCODE_API_KEY), searchConfigured: Boolean(process.env.TAVILY_API_KEY), oneBotConfigured: Boolean(process.env.ONEBOT_WS_URL), note: 'Configuration presence is not live verification.' }));
@@ -71,7 +80,12 @@ async function main(): Promise<void> {
   }
   mkdirSync(dirname(filename), { recursive: true });
   const store = new KnowledgeStore(filename);
+  let tracing;
   try {
+    if (command === 'run' || command === 'replay') {
+      const flags = values['capture-dir'] !== undefined || values['trace-endpoint'] !== undefined;
+      tracing = await configureCapture(flags ? values['capture-dir'] : process.env.QQBOT_TRACE_CAPTURE_DIR, flags ? values['trace-endpoint'] : process.env.QQBOT_TRACE_ENDPOINT);
+    }
     if (command.startsWith('import')) {
       const input = positionals[1];
       if (!input || positionals.length !== 2) throw new Error('Provide one document');
@@ -125,6 +139,7 @@ async function main(): Promise<void> {
     } finally { lease.close(); }
   } finally {
     store.close();
+    await tracing?.close();
   }
 }
 

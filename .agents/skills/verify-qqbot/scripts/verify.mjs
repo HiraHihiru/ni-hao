@@ -18,7 +18,7 @@ const inside = (parent, child) => { const part = relative(parent, child); return
 
 function environment(mode, networkLog, label = 'doctor') {
   const env = { ...process.env };
-  for (const key of Object.keys(env)) if (/^(COMMANDCODE_|OPENAI_|TAVILY_|ONEBOT_|QQBOT_VERIFY_|QQBOT_MODEL_)/i.test(key)) delete env[key];
+  for (const key of Object.keys(env)) if (/^(COMMANDCODE_|OPENAI_|TAVILY_|ONEBOT_|QQBOT_VERIFY_|QQBOT_MODEL_|QQBOT_TRACE_)/i.test(key)) delete env[key];
   env.NODE_OPTIONS = `--import=${guard}`;
   env.QQBOT_VERIFY_NETWORK = mode;
   env.QQBOT_VERIFY_COMMAND = label;

@@ -335,7 +335,7 @@ export async function runOffline(options = {}) {
 
 export function buildLiveInvocation({ database, eventPath, env = process.env }) {
   const childEnv = { ...env };
-  for (const key of Object.keys(childEnv)) if (/^ONEBOT_/i.test(key)) delete childEnv[key];
+  for (const key of Object.keys(childEnv)) if (/^(ONEBOT_|QQBOT_TRACE_)/i.test(key)) delete childEnv[key];
   const args = ['src/cli.ts', 'replay', '--db', resolve(database), '--group', '101', '--self', '42', '--event', resolve(eventPath)];
   return { cwd: app, command: process.execPath, args, env: childEnv };
 }

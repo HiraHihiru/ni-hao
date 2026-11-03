@@ -1,3 +1,4 @@
+import { observe, sdkTelemetry } from './turn-capture.ts';
 import type { AgentAction, AgentContext, AnswerModel, Evidence, ModelResult } from './domain.ts';
 import { generateText, streamText, NoObjectGeneratedError, NoOutputGeneratedError, Output, APICallError } from 'ai';
 import { createOpenAI } from '@ai-sdk/openai';
@@ -141,6 +142,7 @@ export class OpenAIModel implements AnswerModel {
   private async requestModel(question: string, evidence: readonly Evidence[], agent: boolean, step: number, context?: AgentContext, signal?: AbortSignal): Promise<unknown> {
     const messages = groundedMessages(question, evidence, context);
     const instructions = `${agent ? agentInstructions(step, context) : messages[0].content}\n将应答对象放在JSON对象的result字段中，例如 {"result":{"kind":"unknown"}}。`;
+    observe({ type: 'model-input', provider: this.model.provider, model: this.model.modelId, system: instructions, prompt: messages[1].content });
     const output = agent ? agentActionSchema : modelResultSchema;
     const deadline = new AbortController();
     let timedOut = false;
@@ -151,10 +153,12 @@ export class OpenAIModel implements AnswerModel {
       const abortSignal = AbortSignal.any([...(this.config.signal ? [this.config.signal] : []), ...(signal ? [signal] : []), deadline.signal]);
       abortSignal.throwIfAborted();
       const result = streamText({
+        telemetry: sdkTelemetry(),
         model: this.model, system: instructions, prompt: messages[1].content,
         output: Output.object({ schema: z.object({ result: output }) }), maxOutputTokens: 1800, maxRetries: 0,
         streamRetries: 0,
         onError: ({ error }) => { streamError ??= error; },
+        onFinish: ({ text }) => { observe({ type: 'model-output', text }); },
         providerOptions: { openai: { store: false, reasoningEffort: 'low' } },
         abortSignal,
       });
@@ -214,6 +218,7 @@ export class CommandCodeModel implements AnswerModel {
       supportedUrls: model.supportedUrls,
       doGenerate: async options => {
         const result = await model.doGenerate(options);
+        observe({ type: 'model-output', text: result.content.filter(part => part.type === 'text').map(part => part.text).join('') });
         return { ...result, content: result.content.map(part => part.type === 'text' ? { ...part, text: normalizeModelJson(part.text) } : part) };
       },
       doStream: async () => { throw new Error('Streaming is unsupported'); },
@@ -235,6 +240,7 @@ export class CommandCodeModel implements AnswerModel {
   private async requestModel(question: string, evidence: readonly Evidence[], agent: boolean, step: number, context?: AgentContext, signal?: AbortSignal): Promise<unknown> {
     const messages = groundedMessages(question, evidence, context);
     const instructions = agent ? agentInstructions(step, context) : messages[0].content;
+    observe({ type: 'model-input', provider: this.model.provider, model: this.model.modelId, system: instructions, prompt: messages[1].content });
     const output = agent ? agentActionSchema : modelResultSchema;
     const timeoutMs = this.config.timeoutMs ?? 45000;
     let timedOut = false;
@@ -243,6 +249,7 @@ export class CommandCodeModel implements AnswerModel {
     timer.unref?.();
     try {
       const result = await generateText({
+        telemetry: sdkTelemetry(),
         model: this.model, system: instructions, prompt: messages[1].content,
         output: Output.object({ schema: output }), maxOutputTokens: 1800, maxRetries: 0,
         abortSignal: AbortSignal.any([...(this.config.signal ? [this.config.signal] : []), ...(signal ? [signal] : []), deadline.signal]),

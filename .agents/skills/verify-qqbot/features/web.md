@@ -26,6 +26,7 @@ Preconditions:
 - 运行 `node .agents/skills/verify-qqbot/scripts/verify.mjs run`，查看本轮 tests 中 public-web、importer、assistant 的边界结果，以及 `web-case-offline` 的公开代表用例。
 - 单独执行 `node .agents/skills/verify-qqbot/scripts/web-case.mjs` 可复跑同一离线用例。它在空知识库上驱动真实 Assistant、PublicSupplement、TavilySearch 和 `PublicHttpFetcher.forTesting`，用假 DNS、Tavily JSON 与 HTML 走生产摘录和引用链路，捕获传输不连接 QQ，并核对 `sent` 账本。
 - 在 tests 输出核对 `test/public-web.test.ts` 的五项正文回归均通过：长文章后段与纯文本尾段进入证据、main 不被前置 teaser article 遮蔽、main 内后续 article 不丢失、无 main 时保留全部顶层 article 且嵌套不重复。长页场景还须保持每条摘录不超过 6000 字符、对外查询只含允许的公共词。
+- 核对 `test/search-cli.test.ts` 的三个实际 CLI 场景：长问题向搜索入口传入短查询；四轮搜索后读取五个超过 512 KiB 的合成页面并保留每条不超过 6000 字符的证据；运行中的公开请求随关闭信号取消，且不发送群回复。模型、DNS、搜索和页面响应均为合成边界，取消用例的 OneBot 仅为本机回环夹具，不证明真实联网或 QQ 已通过。
 - 查看 `features.json`。`capturedTransportOfflineQa` 表示假网络下的真实问答链路通过；publicLinkImport 必须为 NOT_DRIVEN_REQUIRES_PUBLIC_NETWORK，liveSearch 必须为 NOT_DRIVEN_REQUIRES_TAVILY，liveReplay 必须为 NOT_DRIVEN_REQUIRES_PROVIDER_CREDENTIALS，不能据离线结果改为 VERIFIED。
 - 需要真实搜索联调时显式执行 `node .agents/skills/verify-qqbot/scripts/web-case.mjs --live`。它只跑一个用例的一次 replay，不加 `--demo`，保留 provider 环境并清除 `ONEBOT_*`；核对用例声明的必需概念词（公开代表用例为 `最小权限`）和至少一个实际引用的公开 HTTPS 来源，不要求夹具措辞或 URL，也不额外抓取引用页面。
 - 需要真实联调时先按应用 `docs/configuration.md` 配置仓库外凭据，再使用实际 import-links 与不带 demo 的 replay。捕获命令、入库后的只读状态、实际回答及其可访问来源。

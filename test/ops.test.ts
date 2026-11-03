@@ -105,10 +105,13 @@ test('Windows ops owns only its startup, checks live handles, and cleans failed 
     assert.doesNotMatch(JSON.stringify(failedModel), /PRIVATE_MODEL_ERROR|Bearer|synthetic-model/);
     writeFileSync(config, `Set-Content -LiteralPath ${ps(marker)} -Value $PID\nthrow 'SYNTHETIC_SECRET_DO_NOT_PRINT'`);
     const failed = await ops('start'); assert.equal(failed.code, 'START_FAILED');
+    assert.deepEqual(failed.diagnostic, { phase: 'wait-ready', reason: 'launcher-exited' });
     assert.equal(JSON.stringify(failed).includes('SYNTHETIC_SECRET'), false);
     writeFileSync(config, `Set-Content -LiteralPath ${ps(marker)} -Value $PID\nStart-Sleep -Seconds 60\n${goodConfig}`);
     const connections = authenticated;
-    assert.equal((await ops('start', 2)).code, 'START_TIMEOUT');
+    const timedOut = await ops('start', 2);
+    assert.equal(timedOut.code, 'START_TIMEOUT');
+    assert.deepEqual(timedOut.diagnostic, { phase: 'wait-ready', reason: 'timeout' });
     const launcherPid = Number(readFileSync(marker, 'utf8').trim());
     assert.throws(() => process.kill(launcherPid, 0), { code: 'ESRCH' });
     await delay(300); assert.equal(authenticated, connections); assert.equal(existsSync(receiptPath), false);

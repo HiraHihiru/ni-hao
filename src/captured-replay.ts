@@ -1,3 +1,4 @@
+import { sendResultSchema } from './send-diagnostic.ts';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,9 +17,8 @@ import type { CaptureBody } from './turn-capture.ts';
 
 const evidenceSchema = z.object({ id: z.string().max(100), title: z.string().max(200), locator: z.string().max(300), text: z.string().max(100000), kind: z.enum(['web', 'local']), url: z.url().optional() }).strict();
 const supplementSchema = z.union([z.object({ kind: z.literal('evidence'), evidence: z.array(evidenceSchema).max(128) }).strict(), z.object({ kind: z.enum(['empty', 'denied', 'failed']) }).strict()]);
-const sendSchema = z.union([z.object({ kind: z.literal('confirmed'), messageId: z.string() }).strict(), z.object({ kind: z.enum(['unknown', 'failed']) }).strict()]);
 
-function validateTranscript(body: CaptureBody): void {
+export function validateTranscript(body: CaptureBody): void {
   for (const entry of body.entries) {
     if (('result' in entry) === ('failure' in entry)) throw new Error('Invalid captured dependency result');
     if ('failure' in entry) {
@@ -32,7 +32,7 @@ function validateTranscript(body: CaptureBody): void {
     } else if (entry.port === 'answer') modelResultSchema.parse(entry.result);
     else if (entry.port === 'retrieve') z.array(evidenceSchema).max(8).parse(entry.result);
     else if (entry.port === 'supplement') supplementSchema.parse(entry.result);
-    else sendSchema.parse(entry.result);
+    else sendResultSchema.parse(entry.result);
   }
 }
 

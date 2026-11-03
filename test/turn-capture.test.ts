@@ -71,6 +71,23 @@ test('real CLI captures and replays with credentials present but all networking 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('safe diagnostic metadata survives exact replay on every delivery kind', async () => {
+  for (const send of [
+    { kind: 'confirmed', messageId: '1', diagnostic: { reason: 'acknowledged', echo: 'onebot-m012ab-1', retcode: 0 } },
+    { kind: 'failed', diagnostic: { reason: 'rejected', echo: 'onebot-m012ab-2', retcode: 100 } },
+    { kind: 'unknown', diagnostic: { reason: 'timeout', echo: 'onebot-m012ab-3' } },
+  ] as const) {
+    const f = await fixture(new DemoModel(), async () => send);
+    try {
+      await f.app.handle(event(1)); const file = f.files()[0]!;
+      assert.deepEqual(readCapture(file).entries.find(entry => entry.port === 'send')?.result, send);
+      assert.equal((await replayCapture(file)).status, 'matched');
+      rewrite(file, body => { body.entries.find((entry: any) => entry.port === 'send').result.diagnostic.echo = 'PRIVATE_INVALID_ECHO'; });
+      await assert.rejects(replayCapture(file));
+    } finally { await f.close(); }
+  }
+});
+
 test('answer-only exact evidence replay and all transport outcomes preserve scratch state', async () => {
   for (const delivery of ['confirmed', 'failed', 'unknown', 'throw'] as const) {
     const f = await fixture(new DemoModel(), async () => { if (delivery === 'throw') throw new Error('TRANSPORT_SECRET_CANARY'); return delivery === 'confirmed' ? { kind: delivery, messageId: '1' } : { kind: delivery }; });

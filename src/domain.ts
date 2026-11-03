@@ -1,3 +1,6 @@
+export type { SendResult } from './send-diagnostic.ts';
+import type { SendResult } from './send-diagnostic.ts';
+import type { SendDiagnostic } from './send-diagnostic.ts';
 import type { FailureDetail, FormatFailureDetail } from './model-failure.ts';
 
 export type GroupScope = string & { readonly __group: unique symbol };
@@ -46,8 +49,6 @@ export interface AnswerModel {
   act?(question: string, evidence: readonly Evidence[], step: number, context: AgentContext, signal?: AbortSignal): Promise<AgentAction>;
 }
 
-export type SendResult = { kind: 'confirmed'; messageId: string } | { kind: 'failed' } | { kind: 'unknown' };
-
 export interface Transport {
   send(question: Question, text: string): Promise<SendResult>;
 }
@@ -79,6 +80,7 @@ export interface TraceEvent {
   evidenceIds: readonly string[];
   errorCategory?: TraceErrorCategory;
   failure?: FailureDetail;
+  sendDiagnostic?: SendDiagnostic;
   recordedAt?: number;
 }
 export interface AcceptanceCaseV1 {
@@ -93,6 +95,7 @@ export interface AcceptanceReportV1 {
   checks: { answerTerms: boolean; citations: boolean; expectedSource: boolean };
   evidenceIds: string[];
   failure?: FailureDetail;
+  sendDiagnostic?: SendDiagnostic;
 }
 export type RuntimeConnection = 'connecting' | 'connected' | 'disconnected' | 'unknown';
 export type RuntimeLifecycle = 'starting' | 'ready' | 'stopping';

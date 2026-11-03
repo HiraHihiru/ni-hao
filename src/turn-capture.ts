@@ -1,3 +1,4 @@
+import { sanitizeSendDiagnostic } from './send-diagnostic.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
@@ -43,13 +44,18 @@ export function loopbackEndpoint(value: string): string {
   return value;
 }
 
-export function readCapture(filename: string): CaptureBody {
+export function readCaptureForInspection(filename: string): { body: CaptureBody; sourceCompatibility: 'matching' | 'mismatched' } {
   if (statSync(filename).size > MAX_BYTES) throw new Error('Capture exceeds byte limit');
   const raw = JSON.parse(readFileSync(filename, 'utf8')) as { checksum: string; capture: unknown };
   if (hash(JSON.stringify(raw.capture)) !== raw.checksum) throw new Error('Capture checksum mismatch');
   const envelope = z.object({ checksum: z.string(), capture: bodySchema }).strict().parse(raw);
-  if (envelope.capture.revision !== sourceRevision()) throw new Error('Capture source revision mismatch');
-  return envelope.capture;
+  return { body: envelope.capture, sourceCompatibility: envelope.capture.revision === sourceRevision() ? 'matching' : 'mismatched' };
+}
+
+export function readCapture(filename: string): CaptureBody {
+  const inspected = readCaptureForInspection(filename);
+  if (inspected.sourceCompatibility !== 'matching') throw new Error('Capture source revision mismatch');
+  return inspected.body;
 }
 
 export class TurnCapture {
@@ -121,6 +127,13 @@ export async function capturePort<T>(port: CaptureEntry['port'], input: unknown,
   try {
     const result = await (span ? context.with(trace.setSpan(context.active(), span), call) : call());
     capture.settle(entry, { result });
+    if (port === 'send') {
+      const diagnostic = sanitizeSendDiagnostic((result as { diagnostic?: unknown })?.diagnostic, (result as { kind?: unknown })?.kind);
+      if (diagnostic) {
+        const attributes = { 'qqbot.send.reason': diagnostic.reason, ...(diagnostic.echo ? { 'qqbot.send.echo': diagnostic.echo } : {}), ...(diagnostic.retcode !== undefined ? { 'qqbot.send.retcode': String(diagnostic.retcode) } : {}) };
+        span?.setAttributes(attributes); capture.span?.setAttributes(attributes);
+      }
+    }
     if (port === 'send' || port === 'supplement') spanContent(span, 'output.value', result);
     const kind = (result as { kind?: string })?.kind;
     span?.setStatus({ code: kind === 'failed' || kind === 'invalid' || (port === 'send' && kind === 'unknown') ? SpanStatusCode.ERROR : SpanStatusCode.OK });

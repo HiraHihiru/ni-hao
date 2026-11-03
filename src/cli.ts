@@ -1,3 +1,5 @@
+import { inspectCapture } from './trace-inspect.ts';
+import { servicesPreflight } from './services-preflight.ts';
 import { configureCapture } from './turn-capture.ts';
 import { replayCapture } from './captured-replay.ts';
 import { readFileSync, statSync, mkdirSync } from 'node:fs';
@@ -42,13 +44,24 @@ let stoppedBySignal = false;
 async function main(): Promise<void> {
   const { values, positionals } = parseArgs({ options: {
     help: { type: 'boolean' }, db: { type: 'string' }, group: { type: 'string' }, self: { type: 'string' }, event: { type: 'string' }, demo: { type: 'boolean' }, 'agent-demo': { type: 'boolean' },
-    message: { type: 'string' }, 'capture-dir': { type: 'string' }, 'trace-endpoint': { type: 'string' }, capture: { type: 'string' },
+    message: { type: 'string' }, 'capture-dir': { type: 'string' }, 'trace-endpoint': { type: 'string' }, capture: { type: 'string' }, content: { type: 'boolean' }, 'entry-offset': { type: 'string' }, 'entry-limit': { type: 'string' }, 'max-output-bytes': { type: 'string' }, inventory: { type: 'string' },
   }, allowPositionals: true, strict: true });
   const command = positionals[0];
   if (values.help || !command || command === 'help') {
-    console.log('群知识助手\nimport --db <file> --group <scope> <document.md|document.txt>\nimport-qa --db <file> --group <scope> <qa.json>\nimport-links --db <file> --group <scope> <links.txt>\nimport-notion --db <file> --group <scope> <notion-snapshot.json>\nreplay --db <file> --group <scope> --self <bot-id> --event <event.json> [--demo|--agent-demo]\ntrace-replay --capture <capture.json>\nrun/replay tracing requires --capture-dir <absolute-private-dir> --trace-endpoint <http://127.0.0.1:port/v1/traces>\nmodel-check --db <file> --group <scope> <case.json> [--demo]\ndiagnose --db <file> --group <scope> --message <id>\nrun --db <file> --group <scope> --self <bot-id>\ndoctor\nDemo modes use synthetic models and transport, not a live QQ connection.');
+    console.log('群知识助手\nimport --db <file> --group <scope> <document.md|document.txt>\nimport-qa --db <file> --group <scope> <qa.json>\nimport-links --db <file> --group <scope> <links.txt>\nimport-notion --db <file> --group <scope> <notion-snapshot.json>\nreplay --db <file> --group <scope> --self <bot-id> --event <event.json> [--demo|--agent-demo]\ntrace-replay --capture <capture.json>\ntrace-inspect --capture <absolute-local-file> [--content --entry-offset 0 --entry-limit 8 --max-output-bytes 65536]\nservices-preflight --inventory <absolute-local-json>\nrun/replay tracing requires --capture-dir <absolute-private-dir> --trace-endpoint <http://127.0.0.1:port/v1/traces>\nmodel-check --db <file> --group <scope> <case.json> [--demo]\ndiagnose --db <file> --group <scope> --message <id>\nrun --db <file> --group <scope> --self <bot-id>\ndoctor\nDemo modes use synthetic models and transport, not a live QQ connection.');
     return;
   }
+  if (command === 'trace-inspect') {
+    if (!values.capture || positionals.length !== 1 || Object.keys(values).some(key => !['capture', 'content', 'entry-offset', 'entry-limit', 'max-output-bytes'].includes(key))) throw new Error('trace-inspect accepts only local capture and inspection options');
+    console.log(inspectCapture(values.capture, { content: values.content, ...(values['entry-offset'] !== undefined ? { entryOffset: Number(values['entry-offset']) } : {}), ...(values['entry-limit'] !== undefined ? { entryLimit: Number(values['entry-limit']) } : {}), ...(values['max-output-bytes'] !== undefined ? { maxOutputBytes: Number(values['max-output-bytes']) } : {}) }));
+    return;
+  }
+  if (command === 'services-preflight') {
+    if (!values.inventory || positionals.length !== 1 || Object.keys(values).some(key => key !== 'inventory')) throw new Error('services-preflight accepts only --inventory');
+    const report = await servicesPreflight(values.inventory); console.log(JSON.stringify(report)); if (!report.ready) process.exitCode = 2;
+    return;
+  }
+  if (values.inventory || values.content !== undefined || values['entry-offset'] !== undefined || values['entry-limit'] !== undefined || values['max-output-bytes'] !== undefined) throw new Error('Inspection options require their dedicated command');
   if (command === 'trace-replay') {
     if (!values.capture || Object.keys(values).some(key => key !== 'capture') || positionals.length !== 1) throw new Error('trace-replay accepts only --capture; a scratch database is always created');
     console.log(JSON.stringify(await replayCapture(resolve(values.capture))));

@@ -72,8 +72,18 @@ test('Windows ops owns only its startup, checks live handles, and cleans failed 
     const second = await ops('status'); assert.notEqual(second.diagnosis.runtime.instanceId, first.diagnosis.runtime.instanceId);
     originalReceipt = readFileSync(receiptPath, 'utf8');
     assert.equal(second.owned, true); assert.equal(authenticated, 2);
+    const retainedReceipt = originalReceipt;
     assert.equal((await ops('stop')).status, 'stopped'); originalReceipt = undefined;
     assert.equal((await ops('status')).diagnosis.runtimeStatus, 'not-running');
+    assert.equal(existsSync(receiptPath), false);
+    writeFileSync(receiptPath, retainedReceipt);
+    const recovered = await ops('start');
+    assert.equal(recovered.status, 'ready', JSON.stringify({ recovered, staleReceipt: true }));
+    originalReceipt = readFileSync(receiptPath, 'utf8');
+    const afterRecovery = await ops('status');
+    assert.equal(afterRecovery.owned, true);
+    assert.notEqual(afterRecovery.diagnosis.runtime.managedStartupId, second.diagnosis.runtime.managedStartupId);
+    assert.equal((await ops('stop')).status, 'stopped'); originalReceipt = undefined;
     assert.equal(existsSync(receiptPath), false);
     const { RuntimeLease } = await import('../src/runtime-lease.ts'); const lease = new RuntimeLease(database); lease.close();
     const { KnowledgeStore } = await import('../src/store.ts');

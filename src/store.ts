@@ -64,23 +64,28 @@ export class KnowledgeStore {
     this.filename = filename;
     if (options.readonly && !existsSync(filename)) throw new Error('Database not found');
     this.db = new DatabaseSync(filename, options.readonly ? { readOnly: true } : {});
-    this.db.exec('PRAGMA busy_timeout=5000;');
-    if (!options.readonly) this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
-      CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, scope TEXT NOT NULL, revision TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL, url TEXT);
-      CREATE TABLE IF NOT EXISTS chunks(id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE, text TEXT NOT NULL, locator TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS source_scope ON sources(scope);
-      CREATE TABLE IF NOT EXISTS messages(key TEXT PRIMARY KEY, scope TEXT NOT NULL, message_id TEXT NOT NULL, question TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 1);
-      CREATE TABLE IF NOT EXISTS message_diagnostics(message_key TEXT NOT NULL REFERENCES messages(key) ON DELETE CASCADE, sequence INTEGER NOT NULL, stage TEXT NOT NULL, result TEXT NOT NULL, duration_ms INTEGER NOT NULL, evidence_ids TEXT NOT NULL, error_category TEXT, recorded_at INTEGER NOT NULL, failure_json TEXT, PRIMARY KEY(message_key,sequence));
-      CREATE TABLE IF NOT EXISTS runtime_diagnostic(id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS conversations(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);`);
-    if (!options.readonly) {
-      const columns = new Set(this.db.prepare('PRAGMA table_info(messages)').all().map(row => row.name));
-      if (!columns.has('sender_id')) this.db.exec('ALTER TABLE messages ADD COLUMN sender_id TEXT');
-      const diagnosticColumns = new Set(this.db.prepare('PRAGMA table_info(message_diagnostics)').all().map(row => row.name));
-      if (!diagnosticColumns.has('send_diagnostic_json')) this.db.exec('ALTER TABLE message_diagnostics ADD COLUMN send_diagnostic_json TEXT');
-      if (!diagnosticColumns.has('failure_json')) this.db.exec('ALTER TABLE message_diagnostics ADD COLUMN failure_json TEXT');
+    try {
+      this.db.exec('PRAGMA busy_timeout=5000;');
+      if (!options.readonly) this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
+        CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, scope TEXT NOT NULL, revision TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL, url TEXT);
+        CREATE TABLE IF NOT EXISTS chunks(id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE, text TEXT NOT NULL, locator TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS source_scope ON sources(scope);
+        CREATE TABLE IF NOT EXISTS messages(key TEXT PRIMARY KEY, scope TEXT NOT NULL, message_id TEXT NOT NULL, question TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 1);
+        CREATE TABLE IF NOT EXISTS message_diagnostics(message_key TEXT NOT NULL REFERENCES messages(key) ON DELETE CASCADE, sequence INTEGER NOT NULL, stage TEXT NOT NULL, result TEXT NOT NULL, duration_ms INTEGER NOT NULL, evidence_ids TEXT NOT NULL, error_category TEXT, recorded_at INTEGER NOT NULL, failure_json TEXT, PRIMARY KEY(message_key,sequence));
+        CREATE TABLE IF NOT EXISTS runtime_diagnostic(id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS conversations(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);`);
+      if (!options.readonly) {
+        const columns = new Set(this.db.prepare('PRAGMA table_info(messages)').all().map(row => row.name));
+        if (!columns.has('sender_id')) this.db.exec('ALTER TABLE messages ADD COLUMN sender_id TEXT');
+        const diagnosticColumns = new Set(this.db.prepare('PRAGMA table_info(message_diagnostics)').all().map(row => row.name));
+        if (!diagnosticColumns.has('send_diagnostic_json')) this.db.exec('ALTER TABLE message_diagnostics ADD COLUMN send_diagnostic_json TEXT');
+        if (!diagnosticColumns.has('failure_json')) this.db.exec('ALTER TABLE message_diagnostics ADD COLUMN failure_json TEXT');
+      }
+      this.memory = new SessionMemory(this.db, options);
+    } catch (error) {
+      this.db.close();
+      throw error;
     }
-    this.memory = new SessionMemory(this.db, options);
   }
 
   databasePath(): string { return this.filename; }

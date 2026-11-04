@@ -479,7 +479,9 @@ export class Assistant {
       if (capture?.body.outcome) capture.body.outcome.delivery = result.kind === 'confirmed' ? 'confirmed' : result.kind === 'unknown' ? 'unknown' : 'failed';
       if (result.kind === 'confirmed') {
         trace('send', 'confirmed', sendStarted, [], undefined, undefined, result.diagnostic);
-        if (!store.confirmSent(question, this.options.selfId, semantic ? confirmedConversation(conversation, question.text, text, pending) : undefined, memoryNow, semantic && !recalledAnswer ? { text, messageId: result.messageId, evidenceIds: usedEvidenceIds, revision: memoryRevision } : undefined, memoryRevision)) { store.markUncertain(question, this.options.selfId); return { kind: 'uncertain' }; }
+        const commitTime = capture?.body.commitTime ?? Date.now();
+        if (capture) capture.body.commitTime = commitTime;
+        if (!store.confirmSent(question, this.options.selfId, semantic ? confirmedConversation(conversation, question.text, text, pending) : undefined, commitTime, semantic && !recalledAnswer ? { text, messageId: result.messageId, evidenceIds: usedEvidenceIds, revision: memoryRevision } : undefined, memoryRevision)) { store.markUncertain(question, this.options.selfId); return { kind: 'uncertain' }; }
         return { kind: 'replied', text };
       }
       trace('send', result.kind === 'unknown' ? 'uncertain' : 'failed', sendStarted, [], 'send', undefined, result.diagnostic);

@@ -42,7 +42,7 @@ export function validateTranscript(body: CaptureBody): void {
 
 export async function replayCapture(filename: string): Promise<{ status: 'matched'; runId: string; replayOf: string; checks: string[] }> {
   const body = readCapture(filename);
-  if (!body.complete || !body.replayable || !body.conversation || !body.outcome || body.memoryTime === undefined) throw new Error(`Capture is view-only: ${body.replayReason ?? body.incompleteReason ?? 'missing-outcome'}`);
+  if (body.schemaVersion !== 2 || !body.complete || !body.replayable || !body.conversation || !body.outcome || body.memoryTime === undefined || (body.outcome?.delivery === 'confirmed' && body.commitTime === undefined)) throw new Error(`Capture is view-only: ${body.replayReason ?? body.incompleteReason ?? 'missing-outcome'}`);
   validateTranscript(body);
   const transcript = new Transcript(body.entries);
   const scratch = mkdtempSync(join(tmpdir(), 'qqbot-captured-replay-'));
@@ -71,7 +71,7 @@ export async function replayCapture(filename: string): Promise<{ status: 'matche
     const raw = { post_type: 'message', message_type: 'group', self_id: body.selfId, user_id: question.senderId, message_id: question.messageId, group_id: question.group, message: [{ type: 'at', data: { qq: body.selfId } }, { type: 'text', data: { text: question.text } }] };
     const result = await turnContext.run(replay, () => app.handle(raw));
     transcript.assertConsumed();
-    const after = session ? store.readConversation(session, body.memoryTime) : { history: [] };
+    const after = session ? store.readConversation(session, body.commitTime ?? body.memoryTime) : { history: [] };
     if (scope && !sameCaptured(store.memory.snapshot(scope), body.memoryAfter)) throw new Error('Captured replay memory state divergence');
     const expected = { semantic: body.outcome.semantic, delivery: body.outcome.delivery, reason: body.outcome.reason, result: undefined };
     if (!sameCaptured(result, body.outcome.result) || store.state(question.key) !== body.outcome.ledger || !sameCaptured(after, body.afterConversation) || !sameCaptured(replay.body.outcome, expected)) throw new Error('Captured replay outcome/state divergence');

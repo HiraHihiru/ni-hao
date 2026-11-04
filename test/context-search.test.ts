@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os';
 import { Assistant } from '../src/assistant.ts';
 import { KnowledgeStore } from '../src/store.ts';
 import { groupScope } from '../src/domain.ts';
-import type { AgentAction, AgentContext, AnswerModel } from '../src/domain.ts';
-import { groundedMessages, agentInstructions } from '../src/model.ts';
+import type { AgentContext, AnswerModel } from '../src/domain.ts';
+import { groundedMessages } from '../src/model.ts';
 
 const group = groupScope('101');
 const event = (id: number, text: string) => ({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, group_id: 101, message_id: id, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text } }] });
@@ -24,8 +24,8 @@ test('follow-up uses model query and can recover from an empty local search', as
     async act(question, evidence, step, context) {
       if (question === '先聊两种记忆') return { kind: 'chat', text: '可以继续问长期记忆。' };
       assert.match(JSON.stringify(context.conversation), /长期记忆/);
-      if (step === 1) return { kind: 'local-search', query: 'nohitXYZ' } as AgentAction;
-      if (step === 2) { assert.equal(context.lastToolResult, 'empty'); return { kind: 'local-search', query: '持久化' } as AgentAction; }
+      if (step === 1) return { kind: 'local-search', query: 'nohitXYZ' };
+      if (step === 2) { assert.equal(context.lastToolResult, 'empty'); return { kind: 'local-search', query: '持久化' }; }
       assert.equal(context.lastToolResult, 'evidence');
       assert(evidence.some(item => /数据库/.test(item.text)));
       return { kind: 'answered', text: '可以存入数据库。', evidenceIds: [evidence[0]!.id] };
@@ -42,10 +42,8 @@ test('follow-up uses model query and can recover from an empty local search', as
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('system instructions stay stable while request JSON carries step and tool status', () => {
-  const first: AgentContext = { toolsUsed: [], conversation: { history: [] } };
+test('request JSON carries dynamic tool status', () => {
   const next: AgentContext = { toolsUsed: ['local-search'], lastToolResult: 'empty', conversation: { history: [] } };
-  assert.equal(agentInstructions(1, first), agentInstructions(2, next));
   const request = groundedMessages('追问', [], next);
   assert.match(request[1].content, /local-search/);
   assert.match(request[1].content, /empty/);

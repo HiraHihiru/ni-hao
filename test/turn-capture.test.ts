@@ -64,6 +64,23 @@ test('memory snapshot quota makes tracing view-only while the actual answer is d
     await assert.rejects(replayCapture(f.files()[0]!), /view-only/);
   } finally { await f.close(); }
 });
+
+test('archive timestamp follows send confirmation and exact replay keeps that confirmation time', async () => {
+  const clock = Date.now;
+  const f = await fixture(new DemoModel(), async () => {
+    Date.now = () => clock() + 20000;
+    return { kind: 'confirmed', messageId: 'delayed-confirmation' };
+  });
+  try {
+    await f.app.handle(event(1));
+    Date.now = clock;
+    const filename = f.files()[0]!;
+    const body = readCapture(filename);
+    assert(body.commitTime! - body.memoryTime! >= 19000);
+    assert.equal(body.memoryAfter!.interactions[0]!.confirmedAt, body.commitTime);
+    assert.equal((await replayCapture(filename)).status, 'matched');
+  } finally { Date.now = clock; await f.close(); }
+});
 function rewrite(filename: string, change: (body: any) => void) {
   const value = JSON.parse(readFileSync(filename, 'utf8')); change(value.capture);
   value.checksum = createHash('sha256').update(JSON.stringify(value.capture)).digest('hex');

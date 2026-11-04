@@ -13,6 +13,8 @@
 
 `test/fixtures/synthetic-env.ts` 与主验证 helper 清除继承的 `QQBOT_TRACE_*`。独立 live web-case 同样移除这些变量，避免沿用个人采集配置。
 
+完整 `run` 成功后，`features.json` 的 `tracing.captureAndReplay` 与 `tracing.sdkUsageAndPrivacy` 记录行为套件的合成依赖覆盖；`tracing.phoenixPlatform` 与 `tracing.liveCollection` 保留未驱动状态。前两项不能作为后两项验收通过的依据。
+
 上述夹具不证明 Phoenix 页面实际展示。新增平台验收需要独立本机 Phoenix 实例，驱动合成模型经真实 SDK 写入，核对实际入库父子树、完整内容、叶节点用量与 UI。不得把本机 HTTP 接收夹具或类型检查写成 Phoenix 验收通过。
 
 真实 QQ、模型调用和联网搜索保持单独的 live 入口。采集完整内容需要操作者明确选择私有模式。不要为了验证默认离线行为重启生产实例。

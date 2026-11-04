@@ -11,7 +11,9 @@ import type { PendingClarification } from './conversation.ts';
 import type { AgentAction, AnswerModel, Evidence, GroupScope, Question, Supplement, Transport, TraceEvent, TurnResult } from './domain.ts';
 import { KnowledgeStore } from './store.ts';
 import { parseGroupEvent } from './onebot.ts';
-import { hasValidAnswerEvidence } from './answer-evidence.ts';
+import { hasValidAnswerEvidence, hasValidReferences } from './answer-evidence.ts';
+import { memoryScope, memorySnapshotSchema, parseMemoryCommand, renderMemoryResult } from './memory.ts';
+import type { RecallHit } from './memory.ts';
 import { SafePublicQuery } from './public-web.ts';
 import { SEARCH_BUDGET } from './search-budget.ts';
 import { failureReply, ModelFailureError, sanitizeFailure } from './model-failure.ts';
@@ -51,12 +53,12 @@ function render(text: string, ids: readonly string[], evidence: readonly Evidenc
   return `${text.trim()}\n\n来源\n${references.join('\n')}`;
 }
 
-function mergeEvidence(current: readonly Evidence[], added: readonly Evidence[]): Evidence[] {
+function mergeEvidence(current: readonly Evidence[], added: readonly Evidence[], budget: { count: number; chars: number } = { count: SEARCH_BUDGET.evidenceCount, chars: SEARCH_BUDGET.evidenceChars }): Evidence[] {
   const merged = new Map<string, Evidence>();
   let used = 0;
   for (const item of [...current, ...added]) {
-    if (merged.has(item.id) || merged.size >= SEARCH_BUDGET.evidenceCount) continue;
-    const room = SEARCH_BUDGET.evidenceChars - used;
+    if (merged.has(item.id) || merged.size >= budget.count) continue;
+    const room = budget.chars - used;
     if (room <= 0) break;
     const text = item.text.slice(0, Math.min(SEARCH_BUDGET.excerptChars, room));
     merged.set(item.id, { ...item, text });
@@ -110,6 +112,14 @@ export class Assistant {
           const session = conversationKey(this.options.selfId, question);
           let after;
           try { after = session ? this.options.store.observeConversation(session) : { history: [] }; } catch { capture.incomplete('final-state-unavailable'); }
+          const scope = memoryScope(this.options.selfId, question);
+          try {
+            if (scope) {
+              const snapshot = memorySnapshotSchema.safeParse(this.options.store.memory.snapshot(scope));
+              if (snapshot.success) capture.body.memoryAfter = snapshot.data;
+              else capture.incomplete('final-memory-quota');
+            }
+          } catch { capture.incomplete('final-memory-unavailable'); }
           try { manager.end(capture, result, this.options.store.state(question.key), after); } catch { console.error('{"type":"trace-capture","status":"finalize-failed"}'); }
         }
       }
@@ -123,17 +133,48 @@ export class Assistant {
   private async process(question: Question, signal?: AbortSignal): Promise<TurnResult> {
     const { store, model, supplement, transport } = this.options;
     if (signal?.aborted) { outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'cancel' }); return { kind: 'failed' }; }
-    const sessionKey = conversationKey(this.options.selfId, question);
-    const conversation = sessionKey ? store.readConversation(sessionKey) : { history: [] };
     const capture = turnContext.getStore();
-    if (capture) capture.body.conversation = structuredClone(conversation);
+    const memoryNow = capture?.body.memoryTime ?? Date.now();
+    if (capture) capture.body.memoryTime = memoryNow;
+    const scope = memoryScope(this.options.selfId, question);
+    store.memory.prune(memoryNow);
+    if (capture && scope) {
+      try {
+        const snapshot = memorySnapshotSchema.safeParse(store.memory.snapshot(scope));
+        if (snapshot.success) capture.body.memoryBefore = snapshot.data;
+        else capture.incomplete('initial-memory-quota');
+      } catch { capture.incomplete('initial-memory-unavailable'); }
+    }
+    if (capture) {
+      const session = conversationKey(this.options.selfId, question);
+      capture.body.conversation = structuredClone(session ? store.readConversation(session, memoryNow) : { history: [] });
+    }
+    const command = parseMemoryCommand(question.text);
+    const previousOperation = scope ? store.memory.operation(scope, question.key) : undefined;
+    const staleRequest = scope ? store.memory.isStale(scope, question.key) : false;
+    let commandHandled = Boolean(previousOperation || command || staleRequest);
+    let commandFailed = false;
+    let commandText: string | undefined;
+    try {
+      if (scope && (previousOperation || command)) {
+        const result = previousOperation ?? store.memory.execute(scope, question.key, command!, memoryNow);
+        commandText = renderMemoryResult(result, store.memory.preferences(scope));
+      } else if (staleRequest) commandText = '这条旧请求早于最近一次记忆变更，请重新提问。';
+      else if (command) commandText = '缺少提问者身份，不能管理个人记忆。';
+    } catch { commandText = '记忆操作失败，请稍后重试。'; commandHandled = true; commandFailed = true; }
+    const memoryRevision = scope ? store.memory.revision(scope) : 0;
+    const preferences = scope ? store.memory.preferences(scope) : [];
+    const sessionKey = conversationKey(this.options.selfId, question);
+    const conversation = sessionKey ? store.readConversation(sessionKey, memoryNow) : { history: [] };
     const { localQuestion, publicOrigin, originalQuestion } = resolveConversation(question.text, conversation);
     let pending: PendingClarification | undefined;
     const deadlineSignal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(this.options.turnTimeoutMs ?? SEARCH_BUDGET.turnMs)]);
-    let text = '现有证据不足以支持可靠答案，暂时不知道。';
+    let text = commandText ?? '现有证据不足以支持可靠答案，暂时不知道。';
     let failure: FailureDetail | undefined;
     let failureNotice: string | undefined;
     let semantic = false;
+    let recalledAnswer = false;
+    let usedEvidenceIds: string[] = [];
     let failureReason: 'model-error' | 'retrieval-error' | 'supplement-error' = 'model-error';
     const classifyFailure = (error: unknown): FailureDetail => {
       if (signal?.aborted) return { kind: 'cancelled', code: 'cancelled' };
@@ -174,6 +215,9 @@ export class Assistant {
       }
     };
     try {
+      if (commandHandled) {
+        outcome({ semantic: commandFailed ? 'failed' : 'chat', delivery: 'not-attempted', reason: commandFailed ? 'retrieval-error' : 'complete' });
+      } else {
       let started = performance.now();
       let evidence: Evidence[] = [];
       if (!model.act) {
@@ -190,9 +234,14 @@ export class Assistant {
       let answer = model.act ? { kind: 'need-more' as const } : await askModel(evidence);
       if (model.act) {
         const toolsUsed: string[] = [];
-        let lastToolResult: 'evidence' | 'empty' | 'denied' | 'failed' | undefined;
+        const localQueries = new Set<string>();
+        const historyQueries = new Set<string>();
+        let recalled: RecallHit[] = [];
+        const addEvidence = (added: readonly Evidence[]) => mergeEvidence(evidence, added, { count: SEARCH_BUDGET.evidenceCount - recalled.length, chars: SEARCH_BUDGET.evidenceChars - recalled.reduce((size, hit) => size + hit.question.length + hit.reply.length, 0) });
+        let lastToolResult: 'evidence' | 'empty' | 'denied' | 'failed' | 'budget-exhausted' | undefined;
         let lastActionInvalid = false;
         let publicSearchFailed = false;
+        let historySearchFailed = false;
         const noWeb = /(?:不要|无需|禁止|不能|请勿|别)(?:联网|上网|搜索网络|使用网络)|(?:^|请|[，。!！\s])(?:只|仅)(?:查|用|看|根据)(?:本地|知识库)/u.test(publicOrigin);
         let step = 0;
         let finished = false;
@@ -205,7 +254,8 @@ export class Assistant {
             trace('model', 'started', modelStarted, evidence.map(item => item.id));
             let action: AgentAction;
             try {
-              const result = await cancellable(() => capturePort('act', { question: localQuestion, evidence, step, context: { toolsUsed: [...toolsUsed], conversation: structuredClone(conversation), ...(lastToolResult ? { lastToolResult } : {}), ...(lastActionInvalid ? { lastActionInvalid: true } : {}) } }, () => model.act!(localQuestion, evidence.map(item => ({ ...item })), step, { toolsUsed: [...toolsUsed], conversation: structuredClone(conversation), ...(lastToolResult ? { lastToolResult } : {}), ...(lastActionInvalid ? { lastActionInvalid: true } : {}) }, deadlineSignal)), deadlineSignal);
+              const context = { toolsUsed: [...toolsUsed], conversation: structuredClone(conversation), ...(preferences.length ? { preferences: structuredClone(preferences) } : {}), ...(recalled.length ? { recalled: structuredClone(recalled) } : {}), now: memoryNow, ...(lastToolResult ? { lastToolResult } : {}), ...(lastActionInvalid ? { lastActionInvalid: true } : {}) };
+              const result = await cancellable(() => capturePort('act', { question: localQuestion, evidence, step, context }, () => model.act!(localQuestion, evidence.map(item => ({ ...item })), step, structuredClone(context), deadlineSignal)), deadlineSignal);
               if (result.kind === 'invalid') {
                 const safe = sanitizeFailure(result.failure);
                 action = { kind: 'invalid', ...(safe?.kind === 'format' ? { failure: safe } : {}) };
@@ -224,11 +274,11 @@ export class Assistant {
             }
             const invalid = action.kind === 'invalid';
             const detail = action.kind === 'invalid' ? action.failure ?? { kind: 'format', code: 'invalid-action' } : undefined;
-            trace('model', invalid ? 'invalid' : action.kind === 'search' || action.kind === 'local-search' ? 'need-more' : action.kind === 'chat' || action.kind === 'clarify' ? 'answered' : action.kind, modelStarted, action.kind === 'answered' ? action.evidenceIds : evidence.map(item => item.id), invalid ? 'model' : undefined, detail);
+            trace('model', invalid ? 'invalid' : action.kind === 'search' || action.kind === 'local-search' || action.kind === 'history-search' ? 'need-more' : action.kind === 'chat' || action.kind === 'clarify' || action.kind === 'recalled' ? 'answered' : action.kind, modelStarted, action.kind === 'answered' ? action.evidenceIds : evidence.map(item => item.id), invalid ? 'model' : undefined, detail);
             failure = detail;
             if (detail) failureNotice = failureReply(detail);
-            const toolName = action.kind === 'local-search' ? 'localSearch' : action.kind === 'search' ? 'publicSearch' : action.kind === 'invalid' ? 'invalidAction' : 'finish';
-            const input = action.kind === 'local-search' || action.kind === 'invalid' ? {} : action.kind === 'search' ? { query: action.query } : action;
+            const toolName = action.kind === 'local-search' ? 'localSearch' : action.kind === 'history-search' ? 'historySearch' : action.kind === 'search' ? 'publicSearch' : action.kind === 'invalid' ? 'invalidAction' : 'finish';
+            const input = action.kind === 'local-search' ? { ...(action.query ? { query: action.query } : {}) } : action.kind === 'history-search' ? { query: action.query, ...(action.after !== undefined ? { after: action.after } : {}), ...(action.before !== undefined ? { before: action.before } : {}) } : action.kind === 'invalid' ? {} : action.kind === 'search' ? { query: action.query } : action;
             return {
               content: [{ type: 'tool-call', toolCallId: `action-${step}`, toolName, input: JSON.stringify(input) }],
               finishReason: { unified: 'tool-calls', raw: undefined },
@@ -262,22 +312,36 @@ export class Assistant {
               text = render(action.text, action.evidenceIds, evidence);
               if (publicSearchFailed && valid) text += '\n\n公开检索暂时不可用，以上仅回答已有依据的部分。';
               semantic = valid;
+              if (valid) usedEvidenceIds = [...action.evidenceIds];
+              finished = true; return { done: true };
+            }
+            if (action.kind === 'recalled') {
+              const valid = hasValidReferences(action.text, action.historyIds, recalled.map(item => item.id));
+              const historyIds = action.historyIds;
+              const selected = recalled.filter(item => historyIds.includes(item.id));
+              text = valid ? `${action.text.trim()}\n\n历史记录\n${selected.map((item, index) => `[${index + 1}] ${new Date(item.confirmedAt).toISOString()} | 用户消息 ${item.messageId} | 已确认回复 ${item.replyMessageId} | 摘录位置 ${item.questionOffset}/${item.replyOffset}`).join('\n')}` : '无法核实历史记录，暂时不能可靠回忆。';
+              semantic = valid;
+              recalledAnswer = valid;
+              outcome({ semantic: valid ? 'answered' : 'failed', delivery: 'not-attempted', reason: valid ? 'complete' : 'citation' });
               finished = true; return { done: true };
             }
             if (action.kind === 'unknown' || action.kind === 'need-more') {
               if (step < 3 && !noWeb && supplement && !evidence.length && toolsUsed.includes('local-search') && !toolsUsed.includes('public-search')) return { done: false };
-              text = publicSearchFailed ? '公开检索服务暂时不可用，现有证据不足以回答。' : '现有证据不足以支持可靠答案，暂时不知道。';
-              semantic = !publicSearchFailed;
-              outcome({ semantic: semantic ? 'unknown' : 'failed', delivery: 'not-attempted', reason: publicSearchFailed ? 'supplement-error' : 'complete' });
+              text = publicSearchFailed ? '公开检索服务暂时不可用，现有证据不足以回答。' : historySearchFailed ? '历史检索暂时不可用，暂时不能可靠回忆。' : '现有证据不足以支持可靠答案，暂时不知道。';
+              semantic = !publicSearchFailed && !historySearchFailed;
+              outcome({ semantic: semantic ? 'unknown' : 'failed', delivery: 'not-attempted', reason: publicSearchFailed ? 'supplement-error' : historySearchFailed ? 'retrieval-error' : 'complete' });
               finished = true; return { done: true };
             }
             if (action.kind === 'local-search') {
-              if (toolsUsed.includes('local-search')) { lastToolResult = 'empty'; return { done: false }; }
-              toolsUsed.push('local-search');
+              const query = action.query ?? localQuestion;
+              if (localQueries.size >= SEARCH_BUDGET.localSearches) { lastToolResult = 'budget-exhausted'; return { done: false }; }
+              if (localQueries.has(query)) { lastToolResult = 'denied'; return { done: false }; }
+              localQueries.add(query);
+              if (!toolsUsed.includes('local-search')) toolsUsed.push('local-search');
               started = performance.now();
               trace('retrieval', 'started', started);
               let localEvidence: Evidence[];
-              try { localEvidence = captureRetrieve({ group: question.group, question: localQuestion, limit: 4 }, () => store.retrieve(question.group, localQuestion, 4)); evidence = mergeEvidence(evidence, localEvidence); }
+              try { localEvidence = captureRetrieve({ group: question.group, question: query, limit: 4 }, () => store.retrieve(question.group, query, 4)); evidence = addEvidence(localEvidence); }
               catch (error) {
                 const detail = classifyFailure(error);
                 trace('retrieval', detail.kind === 'cancelled' ? 'cancelled' : 'failed', started, [], detail.kind === 'cancelled' ? 'cancelled' : 'retrieval', detail);
@@ -287,6 +351,31 @@ export class Assistant {
               }
               trace('retrieval', localEvidence.length ? 'ok' : 'empty', started, localEvidence.map(item => item.id));
               lastToolResult = localEvidence.length ? 'evidence' : 'empty';
+              return { done: false };
+            }
+            if (action.kind === 'history-search') {
+              const request = action;
+              const queryKey = JSON.stringify([action.query, action.after, action.before]);
+              if (!scope) { lastToolResult = 'denied'; return { done: false }; }
+              if (historyQueries.size >= SEARCH_BUDGET.historySearches) { lastToolResult = 'budget-exhausted'; return { done: false }; }
+              if (historyQueries.has(queryKey) || (action.after !== undefined && action.before !== undefined && action.after > action.before)) { lastToolResult = 'denied'; return { done: false }; }
+              historyQueries.add(queryKey);
+              if (!toolsUsed.includes('history-search')) toolsUsed.push('history-search');
+              started = performance.now();
+              trace('retrieval', 'started', started);
+              try {
+                const hits = captureRetrieve({ target: 'history', scope, query: request.query, ...(request.after !== undefined ? { after: request.after } : {}), ...(request.before !== undefined ? { before: request.before } : {}) }, () => store.memory.search(scope, request.query, { after: request.after, before: request.before, limit: SEARCH_BUDGET.recalledCount }, memoryNow));
+                const merged = new Map(recalled.map(item => [item.id, item]));
+                for (const hit of hits) {
+                  if (merged.size >= Math.min(SEARCH_BUDGET.recalledCount, SEARCH_BUDGET.evidenceCount - evidence.length)) break;
+                  merged.set(hit.id, hit);
+                }
+                let used = 0;
+                const room = Math.min(SEARCH_BUDGET.recalledChars, SEARCH_BUDGET.evidenceChars - evidence.reduce((size, item) => size + item.text.length, 0));
+                recalled = [...merged.values()].filter(hit => { used += hit.question.length + hit.reply.length; return used <= room; });
+                lastToolResult = hits.length ? 'evidence' : 'empty';
+                trace('retrieval', hits.length ? 'ok' : 'empty', started, hits.map(item => item.id));
+              } catch { historySearchFailed = true; lastToolResult = 'failed'; trace('retrieval', 'failed', started, [], 'retrieval'); }
               return { done: false };
             }
             if (noWeb) { outcome({ semantic: 'unknown', delivery: 'not-attempted', reason: 'public-policy' }); text = '按照你的要求未联网，现有知识不足以回答。'; semantic = true; finished = true; return { done: true }; }
@@ -311,7 +400,7 @@ export class Assistant {
             if (result.kind === 'failed') { publicSearchFailed = true; return { done: false }; }
             if (result.kind === 'empty' && step === SEARCH_BUDGET.steps) { text = '公开检索没有找到资料，现有证据不足以回答。'; finished = true; return { done: true }; }
             if (result.kind !== 'evidence') return { done: false };
-            evidence = mergeEvidence(evidence, result.evidence);
+            evidence = addEvidence(result.evidence);
             if (step === SEARCH_BUDGET.steps) { text = publicSearchFailed ? '公开检索服务暂时不可用，现有证据不足以回答。' : '证据不足或已达到检索步数上限，暂时不知道。'; finished = true; return { done: true }; }
             return { done: false };
           } catch (error) {
@@ -324,7 +413,8 @@ export class Assistant {
           model: actionModel, prompt: 'Answer the current group question using scoped evidence.', maxRetries: 0,
           abortSignal: deadlineSignal, stopWhen: [isStepCount(SEARCH_BUDGET.steps), () => finished],
           tools: {
-            localSearch: tool({ description: 'Search knowledge visible to this group.', inputSchema: z.object({}), execute: () => executeAction({ kind: 'local-search' }) }),
+            localSearch: tool({ description: 'Search knowledge visible to this group using a self-contained query. Refine after insufficient results.', inputSchema: z.object({ query: z.string().trim().min(1).max(500).optional() }), execute: ({ query }) => executeAction({ kind: 'local-search', ...(query ? { query } : {}) }) }),
+            historySearch: tool({ description: 'Recall confirmed interactions belonging to this user, bot and group. Optional time bounds are epoch milliseconds.', inputSchema: z.object({ query: z.string().trim().max(500), after: z.number().int().nonnegative().optional(), before: z.number().int().nonnegative().optional() }), execute: input => executeAction({ kind: 'history-search', ...input }) }),
             publicSearch: tool({ description: 'Search public sources using a permitted query.', inputSchema: z.object({ query: z.string().max(160) }), execute: ({ query }) => executeAction({ kind: 'search', query }) }),
             finish: tool({ description: 'Answer using evidence, ask for clarification, greet, or report insufficient knowledge.', inputSchema: agentTerminalSchema, execute: executeAction }),
             invalidAction: tool({ description: 'Report malformed model output within the step budget.', inputSchema: z.object({}), execute: () => executeAction({ kind: 'invalid' }) }),
@@ -332,7 +422,7 @@ export class Assistant {
         });
         if (toolFailure) throw toolFailure.error;
         if (!finished) outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'budget' });
-        if (lastToolResult === 'failed' && text === '现有证据不足以支持可靠答案，暂时不知道。') text = '公开检索服务暂时不可用，现有证据不足以回答。';
+        if (lastToolResult === 'failed' && text === '现有证据不足以支持可靠答案，暂时不知道。') text = historySearchFailed ? '历史检索暂时不可用，暂时不能可靠回忆。' : '公开检索服务暂时不可用，现有证据不足以回答。';
         else if (lastToolResult === 'empty' && toolsUsed.at(-1) === 'public-search' && text === '现有证据不足以支持可靠答案，暂时不知道。') text = '公开检索没有找到资料，现有证据不足以回答。';
       } else if (answer.kind !== 'answered') {
         outcome({ semantic: 'unknown', delivery: 'not-attempted', reason: supplement ? 'complete' : 'missing-service' });
@@ -357,13 +447,16 @@ export class Assistant {
             answer = await askModel(evidence);
             text = answer.kind === 'answered' ? render(answer.text, answer.evidenceIds, evidence) : '知识库和公开资料仍不足以支持可靠答案，暂时不知道。';
             semantic = answer.kind !== 'answered' || hasValidAnswerEvidence(answer.text, answer.evidenceIds, evidence);
+            if (answer.kind === 'answered' && semantic) usedEvidenceIds = [...answer.evidenceIds];
             outcome({ semantic: answer.kind === 'answered' ? semantic ? 'answered' : 'failed' : 'unknown', delivery: 'not-attempted', reason: semantic ? 'complete' : 'citation' });
           }
         } else { text = '现有知识库没有足够可靠依据。联网补充尚未配置，暂时不知道。'; semantic = true; }
       } else {
         text = render(answer.text, answer.evidenceIds, evidence);
         semantic = hasValidAnswerEvidence(answer.text, answer.evidenceIds, evidence);
+        if (semantic) usedEvidenceIds = [...answer.evidenceIds];
         outcome({ semantic: semantic ? 'answered' : 'failed', delivery: 'not-attempted', reason: semantic ? 'complete' : 'citation' });
+      }
       }
     } catch {
       if (signal?.aborted) { outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'cancel' }); return { kind: 'failed' }; }
@@ -372,6 +465,11 @@ export class Assistant {
       text = failureNotice ?? failureReply(failure ?? { kind: 'internal', code: 'unexpected' });
     }
     if (signal?.aborted) { outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'cancel' }); return { kind: 'failed' }; }
+    if (scope && store.memory.revision(scope) !== memoryRevision) {
+      outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'cancel' });
+      store.transition(question.key, 'processing', 'failed');
+      return { kind: 'failed' };
+    }
     const sendStarted = performance.now();
     if (!store.transition(question.key, 'processing', 'sending')) return { kind: 'duplicate' };
     trace('send', 'started', sendStarted);
@@ -381,7 +479,7 @@ export class Assistant {
       if (capture?.body.outcome) capture.body.outcome.delivery = result.kind === 'confirmed' ? 'confirmed' : result.kind === 'unknown' ? 'unknown' : 'failed';
       if (result.kind === 'confirmed') {
         trace('send', 'confirmed', sendStarted, [], undefined, undefined, result.diagnostic);
-        if (!store.confirmSent(question, this.options.selfId, semantic ? confirmedConversation(conversation, question.text, text, pending) : undefined)) { store.markUncertain(question, this.options.selfId); return { kind: 'uncertain' }; }
+        if (!store.confirmSent(question, this.options.selfId, semantic ? confirmedConversation(conversation, question.text, text, pending) : undefined, memoryNow, semantic && !recalledAnswer ? { text, messageId: result.messageId, evidenceIds: usedEvidenceIds, revision: memoryRevision } : undefined, memoryRevision)) { store.markUncertain(question, this.options.selfId); return { kind: 'uncertain' }; }
         return { kind: 'replied', text };
       }
       trace('send', result.kind === 'unknown' ? 'uncertain' : 'failed', sendStarted, [], 'send', undefined, result.diagnostic);

@@ -40,9 +40,18 @@ export type ModelResult =
   | { kind: 'need-more' }
   | { kind: 'unknown' };
 
-export type AgentTerminal = ModelResult | { kind: 'chat'; text: string } | { kind: 'clarify'; text: string; options: string[] };
-export type AgentAction = AgentTerminal | { kind: 'search'; query: string } | { kind: 'local-search' } | { kind: 'invalid'; failure?: FormatFailureDetail };
-export interface AgentContext { conversation?: import('./conversation.ts').ConversationState; toolsUsed: readonly string[]; lastToolResult?: 'evidence' | 'empty' | 'denied' | 'failed'; lastActionInvalid?: boolean; }
+export type AgentTerminal = ModelResult | { kind: 'chat'; text: string } | { kind: 'clarify'; text: string; options: string[] } | { kind: 'recalled'; text: string; historyIds: string[] };
+export type AgentAction = AgentTerminal | { kind: 'search'; query: string } | { kind: 'local-search'; query?: string } | { kind: 'history-search'; query: string; after?: number; before?: number } | { kind: 'invalid'; failure?: FormatFailureDetail };
+export interface AgentContext {
+  conversation?: import('./conversation.ts').ConversationState;
+  preferences?: readonly import('./memory.ts').Preference[];
+  recalled?: readonly import('./memory.ts').RecallHit[];
+  toolsUsed: readonly string[];
+  lastToolResult?: 'evidence' | 'empty' | 'denied' | 'failed' | 'budget-exhausted';
+  lastActionInvalid?: boolean;
+  step?: number;
+  now?: number;
+}
 
 export interface AnswerModel {
   answer(question: string, evidence: readonly Evidence[], signal?: AbortSignal): Promise<ModelResult>;

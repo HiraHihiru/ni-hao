@@ -1,5 +1,9 @@
 export const SEARCH_BUDGET = Object.freeze({
   steps: 8,
+  localSearches: 3,
+  historySearches: 2,
+  recalledCount: 4,
+  recalledChars: 12000,
   turnMs: 120_000,
   supplementMs: 45_000,
   pageTimeoutMs: 30_000,

@@ -1,3 +1,5 @@
+import { sanitizeSendResultDiagnostic } from './send-diagnostic.ts';
+import type { SendDiagnostic } from './send-diagnostic.ts';
 import { captureManager, capturePort, captureRetrieve, observe, outcome, turnContext } from './turn-capture.ts';
 import type { TurnCapture } from './turn-capture.ts';
 import { generateText, isStepCount, tool } from 'ai';
@@ -138,9 +140,9 @@ export class Assistant {
       if (deadlineSignal.aborted) return { kind: 'request', code: 'timeout' };
       return error instanceof ModelFailureError ? error.failure : { kind: 'internal', code: 'unexpected' };
     };
-    const trace = (stage: TraceEvent['stage'], result: TraceEvent['result'], started: number, evidenceIds: readonly string[] = [], errorCategory?: TraceEvent['errorCategory'], detail?: FailureDetail) => {
-      observe({ type: 'stage', stage, result, evidenceIds, ...(errorCategory ? { errorCategory } : {}), ...(detail ? { failure: detail } : {}) });
-      try { store.recordTrace(question.key, { stage, result, durationMs: performance.now() - started, evidenceIds, ...(errorCategory ? { errorCategory } : {}), ...(detail ? { failure: detail } : {}) }); }
+    const trace = (stage: TraceEvent['stage'], result: TraceEvent['result'], started: number, evidenceIds: readonly string[] = [], errorCategory?: TraceEvent['errorCategory'], detail?: FailureDetail, sendDiagnostic?: SendDiagnostic) => {
+      observe({ type: 'stage', stage, result, durationMs: Math.max(0, Math.min(600000, Math.round(performance.now() - started))), evidenceIds, ...(errorCategory ? { errorCategory } : {}), ...(detail ? { failure: detail } : {}), ...(sendDiagnostic ? { sendDiagnostic } : {}) });
+      try { store.recordTrace(question.key, { stage, result, durationMs: performance.now() - started, evidenceIds, ...(errorCategory ? { errorCategory } : {}), ...(detail ? { failure: detail } : {}), ...(sendDiagnostic ? { sendDiagnostic } : {}) }); }
       catch { console.error(JSON.stringify({ type: 'diagnostic-write', status: 'failed' })); }
     };
     const recordFailureNotice = (detail: FailureDetail) => {
@@ -375,14 +377,14 @@ export class Assistant {
     trace('send', 'started', sendStarted);
     try {
       if (!capture?.body.outcome) outcome({ semantic: semantic ? 'answered' : 'failed', delivery: 'not-attempted', reason: semantic ? 'complete' : failure ? 'model-error' : 'budget' });
-      const result = await capturePort('send', { question, text }, () => transport.send(question, text));
+      const result = await capturePort('send', { question, text }, async () => sanitizeSendResultDiagnostic(await transport.send(question, text)));
       if (capture?.body.outcome) capture.body.outcome.delivery = result.kind === 'confirmed' ? 'confirmed' : result.kind === 'unknown' ? 'unknown' : 'failed';
       if (result.kind === 'confirmed') {
-        trace('send', 'confirmed', sendStarted);
+        trace('send', 'confirmed', sendStarted, [], undefined, undefined, result.diagnostic);
         if (!store.confirmSent(question, this.options.selfId, semantic ? confirmedConversation(conversation, question.text, text, pending) : undefined)) { store.markUncertain(question, this.options.selfId); return { kind: 'uncertain' }; }
         return { kind: 'replied', text };
       }
-      trace('send', result.kind === 'unknown' ? 'uncertain' : 'failed', sendStarted, [], 'send');
+      trace('send', result.kind === 'unknown' ? 'uncertain' : 'failed', sendStarted, [], 'send', undefined, result.diagnostic);
       if (result.kind === 'unknown') store.markUncertain(question, this.options.selfId);
       else store.transition(question.key, 'sending', 'failed');
       return { kind: result.kind === 'unknown' ? 'uncertain' : 'failed' };

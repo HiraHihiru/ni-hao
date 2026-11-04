@@ -1,5 +1,22 @@
 # 查看私有轨迹并离线回放
 
+## 本地只读查看
+
+已有 capture 时，无需启动 Phoenix 即可查看安全摘要。
+
+```powershell
+node src/cli.ts trace-inspect --capture C:\private\traces\run.json
+node src/cli.ts trace-inspect --capture C:\private\traces\run.json --content --entry-offset 0 --entry-limit 8 --max-output-bytes 65536
+```
+
+默认摘要仅输出允许的状态、计数、阶段耗时、安全错误码和发送诊断，不输出问题、提示词、历史、资料、URL、答案或任意旧 observation。发送诊断包含固定原因、有效数值 retcode 和经验证的本地 action echo。echo 可与 OneBot/NapCat 日志关联，但不能据此断言 QQ 侧故障原因。语义结果、送达确定性和账本状态分开显示。
+
+`--content` 显式显示私有内容。entries 与 observations 共用 offset 分页，默认每页 8 项，最多 32 项；问题、前后会话和 outcome 附于各页。`nextEntryOffset` 同时适用于两类记录，以较长者为准。字符串最多保留 4096 个 UTF-16 单元，集合最多 64 项，嵌套最多 10 层，输出有截断计数和条目索引。默认总输出 64 KiB，硬上限 256 KiB，最小预算 2048 字节，包含末尾换行。超出预算时移除内容页并标记 `outputTruncated`，保留当前 offset，操作者应减少 entry-limit 或提高预算。分页和截断后的输出不代表完整 capture 已展示。
+
+两个读取入口都验证既有 2 MiB 上限、schema 和 checksum。`trace-inspect` 允许旧源码摘要，但标记 sourceCompatibility=mismatched 和 replayEligible=false。匹配源码仍只表示可以尝试严格回放，不证明回放成功；`replayValidation=not-executed` 明确区分这一点。`trace-replay` 保持源码严格匹配、完整性、依赖记录和会话/账本检查。旧发送结果没有 diagnostic 时仍可查看和回放，不推测历史原因。
+
+查看命令只接收绝对本地 capture 文件与查看选项，拒绝数据库、远程 URL 和采集参数。它忽略环境中的 `QQBOT_TRACE_*`，不配置 exporter，不读取生产数据库，不调用模型、搜索、QQ 或 Phoenix。
+
 轨迹默认关闭。启用后，Phoenix 查看原始执行，`trace-replay` 在独立临时数据库中重放应用控制流并比较结果。它不重新调用模型、搜索或 QQ，也不向 Phoenix 上传回放结果。
 
 ## 启动本机 Phoenix

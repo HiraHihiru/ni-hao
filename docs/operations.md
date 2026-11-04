@@ -189,6 +189,38 @@ node src/cli.ts diagnose --db C:\qqbot-ops\data\knowledge.sqlite --group 101 --m
 
 需要查看排队、模型提示词、证据、回复、真实 SDK 用量或离线重放一个回合时，按[查看私有轨迹并离线回放](tracing.md)启用。默认关闭，采集和 Phoenix 数据放在仓库外。`QQBOT_TRACE_CAPTURE_DIR` 与 `QQBOT_TRACE_ENDPOINT` 可由仓库外配置传给既有启动器；诊断和导入命令忽略这两个变量。完整内容会保留真实群文本，启用属于独立的运维选择，不自动重启实例。
 
+## 发送诊断与启动阶段
+
+`diagnose` 的 send 阶段可附带 `sendDiagnostic`，包括固定 reason、有效有界 retcode 和本地生成的 `onebot-<base36>-<base36>` echo。原因包括 acknowledged、unavailable、timeout、disconnected、closed、write-error、rejected、invalid-ack。该信息不包含原始异常、响应体、用户/群/消息标识或鉴权配置。echo 仅用于人工关联日志，不证明 QQ 侧原因。`kind` 仍是送达和账本转换的唯一依据；超时、断线、关闭和写入异常保持 uncertain，不自动重发。无法关联的非法 JSON 不会凭空生成 echo。
+
+这些安全字段通过既有阶段记录持久化，即使未启用 capture 也可诊断。可写打开增加可空 `send_diagnostic_json` 列；只读旧库不迁移。无效 metadata 单独丢弃，原阶段继续返回。确认送达的故障通知仍可能语义失败；不能把 sent 当成模型回答成功。
+
+`ops.ps1` 的 start/restart 失败 JSON 可附带固定白名单 `diagnostic.phase` 和 `diagnostic.reason`。阶段区分 validation、preflight、launch、wait-ready、ownership、receipt-publication、release。原因区分 helper-timeout、helper-failed、launcher-exited、ownership-mismatch、timeout、publication-failed、operation-failed。报告不带配置输出、异常或日志尾部。阶段提示不能授予实例归属，也不能授权停止不匹配的进程。
+
+## 外部服务静态清单
+
+可在仓库外维护独立 inventory，原 `deployment.json` 严格格式保持不变。
+
+```json
+{"schemaVersion":1,"services":[{"id":"napcat","required":true,"installRoot":"C:\\private\\napcat","launcherPath":"C:\\private\\napcat\\launcher.bat","workingDirectory":"C:\\private\\napcat","logDirectory":"C:\\private\\napcat\\logs","qrImagePath":"C:\\private\\napcat\\qrcode.png","probe":{"kind":"tcp","host":"127.0.0.1","port":3001}},{"id":"phoenix","required":false,"launcherPath":"C:\\private\\trace\\start-phoenix.py","probe":{"kind":"tcp","host":"127.0.0.1","port":16006}}]}
+```
+
+```powershell
+node src/cli.ts services-preflight --inventory C:\private\services.json
+```
+
+允许 1 到 4 个不重复的 qq、napcat、phoenix、onebot。各项必填 id 和 required，可选 installRoot、executablePath、launcherPath、workingDirectory、logDirectory、qrImagePath、storageDirectory 和 probe。路径必须是当前平台的绝对本地路径，拒绝 UNC；probe 仅接受 kind=tcp、字面量 127.0.0.1 或 ::1 和 1–65535 端口。未知字段、token、参数、命令、PID 和远程主机全部拒绝。清单最多 32 KiB，不保存运行状态或凭据。WSL 内目录不可由 Windows 原生路径检查时，省略该目录，只记录真实的 Windows launcherPath 与回环端口，不能编造映射路径。
+
+预检只 stat 声明的路径并对每个端口最多做一次 TCP 连接，每次 1 秒，最多四个连接。它不读取路径所指文件内容，不加载配置，不执行 launcher/executable，不采集日志，不查看二维码内容，不发送 HTTP、WebSocket 或 OneBot 请求。摘要只报告存在性和 TCP 可达性，不打印路径或端口。required 服务声明的非信息性检查均通过才返回 ready=true 和退出码 0；缺项为退出码 2，输入错误为 1。qrImagePath 与 logDirectory 是信息性检查，二维码不存在不阻止就绪判断。Phoenix 默认建议 optional。
+
+TCP reachable 仅表示端口能连接，不表示 QQ 已登录、OneBot 鉴权成功或服务 ready。报告始终保留 qqLogin、messageDelivery、modelAndSearch=not-checked。清单和检查结果不能替代 ops 的运行快照、归属 receipt 或真实验收；检查不写回清单、不启动或停止服务。
+
+## 新鲜二维码与登录阶段
+
+先通过静态清单找到自己安装的 QQ/NapCat 启动入口、日志目录和二维码路径。人工确认进程属于目标安装，再在该安装的 QQ/NapCat 界面查看当前登录阶段。需要登录时，在界面显式请求刷新二维码，确认显示的是本轮新生成且尚未过期的二维码，再由账户持有人扫码。不要把历史图片、路径存在或端口可达当作登录成功，不在诊断摘要、共享截图或报告中传播二维码内容。
+
+完成登录后，在 NapCat 自身界面确认当前账号和 OneBot 配置。需要人工查日志时，仅在本地打开对应时间段，以诊断中的 echo 关联请求，留意日志可能包含群内容和凭据。若端口不通，先核对本地界面中的监听端口与清单，显式决定是否手动启动服务；预检不会代为执行。若端口已通，仍需分别确认登录、鉴权、助手 ready 和已授权的消息送达。真实模型、搜索与群消息探测是独立操作，需要明确选择相应验收入口，不由静态预检触发。
+
 ## 验证范围
 
 `test/maintenance.test.ts` 通过实际 CLI 子进程覆盖只读检查、在线备份、覆盖拒绝、并发发布、无效输入、临时文件清理失败，以及原生备份进行中被确定暂停时的成功写入和事后快照校验。清理失败用测试专用预加载替换 `fs.unlinkSync`，备份进度用测试专用预加载包装 `node:sqlite` 的 `backup` 进度回调，仍然调用真实原生备份。Windows 前台启动器需要用本地 OneBot 测试夹具或受控的真实运行环境单独验收，不能以本机维护测试代替。

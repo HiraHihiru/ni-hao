@@ -8,6 +8,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $qqCode = 'OPERATION_FAILED'
+$qqPhase = 'validation'
 $qqLock = $null
 $qqTicket = $null
 $qqApp = [IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot)).TrimEnd('\')
@@ -74,6 +75,7 @@ function Stop-Owned {
     [IO.File]::Delete($qqReceiptPath)
 }
 function Start-Owned {
+    $script:qqPhase = 'preflight'
     $script:qqCode = 'RUNTIME_ALREADY_PRESENT'
     $before = Read-Status
     if ($before.runtimeStatus -notin @('not-recorded', 'not-running')) { throw 'runtime present or unknown' }
@@ -90,21 +92,26 @@ function Start-Owned {
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
     $previous = $env:QQBOT_MANAGED_STARTUP_ID
     try {
+        $script:qqPhase = 'launch'
         $env:QQBOT_MANAGED_STARTUP_ID = $nonce
         $script:qqTicket = [QqOps.StartupJob]::Launch($qqPowerShell, ('"' + $qqPowerShell + '" -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' + $encoded), $qqApp)
     } finally { $env:QQBOT_MANAGED_STARTUP_ID = $previous }
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    $script:qqPhase = 'wait-ready'
     do {
         $status = Read-Status
         if ($null -ne $status.runtime -and $status.runtime.managedStartupId -ceq $nonce -and $status.runtimeStatus -eq 'observed-live' -and $status.lifecycle -eq 'ready') {
             $held = [QqOps.ProcessHandle]::Open([int]$status.runtime.pid)
             try {
+                $script:qqPhase = 'ownership'
                 if ($held.Identity -cne $status.runtime.processIdentity -or -not $qqTicket.Contains($held)) { throw 'unowned runtime' }
                 $receipt = [ordered]@{ schemaVersion = 1; deploymentId = $qqManifest.deploymentId; applicationRoot = $qqApp; database = $qqManifest.database; pid = $status.runtime.pid; processIdentity = $held.Identity; instanceId = $status.runtime.instanceId; databasePathHash = $status.runtime.databasePathHash; managedStartupId = $nonce }
                 $temp = $qqReceiptPath + '.' + $nonce + '.tmp'
                 try {
+                    $script:qqPhase = 'receipt-publication'
                     [IO.File]::WriteAllText($temp, ($receipt | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false)))
-                    if ([IO.File]::Exists($qqReceiptPath)) { [IO.File]::Replace($temp, $qqReceiptPath, $null) } else { [IO.File]::Move($temp, $qqReceiptPath) }
+                    if ([IO.File]::Exists($qqReceiptPath)) { [IO.File]::Replace($temp, $qqReceiptPath, [NullString]::Value) } else { [IO.File]::Move($temp, $qqReceiptPath) }
+                    $script:qqPhase = 'release'
                     $qqTicket.Release()
                 } finally { if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } }
                 return $status
@@ -254,6 +261,17 @@ namespace QqOps {
     Write-Result @{ schemaVersion = 1; ok = $true; action = $Action; deploymentId = $qqManifest.deploymentId; status = $(if ($Action -eq 'stop') { 'stopped' } else { 'ready' }) }
 } catch {
     $qqFailure = @{ schemaVersion = 1; ok = $false; action = $Action; code = $qqCode }
+    if ($Action -in @('start', 'restart')) {
+        $reason = switch ($_.Exception.Message) {
+            'helper timeout' { 'helper-timeout' }
+            'helper failed' { 'helper-failed' }
+            'launcher exited' { 'launcher-exited' }
+            'unowned runtime' { 'ownership-mismatch' }
+            'start timeout' { 'timeout' }
+            default { if ($qqPhase -eq 'receipt-publication') { 'publication-failed' } else { 'operation-failed' } }
+        }
+        $qqFailure.diagnostic = @{ phase = $qqPhase; reason = $reason }
+    }
 } finally {
     if ($null -ne $qqTicket) {
         try { $qqTicket.Dispose() } catch { $qqFailure = @{ schemaVersion = 1; ok = $false; action = $Action; code = 'CLEANUP_FAILED' } }

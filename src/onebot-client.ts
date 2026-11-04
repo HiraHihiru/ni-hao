@@ -1,3 +1,4 @@
+import type { SendDiagnostic } from './send-diagnostic.ts';
 import WebSocket from 'ws';
 import type { Question, SendResult, Transport } from './domain.ts';
 
@@ -88,7 +89,7 @@ export class OneBotClient implements Transport {
 
   send(question: Question, text: string): Promise<SendResult> {
     const socket = this.socket;
-    if (this.closed || !socket || socket.readyState !== WebSocket.OPEN) return Promise.resolve({ kind: 'failed' });
+    if (this.closed || !socket || socket.readyState !== WebSocket.OPEN) return Promise.resolve({ kind: 'failed', diagnostic: { reason: 'unavailable' } });
     const echo = `onebot-${Date.now().toString(36)}-${(++this.nextEcho).toString(36)}`;
     const payload = JSON.stringify({
       action: 'send_group_msg',
@@ -102,14 +103,14 @@ export class OneBotClient implements Transport {
       echo,
     });
     return new Promise<SendResult>(resolve => {
-      const timer = setTimeout(() => this.finish(echo, { kind: 'unknown' }), this.actionTimeoutMs);
+      const timer = setTimeout(() => this.finish(echo, { kind: 'unknown', diagnostic: { reason: 'timeout' } }), this.actionTimeoutMs);
       this.pending.set(echo, { resolve, timer, socket });
       try {
         socket.send(payload, error => {
-          if (error) this.finish(echo, { kind: 'unknown' });
+          if (error) this.finish(echo, { kind: 'unknown', diagnostic: { reason: 'write-error' } });
         });
       } catch {
-        this.finish(echo, { kind: 'unknown' });
+        this.finish(echo, { kind: 'unknown', diagnostic: { reason: 'write-error' } });
       }
     });
   }
@@ -123,7 +124,7 @@ export class OneBotClient implements Transport {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    for (const echo of [...this.pending.keys()]) this.finish(echo, { kind: 'unknown' });
+    for (const echo of [...this.pending.keys()]) this.finish(echo, { kind: 'unknown', diagnostic: { reason: 'closed' } });
     const socket = this.socket;
     this.socket = null;
     if (socket && socket.readyState !== WebSocket.CLOSED) await new Promise<void>(resolve => {
@@ -188,7 +189,7 @@ export class OneBotClient implements Transport {
         if (this.socket === socket) this.socket = null;
         if (!opened) rejectHandshake();
         if (opened) {
-          for (const [echo, action] of this.pending) if (action.socket === socket) this.finish(echo, { kind: 'unknown' });
+          for (const [echo, action] of this.pending) if (action.socket === socket) this.finish(echo, { kind: 'unknown', diagnostic: { reason: 'disconnected' } });
           if (!this.closed) this.report('disconnected');
         }
         if (!this.closed && this.openedOnce) this.scheduleReconnect();
@@ -207,9 +208,9 @@ export class OneBotClient implements Transport {
     if (isRecord(raw) && Object.hasOwn(raw, 'echo')) {
       if (typeof raw.echo === 'string' && this.pending.has(raw.echo)) {
         const id = isRecord(raw.data) ? messageId(raw.data.message_id) : null;
-        if (raw.status === 'ok' && raw.retcode === 0 && id) this.finish(raw.echo, { kind: 'confirmed', messageId: id });
-        else if (raw.status === 'failed' || (typeof raw.retcode === 'number' && raw.retcode !== 0)) this.finish(raw.echo, { kind: 'failed' });
-        else this.finish(raw.echo, { kind: 'unknown' });
+        if (raw.status === 'ok' && raw.retcode === 0 && id) this.finish(raw.echo, { kind: 'confirmed', messageId: id, diagnostic: { reason: 'acknowledged', retcode: 0 } });
+        else if (raw.status === 'failed' || (typeof raw.retcode === 'number' && raw.retcode !== 0)) this.finish(raw.echo, { kind: 'failed', diagnostic: { reason: 'rejected', ...(Number.isInteger(raw.retcode) && Number(raw.retcode) >= -2147483648 && Number(raw.retcode) <= 2147483647 ? { retcode: Number(raw.retcode) } : {}) } });
+        else this.finish(raw.echo, { kind: 'unknown', diagnostic: { reason: 'invalid-ack' } });
       }
       return;
     }
@@ -218,11 +219,12 @@ export class OneBotClient implements Transport {
     });
   }
 
-  private finish(echo: string, result: SendResult): void {
+  private finish(echo: string, result: SendResult & { diagnostic: SendDiagnostic }): void {
     const action = this.pending.get(echo);
     if (!action) return;
     this.pending.delete(echo);
     clearTimeout(action.timer);
+    result.diagnostic.echo = echo;
     action.resolve(result);
   }
 

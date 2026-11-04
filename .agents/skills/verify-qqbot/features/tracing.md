@@ -6,6 +6,8 @@
 | --- | --- |
 | `run`、`replay` 的采集配置 | `test/turn-capture.test.ts` 驱动真实 `replay --demo`，写入独立采集目录，再通过独立 CLI 子进程回放。默认关闭，必须同时指定绝对本地目录和字面量回环 OTLP 地址。配置、导入、诊断入口不自动开启。 |
 | `trace-replay --capture` | 在新 SQLite 中调用真实 Assistant，严格比较调用输入与顺序、完整消费、渲染发送、语义与送达结果、账本和短会话。TCP 和 fetch 均被拒绝的真实 CLI 子进程仍须成功。拒绝 `--db`，不构造真实模型、搜索和 QQ 客户端。 |
+| `trace-inspect --capture` | `test/retro-diagnostics.test.ts` 驱动实际 CLI，验证安全摘要不包含私有 canary、显式内容分页、UTF-8 输出预算、旧源码只读查看、checksum 拒绝、旧发送结果和无效 metadata 隔离。环境 trace 配置不会启用采集，不接受数据库或远程 URL。 |
+| 发送诊断 | `test/onebot-client.test.ts` 覆盖固定原因、有效 echo、关闭与写失败、重复确认和不重发；`test/turn-capture.test.ts` 覆盖 metadata 完整回放和旧 metadata-less 记录。捕获 root 与 send span 附安全诊断属性，不改变语义/送达/账本区分。 |
 | 模型与工具轨迹 | 两个实际 SDK adapter 的离线 HTTP/SSE 响应夹具覆盖 OpenAI 和 CommandCode，确认构造的提示词、模型文本、叶节点真实用量，以及缺失用量不补零。外层合成工具循环不计 token。 |
 | 状态与会话 | 覆盖正常回答、第二候选澄清、格式错误后恢复、公开补充、模型错误通知，以及确认、失败、不确定和抛错的发送结果。并发发送者必须属于各自根节点，同会话排队单独可见。 |
 | 拒绝不可靠回放 | 篡改、源码版本不符、顺序变化、多余调用均失败。取消后晚到回调不能改写已落盘文件。超限、恢复时缺少原状态和未记录的账本确认故障为 view-only。 |

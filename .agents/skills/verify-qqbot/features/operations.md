@@ -11,6 +11,8 @@
 - diagnose 只读区分 PID、连接、心跳和单条消息账本及阶段；旧版本没有阶段记录时不编造诊断。
 - 有效 SQLite 尚无 `messages` 表时，diagnose 返回 `runtimeStatus=schema-incomplete`，不推断运行实例或创建表。错误的现有账本结构、损坏数据库和读取权限错误仍报告失败。
 - `ops.ps1` 通过仓库外无密钥部署清单提供 status、start、stop、restart 和 check-model。只管理本工具启动、receipt 与运行快照均匹配的实例。
+- `services-preflight --inventory` 只读检查独立静态清单的路径存在性和回环 TCP，不执行 launcher、不读取配置或二维码内容。`test/retro-diagnostics.test.ts` 驱动真实 CLI，覆盖 scratch 路径、无协议数据的回环连接、清单字节不变、隐私、严格字段拒绝和 required 缺项。它不证明 QQ 登录、模型或送达。
+- `diagnose` 即使 capture 关闭也可返回 safe sendDiagnostic。损坏的 metadata 只丢弃详情；旧库只读不迁移。实际 CLI 测试确认 uncertain 和 duplicate 不触发重发。
 
 ## How to get to it (user POV)
 

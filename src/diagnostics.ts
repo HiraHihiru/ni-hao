@@ -40,7 +40,7 @@ export function diagnose(database: string, scope: string, messageId: string) {
     const message = store.messageRecord(group, messageId);
     const stages = store.diagnostics(group, messageId);
     return { status: message ? 'recorded' : 'not-recorded', runtimeStatus, process: processStatus, heartbeatAgeMs, processObservation,
-      connection, lastConnection: valid?.connection ?? 'unknown', lifecycle: valid?.lifecycle ?? 'unknown', ledgerState: message?.state ?? null, attempts: message?.attempts ?? null, stages: stages ?? [],
+      connection, lastConnection: valid?.connection ?? 'unknown', lifecycle: valid?.lifecycle ?? 'unknown', ledgerState: message?.state ?? null, attempts: message?.attempts ?? null, stages: stages ?? [], modelUsage: store.modelUsage(group, messageId),
       runtime: valid ? { pid: valid.pid, instanceId: valid.instanceId, processIdentity: valid.processIdentity, databasePathHash: valid.databasePathHash, managedStartupId: valid.managedStartupId ?? null, startedAt: valid.startedAt, provider: valid.provider, model: valid.model, gitRevision: valid.gitRevision, gitDirty: valid.gitDirty } : null,
     };
   } finally { store.close(); }

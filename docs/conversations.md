@@ -28,6 +28,8 @@
 
 ## SDK 选择
 
+OpenAI Agent 的已确认会话还可保留精确提示词块，与语义历史共享原有 8000 字符上限。容量不足时丢弃精确块，保留正常短会话。缓存接续、来源隔离和失效规则见[提示词缓存复用](prompt-caching.md)。
+
 应用继续使用已有 Vercel AI SDK 的结构化输出、工具 schema 和有界循环，SQLite 负责应用状态。SDK 不替代用户隔离、引用检查或 QQ 发送确认。
 
 Vercel 的[消息持久化指南](https://ai-sdk.dev/docs/ai-sdk-ui/chatbot-message-persistence)将数据库存储留给应用。LangGraph 的[检查点](https://docs.langchain.com/oss/javascript/langgraph/persistence)适合线程状态和工具中断恢复，但本任务无需再加入一套图执行器。OpenAI Agents SDK 的[Session 接口](https://openai.github.io/openai-agents-js/guides/sessions/)可以管理历史，内存实现不能跨进程保留；更换 runner 仍不能解决 QQ 发送确认与 SQLite 提交的一致性问题。

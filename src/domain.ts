@@ -51,9 +51,11 @@ export interface AgentContext {
   lastActionInvalid?: boolean;
   step?: number;
   now?: number;
+  prompt?: import('./prompt-context.ts').PromptRequest;
 }
 
 export interface AnswerModel {
+  readonly promptIdentity?: string;
   answer(question: string, evidence: readonly Evidence[], signal?: AbortSignal): Promise<ModelResult>;
   act?(question: string, evidence: readonly Evidence[], step: number, context: AgentContext, signal?: AbortSignal): Promise<AgentAction>;
 }

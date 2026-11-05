@@ -42,7 +42,7 @@ export function validateTranscript(body: CaptureBody): void {
 
 export async function replayCapture(filename: string): Promise<{ status: 'matched'; runId: string; replayOf: string; checks: string[] }> {
   const body = readCapture(filename);
-  if (body.schemaVersion !== 2 || !body.complete || !body.replayable || !body.conversation || !body.outcome || body.memoryTime === undefined || (body.outcome?.delivery === 'confirmed' && body.commitTime === undefined)) throw new Error(`Capture is view-only: ${body.replayReason ?? body.incompleteReason ?? 'missing-outcome'}`);
+  if (body.schemaVersion !== 3 || !body.complete || !body.replayable || !body.conversation || !body.outcome || body.memoryTime === undefined || (body.outcome?.delivery === 'confirmed' && body.commitTime === undefined)) throw new Error(`Capture is view-only: ${body.replayReason ?? body.incompleteReason ?? 'missing-outcome'}`);
   validateTranscript(body);
   const transcript = new Transcript(body.entries);
   const scratch = mkdtempSync(join(tmpdir(), 'qqbot-captured-replay-'));
@@ -61,7 +61,7 @@ export async function replayCapture(filename: string): Promise<{ status: 'matche
     }
     store.retrieve = (group, question, limit = 4) => transcript.consume<Evidence[]>('retrieve', { group, question, limit });
     store.memory.search = (scope, query, options = {}) => transcript.consume('retrieve', { target: 'history', scope, query, ...(options.after !== undefined ? { after: options.after } : {}), ...(options.before !== undefined ? { before: options.before } : {}) });
-    const model: AnswerModel = { async answer(question, evidence) { return transcript.consume('answer', { question, evidence }); } };
+    const model: AnswerModel = { ...(body.promptIdentity ? { promptIdentity: body.promptIdentity } : {}), async answer(question, evidence) { return transcript.consume('answer', { question, evidence }); } };
     if (body.agent) model.act = async (question, evidence, step, context: AgentContext) => transcript.consume('act', { question, evidence, step, context });
     const supplement: Supplement | undefined = body.supplement ? { async retrieve(question, proposedQuery) { return transcript.consume('supplement', { question, ...(proposedQuery !== undefined ? { proposedQuery } : {}) }); } } : undefined;
     const transport: Transport = { async send(question, text) { return transcript.consume('send', { question, text }); } };

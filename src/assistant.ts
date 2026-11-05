@@ -14,6 +14,8 @@ import { parseGroupEvent } from './onebot.ts';
 import { hasValidAnswerEvidence, hasValidReferences } from './answer-evidence.ts';
 import { memoryScope, memorySnapshotSchema, parseMemoryCommand, renderMemoryResult } from './memory.ts';
 import type { RecallHit } from './memory.ts';
+import { modelUsageContext } from './model-usage.ts';
+import { PromptTurn } from './prompt-context.ts';
 import { SafePublicQuery } from './public-web.ts';
 import { SEARCH_BUDGET } from './search-budget.ts';
 import { failureReply, ModelFailureError, sanitizeFailure } from './model-failure.ts';
@@ -104,7 +106,7 @@ export class Assistant {
       try {
         await (prior ? prior.catch(() => undefined) : Promise.resolve());
         queue?.end();
-        result = await this.process(question, signal);
+        result = await modelUsageContext.run(usage => { observe({ type: 'model-usage', ...usage }); this.options.store.recordModelUsage(question.key, usage); }, () => this.process(question, signal));
         return result;
       }
       finally {
@@ -134,6 +136,7 @@ export class Assistant {
     const { store, model, supplement, transport } = this.options;
     if (signal?.aborted) { outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'cancel' }); return { kind: 'failed' }; }
     const capture = turnContext.getStore();
+    if (capture && model.promptIdentity) capture.body.promptIdentity = model.promptIdentity;
     const memoryNow = capture?.body.memoryTime ?? Date.now();
     if (capture) capture.body.memoryTime = memoryNow;
     const scope = memoryScope(this.options.selfId, question);
@@ -167,6 +170,7 @@ export class Assistant {
     const sessionKey = conversationKey(this.options.selfId, question);
     const conversation = sessionKey ? store.readConversation(sessionKey, memoryNow) : { history: [] };
     const { localQuestion, publicOrigin, originalQuestion } = resolveConversation(question.text, conversation);
+    const promptTurn = model.promptIdentity && model.act ? new PromptTurn({ format: model.promptIdentity, revision: memoryRevision, key: question.key, question: localQuestion, preferences, conversation }) : undefined;
     let pending: PendingClarification | undefined;
     const deadlineSignal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(this.options.turnTimeoutMs ?? SEARCH_BUDGET.turnMs)]);
     let text = commandText ?? '现有证据不足以支持可靠答案，暂时不知道。';
@@ -255,7 +259,10 @@ export class Assistant {
             let action: AgentAction;
             try {
               const context = { toolsUsed: [...toolsUsed], conversation: structuredClone(conversation), ...(preferences.length ? { preferences: structuredClone(preferences) } : {}), ...(recalled.length ? { recalled: structuredClone(recalled) } : {}), now: memoryNow, ...(lastToolResult ? { lastToolResult } : {}), ...(lastActionInvalid ? { lastActionInvalid: true } : {}) };
-              const result = await cancellable(() => capturePort('act', { question: localQuestion, evidence, step, context }, () => model.act!(localQuestion, evidence.map(item => ({ ...item })), step, structuredClone(context), deadlineSignal)), deadlineSignal);
+              if (scope && (store.memory.revision(scope) !== memoryRevision || store.memory.isStale(scope, question.key))) throw new Error('Memory changed during turn');
+              const prompt = promptTurn?.request(evidence, recalled, { ...context, step });
+              const modelContext = { ...context, ...(prompt ? { prompt } : {}) };
+              const result = await cancellable(() => capturePort('act', { question: localQuestion, evidence, step, context: modelContext }, () => model.act!(localQuestion, evidence.map(item => ({ ...item })), step, structuredClone(modelContext), deadlineSignal)), deadlineSignal);
               if (result.kind === 'invalid') {
                 const safe = sanitizeFailure(result.failure);
                 action = { kind: 'invalid', ...(safe?.kind === 'format' ? { failure: safe } : {}) };
@@ -481,7 +488,10 @@ export class Assistant {
         trace('send', 'confirmed', sendStarted, [], undefined, undefined, result.diagnostic);
         const commitTime = capture?.body.commitTime ?? Date.now();
         if (capture) capture.body.commitTime = commitTime;
-        if (!store.confirmSent(question, this.options.selfId, semantic ? confirmedConversation(conversation, question.text, text, pending) : undefined, commitTime, semantic && !recalledAnswer ? { text, messageId: result.messageId, evidenceIds: usedEvidenceIds, revision: memoryRevision } : undefined, memoryRevision)) { store.markUncertain(question, this.options.selfId); return { kind: 'uncertain' }; }
+        const nextConversation = semantic ? confirmedConversation(conversation, question.text, text, pending) : undefined;
+        const epoch = nextConversation && promptTurn?.confirmed(text, nextConversation);
+        if (nextConversation && epoch) nextConversation.promptEpoch = epoch;
+        if (!store.confirmSent(question, this.options.selfId, nextConversation, commitTime, semantic && !recalledAnswer ? { text, messageId: result.messageId, evidenceIds: usedEvidenceIds, revision: memoryRevision } : undefined, memoryRevision)) { store.markUncertain(question, this.options.selfId); return { kind: 'uncertain' }; }
         return { kind: 'replied', text };
       }
       trace('send', result.kind === 'unknown' ? 'uncertain' : 'failed', sendStarted, [], 'send', undefined, result.diagnostic);

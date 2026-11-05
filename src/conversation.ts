@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { Question } from './domain.ts';
+import { promptEpochSchema } from './prompt-context.ts';
 
 export const CONVERSATION_TTL_MS = 15 * 60 * 1000;
 export const CONVERSATION_CAP = 256;
@@ -8,6 +9,7 @@ const pendingSchema = z.object({ originalQuestion: z.string().min(1).max(4000), 
 export const conversationSchema = z.object({
   history: z.array(z.object({ role: z.enum(['user', 'assistant']), text: z.string().max(6000) }).strict()).max(6),
   pending: pendingSchema.optional(),
+  promptEpoch: promptEpochSchema.optional(),
 }).strict().refine(value => JSON.stringify(value).length <= CONVERSATION_CHARS);
 export type ConversationState = z.infer<typeof conversationSchema>;
 export type PendingClarification = z.infer<typeof pendingSchema>;
@@ -17,7 +19,8 @@ export function conversationKey(selfId: string, question: Question): string | un
 }
 
 export function boundedConversation(value: ConversationState): ConversationState {
-  const result: ConversationState = { history: value.history.slice(-6).map(item => ({ ...item })), ...(value.pending ? { pending: { ...value.pending, options: [...value.pending.options] } } : {}) };
+  const result: ConversationState = { history: value.history.slice(-6).map(item => ({ ...item })), ...(value.pending ? { pending: { ...value.pending, options: [...value.pending.options] } } : {}), ...(value.promptEpoch ? { promptEpoch: value.promptEpoch } : {}) };
+  if (JSON.stringify(result).length > CONVERSATION_CHARS) delete result.promptEpoch;
   while (JSON.stringify(result).length > CONVERSATION_CHARS && result.history.length) result.history.splice(0, 2);
   if (JSON.stringify(result).length > CONVERSATION_CHARS) delete result.pending;
   return result;

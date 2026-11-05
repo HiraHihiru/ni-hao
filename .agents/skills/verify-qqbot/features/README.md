@@ -35,3 +35,4 @@
 - [公开链接与联网补充](web.md) 包含网页正文提取、长页有界摘录、捕获式离线问答与安全边界；真实链接导入和搜索入口单独报告。
 - [NapCat 群会话](runtime.md) 区分本地 OneBot 协议取证与真实 QQ 验收。
 - [私有轨迹与捕获回放](tracing.md) 包含默认关闭的完整内容采集、实际 SDK 叶节点用量、隔离 SQLite 回放、隐私 canary 和导出失败隔离。
+- [历史回忆与明确偏好](../../../../docs/memory.md) 对应 `test/context-search.test.ts`、`test/memory.test.ts`、`test/memory-assistant.test.ts`、`test/memory-cli.test.ts` 和轨迹套件中的记忆回放。检查 `features.json` 的 `memory` 项与测试日志，分别报告真实 SQLite、跨进程 CLI、合成模型和未执行的真实 QQ、真实模型质量入口。

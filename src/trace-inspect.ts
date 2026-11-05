@@ -5,7 +5,7 @@ import { sanitizeFailure } from './model-failure.ts';
 import { sendResultSchema } from './send-diagnostic.ts';
 
 export interface TraceInspectOptions { content?: boolean; entryOffset?: number; entryLimit?: number; maxOutputBytes?: number }
-const reasons = new Set(['capture-quota', 'capture-serialization', 'span-content-quota', 'span-content-serialization', 'final-bundle-quota', 'recovery-prior-state-unavailable', 'conversation-unavailable', 'ledger-confirmation-fault-not-recorded', 'dependency-still-pending', 'cancel', 'timeout', 'interrupted']);
+const reasons = new Set(['capture-quota', 'capture-serialization', 'span-content-quota', 'span-content-serialization', 'final-bundle-quota', 'recovery-prior-state-unavailable', 'conversation-unavailable', 'memory-time-unavailable', 'memory-state-unavailable', 'initial-memory-quota', 'initial-memory-unavailable', 'final-memory-quota', 'final-memory-unavailable', 'ledger-confirmation-fault-not-recorded', 'dependency-still-pending', 'cancel', 'timeout', 'interrupted']);
 const safeReason = (value?: string) => value === undefined ? undefined : reasons.has(value) ? value : 'other';
 
 export function inspectCapture(filename: string, options: TraceInspectOptions = {}): string {
@@ -28,7 +28,7 @@ export function inspectCapture(filename: string, options: TraceInspectOptions = 
     const failure = sanitizeFailure(item.failure);
     return [{ stage: item.stage, result: item.result, ...(typeof item.durationMs === 'number' && Number.isFinite(item.durationMs) && item.durationMs >= 0 && item.durationMs <= 600000 ? { durationMs: item.durationMs } : {}), ...(failure ? { failure } : {}) }];
   });
-  const report: Record<string, unknown> = { schemaVersion: 1, mode: options.content ? 'content' : 'summary', runId: body.runId, provenance: body.provenance, sourceCompatibility, integrity: 'valid', complete: body.complete, replayEligible: sourceCompatibility === 'matching' && body.complete && body.replayable && !!body.conversation && !!body.outcome && validTranscript, replayValidation: 'not-executed', incompleteReason: safeReason(body.incompleteReason), replayReason: safeReason(body.replayReason), ...(body.outcome ? { outcome: { semantic: body.outcome.semantic, delivery: body.outcome.delivery, reason: body.outcome.reason, ledger: body.outcome.ledger } } : {}), counts: { entries: body.entries.length, observations: body.observations.length, byPort: Object.fromEntries(['answer', 'act', 'retrieve', 'supplement', 'send'].map(port => [port, body.entries.filter(entry => entry.port === port).length])) }, sends, stages };
+  const report: Record<string, unknown> = { schemaVersion: 1, mode: options.content ? 'content' : 'summary', runId: body.runId, provenance: body.provenance, sourceCompatibility, integrity: 'valid', complete: body.complete, replayEligible: body.schemaVersion === 2 && body.memoryTime !== undefined && (!body.question.senderId || (!!body.memoryBefore && !!body.memoryAfter)) && (body.outcome?.delivery !== 'confirmed' || body.commitTime !== undefined) && sourceCompatibility === 'matching' && body.complete && body.replayable && !!body.conversation && !!body.outcome && validTranscript, replayValidation: 'not-executed', incompleteReason: safeReason(body.incompleteReason), replayReason: safeReason(body.replayReason), ...(body.outcome ? { outcome: { semantic: body.outcome.semantic, delivery: body.outcome.delivery, reason: body.outcome.reason, ledger: body.outcome.ledger } } : {}), counts: { entries: body.entries.length, observations: body.observations.length, byPort: Object.fromEntries(['answer', 'act', 'retrieve', 'supplement', 'send'].map(port => [port, body.entries.filter(entry => entry.port === port).length])) }, sends, stages };
   if (options.content) {
     let truncatedValues = 0;
     const clip = (value: unknown, depth = 0): unknown => {
@@ -49,7 +49,7 @@ export function inspectCapture(filename: string, options: TraceInspectOptions = 
       if (JSON.stringify(clipped) !== JSON.stringify(entry)) truncatedEntryIndices.push(offset + index);
       return { index: offset + index, ...clipped };
     });
-    report.content = { ...(clip({ question: body.question, conversation: body.conversation, afterConversation: body.afterConversation, outcome: body.outcome }) as Record<string, unknown>), entries, observations: clip(body.observations.slice(offset, offset + limit)) };
+    report.content = { ...(clip({ question: body.question, conversation: body.conversation, afterConversation: body.afterConversation, memoryBefore: body.memoryBefore, memoryAfter: body.memoryAfter, memoryTime: body.memoryTime, commitTime: body.commitTime, outcome: body.outcome }) as Record<string, unknown>), entries, observations: clip(body.observations.slice(offset, offset + limit)) };
     report.page = { truncatedEntryIndices, offset, limit, nextEntryOffset: offset + limit < Math.max(body.entries.length, body.observations.length) ? offset + limit : null, truncatedValues, bounded: true };
   }
   let output = JSON.stringify(report);

@@ -8,6 +8,8 @@ import { conversationKey, conversationSchema, CONVERSATION_TTL_MS, CONVERSATION_
 import type { ConversationState } from './conversation.ts';
 import { failureJson, parseFailureJson } from './model-failure.ts';
 import { SEARCH_BUDGET, SEARCH_TRACE_LIMIT } from './search-budget.ts';
+import { SessionMemory, memoryScope } from './memory.ts';
+import type { ArchiveReply } from './memory.ts';
 
 const nextStates: Record<MessageState, readonly MessageState[]> = { processing: ['sending', 'failed'], sending: ['sent', 'uncertain', 'failed'], sent: [], uncertain: [], failed: [] };
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -56,26 +58,33 @@ function chunks(text: string): { text: string; locator: string }[] {
 export class KnowledgeStore {
   private db: DatabaseSync;
   private filename: string;
+  readonly memory: SessionMemory;
 
   constructor(filename: string, options: { readonly?: boolean } = {}) {
     this.filename = filename;
     if (options.readonly && !existsSync(filename)) throw new Error('Database not found');
     this.db = new DatabaseSync(filename, options.readonly ? { readOnly: true } : {});
-    this.db.exec('PRAGMA busy_timeout=5000;');
-    if (!options.readonly) this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
-      CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, scope TEXT NOT NULL, revision TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL, url TEXT);
-      CREATE TABLE IF NOT EXISTS chunks(id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE, text TEXT NOT NULL, locator TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS source_scope ON sources(scope);
-      CREATE TABLE IF NOT EXISTS messages(key TEXT PRIMARY KEY, scope TEXT NOT NULL, message_id TEXT NOT NULL, question TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 1);
-      CREATE TABLE IF NOT EXISTS message_diagnostics(message_key TEXT NOT NULL REFERENCES messages(key) ON DELETE CASCADE, sequence INTEGER NOT NULL, stage TEXT NOT NULL, result TEXT NOT NULL, duration_ms INTEGER NOT NULL, evidence_ids TEXT NOT NULL, error_category TEXT, recorded_at INTEGER NOT NULL, failure_json TEXT, PRIMARY KEY(message_key,sequence));
-      CREATE TABLE IF NOT EXISTS runtime_diagnostic(id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS conversations(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);`);
-    if (!options.readonly) {
-      const columns = new Set(this.db.prepare('PRAGMA table_info(messages)').all().map(row => row.name));
-      if (!columns.has('sender_id')) this.db.exec('ALTER TABLE messages ADD COLUMN sender_id TEXT');
-      const diagnosticColumns = new Set(this.db.prepare('PRAGMA table_info(message_diagnostics)').all().map(row => row.name));
-      if (!diagnosticColumns.has('send_diagnostic_json')) this.db.exec('ALTER TABLE message_diagnostics ADD COLUMN send_diagnostic_json TEXT');
-      if (!diagnosticColumns.has('failure_json')) this.db.exec('ALTER TABLE message_diagnostics ADD COLUMN failure_json TEXT');
+    try {
+      this.db.exec('PRAGMA busy_timeout=5000;');
+      if (!options.readonly) this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
+        CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, scope TEXT NOT NULL, revision TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL, url TEXT);
+        CREATE TABLE IF NOT EXISTS chunks(id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE, text TEXT NOT NULL, locator TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS source_scope ON sources(scope);
+        CREATE TABLE IF NOT EXISTS messages(key TEXT PRIMARY KEY, scope TEXT NOT NULL, message_id TEXT NOT NULL, question TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 1);
+        CREATE TABLE IF NOT EXISTS message_diagnostics(message_key TEXT NOT NULL REFERENCES messages(key) ON DELETE CASCADE, sequence INTEGER NOT NULL, stage TEXT NOT NULL, result TEXT NOT NULL, duration_ms INTEGER NOT NULL, evidence_ids TEXT NOT NULL, error_category TEXT, recorded_at INTEGER NOT NULL, failure_json TEXT, PRIMARY KEY(message_key,sequence));
+        CREATE TABLE IF NOT EXISTS runtime_diagnostic(id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS conversations(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);`);
+      if (!options.readonly) {
+        const columns = new Set(this.db.prepare('PRAGMA table_info(messages)').all().map(row => row.name));
+        if (!columns.has('sender_id')) this.db.exec('ALTER TABLE messages ADD COLUMN sender_id TEXT');
+        const diagnosticColumns = new Set(this.db.prepare('PRAGMA table_info(message_diagnostics)').all().map(row => row.name));
+        if (!diagnosticColumns.has('send_diagnostic_json')) this.db.exec('ALTER TABLE message_diagnostics ADD COLUMN send_diagnostic_json TEXT');
+        if (!diagnosticColumns.has('failure_json')) this.db.exec('ALTER TABLE message_diagnostics ADD COLUMN failure_json TEXT');
+      }
+      this.memory = new SessionMemory(this.db, options);
+    } catch (error) {
+      this.db.close();
+      throw error;
     }
   }
 
@@ -198,7 +207,15 @@ export class KnowledgeStore {
   }
 
   claim(question: Question): boolean {
-    return this.db.prepare("INSERT OR IGNORE INTO messages(key,scope,message_id,question,sender_id,state) VALUES(?,?,?,?,?,'processing')").run(question.key, question.group, question.messageId, question.text, question.senderId ?? null).changes === 1;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const added = this.db.prepare("INSERT OR IGNORE INTO messages(key,scope,message_id,question,sender_id,state) VALUES(?,?,?,?,?,'processing')").run(question.key, question.group, question.messageId, question.text, question.senderId ?? null).changes === 1;
+      const selfId = question.key.split(':')[0];
+      const scope = selfId && memoryScope(selfId, question);
+      if (added && scope) this.memory.admit(scope, question.key);
+      this.db.exec('COMMIT');
+      return added;
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
 
   state(key: string): MessageState | undefined {
@@ -247,17 +264,23 @@ export class KnowledgeStore {
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
 
-  confirmSent(question: Question, selfId: string, state?: ConversationState, now = Date.now()): boolean {
+  confirmSent(question: Question, selfId: string, state?: ConversationState, now = Date.now(), archive?: ArchiveReply, expectedRevision?: number): boolean {
     const key = conversationKey(selfId, question);
     const value = state === undefined ? undefined : conversationSchema.parse(state);
     this.db.exec('BEGIN IMMEDIATE');
     try {
       if (!this.transition(question.key, 'sending', 'sent')) { this.db.exec('ROLLBACK'); return false; }
-      if (value) {
+      const scope = memoryScope(selfId, question);
+      if (scope) this.memory.prune(now);
+      const revision = expectedRevision ?? archive?.revision;
+      const current = (revision === undefined || (scope !== undefined && this.memory.revision(scope) === revision)) && (!scope || !this.memory.isStale(scope, question.key));
+      if (!current) this.db.prepare("UPDATE messages SET question='' WHERE key=?").run(question.key);
+      if (value && current) {
         this.db.prepare('DELETE FROM conversations WHERE updated_at<=?').run(now - CONVERSATION_TTL_MS);
         if (key) this.db.prepare('INSERT INTO conversations(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').run(key, JSON.stringify(value), now);
         this.db.prepare('DELETE FROM conversations WHERE key IN (SELECT key FROM conversations ORDER BY updated_at DESC,key DESC LIMIT -1 OFFSET ?)').run(CONVERSATION_CAP);
       }
+      if (archive && scope && current) this.memory.archive(scope, question, archive, now);
       this.db.exec('COMMIT');
       return true;
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }

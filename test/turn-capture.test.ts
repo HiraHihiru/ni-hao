@@ -16,9 +16,71 @@ import { replayCapture } from '../src/captured-replay.ts';
 import { CommandCodeModel, DemoModel, OpenAIModel } from '../src/model.ts';
 import { ModelFailureError } from '../src/model-failure.ts';
 import { openaiResponse } from './fixtures/openai-response.ts';
+import { memoryScope } from '../src/memory.ts';
 
 const group = groupScope('101');
 const event = (id: number, text = '记忆怎么做', user = 7) => ({ post_type: 'message', message_type: 'group', self_id: 42, user_id: user, message_id: id, group_id: 101, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text } }] });
+
+test('memory commands and history recall replay real scratch mutations and reject changed final state', async () => {
+  const model: AnswerModel = { async answer() { return { kind: 'unknown' }; }, async act(question, _evidence, step, context) {
+    if (question === '回忆上次方案') {
+      if (step === 1) return { kind: 'history-search', query: '方案' };
+      assert(context.recalled?.length);
+      return { kind: 'recalled', text: '上次讨论了合成方案。', historyIds: [context.recalled[0]!.id] };
+    }
+    return { kind: 'chat', text: '可以继续讨论合成方案。' };
+  } };
+  const f = await fixture(model);
+  try {
+    await f.app.handle(event(1, '记住，先给结论'));
+    await f.app.handle(event(2, '讨论合成方案'));
+    await f.app.handle(event(3, '回忆上次方案'));
+    const scope = memoryScope('42', { key: '42:101:4', group, messageId: '4', senderId: '7', text: '' })!;
+    const id = f.store.memory.preferences(scope)[0]!.id;
+    await f.app.handle(event(4, `忘掉，${id}`));
+    await f.app.handle(event(5, '/历史 删除全部'));
+    const wallClock = Date.now;
+    Date.now = () => wallClock() + 20 * 60 * 1000;
+    try { for (const filename of f.files()) assert.equal((await replayCapture(filename)).status, 'matched'); }
+    finally { Date.now = wallClock; }
+    const recallFile = f.files().find(filename => readCapture(filename).question.messageId === '3')!;
+    const original = readFileSync(recallFile, 'utf8');
+    rewrite(recallFile, body => { body.memoryAfter.preferences[0].text = 'TAMPERED_PREFERENCE'; });
+    await assert.rejects(replayCapture(recallFile), /memory state divergence/);
+    writeFileSync(recallFile, original);
+  } finally { await f.close(); }
+});
+
+test('memory snapshot quota makes tracing view-only while the actual answer is delivered', async () => {
+  const f = await fixture();
+  try {
+    for (let index = 0; index < 2001; index++) f.store.claim({ key: `42:101:quota${index}`, group, messageId: `quota${index}`, senderId: '7', text: '合成问题' });
+    assert.equal((await f.app.handle(event(99999))).kind, 'replied');
+    const body = readCapture(f.files()[0]!);
+    assert.equal(body.outcome?.ledger, 'sent');
+    assert.equal(body.replayable, false);
+    assert.match(body.replayReason!, /memory/);
+    assert.equal(body.memoryBefore, undefined);
+    await assert.rejects(replayCapture(f.files()[0]!), /view-only/);
+  } finally { await f.close(); }
+});
+
+test('archive timestamp follows send confirmation and exact replay keeps that confirmation time', async () => {
+  const clock = Date.now;
+  const f = await fixture(new DemoModel(), async () => {
+    Date.now = () => clock() + 20000;
+    return { kind: 'confirmed', messageId: 'delayed-confirmation' };
+  });
+  try {
+    await f.app.handle(event(1));
+    Date.now = clock;
+    const filename = f.files()[0]!;
+    const body = readCapture(filename);
+    assert(body.commitTime! - body.memoryTime! >= 19000);
+    assert.equal(body.memoryAfter!.interactions[0]!.confirmedAt, body.commitTime);
+    assert.equal((await replayCapture(filename)).status, 'matched');
+  } finally { Date.now = clock; await f.close(); }
+});
 function rewrite(filename: string, change: (body: any) => void) {
   const value = JSON.parse(readFileSync(filename, 'utf8')); change(value.capture);
   value.checksum = createHash('sha256').update(JSON.stringify(value.capture)).digest('hex');

@@ -18,6 +18,7 @@ import type { OpenInferenceBatchSpanProcessor } from '@arizeai/phoenix-otel/verc
 import type { OpenTelemetry } from '@ai-sdk/otel';
 import type { Question, TurnResult, MessageState } from './domain.ts';
 import { conversationSchema } from './conversation.ts';
+import { memorySnapshotSchema } from './memory.ts';
 import type { ConversationState } from './conversation.ts';
 import { ModelFailureError, sanitizeFailure } from './model-failure.ts';
 
@@ -30,7 +31,7 @@ const entrySchema = z.object({ port: z.enum(['answer', 'act', 'retrieve', 'suppl
 export type CaptureEntry = z.infer<typeof entrySchema>;
 const outcomeSchema = z.object({ semantic: z.enum(['answered', 'chat', 'clarify', 'unknown', 'failed']), delivery: z.enum(['confirmed', 'failed', 'unknown', 'not-attempted']), reason: z.enum(['complete', 'public-policy', 'citation', 'budget', 'missing-service', 'model-error', 'retrieval-error', 'supplement-error', 'cancel', 'timeout', 'interrupted']), result: z.unknown(), ledger: z.enum(['processing', 'sending', 'sent', 'uncertain', 'failed']).optional() }).strict();
 export type TurnOutcome = z.infer<typeof outcomeSchema>;
-const bodySchema = z.object({ schemaVersion: z.literal(1), runId: z.uuid(), replayOf: z.uuid().optional(), revision: z.string().regex(/^[a-f0-9]{64}$/), question: z.object({ key: z.string(), group: z.string(), messageId: z.string(), senderId: z.string().optional(), text: z.string() }).strict(), selfId: z.string(), provenance: z.enum(['incoming', 'recovery']), agent: z.boolean(), supplement: z.boolean(), complete: z.boolean(), incompleteReason: z.string().optional(), replayable: z.boolean(), replayReason: z.string().optional(), conversation: conversationSchema.optional(), afterConversation: conversationSchema.optional(), entries: z.array(entrySchema).max(MAX_ENTRIES), observations: z.array(z.unknown()).max(MAX_ENTRIES), outcome: outcomeSchema.optional() }).strict();
+const bodySchema = z.object({ schemaVersion: z.union([z.literal(1), z.literal(2)]), runId: z.uuid(), replayOf: z.uuid().optional(), revision: z.string().regex(/^[a-f0-9]{64}$/), question: z.object({ key: z.string(), group: z.string(), messageId: z.string(), senderId: z.string().optional(), text: z.string() }).strict(), selfId: z.string(), provenance: z.enum(['incoming', 'recovery']), agent: z.boolean(), supplement: z.boolean(), complete: z.boolean(), incompleteReason: z.string().optional(), replayable: z.boolean(), replayReason: z.string().optional(), memoryTime: z.number().int().nonnegative().optional(), commitTime: z.number().int().nonnegative().optional(), memoryBefore: memorySnapshotSchema.optional(), memoryAfter: memorySnapshotSchema.optional(), conversation: conversationSchema.optional(), afterConversation: conversationSchema.optional(), entries: z.array(entrySchema).max(MAX_ENTRIES), observations: z.array(z.unknown()).max(MAX_ENTRIES), outcome: outcomeSchema.optional() }).strict();
 export type CaptureBody = z.infer<typeof bodySchema>;
 
 export function sourceRevision(): string {
@@ -232,7 +233,7 @@ export class CaptureManager {
     this.active++;
     const runId = randomUUID();
     const span = this.provider.getTracer('qqbot-turn').startSpan('qqbot.turn', { attributes: { 'openinference.span.kind': 'AGENT', 'qqbot.run_id': runId, 'input.value': question.text, 'qqbot.provenance': provenance } });
-    return new TurnCapture({ schemaVersion: 1, runId, revision: this.revision, question: { ...question }, selfId, agent, supplement, provenance, complete: true, replayable: false, entries: [], observations: [] }, span);
+    return new TurnCapture({ schemaVersion: 2, runId, revision: this.revision, question: { ...question }, selfId, agent, supplement, provenance, complete: true, replayable: false, entries: [], observations: [] }, span);
   }
   run<T>(capture: TurnCapture, call: () => T): T { return turnContext.run(capture, () => context.with(trace.setSpan(context.active(), capture.span!), call)); }
   queue(): Span | undefined {
@@ -242,7 +243,7 @@ export class CaptureManager {
     try {
       capture.body.outcome = { semantic: 'failed', delivery: 'not-attempted', reason: 'interrupted', ...capture.body.outcome, result, ...(ledger ? { ledger } : {}) };
       if (afterConversation) capture.body.afterConversation = afterConversation;
-      const blocked = !capture.body.complete ? capture.body.incompleteReason : capture.body.provenance === 'recovery' ? 'recovery-prior-state-unavailable' : ['cancel', 'timeout', 'interrupted'].includes(capture.body.outcome.reason) ? capture.body.outcome.reason : !capture.body.conversation ? 'conversation-unavailable' : undefined;
+      const blocked = !capture.body.complete ? capture.body.incompleteReason : capture.body.provenance === 'recovery' ? 'recovery-prior-state-unavailable' : ['cancel', 'timeout', 'interrupted'].includes(capture.body.outcome.reason) ? capture.body.outcome.reason : !capture.body.conversation ? 'conversation-unavailable' : capture.body.memoryTime === undefined ? 'memory-time-unavailable' : capture.body.question.senderId && (!capture.body.memoryBefore || !capture.body.memoryAfter) ? 'memory-state-unavailable' : undefined;
       const ledgerFault = capture.body.outcome.delivery === 'confirmed' && ledger !== 'sent';
       const pending = capture.body.entries.some(entry => !('result' in entry) && !('failure' in entry));
       const reason = blocked ?? (ledgerFault ? 'ledger-confirmation-fault-not-recorded' : pending ? 'dependency-still-pending' : undefined);
@@ -255,7 +256,7 @@ export class CaptureManager {
       const captureJson = JSON.stringify(capture.body);
       let serialized = JSON.stringify({ checksum: hash(captureJson), capture: capture.body });
       if (Buffer.byteLength(serialized) > MAX_BYTES) {
-        capture.body.entries = []; capture.body.observations = []; capture.body.complete = false; capture.body.replayable = false; capture.body.incompleteReason = 'final-bundle-quota'; capture.body.replayReason = 'final-bundle-quota';
+        capture.body.entries = []; capture.body.observations = []; delete capture.body.memoryBefore; delete capture.body.memoryAfter; capture.body.complete = false; capture.body.replayable = false; capture.body.incompleteReason = 'final-bundle-quota'; capture.body.replayReason = 'final-bundle-quota';
         serialized = JSON.stringify({ checksum: hash(JSON.stringify(capture.body)), capture: capture.body });
       }
       mkdirSync(this.directory, { recursive: true, mode: 0o700 });

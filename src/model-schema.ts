@@ -20,14 +20,16 @@ const clarifySchema = z.object({
   kind: z.literal('clarify'), text: nonCitationText,
   options: z.array(z.string().trim().min(1).max(160).refine(noLinksOrPaths)).min(2).max(5).refine(values => new Set(values).size === values.length),
 }).strict();
-export const agentTerminalSchema = z.discriminatedUnion('kind', [answeredSchema, z.object({ kind: z.literal('need-more') }), z.object({ kind: z.literal('unknown') }), chatSchema, clarifySchema]);
+const recalledSchema = z.object({ kind: z.literal('recalled'), text: z.string().trim().min(1).max(6000), historyIds: z.array(z.string().max(100)).min(1).max(4) }).strict();
+export const agentTerminalSchema = z.discriminatedUnion('kind', [answeredSchema, z.object({ kind: z.literal('need-more') }), z.object({ kind: z.literal('unknown') }), chatSchema, clarifySchema, recalledSchema]);
 
 export const agentActionSchema = z.discriminatedUnion('kind', [
   answeredSchema,
   z.object({ kind: z.literal('need-more') }),
   z.object({ kind: z.literal('unknown') }),
-  chatSchema, clarifySchema,
+  chatSchema, clarifySchema, recalledSchema,
   z.object({ kind: z.literal('search'), query: z.string().max(160) }),
-  z.object({ kind: z.literal('local-search') }),
+  z.object({ kind: z.literal('local-search'), query: z.string().trim().min(1).max(500).optional() }).strict(),
+  z.object({ kind: z.literal('history-search'), query: z.string().trim().max(500), after: z.number().int().nonnegative().optional(), before: z.number().int().nonnegative().optional() }).strict(),
   z.object({ kind: z.literal('invalid') }),
 ]);

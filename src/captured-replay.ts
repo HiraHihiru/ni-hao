@@ -10,6 +10,7 @@ import { KnowledgeStore } from './store.ts';
 import { groupScope } from './domain.ts';
 import type { AnswerModel, AgentContext, Evidence, Supplement, Transport } from './domain.ts';
 import { conversationKey } from './conversation.ts';
+import { memoryScope, recallHitSchema } from './memory.ts';
 import { agentActionSchema, modelResultSchema } from './model-schema.ts';
 import { sanitizeFailure } from './model-failure.ts';
 import { readCapture, sameCaptured, Transcript, TurnCapture, turnContext } from './turn-capture.ts';
@@ -30,7 +31,10 @@ export function validateTranscript(body: CaptureBody): void {
       if ((entry.result as { kind?: string })?.kind === 'invalid') z.object({ kind: z.literal('invalid'), failure: z.unknown().optional() }).strict().parse(entry.result);
       else agentActionSchema.parse(entry.result);
     } else if (entry.port === 'answer') modelResultSchema.parse(entry.result);
-    else if (entry.port === 'retrieve') z.array(evidenceSchema).max(8).parse(entry.result);
+    else if (entry.port === 'retrieve') {
+      if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'history') z.array(recallHitSchema).max(4).parse(entry.result);
+      else z.array(evidenceSchema).max(8).parse(entry.result);
+    }
     else if (entry.port === 'supplement') supplementSchema.parse(entry.result);
     else sendResultSchema.parse(entry.result);
   }
@@ -38,19 +42,25 @@ export function validateTranscript(body: CaptureBody): void {
 
 export async function replayCapture(filename: string): Promise<{ status: 'matched'; runId: string; replayOf: string; checks: string[] }> {
   const body = readCapture(filename);
-  if (!body.complete || !body.replayable || !body.conversation || !body.outcome) throw new Error(`Capture is view-only: ${body.replayReason ?? body.incompleteReason ?? 'missing-outcome'}`);
+  if (body.schemaVersion !== 2 || !body.complete || !body.replayable || !body.conversation || !body.outcome || body.memoryTime === undefined || (body.outcome?.delivery === 'confirmed' && body.commitTime === undefined)) throw new Error(`Capture is view-only: ${body.replayReason ?? body.incompleteReason ?? 'missing-outcome'}`);
   validateTranscript(body);
   const transcript = new Transcript(body.entries);
   const scratch = mkdtempSync(join(tmpdir(), 'qqbot-captured-replay-'));
   const store = new KnowledgeStore(join(scratch, 'scratch.sqlite'));
   try {
     const question = { ...body.question, group: groupScope(body.question.group) };
+    const scope = memoryScope(body.selfId, question);
+    if (scope) {
+      if (!body.memoryBefore || !body.memoryAfter) throw new Error('Captured memory state unavailable');
+      store.memory.restore(scope, body.memoryBefore);
+    }
     const session = conversationKey(body.selfId, question);
     if (session) {
       const db = new DatabaseSync(store.databasePath());
-      try { db.prepare('INSERT INTO conversations(key,value,updated_at) VALUES(?,?,?)').run(session, JSON.stringify(body.conversation), Date.now()); } finally { db.close(); }
+      try { db.prepare('INSERT INTO conversations(key,value,updated_at) VALUES(?,?,?)').run(session, JSON.stringify(body.conversation), body.memoryTime); } finally { db.close(); }
     }
     store.retrieve = (group, question, limit = 4) => transcript.consume<Evidence[]>('retrieve', { group, question, limit });
+    store.memory.search = (scope, query, options = {}) => transcript.consume('retrieve', { target: 'history', scope, query, ...(options.after !== undefined ? { after: options.after } : {}), ...(options.before !== undefined ? { before: options.before } : {}) });
     const model: AnswerModel = { async answer(question, evidence) { return transcript.consume('answer', { question, evidence }); } };
     if (body.agent) model.act = async (question, evidence, step, context: AgentContext) => transcript.consume('act', { question, evidence, step, context });
     const supplement: Supplement | undefined = body.supplement ? { async retrieve(question, proposedQuery) { return transcript.consume('supplement', { question, ...(proposedQuery !== undefined ? { proposedQuery } : {}) }); } } : undefined;
@@ -61,9 +71,10 @@ export async function replayCapture(filename: string): Promise<{ status: 'matche
     const raw = { post_type: 'message', message_type: 'group', self_id: body.selfId, user_id: question.senderId, message_id: question.messageId, group_id: question.group, message: [{ type: 'at', data: { qq: body.selfId } }, { type: 'text', data: { text: question.text } }] };
     const result = await turnContext.run(replay, () => app.handle(raw));
     transcript.assertConsumed();
-    const after = session ? store.readConversation(session) : { history: [] };
+    const after = session ? store.readConversation(session, body.commitTime ?? body.memoryTime) : { history: [] };
+    if (scope && !sameCaptured(store.memory.snapshot(scope), body.memoryAfter)) throw new Error('Captured replay memory state divergence');
     const expected = { semantic: body.outcome.semantic, delivery: body.outcome.delivery, reason: body.outcome.reason, result: undefined };
     if (!sameCaptured(result, body.outcome.result) || store.state(question.key) !== body.outcome.ledger || !sameCaptured(after, body.afterConversation) || !sameCaptured(replay.body.outcome, expected)) throw new Error('Captured replay outcome/state divergence');
-    return { status: 'matched', runId, replayOf: body.runId, checks: ['exact-inputs-and-order', 'full-consumption', 'rendered-send', 'typed-outcome', 'scratch-ledger', 'conversation'] };
+    return { status: 'matched', runId, replayOf: body.runId, checks: ['exact-inputs-and-order', 'full-consumption', 'rendered-send', 'typed-outcome', 'scratch-ledger', 'conversation', 'memory-state'] };
   } finally { store.close(); rmSync(scratch, { recursive: true, force: true }); }
 }

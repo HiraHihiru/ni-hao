@@ -65,6 +65,8 @@ $env:QQBOT_TRACE_ENDPOINT = 'http://127.0.0.1:16006/v1/traces'
 
 ## 定位问题
 
+缓存读写用量独立保存在消息对应的 `model_usage` 中，关闭完整内容采集时仍可通过 `diagnose` 的 `modelUsage` 查看。缺失字段不代表零，供应商未返回 usage 的请求不能据此推算费用。缓存统计和 schema 3 捕获的规则见[提示词缓存复用](prompt-caching.md)。旧 schema 1 和 2 仅可查看。
+
 在 Phoenix 按 `qqbot.run_id` 关联本机 JSON。根节点的 `qqbot.semantic` 表示回答、聊天、澄清、不知道或失败。`qqbot.delivery` 单独表示确认送达、失败、不确定或未尝试。`qqbot.ledger` 是最终账本状态。故障通知确认送达时，可能同时出现 `semantic=failed` 和 `delivery=confirmed`。
 
 `qqbot.reason` 区分正常结束、公开查询边界、引用不通过、步数预算、服务缺失、模型错误、检索错误、补充错误、取消、超时和中断。`qqbot.provenance` 区分新消息与恢复处理。排队节点只覆盖等待前一条同会话消息的时间。

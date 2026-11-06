@@ -10,6 +10,8 @@ import { failureJson, parseFailureJson } from './model-failure.ts';
 import { SEARCH_BUDGET, SEARCH_TRACE_LIMIT } from './search-budget.ts';
 import { SessionMemory, memoryScope } from './memory.ts';
 import type { ArchiveReply } from './memory.ts';
+import { modelUsageSchema } from './model-usage.ts';
+import type { ModelUsage } from './model-usage.ts';
 
 const nextStates: Record<MessageState, readonly MessageState[]> = { processing: ['sending', 'failed'], sending: ['sent', 'uncertain', 'failed'], sent: [], uncertain: [], failed: [] };
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -74,6 +76,7 @@ export class KnowledgeStore {
         CREATE TABLE IF NOT EXISTS message_diagnostics(message_key TEXT NOT NULL REFERENCES messages(key) ON DELETE CASCADE, sequence INTEGER NOT NULL, stage TEXT NOT NULL, result TEXT NOT NULL, duration_ms INTEGER NOT NULL, evidence_ids TEXT NOT NULL, error_category TEXT, recorded_at INTEGER NOT NULL, failure_json TEXT, PRIMARY KEY(message_key,sequence));
         CREATE TABLE IF NOT EXISTS runtime_diagnostic(id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS conversations(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);`);
+      if (!options.readonly) this.db.exec('CREATE TABLE IF NOT EXISTS model_usage(message_key TEXT NOT NULL REFERENCES messages(key) ON DELETE CASCADE, sequence INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(message_key,sequence));');
       if (!options.readonly) {
         const columns = new Set(this.db.prepare('PRAGMA table_info(messages)').all().map(row => row.name));
         if (!columns.has('sender_id')) this.db.exec('ALTER TABLE messages ADD COLUMN sender_id TEXT');
@@ -89,6 +92,17 @@ export class KnowledgeStore {
   }
 
   databasePath(): string { return this.filename; }
+
+  recordModelUsage(key: string, usage: ModelUsage): void {
+    const value = modelUsageSchema.parse(usage);
+    this.db.prepare('INSERT INTO model_usage(message_key,sequence,value) SELECT ?,COALESCE(MAX(sequence),0)+1,? FROM model_usage WHERE message_key=?').run(key, JSON.stringify(value), key);
+  }
+
+  modelUsage(group: GroupScope, messageId: string): ModelUsage[] {
+    if (!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='model_usage' AND type='table'").get()) return [];
+    const rows = this.db.prepare('SELECT u.value FROM model_usage u JOIN messages m ON m.key=u.message_key WHERE m.scope=? AND m.message_id=? ORDER BY u.sequence').all(group, messageId);
+    return rows.flatMap(row => { try { const parsed = modelUsageSchema.safeParse(JSON.parse(String(row.value))); return parsed.success ? [parsed.data] : []; } catch { return []; } });
+  }
 
   hasMessageLedger(): boolean {
     return this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='messages' COLLATE NOCASE").get() !== undefined;

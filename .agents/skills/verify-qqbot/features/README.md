@@ -27,7 +27,7 @@
 
 ## Features
 
-- [提示词缓存复用](../../../../docs/prompt-caching.md) 对应 `test/prompt-cache.test.ts`、`test/prompt-cache-cli.test.ts` 和 `test/model-usage.test.ts`。默认验证实际请求结构、SQLite、跨进程接续和严格回放，供应商真实缓存命中及费用另行验收。
+- [提示词缓存复用](prompt-caching.md) 覆盖实际请求结构、SQLite、跨进程接续、失效、用量和严格回放。供应商缓存收益另行验收。
 
 - [本地资料导入与更新](documents.md) 包含实际 import、同源更新和持久化。
 - [群提问回放与来源](replay.md) 包含结构化 @、引用、重启去重、群隔离、列表检索、合成 Agent 回放与行为边界，以及 model-check 模型验收。

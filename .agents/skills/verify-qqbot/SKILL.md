@@ -47,6 +47,8 @@ Windows 行为套件同时通过真实 PowerShell 和回环 OneBot 驱动手动 
 
 `run` 同时执行 `scripts/web-case.mjs` 的公开代表用例。默认离线用例在全新 SQLite 与事件上使用空知识库，驱动真实 `Assistant` 的 AI SDK 工具循环和 `PublicSupplement → TavilySearch → PublicHttpFetcher.forTesting` 链路；合成 Agent 依次选择本地检索、提出公开查询并基于抓取证据回答。假 DNS、Tavily JSON 和网页仍经过生产正文提取、6000 字符摘录与引用渲染。记录每个 Agent 动作、实际补充查询和回答模型调用；捕获传输只记录回复并返回确认。最终核对搜索 POST 查询词、实际页面 GET、回答调用已见过的网页证据、必需回答词、HTTPS 来源、预算和 `sent` 账本。该用例验证 SDK 循环与应用工具执行边界，不验证真实模型选择质量。
 
+默认 `run` 也执行 `cache-case-offline`，在禁止联网的子进程中通过真实 Assistant 驱动两轮有来源的问答并比较请求前缀。`cache-case.json` 保存证据。`features.json` 单列供应商缓存对照未执行。复跑方法、生命周期测试和真实服务前提见[提示词缓存功能地图](features/prompt-caching.md)。
+
 ## Captured web QA
 
 `run` 的 synthetic-agent-replay 使用 `--agent-demo` 驱动合成 Agent，核对本地回答与账本；各 Agent 分支的测试范围见[回放功能地图](features/replay.md#agent-行为与证明范围)。离线 web-case 使用 `act()` 合成 Agent 经 AI SDK 循环完成本地空检索、公开搜索和引用回答，同时保留可供传统调用路径使用的 `answer()`，并验证完整假搜索网络链路。

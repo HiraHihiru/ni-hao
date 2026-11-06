@@ -20,7 +20,7 @@
 
 Preconditions:
 
-- 默认离线 helper 不具备真实网络服务前提，不能证明 public-link-import 或真实搜索路径。
+- `test/importer.test.ts` 用替身网页响应验证链接入库、检索和引用。默认离线 helper 不验证真实公开链接抓取或真实搜索服务。
 - 链接导入只需本轮独占数据库、已授权的公开 URL、公开网络与单独证据目录。问答补充还需 Tavily 和所选模型的有效配置：默认 OpenAI API key，或显式选择 CommandCode 后的有效 key。真实搜索不需要先安装 NapCat，真实群入口需要。
 
 - 运行 `node .agents/skills/verify-qqbot/scripts/verify.mjs run`，查看本轮 tests 中 public-web、importer、assistant 的边界结果，以及 `web-case-offline` 的公开代表用例。

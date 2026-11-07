@@ -27,7 +27,9 @@ export function configuredModel(signal?: AbortSignal): AnswerModel {
   if (identity.provider === 'openai') {
     const key = process.env.OPENAI_API_KEY;
     if (!key) throw new Error('OPENAI_API_KEY is not configured');
-    return new OpenAIModel({ apiKey: key, model: identity.model, baseUrl: process.env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1', signal });
+    const structuredOutput = process.env.OPENAI_STRUCTURED_OUTPUT ?? 'schema';
+    if (structuredOutput !== 'schema' && structuredOutput !== 'prompt') throw new Error('OPENAI_STRUCTURED_OUTPUT must be schema or prompt');
+    return new OpenAIModel({ apiKey: key, model: identity.model, baseUrl: process.env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1', structuredOutput, signal });
   }
   const key = process.env.COMMANDCODE_API_KEY;
   if (!key) throw new Error('COMMANDCODE_API_KEY is not configured');

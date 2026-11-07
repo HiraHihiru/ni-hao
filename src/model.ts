@@ -45,10 +45,14 @@ export interface ModelConfig {
   signal?: AbortSignal;
   promptCache?: 'auto' | 'explicit' | 'implicit';
   promptCacheKey?: string;
+  structuredOutput?: 'schema' | 'prompt';
 }
 
 function explicitPromptCache(config: ModelConfig): boolean {
-  return config.promptCache === 'explicit' || (config.promptCache !== 'implicit' && /^gpt-(?:6(?:[.-]|$)|5\.(?:[6-9]|[1-9]\d))/u.test(config.model));
+  if (config.promptCache === 'explicit') return true;
+  return config.promptCache !== 'implicit'
+    && new URL(config.baseUrl).origin === 'https://api.openai.com'
+    && /^gpt-(?:6(?:[.-]|$)|5\.(?:[6-9]|[1-9]\d))/u.test(config.model);
 }
 
 export function groundedMessages(question: string, evidence: readonly Evidence[], context?: AgentContext) {
@@ -114,7 +118,7 @@ export class OpenAIModel implements AnswerModel {
     if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Model endpoint must be HTTPS without credentials');
     if (!config.apiKey || !config.model || !Number.isFinite(config.timeoutMs ?? 45000) || (config.timeoutMs ?? 45000) <= 0) throw new Error('Invalid model configuration');
     this.config = { ...config };
-    this.promptIdentity = `${PROMPT_FORMAT}:${createHash('sha256').update(JSON.stringify([config.model, explicitPromptCache(config), agentInstructions(), z.toJSONSchema(agentActionSchema)])).digest('hex')}`;
+    this.promptIdentity = `${PROMPT_FORMAT}:${createHash('sha256').update(JSON.stringify([config.model, explicitPromptCache(config), config.structuredOutput ?? 'schema', agentInstructions(), z.toJSONSchema(agentActionSchema)])).digest('hex')}`;
     this.request = request;
     const provider = createOpenAI({
       baseURL: config.baseUrl.replace(/\/$/, ''), apiKey: config.apiKey,
@@ -171,6 +175,7 @@ export class OpenAIModel implements AnswerModel {
     ];
     observe({ type: 'model-input', provider: this.model.provider, model: this.model.modelId, system: instructions, prompt: JSON.stringify([requestInstructions, ...requestMessages]) });
     const output = agent ? agentActionSchema : modelResultSchema;
+    const structuredOutput = Output.object({ schema: z.object({ result: output }) });
     const deadline = new AbortController();
     let timedOut = false;
     let streamError: unknown;
@@ -183,7 +188,8 @@ export class OpenAIModel implements AnswerModel {
       const result = streamText({
         telemetry: sdkTelemetry(),
         model: this.model, instructions: requestInstructions, messages: requestMessages,
-        output: Output.object({ schema: z.object({ result: output }) }), maxOutputTokens: 1800, maxRetries: 0,
+        output: this.config.structuredOutput === 'prompt' ? { ...structuredOutput, responseFormat: Promise.resolve({ type: 'text' as const }) } : structuredOutput,
+        maxOutputTokens: 1800, maxRetries: 0,
         streamRetries: 0,
         onError: ({ error }) => { streamError ??= error; },
         onFinish: ({ text, usage }) => { observe({ type: 'model-output', text }); reportModelUsage(modelUsage('openai', usage, performance.now() - started)); },

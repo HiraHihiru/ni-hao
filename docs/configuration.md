@@ -14,6 +14,8 @@ $env:OPENAI_BASE_URL = 'https://api.example.com/v1'
 
 `OPENAI_BASE_URL` 未设置时使用官方 API 地址；自定义地址必须是 HTTPS。该集成使用 `@ai-sdk/openai` 的 Responses API。若旧配置设置了 `QQBOT_MODEL_PROVIDER=chatgpt`，请改为 `QQBOT_MODEL_PROVIDER=openai`；旧 OAuth 登录和本地 ChatGPT 会话不再使用。
 
+自定义兼容端点默认不发送显式缓存断点。若端点拒绝 JSON Schema 输出参数，可明确设置 `OPENAI_STRUCTURED_OUTPUT=prompt`，由提示词要求 JSON，SDK 仍在本地严格校验结果 schema。默认值 `schema` 同时要求服务端约束输出。两种模式均保持引用检查、请求预算和失败不自动重试。
+
 CommandCode 仍可显式选择：设置 `QQBOT_MODEL_PROVIDER=commandcode` 并提供 `COMMANDCODE_API_KEY`。可用 `COMMANDCODE_MODEL` 与 `COMMANDCODE_BASE_URL` 配置模型及兼容接口。两种供应商均不会在失败时自动回退到另一方。
 
 检索预算集中在 `src/search-budget.ts`。当前默认值如下。

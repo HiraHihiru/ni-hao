@@ -40,7 +40,7 @@ test('memory commands and history recall replay real scratch mutations and rejec
     await f.app.handle(event(4, `忘掉，${id}`));
     await f.app.handle(event(5, '/历史 删除全部'));
     const wallClock = Date.now;
-    Date.now = () => wallClock() + 20 * 60 * 1000;
+    Date.now = () => wallClock() + 31 * 86400000;
     try { for (const filename of f.files()) assert.equal((await replayCapture(filename)).status, 'matched'); }
     finally { Date.now = wallClock; }
     const recallFile = f.files().find(filename => readCapture(filename).question.messageId === '3')!;
@@ -317,4 +317,21 @@ test('both actual SDK adapters attribute usage only to real leaves and exclude c
     }
     assert(packets.length > 0); assert(!/CONFIG_SECRET_CANARY|HEADER_SECRET_CANARY|RAW_ERROR_SECRET_CANARY/.test(Buffer.concat(packets).toString())); assert(!JSON.stringify(headers).includes('HEADER_SECRET_CANARY'));
   } finally { if (prior === undefined) delete process.env.OTEL_EXPORTER_OTLP_HEADERS; else process.env.OTEL_EXPORTER_OTLP_HEADERS = prior; await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
+
+test('date browsing, continuation and indexed detail replay canonical snapshots after retention age', async () => {
+  let calls = 0;
+  const f = await fixture({ async answer() { return { kind: 'unknown' }; }, async act() { calls++; return { kind: 'chat', text: '已确认的历史答复' }; } });
+  try {
+    for (let index = 1; index <= 12; index++) await f.app.handle(event(index, `合成历史问题 ${index}`));
+    const before = calls;
+    for (const [id, text] of [[20, '/历史 今天'], [21, '继续'], [22, '展开第3个']] as const) assert.equal((await f.app.handle(event(id, text))).kind, 'replied');
+    assert.equal(calls, before);
+    const wallClock = Date.now;
+    Date.now = () => wallClock() + 31 * 86400000;
+    try {
+      for (const filename of f.files().filter(filename => Number(readCapture(filename).question.messageId) >= 20)) assert.equal((await replayCapture(filename)).status, 'matched');
+    } finally { Date.now = wallClock; }
+  } finally { await f.close(); }
 });

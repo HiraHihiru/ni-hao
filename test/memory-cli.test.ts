@@ -36,7 +36,7 @@ test('real CLI follows up, recalls across processes, updates and forgets without
     replay('先讨论两种记忆');
     assert.match(JSON.stringify(replay('那后者怎么实现')), /数据库/);
     assert.match(JSON.stringify(replay('回忆上次方案')), /历史记录/);
-    const historyBefore = inspect('SELECT * FROM memory_interactions').length;
+    const historyBefore = inspect("SELECT * FROM history_entries WHERE state='confirmed-answer'").length;
     assert.equal(historyBefore, 2);
     replay('记住，先给结论');
     const preferenceId = String(inspect('SELECT id FROM memory_preferences')[0]!.id);
@@ -58,9 +58,11 @@ test('real CLI follows up, recalls across processes, updates and forgets without
     calls = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     assert.equal(calls.at(-1).preferences, undefined);
     assert.equal(calls.at(-1).conversation.history.length, 0);
+    assert.equal(inspect("SELECT * FROM history_entries WHERE question='那后者怎么实现' AND reply LIKE '%数据库%'").length, 1, 'forgetting a preference preserves the earlier confirmed answer');
+    assert.match(JSON.stringify(replay('/历史 今天')), /先讨论两种记忆|那后者怎么实现/);
     replay('/历史 删除全部');
     const owner = JSON.stringify(['42', '101', '7']).replaceAll("'", "''");
-    assert.equal(inspect(`SELECT * FROM memory_interactions WHERE scope='${owner}'`).length, 0);
+    assert.equal(inspect(`SELECT * FROM history_entries WHERE scope='${owner}' AND question <> '/历史 删除全部'`).length, 0);
     assert.equal(inspect(`SELECT * FROM conversations WHERE key='${owner}'`).length, 0);
     assert(inspect('SELECT * FROM messages').length > 0, 'deduplication ledger must survive history deletion');
   } finally { rmSync(dir, { recursive: true, force: true }); }

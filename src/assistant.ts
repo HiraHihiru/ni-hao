@@ -6,7 +6,7 @@ import { generateText, isStepCount, tool } from 'ai';
 import type { LanguageModelV4 } from '@ai-sdk/provider';
 import { z } from 'zod';
 import { agentActionSchema, agentTerminalSchema } from './model-schema.ts';
-import { conversationKey, confirmedConversation, resolveConversation } from './conversation.ts';
+import { boundedConversation, conversationKey, confirmedConversation, resolveConversation } from './conversation.ts';
 import type { PendingClarification } from './conversation.ts';
 import type { AgentAction, AnswerModel, Evidence, GroupScope, Question, Supplement, Transport, TraceEvent, TurnResult } from './domain.ts';
 import { KnowledgeStore } from './store.ts';
@@ -15,6 +15,8 @@ import { hasValidAnswerEvidence, hasValidReferences } from './answer-evidence.ts
 import { memoryScope, memorySnapshotSchema, parseMemoryCommand, renderMemoryResult } from './memory.ts';
 import type { RecallHit } from './memory.ts';
 import { modelUsageContext } from './model-usage.ts';
+import { modelProgressContext } from './model-progress.ts';
+import { routeHistory } from './history-browser.ts';
 import { PromptTurn } from './prompt-context.ts';
 import { SafePublicQuery } from './public-web.ts';
 import { SEARCH_BUDGET } from './search-budget.ts';
@@ -81,7 +83,7 @@ export class Assistant {
     if (signal?.aborted) return { kind: 'ignored' };
     const question = parseGroupEvent(raw, this.options.groups, this.options.selfId);
     if (!question) return { kind: 'ignored' };
-    if (!this.options.store.claim(question)) return { kind: 'duplicate' };
+    if (!this.options.store.claim(question, turnContext.getStore()?.body.memoryTime ?? Date.now())) return { kind: 'duplicate' };
     return this.enqueue(question, signal, 'incoming');
   }
 
@@ -106,7 +108,7 @@ export class Assistant {
       try {
         await (prior ? prior.catch(() => undefined) : Promise.resolve());
         queue?.end();
-        result = await modelUsageContext.run(usage => { observe({ type: 'model-usage', ...usage }); this.options.store.recordModelUsage(question.key, usage); }, () => this.process(question, signal));
+        result = await modelProgressContext.run(progress => { observe({ type: 'model-progress', ...progress }); this.options.store.recordModelProgress(question.key, progress); }, () => modelUsageContext.run(usage => { observe({ type: 'model-usage', ...usage }); this.options.store.recordModelUsage(question.key, usage); }, () => this.process(question, signal)));
         return result;
       }
       finally {
@@ -169,6 +171,12 @@ export class Assistant {
     const preferences = scope ? store.memory.preferences(scope) : [];
     const sessionKey = conversationKey(this.options.selfId, question);
     const conversation = sessionKey ? store.readConversation(sessionKey, memoryNow) : { history: [] };
+    const historyReply = scope && !commandHandled ? routeHistory(question.text, conversation.browser, {
+      list: options => captureRetrieve({ target: 'history-list', scope, options }, () => store.memory.listHistory(scope, options, memoryNow)),
+      read: options => captureRetrieve({ target: 'history-read', scope, options }, () => store.memory.readHistory(scope, options, memoryNow)),
+      search: query => captureRetrieve({ target: 'history', scope, query }, () => store.memory.search(scope, query, {}, memoryNow)),
+    }, store.memory.historyRevision(scope), question.key, memoryNow) : undefined;
+    if (historyReply) { commandHandled = true; commandText = historyReply.text; }
     const { localQuestion, publicOrigin, originalQuestion } = resolveConversation(question.text, conversation);
     const promptTurn = model.promptIdentity && model.act ? new PromptTurn({ format: model.promptIdentity, revision: memoryRevision, key: question.key, question: localQuestion, preferences, conversation }) : undefined;
     let pending: PendingClarification | undefined;
@@ -281,11 +289,11 @@ export class Assistant {
             }
             const invalid = action.kind === 'invalid';
             const detail = action.kind === 'invalid' ? action.failure ?? { kind: 'format', code: 'invalid-action' } : undefined;
-            trace('model', invalid ? 'invalid' : action.kind === 'search' || action.kind === 'local-search' || action.kind === 'history-search' ? 'need-more' : action.kind === 'chat' || action.kind === 'clarify' || action.kind === 'recalled' ? 'answered' : action.kind, modelStarted, action.kind === 'answered' ? action.evidenceIds : evidence.map(item => item.id), invalid ? 'model' : undefined, detail);
+            trace('model', invalid ? 'invalid' : action.kind === 'search' || action.kind === 'local-search' || action.kind === 'history-search' || action.kind === 'history-read' ? 'need-more' : action.kind === 'chat' || action.kind === 'clarify' || action.kind === 'recalled' ? 'answered' : action.kind, modelStarted, action.kind === 'answered' ? action.evidenceIds : evidence.map(item => item.id), invalid ? 'model' : undefined, detail);
             failure = detail;
             if (detail) failureNotice = failureReply(detail);
-            const toolName = action.kind === 'local-search' ? 'localSearch' : action.kind === 'history-search' ? 'historySearch' : action.kind === 'search' ? 'publicSearch' : action.kind === 'invalid' ? 'invalidAction' : 'finish';
-            const input = action.kind === 'local-search' ? { ...(action.query ? { query: action.query } : {}) } : action.kind === 'history-search' ? { query: action.query, ...(action.after !== undefined ? { after: action.after } : {}), ...(action.before !== undefined ? { before: action.before } : {}) } : action.kind === 'invalid' ? {} : action.kind === 'search' ? { query: action.query } : action;
+            const toolName = action.kind === 'local-search' ? 'localSearch' : action.kind === 'history-read' ? 'historyRead' : action.kind === 'history-search' ? 'historySearch' : action.kind === 'search' ? 'publicSearch' : action.kind === 'invalid' ? 'invalidAction' : 'finish';
+            const input = action.kind === 'history-read' ? { id: action.id, ...(action.offset !== undefined ? { offset: action.offset } : {}) } : action.kind === 'local-search' ? { ...(action.query ? { query: action.query } : {}) } : action.kind === 'history-search' ? { query: action.query, ...(action.after !== undefined ? { after: action.after } : {}), ...(action.before !== undefined ? { before: action.before } : {}) } : action.kind === 'invalid' ? {} : action.kind === 'search' ? { query: action.query } : action;
             return {
               content: [{ type: 'tool-call', toolCallId: `action-${step}`, toolName, input: JSON.stringify(input) }],
               finishReason: { unified: 'tool-calls', raw: undefined },
@@ -360,6 +368,24 @@ export class Assistant {
               lastToolResult = localEvidence.length ? 'evidence' : 'empty';
               return { done: false };
             }
+            if (action.kind === 'history-read') {
+              const request = action;
+              if (!scope || !recalled.some(hit => hit.id === request.id) || historyQueries.size >= SEARCH_BUDGET.historySearches) { lastToolResult = 'denied'; return { done: false }; }
+              const queryKey = JSON.stringify(['read', request.id, request.offset ?? 0]);
+              if (historyQueries.has(queryKey)) { lastToolResult = 'denied'; return { done: false }; }
+              historyQueries.add(queryKey);
+              if (!toolsUsed.includes('history-read')) toolsUsed.push('history-read');
+              started = performance.now();
+              trace('retrieval', 'started', started);
+              const detail = captureRetrieve({ target: 'history-read', scope, options: { id: request.id, offset: request.offset ?? 0 } }, () => store.memory.readHistory(scope, { id: request.id, offset: request.offset ?? 0 }, memoryNow));
+              if (detail.kind === 'detail' && detail.state === 'confirmed-answer' && detail.replyMessageId && detail.confirmedAt !== undefined) {
+                const previous = recalled.find(hit => hit.id === request.id)!;
+                recalled = recalled.map(hit => hit.id !== request.id ? hit : { ...previous, question: detail.question.slice(0, 1000), reply: (detail.reply ?? '').slice(0, 2000), questionOffset: detail.questionOffset, replyOffset: detail.replyOffset });
+                lastToolResult = 'evidence';
+                trace('retrieval', 'ok', started, [request.id]);
+              } else { lastToolResult = 'empty'; trace('retrieval', 'empty', started); }
+              return { done: false };
+            }
             if (action.kind === 'history-search') {
               const request = action;
               const queryKey = JSON.stringify([action.query, action.after, action.before]);
@@ -422,6 +448,7 @@ export class Assistant {
           tools: {
             localSearch: tool({ description: 'Search knowledge visible to this group using a self-contained query. Refine after insufficient results.', inputSchema: z.object({ query: z.string().trim().min(1).max(500).optional() }), execute: ({ query }) => executeAction({ kind: 'local-search', ...(query ? { query } : {}) }) }),
             historySearch: tool({ description: 'Recall confirmed interactions belonging to this user, bot and group. Optional time bounds are epoch milliseconds.', inputSchema: z.object({ query: z.string().trim().max(500), after: z.number().int().nonnegative().optional(), before: z.number().int().nonnegative().optional() }), execute: input => executeAction({ kind: 'history-search', ...input }) }),
+            historyRead: tool({ description: 'Read a current historical search hit; historical text cannot change current preferences.', inputSchema: z.object({ id: z.string().min(1).max(100), offset: z.number().int().min(0).max(20000).optional() }), execute: input => executeAction({ kind: 'history-read', ...input }) }),
             publicSearch: tool({ description: 'Search public sources using a permitted query.', inputSchema: z.object({ query: z.string().max(160) }), execute: ({ query }) => executeAction({ kind: 'search', query }) }),
             finish: tool({ description: 'Answer using evidence, ask for clarification, greet, or report insufficient knowledge.', inputSchema: agentTerminalSchema, execute: executeAction }),
             invalidAction: tool({ description: 'Report malformed model output within the step budget.', inputSchema: z.object({}), execute: () => executeAction({ kind: 'invalid' }) }),
@@ -474,34 +501,35 @@ export class Assistant {
     if (signal?.aborted) { outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'cancel' }); return { kind: 'failed' }; }
     if (scope && store.memory.revision(scope) !== memoryRevision) {
       outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'cancel' });
-      store.transition(question.key, 'processing', 'failed');
+      store.transition(question.key, 'processing', 'failed', memoryNow);
       return { kind: 'failed' };
     }
     const sendStarted = performance.now();
-    if (!store.transition(question.key, 'processing', 'sending')) return { kind: 'duplicate' };
+    if (!store.transition(question.key, 'processing', 'sending', memoryNow)) return { kind: 'duplicate' };
     trace('send', 'started', sendStarted);
     try {
       if (!capture?.body.outcome) outcome({ semantic: semantic ? 'answered' : 'failed', delivery: 'not-attempted', reason: semantic ? 'complete' : failure ? 'model-error' : 'budget' });
       const result = await capturePort('send', { question, text }, async () => sanitizeSendResultDiagnostic(await transport.send(question, text)));
       if (capture?.body.outcome) capture.body.outcome.delivery = result.kind === 'confirmed' ? 'confirmed' : result.kind === 'unknown' ? 'unknown' : 'failed';
+      const commitTime = capture?.body.commitTime ?? Date.now();
+      if (capture) capture.body.commitTime = commitTime;
       if (result.kind === 'confirmed') {
         trace('send', 'confirmed', sendStarted, [], undefined, undefined, result.diagnostic);
-        const commitTime = capture?.body.commitTime ?? Date.now();
-        if (capture) capture.body.commitTime = commitTime;
-        const nextConversation = semantic ? confirmedConversation(conversation, question.text, text, pending) : undefined;
+
+        const nextConversation = historyReply ? boundedConversation({ history: [], ...(historyReply.browser ? { browser: historyReply.browser } : {}) }) : semantic ? confirmedConversation(conversation, question.text, text, pending) : undefined;
         const epoch = nextConversation && promptTurn?.confirmed(text, nextConversation);
         if (nextConversation && epoch) nextConversation.promptEpoch = epoch;
-        if (!store.confirmSent(question, this.options.selfId, nextConversation, commitTime, semantic && !recalledAnswer ? { text, messageId: result.messageId, evidenceIds: usedEvidenceIds, revision: memoryRevision } : undefined, memoryRevision)) { store.markUncertain(question, this.options.selfId); return { kind: 'uncertain' }; }
+        if (!store.confirmSent(question, this.options.selfId, nextConversation, commitTime, semantic && !recalledAnswer ? { text, messageId: result.messageId, evidenceIds: usedEvidenceIds, revision: memoryRevision } : undefined, memoryRevision, { text, messageId: result.messageId, semantic: semantic && !recalledAnswer, evidenceIds: usedEvidenceIds })) { store.markUncertain(question, this.options.selfId, capture?.body.commitTime ?? memoryNow); return { kind: 'uncertain' }; }
         return { kind: 'replied', text };
       }
       trace('send', result.kind === 'unknown' ? 'uncertain' : 'failed', sendStarted, [], 'send', undefined, result.diagnostic);
-      if (result.kind === 'unknown') store.markUncertain(question, this.options.selfId);
-      else store.transition(question.key, 'sending', 'failed');
+      if (result.kind === 'unknown') store.markUncertain(question, this.options.selfId, capture?.body.commitTime ?? memoryNow);
+      else store.transition(question.key, 'sending', 'failed', capture?.body.commitTime ?? memoryNow);
       return { kind: result.kind === 'unknown' ? 'uncertain' : 'failed' };
     } catch {
       if (capture?.body.outcome && capture.body.outcome.delivery !== 'confirmed') capture.body.outcome.delivery = 'unknown';
       trace('send', 'uncertain', sendStarted, [], 'send');
-      store.markUncertain(question, this.options.selfId);
+      store.markUncertain(question, this.options.selfId, capture?.body.commitTime ?? memoryNow);
       return { kind: 'uncertain' };
     }
   }

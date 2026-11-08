@@ -8,10 +8,12 @@ import { conversationKey, conversationSchema, CONVERSATION_TTL_MS, CONVERSATION_
 import type { ConversationState } from './conversation.ts';
 import { failureJson, parseFailureJson } from './model-failure.ts';
 import { SEARCH_BUDGET, SEARCH_TRACE_LIMIT } from './search-budget.ts';
-import { SessionMemory, memoryScope } from './memory.ts';
-import type { ArchiveReply } from './memory.ts';
+import { SessionMemory, memoryScope, parseMemoryCommand } from './memory.ts';
+import type { ArchiveReply, ConfirmedHistoryReply } from './memory.ts';
 import { modelUsageSchema } from './model-usage.ts';
 import type { ModelUsage } from './model-usage.ts';
+import { modelProgressSchema } from './model-progress.ts';
+import type { ModelProgress } from './model-progress.ts';
 
 const nextStates: Record<MessageState, readonly MessageState[]> = { processing: ['sending', 'failed'], sending: ['sent', 'uncertain', 'failed'], sent: [], uncertain: [], failed: [] };
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -77,6 +79,7 @@ export class KnowledgeStore {
         CREATE TABLE IF NOT EXISTS runtime_diagnostic(id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS conversations(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);`);
       if (!options.readonly) this.db.exec('CREATE TABLE IF NOT EXISTS model_usage(message_key TEXT NOT NULL REFERENCES messages(key) ON DELETE CASCADE, sequence INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(message_key,sequence));');
+      if (!options.readonly) this.db.exec('CREATE TABLE IF NOT EXISTS model_progress(message_key TEXT NOT NULL REFERENCES messages(key) ON DELETE CASCADE, sequence INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(message_key,sequence));');
       if (!options.readonly) {
         const columns = new Set(this.db.prepare('PRAGMA table_info(messages)').all().map(row => row.name));
         if (!columns.has('sender_id')) this.db.exec('ALTER TABLE messages ADD COLUMN sender_id TEXT');
@@ -92,6 +95,17 @@ export class KnowledgeStore {
   }
 
   databasePath(): string { return this.filename; }
+
+  recordModelProgress(key: string, progress: ModelProgress): void {
+    const value = modelProgressSchema.parse(progress);
+    this.db.prepare('INSERT INTO model_progress(message_key,sequence,value) SELECT ?,COALESCE(MAX(sequence),0)+1,? FROM model_progress WHERE message_key=?').run(key, JSON.stringify(value), key);
+  }
+
+  modelProgress(group: GroupScope, messageId: string): ModelProgress[] {
+    if (!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='model_progress' AND type='table'").get()) return [];
+    const rows = this.db.prepare('SELECT p.value FROM model_progress p JOIN messages m ON m.key=p.message_key WHERE m.scope=? AND m.message_id=? ORDER BY p.sequence').all(group, messageId);
+    return rows.flatMap(row => { try { const value = modelProgressSchema.safeParse(JSON.parse(String(row.value))); return value.success ? [value.data] : []; } catch { return []; } });
+  }
 
   recordModelUsage(key: string, usage: ModelUsage): void {
     const value = modelUsageSchema.parse(usage);
@@ -220,13 +234,13 @@ export class KnowledgeStore {
     this.db.prepare('INSERT INTO runtime_diagnostic(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value').run(JSON.stringify(snapshot));
   }
 
-  claim(question: Question): boolean {
+  claim(question: Question, now = Date.now()): boolean {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const added = this.db.prepare("INSERT OR IGNORE INTO messages(key,scope,message_id,question,sender_id,state) VALUES(?,?,?,?,?,'processing')").run(question.key, question.group, question.messageId, question.text, question.senderId ?? null).changes === 1;
       const selfId = question.key.split(':')[0];
       const scope = selfId && memoryScope(selfId, question);
-      if (added && scope) this.memory.admit(scope, question.key);
+      if (added && scope) this.memory.receive(scope, question, now);
       this.db.exec('COMMIT');
       return added;
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
@@ -238,16 +252,34 @@ export class KnowledgeStore {
     return value as MessageState;
   }
 
-  transition(key: string, expected: MessageState, next: MessageState): boolean {
+  transition(key: string, expected: MessageState, next: MessageState, now = Date.now()): boolean {
     if (!nextStates[expected].includes(next)) return false;
-    return this.db.prepare('UPDATE messages SET state=? WHERE key=? AND state=?').run(next, key, expected).changes === 1;
+    const action = () => {
+      const changed = this.db.prepare('UPDATE messages SET state=? WHERE key=? AND state=?').run(next, key, expected).changes === 1;
+      if (changed && next !== 'sent') {
+        const question = this.ledgerQuestion(key);
+        const selfId = key.split(':')[0];
+        const scope = question && selfId ? memoryScope(selfId, question) : undefined;
+        if (scope && question) this.memory.settle(scope, question, next, undefined, now);
+      }
+      return changed;
+    };
+    if (this.db.isTransaction) return action();
+    this.db.exec('BEGIN IMMEDIATE');
+    try { const changed = action(); this.db.exec('COMMIT'); return changed; }
+    catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  private ledgerQuestion(key: string): Question | undefined {
+    const row = this.db.prepare('SELECT scope,message_id,question,sender_id FROM messages WHERE key=?').get(key);
+    return row ? { key, group: groupScope(String(row.scope)), messageId: String(row.message_id), text: String(row.question), ...(typeof row.sender_id === 'string' ? { senderId: row.sender_id } : {}) } : undefined;
   }
 
   recover(): Question[] {
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      this.db.exec("DELETE FROM conversations WHERE key IN (SELECT json_array(substr(key,1,instr(key,':')-1),scope,sender_id) FROM messages WHERE state='sending' AND sender_id IS NOT NULL);");
-      this.db.exec("UPDATE messages SET state='uncertain' WHERE state='sending'; UPDATE messages SET state='failed' WHERE state='processing' AND attempts>=2;");
+      for (const row of this.db.prepare("SELECT json_array(substr(key,1,instr(key,':')-1),scope,sender_id) AS session FROM messages WHERE state='sending' AND sender_id IS NOT NULL").all()) this.clearUncertainConversation(String(row.session));
+      for (const row of this.db.prepare("SELECT key,state FROM messages WHERE state='sending' OR (state='processing' AND (attempts>=2 OR question=''))").all()) this.transition(String(row.key), row.state as MessageState, row.state === 'sending' ? 'uncertain' : 'failed');
       const rows = this.db.prepare("SELECT key,scope,message_id,question,sender_id FROM messages WHERE state='processing' AND attempts<2").all();
       this.db.exec("UPDATE messages SET attempts=attempts+1 WHERE state='processing' AND attempts<2;");
       this.db.exec('COMMIT');
@@ -268,33 +300,39 @@ export class KnowledgeStore {
     return row ? conversationSchema.parse(JSON.parse(String(row.value))) : { history: [] };
   }
 
-  markUncertain(question: Question, selfId: string): void {
+  markUncertain(question: Question, selfId: string, now = Date.now()): void {
     const key = conversationKey(selfId, question);
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      this.transition(question.key, 'sending', 'uncertain');
-      if (key) this.db.prepare('DELETE FROM conversations WHERE key=?').run(key);
+      this.transition(question.key, 'sending', 'uncertain', now);
+      if (key) this.clearUncertainConversation(key);
       this.db.exec('COMMIT');
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
 
-  confirmSent(question: Question, selfId: string, state?: ConversationState, now = Date.now(), archive?: ArchiveReply, expectedRevision?: number): boolean {
+  private clearUncertainConversation(key: string): void {
+    const previous = this.observeConversation(key);
+    if (previous.browser) this.db.prepare('UPDATE conversations SET value=? WHERE key=?').run(JSON.stringify({ history: [], browser: previous.browser }), key);
+    else this.db.prepare('DELETE FROM conversations WHERE key=?').run(key);
+  }
+
+  confirmSent(question: Question, selfId: string, state?: ConversationState, now = Date.now(), archive?: ArchiveReply, expectedRevision?: number, delivery?: ConfirmedHistoryReply): boolean {
     const key = conversationKey(selfId, question);
     const value = state === undefined ? undefined : conversationSchema.parse(state);
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      if (!this.transition(question.key, 'sending', 'sent')) { this.db.exec('ROLLBACK'); return false; }
+      if (!this.transition(question.key, 'sending', 'sent', now)) { this.db.exec('ROLLBACK'); return false; }
       const scope = memoryScope(selfId, question);
       if (scope) this.memory.prune(now);
       const revision = expectedRevision ?? archive?.revision;
       const current = (revision === undefined || (scope !== undefined && this.memory.revision(scope) === revision)) && (!scope || !this.memory.isStale(scope, question.key));
-      if (!current) this.db.prepare("UPDATE messages SET question='' WHERE key=?").run(question.key);
       if (value && current) {
         this.db.prepare('DELETE FROM conversations WHERE updated_at<=?').run(now - CONVERSATION_TTL_MS);
         if (key) this.db.prepare('INSERT INTO conversations(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').run(key, JSON.stringify(value), now);
         this.db.prepare('DELETE FROM conversations WHERE key IN (SELECT key FROM conversations ORDER BY updated_at DESC,key DESC LIMIT -1 OFFSET ?)').run(CONVERSATION_CAP);
       }
-      if (archive && scope && current) this.memory.archive(scope, question, archive, now);
+      const confirmed = delivery ?? (archive ? { text: archive.text, messageId: archive.messageId, semantic: !parseMemoryCommand(question.text), evidenceIds: archive.evidenceIds } : undefined);
+      if (scope && confirmed) this.memory.settle(scope, question, confirmed.semantic ? 'confirmed-answer' : 'confirmed-notice', confirmed, now);
       this.db.exec('COMMIT');
       return true;
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }

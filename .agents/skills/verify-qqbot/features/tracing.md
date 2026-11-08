@@ -15,7 +15,7 @@
 
 `test/fixtures/synthetic-env.ts` 与主验证 helper 清除继承的 `QQBOT_TRACE_*`。独立 live web-case 同样移除这些变量，避免沿用个人采集配置。
 
-严格回放要求 schema 3。schema 1 和 2 仍可查看。新版摘要展示安全数值 `modelUsage`，不包含提示词或资料正文。`test/prompt-cache-cli.test.ts` 验证带精确提示词块的跨轮捕获和严格回放。
+严格回放要求源码摘要匹配的 schema 4。schema 1、2、3 仍可查看。新版摘要展示安全数值 `modelUsage` 和 `modelProgress`，不包含提示词、推理文本或资料正文。`test/prompt-cache-cli.test.ts` 验证带精确提示词块的跨轮捕获和严格回放；`test/turn-capture.test.ts` 覆盖时间线、游标与浏览状态的隔离恢复和比较。
 
 完整 `run` 成功后，`features.json` 的 `tracing.captureAndReplay` 与 `tracing.sdkUsageAndPrivacy` 记录行为套件的合成依赖覆盖；`tracing.phoenixPlatform` 与 `tracing.liveCollection` 保留未驱动状态。前两项不能作为后两项验收通过的依据。
 

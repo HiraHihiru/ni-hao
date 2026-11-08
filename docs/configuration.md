@@ -42,7 +42,11 @@ CommandCode 仍可显式选择：设置 `QQBOT_MODEL_PROVIDER=commandcode` 并�
 这些数值是本次选定的有界运行起点，尚未经过回答质量优化。
 
 
-每次推理最多等待 45 秒，Responses 响应流上限为 1 MiB，生成上限为 1800 tokens。AI SDK 负责流式 Responses、结构化动作和最多八步的 Agent 循环。只有正常完成的响应才可使用，截断响应即使含合法 JSON 也拒绝。当前 provider 输入仍是应用生成的动作 JSON，不代表应用已使用原生 tools 接口。查询边界、证据检查和引用渲染仍由应用负责，模型没有直接群消息发送权限。
+模型请求默认绝对期限为 45000 毫秒。`QQBOT_MODEL_TIMEOUT_MS` 可覆盖该期限；`QQBOT_MODEL_FIRST_EVENT_TIMEOUT_MS` 限制从请求开始到首个完整事件的等待；`QQBOT_MODEL_PROGRESS_TIMEOUT_MS` 限制首事件后无有效进展的间隔。后三者均接受 1 至 120000 的十进制整数，首事件与进展期限默认关闭。配置解析集中在 `src/model-settings.ts`，同时用于运行、回放和模型检查。持续进展不能延长绝对期限，整轮仍受 120 秒上限约束。
+
+SSE 心跳注释不算事件，元数据事件不重置进展期限。非空文本、推理文本和工具参数 delta 才算有效进展。非流式兼容响应记录首个正文块与正文完成时间。数值里程碑见[模型阶段诊断](operations.md)。
+
+Responses 响应流上限为 1 MiB，生成上限为 1800 tokens。AI SDK 负责流式 Responses、结构化动作和最多八步的 Agent 循环。只有正常完成的响应才可使用，截断响应即使含合法 JSON 也拒绝。查询边界、证据检查和引用渲染仍由应用负责，模型没有直接群消息发送权限。
 
 联网补充使用 Tavily Search API。配置 `TAVILY_API_KEY` 后，应用可以调用搜索并读取结果网页。未配置时，知识足够的提问仍可回答，知识不足的提问会明确报告外部服务不可用。真实搜索尚需使用可用凭据单独验证。
 

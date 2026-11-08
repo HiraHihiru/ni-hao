@@ -34,7 +34,7 @@ function question(id: string, text: string, scope = owner): Question {
 
 function confirm(store: KnowledgeStore, id: string, text: string, reply = '已确认的原始回复', at = now, scope = owner): Question {
   const q = question(id, text, scope);
-  assert(store.claim(q)); assert(store.transition(q.key, 'processing', 'sending'));
+  assert(store.claim(q, at)); assert(store.transition(q.key, 'processing', 'sending', at));
   assert(store.confirmSent(q, scope.selfId, undefined, at, { text: reply, messageId: `r-${id}`, evidenceIds: ['e-1'], revision: store.memory.revision(scope) }));
   return q;
 }
@@ -59,17 +59,17 @@ test('only anchored explicit current-message memory commands authorize mutation'
 test('preferences and content-free receipts survive restart and old replay cannot revive forgotten text', t => {
   const f = fixture(t);
   const q = question('remember', '记住，SECRET_PREFERENCE');
-  assert(f.store.claim(q));
+  assert(f.store.claim(q, now));
   const created = f.store.memory.execute(owner, q.key, { kind: 'remember', text: 'SECRET_PREFERENCE' }, now);
   assert.equal(created.kind, 'created'); assert(created.preferenceId);
-  assert.equal(f.read(db => db.prepare('SELECT question FROM messages WHERE key=?').get(q.key)?.question), '');
+  assert.equal(f.read(db => db.prepare('SELECT question FROM messages WHERE key=?').get(q.key)?.question), q.text);
   f.reopen();
   assert.deepEqual(f.store.memory.operation(owner, q.key), created);
   assert.deepEqual(f.store.memory.preferences(owner), [{ id: created.preferenceId, text: 'SECRET_PREFERENCE' }]);
   f.store.memory.execute(owner, 'forget', { kind: 'forget', target: created.preferenceId }, now);
   assert.deepEqual(f.store.memory.execute(owner, q.key, { kind: 'remember', text: 'SECRET_PREFERENCE' }, now), created);
   assert.deepEqual(f.store.memory.preferences(owner), []);
-  assert.doesNotMatch(JSON.stringify(f.store.memory.snapshot(owner)), /SECRET_PREFERENCE/);
+  assert.equal(f.store.memory.snapshot(owner).timeline?.[0]?.question, q.text);
   assert.doesNotMatch(f.read(db => db.prepare('SELECT group_concat(result) AS results FROM memory_operations').get()?.results)?.toString() ?? '', /SECRET_PREFERENCE/);
 });
 
@@ -106,13 +106,13 @@ test('admission ordering blocks old pending resurrection and permits commands qu
   const f = fixture(t);
   const first = question('first', '记住，first');
   const second = question('second', '忘掉，first');
-  assert(f.store.claim(first)); assert(f.store.claim(second));
+  assert(f.store.claim(first, now)); assert(f.store.claim(second, now));
   const created = f.store.memory.execute(owner, first.key, { kind: 'remember', text: 'first' }, now);
   assert(created.preferenceId);
   assert.equal(f.store.memory.execute(owner, second.key, { kind: 'forget', target: created.preferenceId }, now).kind, 'forgotten');
   const old = question('old', '记住，OLD_SECRET');
   const clear = question('clear', '/历史 删除全部');
-  assert(f.store.claim(old)); assert(f.store.claim(clear));
+  assert(f.store.claim(old, now)); assert(f.store.claim(clear, now));
   f.store.memory.execute(owner, clear.key, { kind: 'delete-history' }, now);
   f.reopen();
   assert.deepEqual(f.store.memory.execute(owner, old.key, { kind: 'remember', text: 'OLD_SECRET' }, now), { kind: 'stale' });
@@ -126,9 +126,9 @@ test('only explicit confirmed archive input records raw pairs independently of s
   assert(hit); assert.equal(hit.question, q.text); assert.equal(hit.reply, '原始回复\n保留格式');
   assert.equal(hit.messageId, q.messageId); assert.equal(hit.replyMessageId, 'r-confirmed'); assert.deepEqual(hit.evidenceIds, ['e-1']);
   assert.deepEqual(f.store.observeConversation(conversationKey('42', q)!), { history: [] });
-  const notice = question('notice', '问题'); assert(f.store.claim(notice)); assert(f.store.transition(notice.key, 'processing', 'sending')); assert(f.store.confirmSent(notice, '42', undefined, now));
-  const failed = question('failed', '失败问题'); assert(f.store.claim(failed)); assert(f.store.transition(failed.key, 'processing', 'failed'));
-  const uncertain = question('uncertain', '不明问题'); assert(f.store.claim(uncertain)); assert(f.store.transition(uncertain.key, 'processing', 'sending')); f.store.markUncertain(uncertain, '42');
+  const notice = question('notice', '问题'); assert(f.store.claim(notice, now)); assert(f.store.transition(notice.key, 'processing', 'sending', now)); assert(f.store.confirmSent(notice, '42', undefined, now));
+  const failed = question('failed', '失败问题'); assert(f.store.claim(failed, now)); assert(f.store.transition(failed.key, 'processing', 'failed', now));
+  const uncertain = question('uncertain', '不明问题'); assert(f.store.claim(uncertain, now)); assert(f.store.transition(uncertain.key, 'processing', 'sending', now)); f.store.markUncertain(uncertain, '42');
   confirm(f.store, 'command', '记住，never archive command');
   assert.equal(f.store.memory.search(owner, '', {}, now).length, 1);
   assert(!f.store.confirmSent(q, '42', undefined, now, { text: 'duplicate', messageId: 'duplicate', evidenceIds: [] }));
@@ -173,38 +173,39 @@ test('history time filters are inclusive, retention boundary is exclusive and ti
   confirm(f.store, 'old', 'expired-only', 'old', now - MEMORY_TTL_MS);
   assert.deepEqual(f.store.memory.search(owner, 'expired', {}, now), []);
   f.store.memory.prune(now);
-  assert.equal(f.read(db => Number(db.prepare('SELECT count(*) AS count FROM memory_interactions WHERE message_id=?').get('old')?.count)), 0);
+  assert.equal(f.read(db => Number(db.prepare('SELECT count(*) AS count FROM history_entries WHERE message_id=?').get('old')?.count)), 0);
 });
 
-test('update and forget remove scope archive, FTS and short conversation while leaving other scopes intact', t => {
+test('update and forget preserve history and FTS while clearing short conversation', t => {
   const f = fixture(t);
   const created = f.store.memory.execute(owner, 'create', { kind: 'remember', text: 'OLD_PRIVATE_VALUE' }, now); assert(created.preferenceId);
   const other = { ...owner, senderId: '8' };
   confirm(f.store, 'foreign', 'OLD_PRIVATE_VALUE', 'unrelated', now, other);
-  const q = question('echo', 'OLD_PRIVATE_VALUE'); assert(f.store.claim(q)); assert(f.store.transition(q.key, 'processing', 'sending'));
+  const q = question('echo', 'OLD_PRIVATE_VALUE'); assert(f.store.claim(q, now)); assert(f.store.transition(q.key, 'processing', 'sending', now));
   assert(f.store.confirmSent(q, '42', { history: [{ role: 'assistant', text: 'OLD_PRIVATE_VALUE' }] }, now, { text: 'OLD_PRIVATE_VALUE', messageId: 'r', evidenceIds: [] }));
   f.store.memory.execute(owner, 'update', { kind: 'update', id: created.preferenceId, text: 'NEW_PRIVATE_VALUE' }, now);
-  assert.deepEqual(f.store.memory.search(owner, '', {}, now), []);
+  assert.equal(f.store.memory.search(owner, '', {}, now).length, 1);
   assert.deepEqual(f.store.observeConversation(key(owner)), { history: [] });
   assert.equal(f.store.memory.search(other, 'OLD_PRIVATE_VALUE', {}, now).length, 1);
-  assert.equal(f.read(db => Number(db.prepare('SELECT count(*) AS count FROM memory_fts').get()?.count)), 1);
-  assert.equal(f.read(db => db.prepare('SELECT question FROM messages WHERE key=?').get(q.key)?.question), '');
-  assert.equal(f.store.state(q.key), 'sent'); assert(!f.store.claim(q));
+  assert.equal(f.read(db => Number(db.prepare('SELECT count(*) AS count FROM memory_fts').get()?.count)), 2);
+  assert.equal(f.read(db => db.prepare('SELECT question FROM messages WHERE key=?').get(q.key)?.question), q.text);
+  assert.equal(f.store.state(q.key), 'sent'); assert(!f.store.claim(q, now));
   f.store.memory.execute(owner, 'forget', { kind: 'forget', target: created.preferenceId }, now);
-  assert.doesNotMatch(JSON.stringify(f.store.memory.snapshot(owner)), /OLD_PRIVATE_VALUE|NEW_PRIVATE_VALUE/);
+  assert.equal(f.store.memory.search(owner, 'OLD_PRIVATE_VALUE', {}, now).length, 1);
+  assert.deepEqual(f.store.memory.preferences(owner), []);
 });
 
 test('delete-history preserves preferences and stale confirmed turns cannot refill either memory channel', t => {
   const f = fixture(t);
   f.store.memory.execute(owner, 'create', { kind: 'remember', text: '保留偏好' }, now);
   confirm(f.store, 'past', '旧历史');
-  const q = question('in-flight', '旧上下文回答'); assert(f.store.claim(q)); assert(f.store.transition(q.key, 'processing', 'sending'));
+  const q = question('in-flight', '旧上下文回答'); assert(f.store.claim(q, now)); assert(f.store.transition(q.key, 'processing', 'sending', now));
   const revision = f.store.memory.revision(owner);
   f.store.memory.execute(owner, 'clear', { kind: 'delete-history' }, now);
   assert(f.store.confirmSent(q, '42', { history: [{ role: 'assistant', text: 'stale' }] }, now, { text: 'stale', messageId: 'stale', evidenceIds: [], revision }));
   assert.equal(f.store.state(q.key), 'sent'); assert.deepEqual(f.store.observeConversation(key(owner)), { history: [] });
   assert.deepEqual(f.store.memory.search(owner, '', {}, now), []); assert.equal(f.store.memory.preferences(owner)[0]?.text, '保留偏好');
-  const noArchive = question('state-only', 'stale'); assert(f.store.claim(noArchive)); assert(f.store.transition(noArchive.key, 'processing', 'sending'));
+  const noArchive = question('state-only', 'stale'); assert(f.store.claim(noArchive, now)); assert(f.store.transition(noArchive.key, 'processing', 'sending', now));
   assert(f.store.confirmSent(noArchive, '42', { history: [{ role: 'assistant', text: 'stale' }] }, now, undefined, revision));
   assert.deepEqual(f.store.observeConversation(key(owner)), { history: [] });
   confirm(f.store, 'fresh', '新历史'); assert.equal(f.store.memory.search(owner, '', {}, now).length, 1);
@@ -230,12 +231,12 @@ test('each command write boundary rolls back the complete mutation when SQLite r
   const f = fixture(t);
   const created = f.store.memory.execute(owner, 'create', { kind: 'remember', text: 'old' }, now); assert(created.preferenceId);
   confirm(f.store, 'past', 'archive canary');
-  const q = question('conversation', 'canary'); assert(f.store.claim(q)); assert(f.store.transition(q.key, 'processing', 'sending'));
+  const q = question('conversation', 'canary'); assert(f.store.claim(q, now)); assert(f.store.transition(q.key, 'processing', 'sending', now));
   assert(f.store.confirmSent(q, '42', { history: [{ role: 'user', text: 'canary' }] }, now));
   const before = f.store.memory.snapshot(owner);
   const writer = new DatabaseSync(f.filename);
   try {
-    for (const [table, event] of [['memory_preferences', 'UPDATE'], ['memory_scopes', 'UPDATE'], ['memory_interactions', 'DELETE'], ['conversations', 'DELETE'], ['messages', 'UPDATE'], ['memory_operations', 'INSERT']]) {
+    for (const [table, event] of [['memory_preferences', 'UPDATE'], ['memory_scopes', 'UPDATE'], ['conversations', 'DELETE'], ['memory_operations', 'INSERT']]) {
       writer.exec(`CREATE TRIGGER reject_write BEFORE ${event} ON ${table} BEGIN SELECT RAISE(ABORT,'injected write fault'); END;`);
       assert.throws(() => f.store.memory.execute(owner, `fault-${table}`, { kind: 'update', id: created.preferenceId!, text: 'new' }, now), /injected write fault/);
       assert.deepEqual(f.store.memory.snapshot(owner), before);
@@ -248,33 +249,33 @@ test('each command write boundary rolls back the complete mutation when SQLite r
 
 test('archive transaction failure leaves sending ledger and no partially committed conversation or FTS', t => {
   const f = fixture(t);
-  const q = question('archive-fault', 'canary'); assert(f.store.claim(q)); assert(f.store.transition(q.key, 'processing', 'sending'));
+  const q = question('archive-fault', 'canary'); assert(f.store.claim(q, now)); assert(f.store.transition(q.key, 'processing', 'sending', now));
   const writer = new DatabaseSync(f.filename);
   try {
-    writer.exec("CREATE TRIGGER reject_archive BEFORE INSERT ON memory_interactions BEGIN SELECT RAISE(ABORT,'archive fault'); END;");
+    writer.exec("CREATE TRIGGER reject_archive BEFORE UPDATE OF reply ON history_entries BEGIN SELECT RAISE(ABORT,'archive fault'); END;");
     assert.throws(() => f.store.confirmSent(q, '42', { history: [{ role: 'user', text: 'canary' }] }, now, { text: 'reply', messageId: 'r', evidenceIds: [] }), /archive fault/);
   } finally { writer.close(); }
   assert.equal(f.store.state(q.key), 'sending'); assert.deepEqual(f.store.observeConversation(key(owner)), { history: [] });
-  assert.equal(f.read(db => Number(db.prepare('SELECT count(*) AS count FROM memory_fts').get()?.count)), 0);
+  assert.equal(f.read(db => Number(db.prepare('SELECT count(*) AS count FROM memory_fts').get()?.count)), 1);
 });
 
-test('retention caps scope at 200 and removes indexes without continually resetting active conversation', t => {
+test('retention caps scope at 200 and expiry invalidates derived context', t => {
   const f = fixture(t);
   for (let index = 0; index < 200; index++) confirm(f.store, `retained-${index}`, `query ${index}`, 'reply', now + index);
-  const final = question('retained-200', 'current dialogue'); assert(f.store.claim(final)); assert(f.store.transition(final.key, 'processing', 'sending'));
+  const final = question('retained-200', 'current dialogue'); assert(f.store.claim(final, now + 200)); assert(f.store.transition(final.key, 'processing', 'sending', now));
   assert(f.store.confirmSent(final, '42', { history: [{ role: 'user', text: 'current dialogue' }] }, now + 200, { text: 'reply', messageId: 'final-reply', evidenceIds: [], revision: f.store.memory.revision(owner) }));
   assert.deepEqual(f.store.observeConversation(key(owner)), { history: [{ role: 'user', text: 'current dialogue' }] });
   assert.equal(f.store.memory.snapshot(owner).interactions.length, 200);
   assert.equal(f.read(db => Number(db.prepare('SELECT count(*) AS count FROM memory_fts').get()?.count)), 200);
   assert(!f.store.memory.snapshot(owner).interactions.some(item => item.messageId === 'retained-0'));
-  const q = question('conversation', 'pending'); assert(f.store.claim(q)); assert(f.store.transition(q.key, 'processing', 'sending'));
+  const q = question('conversation', 'pending'); assert(f.store.claim(q, now)); assert(f.store.transition(q.key, 'processing', 'sending', now));
   assert(f.store.confirmSent(q, '42', { history: [{ role: 'assistant', text: 'expired context' }] }, now + 201));
   const revision = f.store.memory.revision(owner);
   f.store.memory.prune(now + 201 + MEMORY_TTL_MS);
   assert.equal(f.store.memory.snapshot(owner).interactions.length, 0);
   assert.equal(f.read(db => Number(db.prepare('SELECT count(*) AS count FROM memory_fts').get()?.count)), 0);
-  assert.equal(f.store.memory.revision(owner), revision);
-  assert.deepEqual(f.store.observeConversation(key(owner)), { history: [{ role: 'assistant', text: 'expired context' }] });
+  assert.equal(f.store.memory.revision(owner), revision + 1);
+  assert.deepEqual(f.store.observeConversation(key(owner)), { history: [] });
   assert.deepEqual(f.store.readConversation(key(owner), now + 201 + MEMORY_TTL_MS), { history: [] });
 });
 
@@ -285,7 +286,7 @@ test('global archive retention removes oldest rows and FTS entries at the 20000 
     f.store.memory.restore(scope, { revision: 0, admissionCounter: 0, lastMutationOrder: 0, admissions: [], preferences: [], operations: [], interactions: Array.from({ length: 200 }, (_, index) => ({ id: `fixture-${scopeIndex}-${index}`, question: 'cap canary', reply: 'raw reply', confirmedAt: now + scopeIndex, messageId: `${index}`, replyMessageId: `r-${index}`, evidenceIds: [], revision: 0 })) });
   }
   f.store.memory.prune(now + 101);
-  assert.equal(f.read(db => Number(db.prepare('SELECT count(*) AS count FROM memory_interactions').get()?.count)), 20000);
+  assert.equal(f.read(db => Number(db.prepare('SELECT count(*) AS count FROM history_entries').get()?.count)), 20000);
   assert.equal(f.read(db => Number(db.prepare('SELECT count(*) AS count FROM memory_fts').get()?.count)), 20000);
   assert.deepEqual(f.store.memory.search({ ...owner, senderId: 'synthetic-0' }, '', {}, now + 101), []);
   assert.equal(f.store.memory.search({ ...owner, senderId: 'synthetic-100' }, 'canary', {}, now + 101).length, 4);
@@ -301,7 +302,7 @@ test('capture snapshot quota rejects oversized state without changing or truncat
 
 test('snapshot restore roundtrips raw history, preferences, receipts and admission barriers on scratch SQLite', t => {
   const original = fixture(t); const scratch = fixture(t);
-  const q = question('create', '记住，capture preference'); assert(original.store.claim(q));
+  const q = question('create', '记住，capture preference'); assert(original.store.claim(q, now));
   original.store.memory.execute(owner, q.key, { kind: 'remember', text: 'capture preference' }, now);
   confirm(original.store, 'raw', '中文 raw question', 'raw reply');
   const before = original.store.memory.snapshot(owner);
@@ -309,7 +310,7 @@ test('snapshot restore roundtrips raw history, preferences, receipts and admissi
   scratch.store.memory.restore(owner, before);
   assert.deepEqual(scratch.store.memory.snapshot(owner), before);
   assert.deepEqual(scratch.store.memory.search(owner, '中文', {}, now), original.store.memory.search(owner, '中文', {}, now));
-  assert(scratch.store.claim(q));
+  assert(scratch.store.claim(q, now));
   assert.deepEqual(scratch.store.memory.execute(owner, q.key, { kind: 'remember', text: 'must not reapply' }, now), original.store.memory.operation(owner, q.key));
   assert.deepEqual(scratch.store.memory.snapshot(owner), before);
   assert.throws(() => scratch.store.memory.restore(owner, { ...before, preferences: [{ id: 'p-bad', text: 'x'.repeat(2001) }] }));

@@ -100,6 +100,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\ops.ps1 stop -
 
 `stop` 要求 receipt 与当前数据库路径标识、运行实例、启动 UUID 和进程创建时间一致。它持有 Win32 进程 HANDLE，用同一 HANDLE 检查创建时间并强制终止，避免读取 PID 后误杀复用该 PID 的其他进程。它不按进程名结束进程，也不终止未知进程树。缺失或错误的 ownership 一律拒绝。`restart` 等待该 Node 进程退出并能重新取得现有 SQLite lease 后，才启动新实例。前台启动器随 Node 退出。
 
+确认原进程退出后，stop 在持有数据库运行租约时核对同一实例、启动标识和进程创建身份，再把原快照标为 stopping，随后删除 receipt。该写入只更新匹配实例，不迁移数据库。租约不可取得或快照已被另一实例替换时，停止操作报告失败并保留 receipt，不覆盖新实例。已停止快照因此不会随旧 PID 被复用而重新显示为活动实例。
+
 Windows 的 `stop` 是 `TerminateProcess` 强制停止，不是优雅信号关闭。停止时最后几条日志可能缺失。未确认发送继续使用既有恢复和 `uncertain` 规则，不自动重发。没有 receipt 的历史实例请使用原有控制台管理，运维脚本不提供接管功能。
 
 `check-model` 显式加载清单配置并调用一次真实 `model-check`，使用 `acceptanceCasePath`，消耗模型额度。它不连接 OneBot、不发送 QQ 消息、不自动重试。输出保留安全的 `report` 验收报告，失败时也保留 `failure.kind`、`code` 和有效 `httpStatus`。它不转发配置输出、原始模型错误或环境值。HTTP429 只说明请求受限，不推断订阅额度。需要直接运行应用命令时，按[模型验收说明](model-acceptance.md)操作。

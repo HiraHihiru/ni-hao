@@ -50,3 +50,5 @@ Windows 上 `test/ops.test.ts` 通过真实 PowerShell 启动器和本机 OneBot
 - 备份发布后清理失败会返回非零，并保留已发布快照及明确路径；不能将这种情况描述为没有生成备份。
 - 启动器有意合并子进程 stdout 和 stderr，保留退出码。它不提供服务、计划任务、自动重启或开机自启。
 - ops 的 status、ready 和配置存在不代表 QQ 在线或模型健康。check-model 调用实际配置模型并消耗一次额度，默认离线套件只使用合成模型边界。Windows stop 为受归属约束的强制终止，发送不明仍按现有账本恢复规则处理，不自动重发。
+
+停止状态由真实 PowerShell 的 start/stop/restart 检查和独立 SQLite 回归共同验证。核对停止后的 lifecycle、相同实例的身份、PID 复用后的诊断，以及租约被占用、快照被替换时不写入。配置失败与超时场景使用独立数据库，不能依赖旧 PID 尚未复用。

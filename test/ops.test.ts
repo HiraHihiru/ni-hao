@@ -105,14 +105,23 @@ test('Windows ops owns only its startup, checks live handles, and cleans failed 
     assert.equal(failedModel.code, 'MODEL_CHECK_FAILED'); assert.equal(readFileSync(calls, 'utf8'), 'call\ncall\n');
     assert.deepEqual(failedModel.report.failure, { kind: 'request', code: 'http', httpStatus: 429 });
     assert.doesNotMatch(JSON.stringify(failedModel), /PRIVATE_MODEL_ERROR|Bearer|synthetic-model/);
+    function isolatedManifest(name: string) {
+      const isolatedDatabase = join(root, `${name}.sqlite`);
+      const isolatedStore = new KnowledgeStore(isolatedDatabase); isolatedStore.close();
+      const path = join(root, `${name}.json`);
+      writeFileSync(path, JSON.stringify({ ...manifest, database: isolatedDatabase }));
+      return path;
+    }
+    const failedConfigManifest = isolatedManifest('failed-config');
+    const timeoutManifest = isolatedManifest('timeout');
     writeFileSync(config, `Set-Content -LiteralPath ${ps(marker)} -Value $PID\nthrow 'SYNTHETIC_SECRET_DO_NOT_PRINT'`);
-    const failed = await ops('start'); assert.equal(failed.code, 'START_FAILED');
+    const failed = await ops('start', 15, failedConfigManifest); assert.equal(failed.code, 'START_FAILED', JSON.stringify(failed));
     assert.deepEqual(failed.diagnostic, { phase: 'wait-ready', reason: 'launcher-exited' });
     assert.equal(JSON.stringify(failed).includes('SYNTHETIC_SECRET'), false);
     writeFileSync(config, `Set-Content -LiteralPath ${ps(marker)} -Value $PID\nStart-Sleep -Seconds 60\n${goodConfig}`);
     const connections = authenticated;
-    const timedOut = await ops('start', 2);
-    assert.equal(timedOut.code, 'START_TIMEOUT');
+    const timedOut = await ops('start', 2, timeoutManifest);
+    assert.equal(timedOut.code, 'START_TIMEOUT', JSON.stringify(timedOut));
     assert.deepEqual(timedOut.diagnostic, { phase: 'wait-ready', reason: 'timeout' });
     const launcherPid = Number(readFileSync(marker, 'utf8').trim());
     assert.throws(() => process.kill(launcherPid, 0), { code: 'ESRCH' });
@@ -132,4 +141,3 @@ test('Windows ops owns only its startup, checks live handles, and cleans failed 
     rmSync(root, { recursive: true, force: true });
   }
 });
-

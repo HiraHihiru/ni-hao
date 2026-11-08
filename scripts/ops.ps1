@@ -51,10 +51,14 @@ function Test-Ownership($Receipt, $Status) {
         $Receipt.managedStartupId -match '^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$' -and
         $Receipt.managedStartupId -ceq $Status.runtime.managedStartupId
 }
-function Wait-Lease {
-    $leaseCode = 'const {DatabaseSync}=require("node:sqlite");const fs=require("node:fs");const p=process.argv[1]+".runlock.sqlite";if(!fs.existsSync(p))process.exit(1);const d=new DatabaseSync(p);try{d.exec("BEGIN IMMEDIATE;ROLLBACK");console.log("true")}finally{d.close()}'
+function Finalize-Stop($Receipt) {
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
-    do { try { if (Invoke-Node -Arguments @('-e', $leaseCode, $qqManifest.database)) { return } } catch { }; Start-Sleep -Milliseconds 100 } while ([DateTime]::UtcNow -lt $deadline)
+    do {
+        $result = Invoke-Node -Arguments @((Join-Path $qqApp 'src/ops-runtime.ts'), 'finalize-stop', $qqManifest.database, ($Receipt | ConvertTo-Json -Compress))
+        if ($result.kind -eq 'stopped') { return }
+        if ($result.kind -ne 'lease-unavailable') { $script:qqCode = 'STOP_FINALIZATION_FAILED'; throw 'stop finalization failed' }
+        Start-Sleep -Milliseconds 100
+    } while ([DateTime]::UtcNow -lt $deadline)
     throw 'lease not released'
 }
 function Stop-Owned {
@@ -71,7 +75,7 @@ function Stop-Owned {
         if (-not $held.Wait($TimeoutSeconds * 1000)) { throw 'stop timeout' }
     } finally { $held.Dispose() }
     $script:qqCode = 'LEASE_NOT_RELEASED'
-    Wait-Lease
+    Finalize-Stop $receipt
     [IO.File]::Delete($qqReceiptPath)
 }
 function Start-Owned {

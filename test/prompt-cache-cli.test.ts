@@ -8,12 +8,12 @@ import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { syntheticEnv } from './fixtures/synthetic-env.ts';
 
-test('real CLI reuses confirmed Responses messages across restart and invalidates them on forget', () => {
+for (const toolMode of ['json', 'native']) test(`real CLI ${toolMode} reuses scoped context across restart and invalidates it on forget`, () => {
   const dir = mkdtempSync(join(tmpdir(), 'qqbot-cache-cli-'));
   const database = join(dir, 'db.sqlite');
   const wireLog = join(dir, 'wire.jsonl');
   const captures = join(dir, 'captures');
-  const env = syntheticEnv(process.env, { QQBOT_MODEL_PROVIDER: 'openai', OPENAI_API_KEY: 'synthetic-not-a-secret', OPENAI_MODEL: 'gpt-6-luna', OPENAI_BASE_URL: 'https://cache-model.invalid', QQBOT_CACHE_WIRE_LOG: wireLog });
+  const env = syntheticEnv(process.env, { QQBOT_MODEL_TOOL_MODE: toolMode, QQBOT_MODEL_PROVIDER: 'openai', OPENAI_API_KEY: 'synthetic-not-a-secret', OPENAI_MODEL: 'gpt-6-luna', OPENAI_BASE_URL: 'https://cache-model.invalid', QQBOT_CACHE_WIRE_LOG: wireLog });
   const fixture = pathToFileURL(join(process.cwd(), 'test/fixtures/cache-cli-preload.mjs')).href;
   const run = (args: string[]) => {
     const result = spawnSync(process.execPath, ['--import', fixture, 'src/cli.ts', ...args], { encoding: 'utf8', env, timeout: 20000 });
@@ -26,7 +26,7 @@ test('real CLI reuses confirmed Responses messages across restart and invalidate
     writeFileSync(eventFile, JSON.stringify({ post_type: 'message', message_type: 'group', self_id: 42, group_id: 101, user_id: user, message_id: ++id, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text } }] }));
     return run(['replay', '--db', database, '--group', '101', '--self', '42', '--event', eventFile, ...(capture ? ['--capture-dir', captures, '--trace-endpoint', 'http://127.0.0.1:19998/v1/traces'] : [])]);
   };
-  const wires = (): { input: unknown[] }[] => readFileSync(wireLog, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const wires = (): { input: { type?: string }[] }[] => readFileSync(wireLog, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   try {
     const document = join(dir, 'guide.md'); writeFileSync(document, '# 指南\n\n长期记忆可以使用数据库持久化。');
     run(['import', '--db', database, '--group', '101', document]);
@@ -36,7 +36,12 @@ test('real CLI reuses confirmed Responses messages across restart and invalidate
     const requests = wires();
     assert.equal(requests.length, 3);
     assert.deepEqual(requests[1]!.input.slice(0, requests[0]!.input.length), requests[0]!.input);
-    assert.deepEqual(requests[2]!.input.slice(0, requests[1]!.input.length), requests[1]!.input);
+    if (toolMode === 'json') assert.deepEqual(requests[2]!.input.slice(0, requests[1]!.input.length), requests[1]!.input);
+    else {
+      assert.deepEqual(requests[2]!.input.slice(0, requests[0]!.input.length), requests[0]!.input);
+      assert.notDeepEqual(requests[2]!.input.slice(0, requests[1]!.input.length), requests[1]!.input);
+      assert.ok(requests[1]!.input.some(item => item.type === 'function_call_output'));
+    }
     for (const name of readdirSync(captures)) assert.equal(run(['trace-replay', '--capture', join(captures, name)]).status, 'matched');
     const db = new DatabaseSync(database, { readOnly: true });
     let preferenceId: string;

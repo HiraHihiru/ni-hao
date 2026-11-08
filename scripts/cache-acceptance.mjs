@@ -8,6 +8,7 @@ import { Assistant } from '../src/assistant.ts';
 import { KnowledgeStore } from '../src/store.ts';
 import { groupScope } from '../src/domain.ts';
 import { PROMPT_FORMAT } from '../src/prompt-context.ts';
+import { nativeResponse } from '../test/fixtures/openai-native-response.ts';
 import { openaiResponse } from '../test/fixtures/openai-response.ts';
 
 const { values } = parseArgs({ options: { live: { type: 'boolean' }, pairs: { type: 'string', default: '5' }, out: { type: 'string' }, prices: { type: 'string' } }, strict: true });
@@ -41,7 +42,7 @@ if (values.live && !process.env.OPENAI_API_KEY) {
     let turn = 0;
     const request = async (url, init) => {
       const wire = JSON.parse(String(init?.body));
-      const observation = { wire, rawUsage: null };
+      const observation = { wire, turn, rawUsage: null };
       requests.push(observation);
       const started = performance.now();
       try {
@@ -52,7 +53,8 @@ if (values.live && !process.env.OPENAI_API_KEY) {
           const control = blocks.findLast(item => item.kind === 'control');
           const legacy = blocks.at(-1);
           const ids = control ? control.evidenceIds : legacy.evidence.map(item => item.id);
-          response = openaiResponse(ids.length ? { kind: 'answered', text: workload[turn].answer, evidenceIds: ids } : { kind: 'local-search', query: '青枫' });
+          const action = ids.length ? { kind: 'answered', text: workload[turn].answer, evidenceIds: ids } : { kind: 'local-search', query: '青枫' };
+          response = wire.tools ? nativeResponse([{ id: `call_${requests.length}`, name: ids.length ? 'finish' : 'local_search', input: ids.length ? action : { query: '青枫' } }]) : openaiResponse(action);
         }
         observation.httpStatus = response.status;
         const body = await response.clone().text();
@@ -72,7 +74,7 @@ if (values.live && !process.env.OPENAI_API_KEY) {
       }
     };
     const actual = new OpenAIModel({ apiKey: values.live ? process.env.OPENAI_API_KEY : 'synthetic', model: modelId, baseUrl: (values.live ? process.env.OPENAI_BASE_URL : undefined) ?? 'https://api.openai.com/v1', ...modelRequestSettings(values.live ? process.env : {}), promptCache: arm === 'baseline' ? 'implicit' : 'auto', promptCacheKey: `${PROMPT_FORMAT}:acceptance:${arm}` }, request);
-    const model = arm === 'candidate' ? actual : { answer: actual.answer.bind(actual), act: actual.act.bind(actual) };
+    const model = arm === 'candidate' ? actual : { answer: actual.answer.bind(actual), act: actual.act.bind(actual), forTurn() { const turnModel = actual.forTurn(); return { answer: turnModel.answer, act: turnModel.act }; } };
     const store = new KnowledgeStore(':memory:');
     const sends = [];
     try {
@@ -100,6 +102,7 @@ if (values.live && !process.env.OPENAI_API_KEY) {
       }
       if (arm === 'candidate') {
         for (let index = 1; index < requests.length; index++) {
+          if (requests[index].wire.tools && requests[index].turn !== requests[index - 1].turn) continue;
           const previous = requests[index - 1].wire.input;
           const current = requests[index].wire.input;
           const row = rows.findLast(item => item.arm === arm && item.pair === pair + 1 && item.requests.includes(requests[index]));
@@ -124,6 +127,6 @@ if (values.live && !process.env.OPENAI_API_KEY) {
     return [arm, { turns: samples.length, requests: samples.reduce((sum, row) => sum + row.requests.length, 0), errors: samples.filter(row => !row.success).length, ...(values.live ? { turnDurationsMs: samples.map(row => row.durationMs), pricedCosts: samples.flatMap(row => row.usage.map(cost)) } : {}) }];
   }));
   const errors = rows.filter(row => !row.success).length;
-  publish({ status: errors ? 'FAILED' : values.live ? 'LIVE_OBSERVATIONS' : 'VERIFIED_WIRE_FIXTURE', live: Boolean(values.live), model: modelId, pairs, requests: rows.reduce((sum, row) => sum + row.requests.length, 0), errors, prefixChecks, summary, rows, limitations: ['Synthetic local factual workload and captured confirmed transport; no QQ delivery measurement', 'Baseline uses the legacy prompt path without promptIdentity; candidate uses the actual model unchanged', ...(values.live ? ['Shared fixed instruction prefix may warm both arms; routing keys do not prove cache isolation', 'Raw usage capture buffers a cloned response before SDK parsing; timings include instrumentation', 'No speedup or savings verdict is inferred from these observations'] : ['Fixture usage is synthetic; no network or real cache measurements', 'No latency, cache-hit rate or cost claim'])] });
+  publish({ status: errors ? 'FAILED' : values.live ? 'LIVE_OBSERVATIONS' : 'VERIFIED_WIRE_FIXTURE', live: Boolean(values.live), model: modelId, pairs, requests: rows.reduce((sum, row) => sum + row.requests.length, 0), errors, prefixChecks, summary, rows, limitations: ['Synthetic local factual workload and captured confirmed transport; no QQ delivery measurement', 'Baseline omits promptIdentity; both arms retain the configured tool protocol', 'Native exact-prefix checks cover within-turn requests only; cross-turn provider transcripts are not persisted', ...(values.live ? ['Shared fixed instruction prefix may warm both arms; routing keys do not prove cache isolation', 'Raw usage capture buffers a cloned response before SDK parsing; timings include instrumentation', 'No speedup or savings verdict is inferred from these observations'] : ['Fixture usage is synthetic; no network or real cache measurements', 'No latency, cache-hit rate or cost claim'])] });
   if (errors) process.exitCode = 1;
 }

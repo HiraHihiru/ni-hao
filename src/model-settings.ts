@@ -1,9 +1,11 @@
 import type { ModelConfig } from './model.ts';
 
-export function modelRequestSettings(env: Record<string, string | undefined>): Pick<ModelConfig, 'structuredOutput' | 'timeoutMs' | 'firstEventTimeoutMs' | 'progressTimeoutMs'> {
+export function modelRequestSettings(env: Record<string, string | undefined>): Pick<ModelConfig, 'toolMode' | 'structuredOutput' | 'timeoutMs' | 'firstEventTimeoutMs' | 'progressTimeoutMs'> {
   const structuredOutput = env.OPENAI_STRUCTURED_OUTPUT ?? 'schema';
   if (structuredOutput !== 'schema' && structuredOutput !== 'prompt') throw new Error('OPENAI_STRUCTURED_OUTPUT must be schema or prompt');
-  const result: ReturnType<typeof modelRequestSettings> = { structuredOutput };
+  const toolMode = env.QQBOT_MODEL_TOOL_MODE ?? 'native';
+  if (toolMode !== 'native' && toolMode !== 'json') throw new Error('QQBOT_MODEL_TOOL_MODE must be native or json');
+  const result: ReturnType<typeof modelRequestSettings> = { structuredOutput, toolMode };
   for (const [name, key] of [
     ['QQBOT_MODEL_TIMEOUT_MS', 'timeoutMs'],
     ['QQBOT_MODEL_FIRST_EVENT_TIMEOUT_MS', 'firstEventTimeoutMs'],

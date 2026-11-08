@@ -14,7 +14,9 @@ $env:OPENAI_BASE_URL = 'https://api.example.com/v1'
 
 `OPENAI_BASE_URL` 未设置时使用官方 API 地址；自定义地址必须是 HTTPS。该集成使用 `@ai-sdk/openai` 的 Responses API。若旧配置设置了 `QQBOT_MODEL_PROVIDER=chatgpt`，请改为 `QQBOT_MODEL_PROVIDER=openai`；旧 OAuth 登录和本地 ChatGPT 会话不再使用。
 
-自定义兼容端点默认不发送显式缓存断点。若端点拒绝 JSON Schema 输出参数，可明确设置 `OPENAI_STRUCTURED_OUTPUT=prompt`，由提示词要求 JSON，SDK 仍在本地严格校验结果 schema。默认值 `schema` 同时要求服务端约束输出。两种模式均保持引用检查、请求预算和失败不自动重试。
+CLI 默认使用 `QQBOT_MODEL_TOOL_MODE=native`，通过 Responses 原生 tools 传递工具 schema。应用每次只接受一个工具调用，并将结果关联到实际调用 ID。兼容端点必须支持流式工具调用及带工具结果的后续请求。端点不支持时可明确设置 `QQBOT_MODEL_TOOL_MODE=json`，改用结构化动作 JSON；程序不自动切换协议或供应商。
+
+自定义兼容端点默认不发送显式缓存断点。在 `json` 模式下，若端点拒绝 JSON Schema 输出参数，可明确设置 `OPENAI_STRUCTURED_OUTPUT=prompt`，由提示词要求 JSON，SDK 仍在本地严格校验结果 schema。默认值 `schema` 同时要求服务端约束输出。`OPENAI_STRUCTURED_OUTPUT` 不控制原生 tools 模式。两种协议均保持引用检查、请求预算和失败不自动重试。
 
 CommandCode 仍可显式选择：设置 `QQBOT_MODEL_PROVIDER=commandcode` 并提供 `COMMANDCODE_API_KEY`。可用 `COMMANDCODE_MODEL` 与 `COMMANDCODE_BASE_URL` 配置模型及兼容接口。两种供应商均不会在失败时自动回退到另一方。
 
@@ -46,13 +48,15 @@ CommandCode 仍可显式选择：设置 `QQBOT_MODEL_PROVIDER=commandcode` 并�
 
 SSE 心跳注释不算事件，元数据事件不重置进展期限。非空文本、推理文本和工具参数 delta 才算有效进展。非流式兼容响应记录首个正文块与正文完成时间。数值里程碑见[模型阶段诊断](operations.md)。
 
-Responses 响应流上限为 1 MiB，生成上限为 1800 tokens。AI SDK 负责流式 Responses、结构化动作和最多八步的 Agent 循环。只有正常完成的响应才可使用，截断响应即使含合法 JSON 也拒绝。查询边界、证据检查和引用渲染仍由应用负责，模型没有直接群消息发送权限。
+Responses 响应流上限为 1 MiB，生成上限为 1800 tokens。AI SDK 负责单次流式模型请求，Assistant 拥有唯一的工具执行循环。模型动作与指定链接的预读取共享最多八步；一次引用或信息获取修正也占用该预算。只有正常完成的响应才可使用，截断响应即使含合法 JSON 也拒绝。查询边界、证据检查和引用渲染仍由应用负责，模型没有直接群消息发送权限。
 
 联网补充使用 Tavily Search API。配置 `TAVILY_API_KEY` 后，应用可以调用搜索并读取结果网页。未配置时，知识足够的提问仍可回答，知识不足的提问会明确报告外部服务不可用。真实搜索尚需使用可用凭据单独验证。
 
 Agent 可以提出一般主题的公开查询。外发前检查明显凭据、邮箱、长数字标识符、URL 和路径。查询只能使用当前问题中的内容和从问题命中的已知公共术语；若提议包含其他词，会在允许的条件下回退到用户原问题。搜索服务不接收本地知识片段。检测无法保证识别所有自然语言秘密，主动提问的原文可能发送给搜索服务；请勿在提问中包含凭据。
 
 网页读取仅接受公开 HTTPS 目的地址。每次跳转重新检查 DNS，实际连接固定到检查过的地址。地址策略依据 [IANA IPv6 特殊用途登记](https://www.iana.org/assignments/iana-ipv6-special-registry/)，保守拒绝 IETF 特殊用途段、文档段和转换地址，包含其中少数可全局路由的例外。
+
+用户在当前问题中明确给出的链接会先读取，再交给模型处理。`read-url` 也可读取本轮公开搜索已返回的链接，无需 Tavily 凭据即可直接读页。每轮最多两个不同 URL、四个不同片段，每段最多 6000 字符；每页保留最多 48000 字符以供续读。读取失败不会宣称已读原文，部分读取在回答中说明。链接与指令粘连且含义不明时，应用要求分开提供，不猜测真实路径。
 
 ## 资料格式
 

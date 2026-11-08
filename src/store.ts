@@ -136,6 +136,12 @@ export class KnowledgeStore {
 
   databasePath(): string { return this.filename; }
 
+  sourceCatalog(group: GroupScope): { total: number; titles: string[] } {
+    const total = Number(this.db.prepare('SELECT count(*) AS total FROM sources WHERE scope=?').get(group)?.total ?? 0);
+    const titles = this.db.prepare('SELECT title FROM sources WHERE scope=? ORDER BY title,id LIMIT 20').all(group).map(row => String(row.title).replace(/(?:[A-Za-z]:[\\/]|\\\\)[^\s]*/gu, '(本地资料)').replace(/[\r\n\x00-\x1f\u202a-\u202e\u2066-\u2069]/gu, ' ').slice(0, 160));
+    return { total, titles };
+  }
+
   recordModelProgress(key: string, progress: ModelProgress): void {
     const value = modelProgressSchema.parse(progress);
     this.db.prepare('INSERT INTO model_progress(message_key,sequence,value) SELECT ?,COALESCE(MAX(sequence),0)+1,? FROM model_progress WHERE message_key=?').run(key, JSON.stringify(value), key);

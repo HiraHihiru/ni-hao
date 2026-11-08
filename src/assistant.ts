@@ -2,13 +2,10 @@ import { sanitizeSendResultDiagnostic } from './send-diagnostic.ts';
 import type { SendDiagnostic } from './send-diagnostic.ts';
 import { captureManager, capturePort, captureRetrieve, observe, outcome, turnContext } from './turn-capture.ts';
 import type { TurnCapture } from './turn-capture.ts';
-import { generateText, isStepCount, tool } from 'ai';
-import type { LanguageModelV4 } from '@ai-sdk/provider';
-import { z } from 'zod';
-import { agentActionSchema, agentTerminalSchema } from './model-schema.ts';
+import { agentActionSchema } from './model-schema.ts';
 import { boundedConversation, conversationKey, confirmedConversation, resolveConversation } from './conversation.ts';
 import type { PendingClarification } from './conversation.ts';
-import type { AgentAction, AnswerModel, Evidence, GroupScope, Question, Supplement, Transport, TraceEvent, TurnResult } from './domain.ts';
+import type { AgentAction, AgentFeedback, AnswerModel, Evidence, GroupScope, Question, Supplement, Transport, TraceEvent, TurnResult } from './domain.ts';
 import { KnowledgeStore } from './store.ts';
 import { parseGroupEvent } from './onebot.ts';
 import { hasValidAnswerEvidence, hasValidReferences } from './answer-evidence.ts';
@@ -22,6 +19,8 @@ import { SafePublicQuery } from './public-web.ts';
 import { SEARCH_BUDGET } from './search-budget.ts';
 import { failureReply, ModelFailureError, sanitizeFailure } from './model-failure.ts';
 import type { FailureDetail } from './model-failure.ts';
+import { UrlReader } from './url-reader.ts';
+import { requestedUrls, ambiguousUrlInstruction, publicCapabilities, renderPublicInfo, renderPreferences, allowContextual } from './task-context.ts';
 
 interface AssistantOptions {
   store: KnowledgeStore;
@@ -31,6 +30,7 @@ interface AssistantOptions {
   selfId: string;
   supplement?: Supplement;
   turnTimeoutMs?: number;
+  urlReader?: Pick<UrlReader, 'read'>;
 }
 
 async function cancellable<T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -135,10 +135,12 @@ export class Assistant {
   }
 
   private async process(question: Question, signal?: AbortSignal): Promise<TurnResult> {
-    const { store, model, supplement, transport } = this.options;
+    const { store, supplement, transport } = this.options;
+    const model = this.options.model.forTurn?.() ?? this.options.model;
     if (signal?.aborted) { outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'cancel' }); return { kind: 'failed' }; }
     const capture = turnContext.getStore();
     if (capture && model.promptIdentity) capture.body.promptIdentity = model.promptIdentity;
+    if (capture && model.publicInfo) capture.body.modelInfo = model.publicInfo;
     const memoryNow = capture?.body.memoryTime ?? Date.now();
     if (capture) capture.body.memoryTime = memoryNow;
     const scope = memoryScope(this.options.selfId, question);
@@ -177,6 +179,10 @@ export class Assistant {
       search: query => captureRetrieve({ target: 'history', scope, query }, () => store.memory.search(scope, query, {}, memoryNow)),
     }, store.memory.historyRevision(scope), question.key, memoryNow) : undefined;
     if (historyReply) { commandHandled = true; commandText = historyReply.text; }
+    if (!commandHandled && ambiguousUrlInstruction(question.text)) {
+      commandHandled = true;
+      commandText = '链接和后面的阅读要求连在一起，无法确定网页地址。请在完整链接与要求之间加一个空格。';
+    }
     const { localQuestion, publicOrigin, originalQuestion } = resolveConversation(question.text, conversation);
     const promptTurn = model.promptIdentity && model.act ? new PromptTurn({ format: model.promptIdentity, revision: memoryRevision, key: question.key, question: localQuestion, preferences, conversation }) : undefined;
     let pending: PendingClarification | undefined;
@@ -257,57 +263,67 @@ export class Assistant {
         const noWeb = /(?:不要|无需|禁止|不能|请勿|别)(?:联网|上网|搜索网络|使用网络)|(?:^|请|[，。!！\s])(?:只|仅)(?:查|用|看|根据)(?:本地|知识库)/u.test(publicOrigin);
         let step = 0;
         let finished = false;
+        let feedback: AgentFeedback | undefined;
+        let semanticRepairs = 0;
+        let bootstrapSteps = 0;
+        let urlReadFailure: string | undefined;
+        let urlReadTruncated = false;
+        const urls = requestedUrls(question.text);
+        const urlReader = this.options.urlReader ?? new UrlReader();
+        const urlReads = new Set<string>();
+        const self = model.publicInfo ? { ...model.publicInfo, capabilities: publicCapabilities(Boolean(supplement)) } : undefined;
+        const assertCurrent = () => {
+          deadlineSignal.throwIfAborted();
+          if (scope && (store.memory.revision(scope) !== memoryRevision || store.memory.isStale(scope, question.key))) throw new Error('Memory changed during turn');
+        };
+        const repair = (code: AgentFeedback['code'], message: string): boolean => {
+          if (semanticRepairs >= 1 || step + bootstrapSteps >= SEARCH_BUDGET.steps) return false;
+          semanticRepairs++;
+          feedback = { code, message };
+          return true;
+        };
         let toolFailure: { error: unknown } | undefined;
-        const actionModel: LanguageModelV4 = {
-          specificationVersion: 'v4', provider: 'qqbot-actions', modelId: 'bounded-knowledge-agent', supportedUrls: {},
-          async doGenerate() {
-            step++;
-            const modelStarted = performance.now();
-            trace('model', 'started', modelStarted, evidence.map(item => item.id));
-            let action: AgentAction;
-            try {
-              const context = { toolsUsed: [...toolsUsed], conversation: structuredClone(conversation), ...(preferences.length ? { preferences: structuredClone(preferences) } : {}), ...(recalled.length ? { recalled: structuredClone(recalled) } : {}), now: memoryNow, ...(lastToolResult ? { lastToolResult } : {}), ...(lastActionInvalid ? { lastActionInvalid: true } : {}) };
-              if (scope && (store.memory.revision(scope) !== memoryRevision || store.memory.isStale(scope, question.key))) throw new Error('Memory changed during turn');
-              const prompt = promptTurn?.request(evidence, recalled, { ...context, step });
-              const modelContext = { ...context, ...(prompt ? { prompt } : {}) };
-              const result = await cancellable(() => capturePort('act', { question: localQuestion, evidence, step, context: modelContext }, () => model.act!(localQuestion, evidence.map(item => ({ ...item })), step, structuredClone(modelContext), deadlineSignal)), deadlineSignal);
-              if (result.kind === 'invalid') {
-                const safe = sanitizeFailure(result.failure);
-                action = { kind: 'invalid', ...(safe?.kind === 'format' ? { failure: safe } : {}) };
-              } else {
-                const parsed = agentActionSchema.safeParse(result);
-                action = parsed.success ? parsed.data : { kind: 'invalid', failure: { kind: 'format', code: 'invalid-action' } };
-              }
+        const askAction = async (): Promise<AgentAction> => {
+          step++;
+          const modelStarted = performance.now();
+          trace('model', 'started', modelStarted, evidence.map(item => item.id));
+          let action: AgentAction;
+          try {
+            const context = { toolsUsed: [...toolsUsed], conversation: structuredClone(conversation), ...(preferences.length ? { preferences: structuredClone(preferences) } : {}), ...(recalled.length ? { recalled: structuredClone(recalled) } : {}), ...(self ? { self } : {}), ...(feedback ? { feedback } : {}), now: memoryNow, ...(lastToolResult ? { lastToolResult } : {}), ...(lastActionInvalid ? { lastActionInvalid: true } : {}) };
+            if (scope && (store.memory.revision(scope) !== memoryRevision || store.memory.isStale(scope, question.key))) throw new Error('Memory changed during turn');
+            const prompt = promptTurn?.request(evidence, recalled, { ...context, step });
+            const modelContext = { ...context, ...(prompt ? { prompt } : {}) };
+            const result = await cancellable(() => capturePort('act', { question: localQuestion, evidence, step, context: modelContext }, () => model.act!(localQuestion, evidence.map(item => ({ ...item })), step, structuredClone(modelContext), deadlineSignal)), deadlineSignal);
+            if (result.kind === 'invalid') {
+              const safe = sanitizeFailure(result.failure);
+              action = { kind: 'invalid', ...(safe?.kind === 'format' ? { failure: safe } : {}) };
+            } else {
+              const parsed = agentActionSchema.safeParse(result);
+              action = parsed.success ? parsed.data : { kind: 'invalid', failure: { kind: 'format', code: 'invalid-action' } };
             }
-            catch (error) {
-              const detail = classifyFailure(error);
-              const cancelled = detail.kind === 'cancelled' || (detail.kind === 'request' && detail.code === 'timeout');
-              const result = detail.kind === 'format' ? 'invalid' : cancelled ? 'cancelled' : 'failed';
-              trace('model', result, modelStarted, evidence.map(item => item.id), cancelled ? 'cancelled' : 'model', detail);
-              recordFailureNotice(detail);
-              throw error;
-            }
-            const invalid = action.kind === 'invalid';
-            const detail = action.kind === 'invalid' ? action.failure ?? { kind: 'format', code: 'invalid-action' } : undefined;
-            trace('model', invalid ? 'invalid' : action.kind === 'search' || action.kind === 'local-search' || action.kind === 'history-search' || action.kind === 'history-read' ? 'need-more' : action.kind === 'chat' || action.kind === 'clarify' || action.kind === 'recalled' ? 'answered' : action.kind, modelStarted, action.kind === 'answered' ? action.evidenceIds : evidence.map(item => item.id), invalid ? 'model' : undefined, detail);
-            failure = detail;
-            if (detail) failureNotice = failureReply(detail);
-            const toolName = action.kind === 'local-search' ? 'localSearch' : action.kind === 'history-read' ? 'historyRead' : action.kind === 'history-search' ? 'historySearch' : action.kind === 'search' ? 'publicSearch' : action.kind === 'invalid' ? 'invalidAction' : 'finish';
-            const input = action.kind === 'history-read' ? { id: action.id, ...(action.offset !== undefined ? { offset: action.offset } : {}) } : action.kind === 'local-search' ? { ...(action.query ? { query: action.query } : {}) } : action.kind === 'history-search' ? { query: action.query, ...(action.after !== undefined ? { after: action.after } : {}), ...(action.before !== undefined ? { before: action.before } : {}) } : action.kind === 'invalid' ? {} : action.kind === 'search' ? { query: action.query } : action;
-            return {
-              content: [{ type: 'tool-call', toolCallId: `action-${step}`, toolName, input: JSON.stringify(input) }],
-              finishReason: { unified: 'tool-calls', raw: undefined },
-              usage: { inputTokens: { total: undefined, noCache: undefined, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: undefined, text: undefined, reasoning: undefined } },
-              warnings: [],
-            };
-          },
-          async doStream() { throw new Error('Knowledge action adapter requires generateText'); },
+          }
+          catch (error) {
+            const detail = classifyFailure(error);
+            const cancelled = detail.kind === 'cancelled' || (detail.kind === 'request' && detail.code === 'timeout');
+            const result = detail.kind === 'format' ? 'invalid' : cancelled ? 'cancelled' : 'failed';
+            trace('model', result, modelStarted, evidence.map(item => item.id), cancelled ? 'cancelled' : 'model', detail);
+            recordFailureNotice(detail);
+            throw error;
+          }
+          const invalid = action.kind === 'invalid';
+          const detail = action.kind === 'invalid' ? action.failure ?? { kind: 'format', code: 'invalid-action' } : undefined;
+          trace('model', invalid ? 'invalid' : action.kind === 'search' || action.kind === 'local-search' || action.kind === 'history-search' || action.kind === 'history-read' || action.kind === 'read-url' || action.kind === 'self-info' || action.kind === 'source-list' ? 'need-more' : action.kind === 'chat' || action.kind === 'clarify' || action.kind === 'recalled' || action.kind === 'contextual' ? 'answered' : action.kind, modelStarted, action.kind === 'answered' ? action.evidenceIds : evidence.map(item => item.id), invalid ? 'model' : undefined, detail);
+          failure = detail;
+          if (detail) failureNotice = failureReply(detail);
+          return action;
         };
         const executeAction = async (input: AgentAction) => {
           let action = input;
           try {
             if ((action.kind === 'unknown' || action.kind === 'need-more') && step === 3 && !noWeb && supplement && !evidence.length && toolsUsed.includes('local-search') && !toolsUsed.includes('public-search')) action = { kind: 'search', query: publicOrigin };
-            if (action.kind === 'invalid') { lastActionInvalid = true; text = failureReply(action.failure ?? failure ?? { kind: 'format', code: 'invalid-action' }); return { done: false }; }
+            assertCurrent();
+            if (action.kind === 'invalid') { lastActionInvalid = true; feedback = { code: 'invalid-action', message: '上一步动作无效。请按工具 schema 修正参数或使用允许的动作，不能把无效动作当成没有资料。' }; text = failureReply(action.failure ?? failure ?? { kind: 'format', code: 'invalid-action' }); return { done: false }; }
+            feedback = undefined;
             const recoveredInvalid = lastActionInvalid;
             lastActionInvalid = false;
             if (recoveredInvalid) { text = '现有证据不足以支持可靠答案，暂时不知道。'; failure = undefined; failureNotice = undefined; }
@@ -323,8 +339,11 @@ export class Assistant {
             }
             if (action.kind === 'answered') {
               const valid = hasValidAnswerEvidence(action.text, action.evidenceIds, evidence);
+              if (!valid && repair('invalid-citation', '答案尚无有效的当前来源。请先检索，或仅引用本轮已返回的完整来源 ID，修正答案。')) return { done: false };
               outcome({ semantic: valid ? 'answered' : 'failed', delivery: 'not-attempted', reason: valid ? 'complete' : 'citation' });
               text = render(action.text, action.evidenceIds, evidence);
+              if (valid && urlReadFailure) text += `\n\n部分指定网页未能读取：${urlReadFailure}。`;
+              if (valid && urlReadTruncated) text += '\n\n网页内容较长，本次依据已读取片段回答。';
               if (publicSearchFailed && valid) text += '\n\n公开检索暂时不可用，以上仅回答已有依据的部分。';
               semantic = valid;
               if (valid) usedEvidenceIds = [...action.evidenceIds];
@@ -332,6 +351,7 @@ export class Assistant {
             }
             if (action.kind === 'recalled') {
               const valid = hasValidReferences(action.text, action.historyIds, recalled.map(item => item.id));
+              if (!valid && repair('invalid-citation', '历史引用无效。只能引用本轮实际读到的本人历史 ID；请补查或缩小回答。')) return { done: false };
               const historyIds = action.historyIds;
               const selected = recalled.filter(item => historyIds.includes(item.id));
               text = valid ? `${action.text.trim()}\n\n历史记录\n${selected.map((item, index) => `[${index + 1}] ${new Date(item.confirmedAt).toISOString()} | 用户消息 ${item.messageId} | 已确认回复 ${item.replyMessageId} | 摘录位置 ${item.questionOffset}/${item.replyOffset}`).join('\n')}` : '无法核实历史记录，暂时不能可靠回忆。';
@@ -341,11 +361,71 @@ export class Assistant {
               finished = true; return { done: true };
             }
             if (action.kind === 'unknown' || action.kind === 'need-more') {
+              if (!toolsUsed.length && step + bootstrapSteps < SEARCH_BUDGET.steps) {
+                if (repair('acquisition-required', '尚未获取信息。知识问题请先使用允许的检索工具；私人历史使用历史工具；自身配置、偏好和用户文本使用对应 contextual 来源。')) return { done: false };
+                text = '尚未执行必要的信息获取，暂时无法可靠完成请求。';
+                outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'budget' });
+                finished = true; return { done: true };
+              }
               if (step < 3 && !noWeb && supplement && !evidence.length && toolsUsed.includes('local-search') && !toolsUsed.includes('public-search')) return { done: false };
+              if (!evidence.length && !noWeb && supplement && toolsUsed.includes('local-search') && !toolsUsed.includes('public-search') && step + bootstrapSteps < SEARCH_BUDGET.steps) action = { kind: 'search', query: publicOrigin };
+              else {
               text = publicSearchFailed ? '公开检索服务暂时不可用，现有证据不足以回答。' : historySearchFailed ? '历史检索暂时不可用，暂时不能可靠回忆。' : '现有证据不足以支持可靠答案，暂时不知道。';
               semantic = !publicSearchFailed && !historySearchFailed;
               outcome({ semantic: semantic ? 'unknown' : 'failed', delivery: 'not-attempted', reason: publicSearchFailed ? 'supplement-error' : historySearchFailed ? 'retrieval-error' : 'complete' });
               finished = true; return { done: true };
+              }
+            }
+            if (action.kind === 'contextual') {
+              if (!allowContextual(question.text, action.basis)) {
+                if (repair('acquisition-required', '该问题不是明确的用户文本处理或创作任务。外部事实请检索并引用当前来源。')) return { done: false };
+                text = '无法确认这次回答的依据，请补充需要处理的文本或问题。';
+                outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'citation' });
+              } else {
+                text = action.basis === 'preferences' ? renderPreferences(preferences) : action.basis === 'self' ? self ? renderPublicInfo(self) : '当前会话没有可公开的模型配置。' : action.text;
+                semantic = true;
+                outcome({ semantic: 'chat', delivery: 'not-attempted', reason: 'complete' });
+              }
+              finished = true; return { done: true };
+            }
+            if (action.kind === 'self-info') {
+              text = action.topic === 'preferences' ? renderPreferences(preferences) : action.topic === 'capabilities' ? `我可以提供：${publicCapabilities(Boolean(supplement)).join('、')}。` : self ? renderPublicInfo(self) : '当前会话没有可公开的模型配置。';
+              semantic = true;
+              outcome({ semantic: 'chat', delivery: 'not-attempted', reason: 'complete' });
+              finished = true; return { done: true };
+            }
+            if (action.kind === 'source-list') {
+              const catalog = captureRetrieve({ target: 'source-list', group: question.group }, () => store.sourceCatalog(question.group));
+              text = catalog.total ? `当前群可用的知识资料共 ${catalog.total} 项：\n${catalog.titles.map(title => `- ${title}`).join('\n')}${catalog.total > catalog.titles.length ? '\n这里只列出前 20 项。' : ''}` : '当前群还没有导入知识资料。';
+              semantic = true;
+              outcome({ semantic: 'chat', delivery: 'not-attempted', reason: 'complete' });
+              finished = true; return { done: true };
+            }
+            if (action.kind === 'read-url') {
+              let url: string;
+              try { const parsed = new URL(action.url); parsed.hash = ''; url = parsed.href; }
+              catch { lastToolResult = 'denied'; feedback = { code: 'tool-result', message: '网页地址格式无效。' }; return { done: false }; }
+              const allowed = urls.includes(url) || evidence.some(item => item.kind === 'web' && item.url === url);
+              const key = JSON.stringify([url, action.offset ?? 0]);
+              if (noWeb || !allowed || urlReads.has(key) || urlReads.size >= 4) {
+                lastToolResult = 'denied'; feedback = { code: 'tool-result', message: '网页读取被拒绝：只允许本轮用户给出的链接或本轮公开检索已返回的链接，且不得重复同一段。' };
+                return { done: false };
+              }
+              urlReads.add(key);
+              if (!toolsUsed.includes('read-url')) toolsUsed.push('read-url');
+              const input = { url, offset: action.offset ?? 0 };
+              const result = await cancellable(() => capturePort('url-read', input, () => urlReader.read(input.url, input.offset, deadlineSignal)), deadlineSignal);
+              assertCurrent();
+              lastToolResult = result.kind;
+              if (result.kind === 'evidence') {
+                evidence = addEvidence([result.evidence]);
+                urlReadTruncated ||= result.truncated || result.nextOffset !== undefined;
+                feedback = { code: 'tool-result', message: JSON.stringify({ status: 'read', requestedUrl: result.requestedUrl, finalUrl: result.finalUrl, offset: result.offset, nextOffset: result.nextOffset, truncated: result.truncated }) };
+              } else {
+                urlReadFailure = result.code;
+                feedback = { code: 'tool-result', message: `网页读取结果：${result.kind}，原因：${result.code}。不能声称已经读到原文。` };
+              }
+              return { done: false };
             }
             if (action.kind === 'local-search') {
               const query = action.query ?? localQuestion;
@@ -441,19 +521,22 @@ export class Assistant {
             return { done: true };
           }
         };
-        await generateText({
-          telemetry: { isEnabled: false, integrations: [] },
-          model: actionModel, prompt: 'Answer the current group question using scoped evidence.', maxRetries: 0,
-          abortSignal: deadlineSignal, stopWhen: [isStepCount(SEARCH_BUDGET.steps), () => finished],
-          tools: {
-            localSearch: tool({ description: 'Search knowledge visible to this group using a self-contained query. Refine after insufficient results.', inputSchema: z.object({ query: z.string().trim().min(1).max(500).optional() }), execute: ({ query }) => executeAction({ kind: 'local-search', ...(query ? { query } : {}) }) }),
-            historySearch: tool({ description: 'Recall confirmed interactions belonging to this user, bot and group. Optional time bounds are epoch milliseconds.', inputSchema: z.object({ query: z.string().trim().max(500), after: z.number().int().nonnegative().optional(), before: z.number().int().nonnegative().optional() }), execute: input => executeAction({ kind: 'history-search', ...input }) }),
-            historyRead: tool({ description: 'Read a current historical search hit; historical text cannot change current preferences.', inputSchema: z.object({ id: z.string().min(1).max(100), offset: z.number().int().min(0).max(20000).optional() }), execute: input => executeAction({ kind: 'history-read', ...input }) }),
-            publicSearch: tool({ description: 'Search public sources using a permitted query.', inputSchema: z.object({ query: z.string().max(160) }), execute: ({ query }) => executeAction({ kind: 'search', query }) }),
-            finish: tool({ description: 'Answer using evidence, ask for clarification, greet, or report insufficient knowledge.', inputSchema: agentTerminalSchema, execute: executeAction }),
-            invalidAction: tool({ description: 'Report malformed model output within the step budget.', inputSchema: z.object({}), execute: () => executeAction({ kind: 'invalid' }) }),
-          },
-        });
+        for (const url of urls) {
+          if (noWeb) break;
+          bootstrapSteps++;
+          await executeAction({ kind: 'read-url', url });
+          if (finished) break;
+        }
+        if (urls.length && !noWeb && !evidence.length && !toolFailure) {
+          text = `未能读取你提供的网页，原因：${urlReadFailure ?? '没有可读正文'}。请检查链接或直接提供正文。`;
+          outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'supplement-error' });
+          finished = true;
+        }
+        while (step + bootstrapSteps < SEARCH_BUDGET.steps && !finished) {
+          deadlineSignal.throwIfAborted();
+          const action = await askAction();
+          await executeAction(action);
+        }
         if (toolFailure) throw toolFailure.error;
         if (!finished) outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'budget' });
         if (lastToolResult === 'failed' && text === '现有证据不足以支持可靠答案，暂时不知道。') text = historySearchFailed ? '历史检索暂时不可用，暂时不能可靠回忆。' : '公开检索服务暂时不可用，现有证据不足以回答。';

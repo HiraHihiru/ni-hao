@@ -4,7 +4,7 @@ OpenAI Agent 逐步追加工具结果和执行状态。QQ 回复确认送达后�
 
 ## 离线证明
 
-`npm run verify` 的 `cache-case-offline` 阶段使用实际 Assistant、SQLite 和 OpenAI SDK。两组请求都经过本地检索、引用检查和合成发送确认。对照用例检查候选组在工具步骤和已确认回合之间保留相同的请求前缀。`cache-case.json` 保存逐回合结果和合成用量。单独复跑：
+`npm run verify` 的 `cache-case-offline` 阶段使用实际 Assistant、SQLite 和 OpenAI SDK。两组请求都经过本地检索、引用检查和合成发送确认。对照用例按所选协议检查前缀：原生 tools 检查回合内追加，显式 JSON 模式另可检查跨回合完整前缀。原生模式跨回合不持久化供应商工具消息，只复用首次工具调用前的初始前缀。`cache-case.json` 保存逐回合结果和合成用量。单独复跑：
 
 ```powershell
 node scripts/cache-acceptance.mjs --pairs 1

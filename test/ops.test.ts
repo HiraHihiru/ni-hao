@@ -74,7 +74,9 @@ test('Windows ops owns only its startup, checks live handles, and cleans failed 
     assert.equal(second.owned, true); assert.equal(authenticated, 2);
     const retainedReceipt = originalReceipt;
     assert.equal((await ops('stop')).status, 'stopped'); originalReceipt = undefined;
-    assert.equal((await ops('status')).diagnosis.runtimeStatus, 'not-running');
+    const stopped = await ops('status');
+    assert.equal(stopped.diagnosis.runtimeStatus, 'not-running');
+    assert.equal(stopped.diagnosis.lifecycle, 'stopping');
     assert.equal(existsSync(receiptPath), false);
     writeFileSync(receiptPath, retainedReceipt);
     const recovered = await ops('start');
@@ -130,3 +132,4 @@ test('Windows ops owns only its startup, checks live handles, and cleans failed 
     rmSync(root, { recursive: true, force: true });
   }
 });
+

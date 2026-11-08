@@ -47,12 +47,13 @@ test('explicit preference commands bypass model and persist even when acknowledg
   } finally { f.close(); }
 });
 
-test('preferences are fresh scoped data and forget removes stale conversation and searchable echoes', async () => {
+test('preferences are fresh scoped data and forget clears current context while preserving history', async () => {
   const seen: AgentContext[] = [];
   const f = fixture({ async answer() { return { kind: 'unknown' }; }, async act(_q, _e, _s, context) { seen.push(context); return { kind: 'chat', text: '这是一条普通回应。' }; } });
   try {
     await f.app.handle(event(1, '记住，SYNTHETIC_PRIVATE_PREFERENCE'));
     await f.app.handle(event(2, '你好'));
+    const original = f.store.memory.search(scope, '')[0]!;
     assert.match(JSON.stringify(seen.at(-1)!.preferences), /SYNTHETIC_PRIVATE_PREFERENCE/);
     await f.app.handle(event(3, '你好', 8));
     assert.equal(seen.at(-1)!.preferences, undefined);
@@ -68,6 +69,12 @@ test('preferences are fresh scoped data and forget removes stale conversation an
     assert.equal(seen.at(-1)!.preferences, undefined);
     assert.equal(seen.at(-1)!.conversation?.history.length, 0);
     assert.doesNotMatch(JSON.stringify(f.store.memory.search(scope, '')), /SYNTHETIC_PRIVATE_PREFERENCE|简体中文/);
+    const retained = f.store.memory.readHistory(scope, { id: original.id });
+    assert.equal(retained.kind, 'detail');
+    if (retained.kind === 'detail') {
+      assert.equal(retained.question, '你好');
+      assert.equal(retained.reply, original.reply);
+    }
   } finally { f.close(); }
 });
 
@@ -140,8 +147,8 @@ test('recovering an ordinary pre-deletion request never restores its old text to
     assert.equal(calls, 0);
     assert.equal(f.store.memory.search(scope, '').length, 0);
     assert.doesNotMatch(JSON.stringify(f.sent), /SYNTHETIC_OLD_PRIVATE_TEXT/);
-    assert.match(f.sent.at(-1)!, /旧请求/);
-    assert.equal(f.store.state(question(1).key), 'sent');
+    assert.equal(f.sent.length, 1, 'a scrubbed request must not be sent or recovered');
+    assert.equal(f.store.state(question(1).key), 'failed');
   } finally { f.close(); }
 });
 
@@ -153,5 +160,31 @@ test('asking whether bot remembers does not create preferences or clear existing
     assert.equal(f.store.memory.preferences(scope).length, 0);
     assert.equal(f.store.memory.search(scope, '').length, 2);
     assert.doesNotMatch(f.sent.at(-1)!, /已保存偏好/);
+  } finally { f.close(); }
+});
+
+test('history pagination only advances after confirmed delivery and lists failed questions', async () => {
+  let calls = 0;
+  const f = fixture({ async answer() { return { kind: 'unknown' }; }, async act() { calls++; return { kind: 'chat', text: '确认的普通回复' }; } });
+  try {
+    for (let id = 1; id <= 11; id++) await f.app.handle(event(id, `分页问题_${id}`));
+    f.setDelivery({ kind: 'failed' });
+    await f.app.handle(event(12, '没有送达的失败问题'));
+    f.setDelivery({ kind: 'confirmed', messageId: 'history-list' });
+    await f.app.handle(event(13, '/历史 今天'));
+    assert.match(f.sent.at(-1)!, /找到 12 个问题，已显示 10 个/);
+    f.setDelivery({ kind: 'unknown' });
+    assert.equal((await f.app.handle(event(14, '继续'))).kind, 'uncertain');
+    const uncertainPage = f.sent.at(-1)!;
+    assert.match(uncertainPage, /已显示 12 个/);
+    assert.match(uncertainPage, /没有送达的失败问题.*处理或发送失败/);
+    f.setDelivery({ kind: 'confirmed', messageId: 'confirmed-next-page' });
+    await f.app.handle(event(15, '继续'));
+    assert.equal(f.sent.at(-1), uncertainPage, 'unknown delivery must not consume the next page');
+    await f.app.handle(event(16, '展开第12个'));
+    assert.match(f.sent.at(-1)!, /没有送达的失败问题/);
+    assert.match(f.sent.at(-1)!, /没有可读取的确认回复/);
+    assert.doesNotMatch(f.sent.at(-1)!, /确认的普通回复/);
+    assert.equal(calls, 12, 'list, continue and detail requests bypass the model');
   } finally { f.close(); }
 });

@@ -16,6 +16,7 @@ import { importNotionSnapshot } from './notion-snapshot.ts';
 import { diagnose } from './diagnostics.ts';
 import { modelAcceptance } from './model-acceptance.ts';
 import { PublicSupplement } from './supplement.ts';
+import { modelRequestSettings } from './model-settings.ts';
 import { TavilySearch } from './public-web.ts';
 
 function configuredSupplement(): Supplement {
@@ -27,11 +28,11 @@ export function configuredModel(signal?: AbortSignal): AnswerModel {
   if (identity.provider === 'openai') {
     const key = process.env.OPENAI_API_KEY;
     if (!key) throw new Error('OPENAI_API_KEY is not configured');
-    return new OpenAIModel({ apiKey: key, model: identity.model, baseUrl: process.env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1', signal });
+    return new OpenAIModel({ apiKey: key, model: identity.model, baseUrl: process.env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1', ...modelRequestSettings(process.env), signal });
   }
   const key = process.env.COMMANDCODE_API_KEY;
   if (!key) throw new Error('COMMANDCODE_API_KEY is not configured');
-  return new CommandCodeModel({ apiKey: key, model: identity.model, baseUrl: process.env.COMMANDCODE_BASE_URL ?? 'https://api.commandcode.ai/provider/v1', signal });
+  return new CommandCodeModel({ apiKey: key, model: identity.model, baseUrl: process.env.COMMANDCODE_BASE_URL ?? 'https://api.commandcode.ai/provider/v1', ...modelRequestSettings(process.env), signal });
 }
 
 function fileText(filename: string, maxBytes: number): string {

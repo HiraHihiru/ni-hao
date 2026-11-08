@@ -12,7 +12,7 @@ type Wire = { input: { role: string; content: string | { type: string; text: str
 
 test('actual Responses wire preserves complete request prefix across tools and confirmed rounds', async () => {
   const wire: Wire[] = [];
-  const model = new OpenAIModel({ apiKey: 'synthetic', model: 'gpt-6-luna', baseUrl: 'https://example.invalid' }, async (_url, init) => { wire.push(JSON.parse(String(init?.body))); return openaiResponse({ kind: 'unknown' }); });
+  const model = new OpenAIModel({ apiKey: 'synthetic', model: 'gpt-6-luna', baseUrl: 'https://api.openai.com/v1' }, async (_url, init) => { wire.push(JSON.parse(String(init?.body))); return openaiResponse({ kind: 'unknown' }); });
   const conversation: ConversationState = { history: [] };
   const turn = new PromptTurn({ format: model.promptIdentity, revision: 0, key: 'round1', question: '长期记忆怎么实现', preferences: [], conversation });
   const request = async (builder: PromptTurn, question: string, step: number, items: Evidence[], state: ConversationState) => {
@@ -105,7 +105,8 @@ test('changing resolved cache policy changes prompt identity before old marker m
   const explicit = new OpenAIModel({ ...config, promptCache: 'explicit' });
   const automatic = new OpenAIModel(config);
   assert.notEqual(implicit.promptIdentity, explicit.promptIdentity);
-  assert.equal(explicit.promptIdentity, automatic.promptIdentity);
+  assert.equal(implicit.promptIdentity, automatic.promptIdentity);
+  assert.equal(explicit.promptIdentity, new OpenAIModel({ ...config, baseUrl: 'https://api.openai.com/v1' }).promptIdentity);
 });
 
 test('legacy model requests omit cached old evidence while retaining semantic history', () => {
@@ -118,4 +119,22 @@ test('legacy model requests omit cached old evidence while retaining semantic hi
   const messages = groundedMessages('新问题', [], { toolsUsed: [], conversation });
   assert.match(messages[1].content, /已确认回复/);
   assert.doesNotMatch(messages[1].content, /OLD_EVIDENCE_CANARY|promptEpoch/);
+});
+
+test('compatible endpoint can omit provider schema while retaining local validation and no explicit cache fields', async () => {
+  const wires: Record<string, unknown>[] = [];
+  let value: unknown = { kind: 'chat', text: '合成回复' };
+  const model = new OpenAIModel({ apiKey: 'synthetic', model: 'gpt-6-luna', baseUrl: 'https://example.invalid', structuredOutput: 'prompt' }, async (_url, init) => {
+    wires.push(JSON.parse(String(init?.body)));
+    return openaiResponse(value);
+  });
+  assert.equal((await model.act('你好', [], 1, { toolsUsed: [] })).kind, 'chat');
+  assert.equal(wires[0]!.text, undefined);
+  assert.equal(wires[0]!.prompt_cache_options, undefined);
+  assert.doesNotMatch(JSON.stringify(wires[0]!.input), /prompt_cache_breakpoint/);
+  value = { kind: 'answered', text: '没有来源的输出' };
+  assert.equal((await model.act('当前问题', [], 1, { toolsUsed: [] })).kind, 'invalid');
+  assert.equal(wires.length, 2, 'invalid output must not cause an automatic retry');
+  const schemaModel = new OpenAIModel({ apiKey: 'synthetic', model: 'gpt-6-luna', baseUrl: 'https://example.invalid' });
+  assert.notEqual(model.promptIdentity, schemaModel.promptIdentity);
 });

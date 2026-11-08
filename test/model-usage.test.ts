@@ -47,6 +47,10 @@ test('capture-disabled Assistant persists numerical cache usage and diagnose exp
     assert.equal(report.modelUsage?.length, 1);
     assert.equal(report.modelUsage![0]!.cachedInputTokens, 8);
     assert.equal(report.modelUsage![0]!.cacheWriteTokens, 10);
+    assert.equal(report.modelProgress?.length, 1);
+    assert.equal(report.modelProgress![0]!.endReason, 'success');
+    assert.equal(report.modelProgress![0]!.httpStatus, 200);
+    assert.equal(typeof report.modelProgress![0]!.firstEventMs, 'number');
     assert.doesNotMatch(JSON.stringify(report), /PRIVATE_QUESTION_CANARY|PRIVATE_REPLY_CANARY|CONFIG_SECRET_CANARY/);
     const db = new DatabaseSync(dbFile, { readOnly: true });
     try {
@@ -55,6 +59,7 @@ test('capture-disabled Assistant persists numerical cache usage and diagnose exp
       assert.doesNotMatch(JSON.stringify(rows), /PRIVATE_|SECRET_/);
     } finally { db.close(); }
     assert.deepEqual(store.modelUsage(groupScope('102'), '1'), []);
+    assert.deepEqual(store.modelProgress(groupScope('102'), '1'), []);
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -66,4 +71,25 @@ test('normalized compatible SDK defaults never turn missing raw counts into meas
   assert.equal(observed.cachedInputTokens, undefined);
   const partial = modelUsage('commandcode', { ...usage, raw: { completion_tokens: 12 } }, 1);
   assert.equal(partial.inputTokens, undefined);
+});
+
+
+test('capture-disabled request failure retains numeric progress without response or configuration text', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qqbot-failed-progress-'));
+  const dbFile = join(dir, 'db.sqlite');
+  const store = new KnowledgeStore(dbFile);
+  const group = groupScope('101');
+  let requests = 0;
+  const model = new OpenAIModel({ apiKey: 'CONFIG_SECRET_CANARY', model: 'gpt-6-luna', baseUrl: 'https://example.invalid' }, async () => { requests++; return new Response('PRIVATE_UPSTREAM_CANARY', { status: 429 }); });
+  try {
+    const app = new Assistant({ store, model, groups: new Set([group]), selfId: '42', transport: { async send() { return { kind: 'confirmed', messageId: 'notice' }; } } });
+    await app.handle({ post_type: 'message', message_type: 'group', self_id: 42, group_id: 101, user_id: 7, message_id: 1, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: 'PRIVATE_QUESTION_CANARY' } }] });
+    const report = diagnose(dbFile, '101', '1');
+    assert.equal(requests, 1);
+    assert.equal(report.modelProgress?.length, 1);
+    assert.equal(report.modelProgress![0]!.endReason, 'failure');
+    assert.equal(report.modelProgress![0]!.httpStatus, 429);
+    assert.equal(report.modelProgress![0]!.firstEventMs, undefined);
+    assert.doesNotMatch(JSON.stringify(report), /PRIVATE_|CONFIG_SECRET_CANARY/);
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });

@@ -53,5 +53,10 @@ test('real CLI reuses confirmed Responses messages across restart and invalidate
     replay(`忘掉，${preferenceId}`);
     replay('遗忘后的问题');
     assert.doesNotMatch(JSON.stringify(wires().at(-1)), /PRIVATE_CACHE_PREFERENCE|第一轮合成问题|第二轮合成问题/);
+    const retained = new DatabaseSync(database, { readOnly: true });
+    try {
+      assert.equal(retained.prepare("SELECT COUNT(*) AS n FROM history_entries WHERE question IN ('第一轮合成问题','第二轮合成问题') AND state='confirmed-answer'").get()!.n, 2);
+      assert.equal(retained.prepare('SELECT COUNT(*) AS n FROM memory_preferences').get()!.n, 0);
+    } finally { retained.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -3,6 +3,7 @@ import { parseArgs } from 'node:util';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { OpenAIModel } from '../src/model.ts';
+import { modelRequestSettings } from '../src/model-settings.ts';
 import { Assistant } from '../src/assistant.ts';
 import { KnowledgeStore } from '../src/store.ts';
 import { groupScope } from '../src/domain.ts';
@@ -70,7 +71,7 @@ if (values.live && !process.env.OPENAI_API_KEY) {
         if (values.live) observation.durationMs = performance.now() - started;
       }
     };
-    const actual = new OpenAIModel({ apiKey: values.live ? process.env.OPENAI_API_KEY : 'synthetic', model: modelId, baseUrl: values.live ? process.env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1' : 'https://cache-acceptance.invalid/v1', promptCache: arm === 'baseline' ? 'implicit' : 'auto', promptCacheKey: `${PROMPT_FORMAT}:acceptance:${arm}` }, request);
+    const actual = new OpenAIModel({ apiKey: values.live ? process.env.OPENAI_API_KEY : 'synthetic', model: modelId, baseUrl: (values.live ? process.env.OPENAI_BASE_URL : undefined) ?? 'https://api.openai.com/v1', ...modelRequestSettings(values.live ? process.env : {}), promptCache: arm === 'baseline' ? 'implicit' : 'auto', promptCacheKey: `${PROMPT_FORMAT}:acceptance:${arm}` }, request);
     const model = arm === 'candidate' ? actual : { answer: actual.answer.bind(actual), act: actual.act.bind(actual) };
     const store = new KnowledgeStore(':memory:');
     const sends = [];

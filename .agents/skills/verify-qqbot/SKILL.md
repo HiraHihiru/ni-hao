@@ -45,9 +45,11 @@ Windows 行为套件同时通过真实 PowerShell 和回环 OneBot 驱动手动 
 
 `run` 还在独立数据库上驱动 model-check 的合成代表问题、错误群失败与 diagnose 的只读查询，确认这些命令不创建消息账本记录。model-acceptance.json 和 diagnosis.json 保留结果。真实模型验收需要另行加载个人配置执行 model-check，不属于默认离线运行。
 
-`run` 同时执行 `scripts/web-case.mjs` 的公开代表用例。默认离线用例在全新 SQLite 与事件上使用空知识库，驱动真实 `Assistant` 的 应用控制的工具循环和 `PublicSupplement → TavilySearch → PublicHttpFetcher.forTesting` 链路；合成 Agent 依次选择本地检索、提出公开查询并基于抓取证据回答。假 DNS、Tavily JSON 和网页仍经过生产正文提取、6000 字符摘录与引用渲染。记录每个 Agent 动作、实际补充查询和回答模型调用；捕获传输只记录回复并返回确认。最终核对搜索 POST 查询词、实际页面 GET、回答调用已见过的网页证据、必需回答词、HTTPS 来源、预算和 `sent` 账本。该用例验证 应用循环与工具执行边界，不验证真实模型选择质量。
+`run` 同时执行 `scripts/web-case.mjs` 的公开代表用例。默认离线用例在全新 SQLite 与事件上使用空知识库，驱动真实 `Assistant` 的应用控制工具循环和 `PublicSupplement → TavilySearch → PublicHttpFetcher.forTesting` 链路；合成 Agent 依次选择本地检索、提出公开查询并基于抓取证据回答。假 DNS、Tavily JSON 和网页仍经过生产正文提取、6000 字符摘录与引用渲染。记录每个 Agent 动作、实际补充查询和回答模型调用；捕获传输只记录回复并返回确认。最终核对搜索 POST 查询词、实际页面 GET、回答调用已见过的网页证据、必需回答词、HTTPS 来源、预算和 `sent` 账本。该用例验证应用循环与工具执行边界，不验证真实模型选择质量。
 
 默认 `run` 也执行 `cache-case-offline`，在禁止联网的子进程中通过真实 Assistant 驱动两轮有来源的问答并比较请求前缀。`cache-case.json` 保存证据。`features.json` 单列供应商缓存对照未执行。复跑方法、生命周期测试和真实服务前提见[提示词缓存功能地图](features/prompt-caching.md)。
+
+行为套件同时执行 `followup-cli`、`followup-runtime`、`citation-boundary` 和 `supplement-failure`，检查引用格式修正、本人短会话解释、拒绝通知分类、公开查询去重以及 search/page 白名单错误。新的 capture 使用 schema 6，旧 1–5 仅可查看。`features.json` 单列这些功能回归与尚未进行的真实对话质量验收。
 
 ## Captured web QA
 

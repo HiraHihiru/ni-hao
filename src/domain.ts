@@ -1,7 +1,7 @@
 export type { SendResult } from './send-diagnostic.ts';
 import type { SendResult } from './send-diagnostic.ts';
 import type { SendDiagnostic } from './send-diagnostic.ts';
-import type { FailureDetail, FormatFailureDetail } from './model-failure.ts';
+import type { FailureDetail, FormatFailureDetail, SupplementFailureDetail } from './model-failure.ts';
 
 export type GroupScope = string & { readonly __group: unique symbol };
 
@@ -40,9 +40,10 @@ export type ModelResult =
   | { kind: 'need-more' }
   | { kind: 'unknown' };
 
-export type AgentTerminal = ModelResult | { kind: 'chat'; text: string } | { kind: 'clarify'; text: string; options: string[] } | { kind: 'recalled'; text: string; historyIds: string[] } | { kind: 'contextual'; basis: 'self' | 'preferences' | 'user-text' | 'creative'; text: string };
+export type AgentTerminal = ModelResult | { kind: 'chat'; text: string } | { kind: 'clarify'; text: string; options: string[] } | { kind: 'recalled'; text: string; historyIds: string[] } | { kind: 'contextual'; basis: 'self' | 'preferences' | 'user-text' | 'creative'; text: string } | { kind: 'contextual'; basis: 'conversation'; replyId: string; quote: string; text: string };
 export type AgentAction = AgentTerminal | { kind: 'search'; query: string } | { kind: 'local-search'; query?: string } | { kind: 'history-search'; query: string; after?: number; before?: number } | { kind: 'history-read'; id: string; offset?: number } | { kind: 'read-url'; url: string; offset?: number } | { kind: 'self-info'; topic: 'runtime' | 'preferences' | 'capabilities' } | { kind: 'source-list' } | { kind: 'invalid'; failure?: FormatFailureDetail };
 export interface PublicModelInfo { provider: string; configuredModel: string }
+export interface ConversationReply { id: string; text: string }
 export interface AgentFeedback { code: 'invalid-action' | 'invalid-citation' | 'acquisition-required' | 'tool-result'; message: string }
 export interface AgentContext {
   conversation?: import('./conversation.ts').ConversationState;
@@ -56,6 +57,7 @@ export interface AgentContext {
   prompt?: import('./prompt-context.ts').PromptRequest;
   self?: PublicModelInfo & { capabilities: readonly string[] };
   feedback?: AgentFeedback;
+  replies?: readonly ConversationReply[];
 }
 
 export interface AnswerModel {
@@ -81,7 +83,7 @@ export type SupplementResult =
   | { kind: 'evidence'; evidence: Evidence[] }
   | { kind: 'denied' }
   | { kind: 'empty' }
-  | { kind: 'failed' };
+  | { kind: 'failed'; failure?: SupplementFailureDetail };
 
 export interface Supplement {
   retrieve(question: string, proposedQuery?: string, signal?: AbortSignal): Promise<SupplementResult>;

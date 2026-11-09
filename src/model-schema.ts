@@ -21,7 +21,10 @@ const clarifySchema = z.object({
   options: z.array(z.string().trim().min(1).max(160).refine(noLinksOrPaths)).min(2).max(5).refine(values => new Set(values).size === values.length),
 }).strict();
 const recalledSchema = z.object({ kind: z.literal('recalled'), text: z.string().trim().min(1).max(6000), historyIds: z.array(z.string().max(100)).min(1).max(4) }).strict();
-const contextualSchema = z.object({ kind: z.literal('contextual'), basis: z.enum(['self', 'preferences', 'user-text', 'creative']), text: z.string().trim().min(1).max(6000) }).strict();
+const contextualSchema = z.discriminatedUnion('basis', [
+  z.object({ kind: z.literal('contextual'), basis: z.enum(['self', 'preferences', 'user-text', 'creative']), text: z.string().trim().min(1).max(6000) }).strict(),
+  z.object({ kind: z.literal('contextual'), basis: z.literal('conversation'), replyId: z.string().min(1).max(100), quote: z.string().trim().min(1).max(500), text: z.string().trim().min(1).max(6000) }).strict(),
+]);
 export const agentTerminalSchema = z.discriminatedUnion('kind', [answeredSchema, z.object({ kind: z.literal('need-more') }), z.object({ kind: z.literal('unknown') }), chatSchema, clarifySchema, recalledSchema, contextualSchema]);
 
 export const agentActionSchema = z.discriminatedUnion('kind', [

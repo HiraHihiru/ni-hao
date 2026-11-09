@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -16,16 +16,17 @@ function fixture() {
     assert.equal(child.status, 0, child.stderr);
     return JSON.parse(child.stdout);
   };
-  const replay = (question: string) => {
+  let messageId = 0;
+  const replay = (question: string, capture = false) => {
     const event = join(dir, 'event.json');
-    writeFileSync(event, JSON.stringify({ post_type: 'message', message_type: 'group', self_id: 42, group_id: 101, user_id: 7, message_id: 1,
+    writeFileSync(event, JSON.stringify({ post_type: 'message', message_type: 'group', self_id: 42, group_id: 101, user_id: 7, message_id: ++messageId,
       message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: question } }] }));
-    return run(['replay', '--db', database, '--group', '101', '--self', '42', '--event', event]);
+    return run(['replay', '--db', database, '--group', '101', '--self', '42', '--event', event, ...(capture ? ['--capture-dir', join(dir, 'captures'), '--trace-endpoint', 'http://127.0.0.1:19998/v1/traces'] : [])]);
   };
   const doc = join(dir, 'guide.md');
   writeFileSync(doc, '# 引用资料\n\n引用应使用应用提供的来源。');
   run(['import', '--db', database, '--group', '101', doc]);
-  return { database, replay, close() { rmSync(dir, { recursive: true, force: true }); } };
+  return { database, replay, replayCaptures() { for (const name of readdirSync(join(dir, 'captures'))) assert.equal(run(['trace-replay', '--capture', join(dir, 'captures', name)]).status, 'matched'); }, close() { rmSync(dir, { recursive: true, force: true }); } };
 }
 
 test('native CLI never publishes provider citation syntax or internal source handles', () => {
@@ -46,5 +47,17 @@ test('native CLI rejected public queries are notices and do not enter semantic r
       assert.equal(db.prepare('SELECT state FROM history_entries WHERE message_id=?').get('1')!.state, 'confirmed-notice');
       assert.equal(db.prepare("SELECT count(*) n FROM history_entries WHERE state='confirmed-answer'").get()!.n, 0);
     } finally { db.close(); }
+  } finally { f.close(); }
+});
+
+
+test('native CLI discusses a confirmed reply and replays its exact local sources', () => {
+  const f = fixture();
+  try {
+    f.replay('先说一句', true);
+    const reply = f.replay('解释你刚才的回复', true);
+    assert.match(reply.text, /刚才.*合成回应/u);
+    assert.doesNotMatch(reply.text, /无法|来源/u);
+    f.replayCaptures();
   } finally { f.close(); }
 });

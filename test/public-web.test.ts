@@ -150,14 +150,14 @@ test('cancelling an in-flight public fetch stops its response read', async () =>
 test("search distinguishes unavailable, zero results, and invalid response", async () => {
   const unavailable = new TavilySearch({}, harness([]).fetcher);
   const denied = await unavailable.supplement("LangGraph memory");
-  assert.deepEqual(denied, { status: "temporary-failure", reason: "dependency-unavailable" });
+  assert.deepEqual(denied, { status: "temporary-failure", reason: "dependency-unavailable", phase: "search" });
 
   const zeroHarness = harness([{ headers: { "content-type": "application/json" }, chunks: ['{"results":[]}'] }]);
   assert.deepEqual(await new TavilySearch({ apiKey: "x" }, zeroHarness.fetcher).supplement("LangGraph memory"), { status: "no-evidence" });
   assert.equal(zeroHarness.calls.length, 1);
 
   const invalidHarness = harness([{ headers: { "content-type": "application/json" }, chunks: ['{"results":"bad"}'] }]);
-  assert.deepEqual(await new TavilySearch({ apiKey: "x" }, invalidHarness.fetcher).supplement("LangGraph memory"), { status: "temporary-failure", reason: "invalid-response" });
+  assert.deepEqual(await new TavilySearch({ apiKey: "x" }, invalidHarness.fetcher).supplement("LangGraph memory"), { status: "temporary-failure", reason: "invalid-response", phase: "search" });
 });
 
 test("Tavily adapter performs one search and caps page reads at its configured limit", async () => {
@@ -176,7 +176,7 @@ test("Tavily adapter performs one search and caps page reads at its configured l
 
 test("page retrieval failures remain failures rather than empty evidence", async () => {
   const { fetcher } = harness([{ headers: { 'content-type': 'application/json' }, chunks: ['{"results":[{"url":"https://example.org/page"}]}'] }, { status: 503 }]);
-  assert.deepEqual(await new TavilySearch({ apiKey: 'synthetic' }, fetcher).supplement('LangGraph memory'), { status: 'temporary-failure', reason: 'network' });
+  assert.deepEqual(await new TavilySearch({ apiKey: 'synthetic' }, fetcher).supplement('LangGraph memory'), { status: 'temporary-failure', reason: 'network', phase: 'page' });
 });
 
 test('special-purpose IPv6 destinations are blocked before any dial', async () => {

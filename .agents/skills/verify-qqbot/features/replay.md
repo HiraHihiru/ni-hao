@@ -57,7 +57,7 @@ helper 在独立合成知识上执行 representative-model-check 和 model-check
 
 Assistant 拥有唯一的最多八步执行循环，模型动作与指定 URL 预读取共享预算。OpenAI CLI 默认使用原生 tools，显式 JSON 协议与合成模型复用相同循环。SDK 每次只发起一个模型请求，不执行内层业务循环。`--agent-demo` 证明合成的“本地检索 → 回答”路径能经过 CLI、来源渲染和账本；离线 web-case 另证明“本地空检索 → 公开搜索 → 带网页引用回答”的完整假网络路径。两者都不验证真实模型的工具选择质量，也不覆盖所有 Agent 分支。
 
-`test/native-model.test.ts` 检查真实 SDK 原生工具请求、结果与调用 ID 配对、多调用整体拒绝和回合隔离。`test/task-runtime.test.ts` 检查无依据结束或非法引用的一次修正、应用生成的当前配置与偏好回复、群资料目录、URL 预读取与失败，以及文本任务的来源边界。功能回归不包含质量评分或模型竞赛。
+`test/native-model.test.ts` 检查真实 SDK 原生工具请求、结果与调用 ID 配对、多调用整体拒绝和回合隔离。`test/task-runtime.test.ts` 检查无依据结束或非法引用的一次修正、应用生成的当前配置与偏好回复、群资料目录、URL 预读取与失败，以及文本任务的来源边界。`test/followup-runtime.test.ts` 检查当前回复引用与原文核对、跨范围拒绝、过期和未知发送、查询拒绝的一次修正与通知归档，以及同查询去重。`test/followup-cli.test.ts` 用实际原生工具 CLI 检查引用标记泄漏和拒绝归档的修复。`test/citation-boundary.test.ts` 覆盖知识、回忆与传统回答路径共用的引用语法校验。功能回归不包含质量评分或模型竞赛。
 
 完整 `run` 的 `test/assistant.test.ts` 另用合成模型覆盖：不同检索顺序下保留本地和网页证据、联网失败后保留有依据的本地回答并提示、空本地资料后连续 unknown 的有界联网兜底、明确只查知识库时不搜索、无效动作在预算内重新生成、最多八步，以及整轮期限取消后不再执行后续动作。`test/openai.test.ts` 覆盖流式动作、完整性与输出边界；CommandCode 测试覆盖重复动作与冲突动作拒绝。结合 tests 日志判断这些断言，不能只凭 agentActions 的 CLI 标记宣称全部通过。
 

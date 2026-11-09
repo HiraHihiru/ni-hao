@@ -52,3 +52,5 @@ Windows 上 `test/ops.test.ts` 通过真实 PowerShell 启动器和本机 OneBot
 - ops 的 status、ready 和配置存在不代表 QQ 在线或模型健康。check-model 调用实际配置模型并消耗一次额度，默认离线套件只使用合成模型边界。Windows stop 为受归属约束的强制终止，发送不明仍按现有账本恢复规则处理，不自动重发。
 
 停止状态由真实 PowerShell 的 start/stop/restart 检查和独立 SQLite 回归共同验证。核对停止后的 lifecycle、相同实例的身份、PID 复用后的诊断，以及租约被占用、快照被替换时不写入。配置失败与超时场景使用独立数据库，不能依赖旧 PID 尚未复用。
+
+公开补充故障使用独立的 `failure.kind=supplement`，保留实际 `phase=search|page` 与固定错误码，不复用模型超时分类。`test/supplement-failure.test.ts` 检查错误码保留和原始异常不泄漏；`test/followup-runtime.test.ts` 与实际 CLI 回归检查持续查询拒绝记为通知而非可搜索回答。旧记录没有细分字段时不补推搜索接口、DNS、网页读取或反爬原因。

@@ -130,7 +130,7 @@ test('agent cannot send identifiers or credentials to public search and stops at
     supplement: { async retrieve(_q, query) { queries.push(query ?? ''); return { kind: 'empty' }; } },
     transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
   });
-  try { await app.handle({ ...event(), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: 'QQ 123456789 相关问题' } }] }); assert.deepEqual(queries, []); assert.equal(steps, 1); assert.match(replies[0]!, /数据边界/); } finally { f.close(); }
+  try { await app.handle({ ...event(), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: 'QQ 123456789 相关问题' } }] }); assert.deepEqual(queries, []); assert.equal(steps, 2); assert.match(replies[0]!, /数据边界/); } finally { f.close(); }
 });
 
 test('untrusted page titles cannot add fabricated citation links', async () => {
@@ -322,7 +322,7 @@ test('repeated local search receives bounded tool state instead of leaking an in
   } finally { f.close(); }
 });
 
-test('repeated public searches stop within the production step budget', async () => {
+test('repeated public searches execute once and stop within the production step budget', async () => {
   const f = fixture(); let steps = 0; let searches = 0; const replies: string[] = [];
   const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
     model: { async answer() { return { kind: 'unknown' }; }, async act() { steps++; return { kind: 'search', query: 'memory' }; } },
@@ -332,9 +332,10 @@ test('repeated public searches stop within the production step budget', async ()
   try {
     await app.handle(event());
     assert(steps > 4 && steps <= SEARCH_BUDGET.steps);
-    assert.equal(searches, steps);
+    assert.equal(searches, 1);
+    assert.equal(f.store.diagnostics(group, '9')?.filter(item => item.stage === 'supplement' && item.result === 'started').length, searches);
     assert.equal(replies.length, 1);
-    assert.match(replies[0]!, /没有找到资料/);
+    assert.match(replies[0]!, /不知道|证据不足/);
   } finally { f.close(); }
 });
 
@@ -344,7 +345,7 @@ test('agent can use new evidence after four earlier tool steps', async () => {
     model: { async answer() { return { kind: 'unknown' }; }, async act(_q, evidence) {
       steps++; captured = evidence;
       if (steps === 1) return { kind: 'local-search' };
-      if (steps <= 5) return { kind: 'search', query: 'memory' };
+      if (steps <= 5) return { kind: 'search', query: ['Agent', 'memory', '长期记忆', '怎么做'][steps - 2]! };
       const web = evidence.find(item => item.kind === 'web');
       return { kind: 'answered', text: '新证据支持回答。', evidenceIds: web ? [web.id] : [] };
     } },

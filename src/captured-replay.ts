@@ -19,7 +19,7 @@ import type { CaptureBody } from './turn-capture.ts';
 import { readUrlResultSchema } from './url-reader.ts';
 
 const evidenceSchema = z.object({ id: z.string().max(100), title: z.string().max(200), locator: z.string().max(300), text: z.string().max(100000), kind: z.enum(['web', 'local']), url: z.url().optional() }).strict();
-const supplementSchema = z.union([z.object({ kind: z.literal('evidence'), evidence: z.array(evidenceSchema).max(128) }).strict(), z.object({ kind: z.enum(['empty', 'denied', 'failed']) }).strict()]);
+const supplementSchema = z.union([z.object({ kind: z.literal('evidence'), evidence: z.array(evidenceSchema).max(128) }).strict(), z.object({ kind: z.enum(['empty', 'denied']) }).strict(), z.object({ kind: z.literal('failed'), failure: z.unknown().optional() }).strict().refine(value => value.failure === undefined || (sanitizeFailure(value.failure)?.kind === 'supplement' && sameCaptured(sanitizeFailure(value.failure), value.failure)))]);
 
 export function validateTranscript(body: CaptureBody): void {
   for (const entry of body.entries) {
@@ -48,7 +48,7 @@ export function validateTranscript(body: CaptureBody): void {
 
 export async function replayCapture(filename: string): Promise<{ status: 'matched'; runId: string; replayOf: string; checks: string[] }> {
   const body = readCapture(filename);
-  if (body.schemaVersion !== 5 || !body.complete || !body.replayable || !body.conversation || !body.outcome || body.memoryTime === undefined || (body.outcome?.delivery === 'confirmed' && body.commitTime === undefined)) throw new Error(`Capture is view-only: ${body.replayReason ?? body.incompleteReason ?? 'missing-outcome'}`);
+  if (body.schemaVersion !== 6 || !body.complete || !body.replayable || !body.conversation || !body.outcome || body.memoryTime === undefined || (body.outcome?.delivery === 'confirmed' && body.commitTime === undefined)) throw new Error(`Capture is view-only: ${body.replayReason ?? body.incompleteReason ?? 'missing-outcome'}`);
   validateTranscript(body);
   const transcript = new Transcript(body.entries);
   const scratch = mkdtempSync(join(tmpdir(), 'qqbot-captured-replay-'));

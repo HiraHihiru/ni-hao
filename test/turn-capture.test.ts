@@ -358,10 +358,33 @@ test('explicit URL acquisition and public model metadata replay without network 
     await f.app.handle(event(1, '总结 https://example.com/article'));
     const filename = f.files()[0]!;
     const body = readCapture(filename);
-    assert.equal(body.schemaVersion, 5);
+    assert.equal(body.schemaVersion, 6);
     assert.equal(body.entries.filter(entry => entry.port === 'url-read').length, 1);
     assert.deepEqual(body.modelInfo, model.publicInfo);
     assert.equal((await replayCapture(filename)).status, 'matched');
     assert.equal(reads, 1);
+  } finally { await f.close(); }
+});
+
+
+test('public page failure persists safe phase diagnostics and replays the same notice', async () => {
+  let searches = 0;
+  const f = await fixture({
+    async answer() { return { kind: 'unknown' }; },
+    async act(_question, _evidence, step) { return step === 1 ? { kind: 'search', query: '记忆' } : { kind: 'unknown' }; },
+  }, undefined, { async retrieve() {
+    searches++;
+    return { kind: 'failed', failure: { kind: 'supplement', phase: 'page', code: 'timeout' } };
+  } });
+  try {
+    const result = await f.app.handle(event(1));
+    assert.equal(result.kind, 'replied');
+    if (result.kind === 'replied') assert.match(result.text, /公开检索服务暂时不可用/);
+    const failure = f.store.diagnostics(group, '1')?.find(stage => stage.stage === 'supplement' && stage.result === 'failed')?.failure;
+    assert.deepEqual(failure, { kind: 'supplement', phase: 'page', code: 'timeout' });
+    const filename = f.files()[0]!;
+    assert.equal(readCapture(filename).outcome?.semantic, 'failed');
+    assert.equal((await replayCapture(filename)).status, 'matched');
+    assert.equal(searches, 1);
   } finally { await f.close(); }
 });

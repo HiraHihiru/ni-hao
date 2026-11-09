@@ -1,8 +1,15 @@
 export type FormatFailureDetail =
   | { kind: 'format'; code: 'invalid-json' | 'invalid-action' | 'no-output' | 'output-limit' };
 
+export type SupplementFailureDetail = {
+  kind: 'supplement';
+  phase: 'search' | 'page';
+  code: import('./public-web.ts').PublicWebErrorCode;
+};
+
 export type FailureDetail =
   | FormatFailureDetail
+  | SupplementFailureDetail
   | { kind: 'request'; code: 'http'; httpStatus: number }
   | { kind: 'request'; code: 'timeout' | 'request-failed' | 'authorization' | 'usage-limit' | 'connection-busy' | 'network' | 'stream' }
   | { kind: 'internal'; code: 'unexpected' }
@@ -11,6 +18,7 @@ export type FailureDetail =
 export const FAILURE_JSON_LIMIT = 256;
 
 const formatCodes = new Set(['invalid-json', 'invalid-action', 'no-output', 'output-limit']);
+const supplementCodes = new Set<SupplementFailureDetail['code']>(['denied', 'dependency-unavailable', 'invalid-response', 'network', 'timeout', 'too-large', 'unsupported-content-type']);
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -20,7 +28,9 @@ export function sanitizeFailure(value: unknown): FailureDetail | undefined {
   if (!record(value) || typeof value.code !== 'string') return undefined;
   let failure: FailureDetail | undefined;
   if (value.kind === 'format' && formatCodes.has(value.code)) failure = { kind: 'format', code: value.code as FormatFailureDetail['code'] };
-  else if (value.kind === 'request' && value.code === 'http') {
+  else if (value.kind === 'supplement' && (value.phase === 'search' || value.phase === 'page') && supplementCodes.has(value.code as SupplementFailureDetail['code'])) {
+    failure = { kind: 'supplement', phase: value.phase, code: value.code as SupplementFailureDetail['code'] };
+  } else if (value.kind === 'request' && value.code === 'http') {
     if (Number.isSafeInteger(value.httpStatus) && (value.httpStatus as number) >= 400 && (value.httpStatus as number) <= 599) {
       failure = { kind: 'request', code: 'http', httpStatus: value.httpStatus as number };
     }
@@ -43,6 +53,7 @@ export function parseFailureJson(value: unknown): FailureDetail | undefined {
 }
 
 export function failureReply(failure: FailureDetail): string {
+  if (failure.kind === 'supplement') return failure.code === 'timeout' ? '公开检索或网页读取超时，请稍后重试。' : '公开检索或网页读取失败，请稍后重试。';
   if (failure.kind === 'format') return failure.code === 'output-limit' ? '模型输出超过长度限制，本次未能完成，请稍后重试。' : '模型输出格式无效，本次未能完成，请稍后重试。';
   if (failure.kind === 'cancelled') return '本次处理已取消。';
   if (failure.kind === 'internal') return '本次处理失败，请稍后重试。';

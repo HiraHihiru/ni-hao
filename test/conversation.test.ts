@@ -308,7 +308,7 @@ test('both provider protocols receive bounded conversation only as low-trust use
   await assert.rejects(openai.act('问题', [], 1, oversized));
 });
 
-test('confirmed user restrictions close old clarification before a later ordinal', async () => {
+test('policy denial notices preserve the prior confirmed clarification and history', async () => {
   for (const scenario of ['no-web', 'query-denied'] as const) {
     const f = fixture();
     const key = conversationKey('42', q(1))!;
@@ -333,10 +333,10 @@ test('confirmed user restrictions close old clarification before a later ordinal
       assert.match(replies[1]!, scenario === 'no-web' ? /按照你的要求未联网/ : /数据边界/);
       assert.equal(publicCalls, 0);
       const state = f.store.readConversation(key);
-      assert.equal(state.pending, undefined, scenario);
-      assert.equal(state.history.length, 4, scenario);
+      assert.deepEqual(state.pending, pending, scenario);
+      assert.equal(state.history.length, 2, scenario);
       await app.handle(event(903, '第二个'));
-      assert.equal(seen.at(-1), '第二个', scenario);
+      assert.equal(seen.at(-1), `${pending.originalQuestion}\n用户选择：长期记忆`, scenario);
     } finally { f.close(); }
   }
 });

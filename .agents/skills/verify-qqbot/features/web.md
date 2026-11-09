@@ -46,3 +46,5 @@ Preconditions:
 默认离线 web-case 使用 `act()` 合成 Agent，经 Assistant 的八步工具循环完成空本地检索、公开搜索和基于网页证据的回答；同一用例还驱动真实补充器、Tavily 请求构造、网页抓取、摘录、引用渲染和捕获式账本。模型调用记录保留各动作及产生最终回答的调用。验证还确认 Agent 的 `proposedQuery` 和取消信号透传给补充器、实际请求在预算内并只访问当前用例网页。合成 `answer()` 仍供传统回答路径使用。显式 `--live` 使用真实配置的 Agent，但单次成功仍不证明稳定性。
 
 离线问答验收按证据、来源、回答和预算判定，不要求固定搜索词或模型调用位置。动态查询测试检查明显凭据和模型新增词的外发边界；合成 Agent 回放覆盖执行和停止。`test/url-reader.test.ts` 用假 DNS、连接与页面经过实际受保护抓取器，检查正文、跳转、分段、限额和取消。`test/task-runtime.test.ts` 检查指定 URL 在模型前读取、失败不伪造成功，以及未授权地址拒绝。原生 provider 协议由 `test/native-model.test.ts` 的 SSE 夹具单独覆盖。离线结果不证明真实模型决策质量，见[验证迁移说明](../../../../docs/agent-verification.md)。
+
+公开查询在外发前仍经 `SafePublicQuery` 校验。拒绝动作先获得一次修正反馈，持续拒绝为通知；相同规范化查询每轮只执行一次，允许不同合法查询。`test/followup-runtime.test.ts` 检查这些行为及旧私有文本不外发。`test/supplement-failure.test.ts` 用实际受保护抓取与补充器检查固定 search/page 阶段和错误码，部分页面失败不丢弃其他有效资料。空结果只表示未取得可用资料，不证明目标网站无词条。

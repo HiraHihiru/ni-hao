@@ -455,7 +455,7 @@ export type SupplementResult =
   | Readonly<{ status: "denied" }>
   | Readonly<{ status: "no-evidence" }>
   | Readonly<{ status: "evidence"; pages: readonly PageData[] }>
-  | Readonly<{ status: "temporary-failure"; reason: PublicWebErrorCode }>;
+  | Readonly<{ status: "temporary-failure"; phase: "search" | "page"; reason: PublicWebErrorCode }>;
 
 export class TavilySearch {
   readonly #apiKey: string | undefined;
@@ -494,16 +494,18 @@ export class TavilySearch {
     const query = SafePublicQuery.fromProposal(question, proposedQuery);
     if (!query) return { status: "denied" };
     const deadline = Date.now() + this.#timeoutMs;
+    let phase: "search" | "page" = "search";
     try {
       const urls = await this.search(query, deadline, signal);
       if (urls.length === 0) return { status: "no-evidence" };
+      phase = "page";
       const settled = await Promise.allSettled(urls.map((url) => this.#fetcher.fetchByDeadline(url, deadline, signal)));
       const pages = settled.flatMap((result) => result.status === "fulfilled" && result.value.text ? [result.value] : []);
       if (pages.length) return { status: "evidence", pages };
       const failed = settled.find(result => result.status === "rejected");
-      return failed?.status === "rejected" ? { status: "temporary-failure", reason: asNetworkError(failed.reason).code } : { status: "no-evidence" };
+      return failed?.status === "rejected" ? { status: "temporary-failure", phase, reason: asNetworkError(failed.reason).code } : { status: "no-evidence" };
     } catch (error) {
-      return { status: "temporary-failure", reason: asNetworkError(error).code };
+      return { status: "temporary-failure", phase, reason: asNetworkError(error).code };
     }
   }
 }

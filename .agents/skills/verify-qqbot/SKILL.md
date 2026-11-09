@@ -21,6 +21,8 @@ node .agents/skills/verify-qqbot/scripts/web-case.mjs --live
 
 依赖缺失时，在应用仓库根目录执行 `npm ci --ignore-scripts`，然后重新运行 doctor。安装依赖可能访问 npm，不属于应用离线取证阶段。
 
+完整行为套件有 9 分钟的子命令上限，CI 作业为 12 分钟，给导入、回放与清理保留时间。这不改变产品请求期限。
+
 `run` 完整执行启动检查、类型检查、现有测试、现有 `scripts/verify-cli.mjs`、实际 CLI 场景和清理。临时目录最初为空，实际 `import` 命令创建数据库结构并导入合成资料。导入成功、只读查询发现资料和分块，并且消息回放产生有来源的回答，才构成可用性证明。
 
 Windows 行为套件同时通过真实 PowerShell 和回环 OneBot 驱动手动 ops 入口，核对实例归属、拒绝错误停止、启停和重启、配置超时清理，以及 check-model 安全报告。详见[运维功能地图](features/operations.md)。该入口不运行用户部署或真实 QQ 服务。

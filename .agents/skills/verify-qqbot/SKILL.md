@@ -41,7 +41,11 @@ Windows 行为套件同时通过真实 PowerShell 和回环 OneBot 驱动手动 
 
 主入口为 `node .agents/skills/verify-qqbot/scripts/verify.mjs run`。输出 JSON 给出本轮唯一 `evidence` 路径和 `VERIFIED_OFFLINE` 或 `FAILED`。
 
-每个子命令向 stderr 写入 verification-progress JSON 行，phase 为 start 或 finish。finish 带阶段耗时 durationMs、退出码和 passed 或 failed；预期拒绝的非零退出码也可为 passed。stdout 仍只有最终结果 JSON。按进度等待当前命令，失败后再读取对应日志，避免反复读取整个 manifest。阶段耗时也保存在 manifest 的命令记录中。
+先执行 `npm run verify:fast` 可单独检查引用、追问、搜索错误和原生协议回归。该入口从自身位置定位应用，可用绝对脚本路径从其他目录运行；它清除服务凭据和继承的测试上下文，禁止外部网络。完整 `run` 在长行为套件前也执行此入口，失败立即停止；它不替代完整套件或真实模型验收。
+
+每个子命令向 stderr 写入 verification-progress JSON 行，phase 为 start、running 或 finish。执行中每五秒的 running 只包含阶段、耗时、两路总字节数和最后输出距今时间，不转发输出正文，也不推断测试通过数量。finish 带阶段耗时 durationMs、退出码和 passed 或 failed；预期拒绝的非零退出码也可为 passed。stdout 仍只有最终结果 JSON。
+
+编号 stdout/stderr 证据文件在子进程退出前即可读取，保留当前有界尾部，最终与捕获结果一致。先按进度找到阶段，再按需读取其日志，避免反复读取整个 manifest。字节数增长只表示有输出，不表示用例通过；安静阶段也不能仅凭输出时间判定卡死。阶段耗时保存在 manifest 的命令记录中。
 
 驱动复用应用的 TypeScript 检查、全部 `test/*.test.ts` 和 `scripts/verify-cli.mjs`，包括 OpenAI Responses 的合成 SSE 和邻接列表检索回归。额外从真实 CLI 驱动 Markdown 导入、空文档与非法格式拒绝、@ 提问回放、进程重启后的去重、其他群隔离、同源资料更新和精选问答导入。Windows 上使用合成配置启动真实前台启动器，确认鉴权、connected、ready 和带日期日志，随后终止自有树并重新取得运行锁。实际参数、stdout、stderr、退出码和每条命令的健康检查记录在 `manifest.json` 和编号日志中。副作用通过第二个只读 SQLite 视图确认，不通过内部写入函数伪造状态。
 

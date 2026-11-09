@@ -97,22 +97,43 @@ async function run() {
     const entry = { label, args, mode, timeoutMs, pid: null, exitCode: null, signal: null, doctorBefore: doctor().status };
     manifest.commands.push(entry);
     const started = performance.now();
+    const streams = { stdout: join(evidence, `${prefix}.stdout.txt`), stderr: join(evidence, `${prefix}.stderr.txt`) };
+    for (const path of Object.values(streams)) writeFileSync(path, '');
     process.stderr.write(JSON.stringify({ type: 'verification-progress', phase: 'start', label, index: manifest.commands.length }) + '\n');
     const child = spawn(process.execPath, args, { cwd: app, env: environment(mode, join(evidence, canary ? 'canary-network.jsonl' : 'network.jsonl'), label), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
     active = child; entry.pid = child.pid ?? null; manifest.activeChild = entry.pid; save();
-    let captured = { code: null, signal: null, timedOut: false, overflowed: false, cancelled: false, stdout: { text: '', totalBytes: 0, retainedBytes: 0, truncated: false }, stderr: { text: '', totalBytes: 0, retainedBytes: 0, truncated: false } };
+    let captured;
+    let lastOutput;
+    let progressFailure;
+    const progressSignal = new AbortController();
+    entry.stdoutBytes = 0; entry.stderrBytes = 0;
+    const progress = setInterval(() => {
+      try {
+        save();
+        process.stderr.write(JSON.stringify({ type: 'verification-progress', phase: 'running', label, index: manifest.commands.length, durationMs: Math.round(performance.now() - started), stdoutBytes: entry.stdoutBytes, stderrBytes: entry.stderrBytes, lastOutputAgeMs: lastOutput === undefined ? null : Math.round(performance.now() - lastOutput) }) + '\n');
+      } catch (error) { progressFailure = { error }; clearInterval(progress); progressSignal.abort(); }
+    }, 5000);
     try {
-      captured = await captureChild(child, { limit: CHILD_OUTPUT_LIMIT, timeoutMs });
+      captured = await captureChild(child, { limit: CHILD_OUTPUT_LIMIT, timeoutMs, signal: progressSignal.signal, onOutput(output) {
+        writeFileSync(streams[output.stream], output.text);
+        entry[`${output.stream}Bytes`] = output.totalBytes;
+        entry[`${output.stream}RetainedBytes`] = output.retainedBytes;
+        entry[`${output.stream}Truncated`] = output.truncated;
+        lastOutput = performance.now();
+      } });
       entry.exitCode = captured.code; entry.signal = captured.signal;
       entry.stdoutBytes = captured.stdout.totalBytes; entry.stderrBytes = captured.stderr.totalBytes;
       entry.stdoutRetainedBytes = captured.stdout.retainedBytes; entry.stderrRetainedBytes = captured.stderr.retainedBytes;
       entry.stdoutTruncated = captured.stdout.truncated; entry.stderrTruncated = captured.stderr.truncated;
       entry.overflowed = captured.overflowed;
+      if (progressFailure) throw progressFailure.error;
     } finally {
+      clearInterval(progress);
       terminateOwnedTree(child); active = undefined; manifest.activeChild = null;
       entry.durationMs = Math.round(performance.now() - started);
-      writeFileSync(join(evidence, `${prefix}.stdout.txt`), captured.stdout.text); writeFileSync(join(evidence, `${prefix}.stderr.txt`), captured.stderr.text); save();
-      process.stderr.write(JSON.stringify({ type: 'verification-progress', phase: 'finish', label, index: manifest.commands.length, durationMs: entry.durationMs, exitCode: entry.exitCode, status: !captured.timedOut && !captured.overflowed && !captured.cancelled && entry.exitCode === expected ? 'passed' : 'failed' }) + '\n');
+      if (captured) { writeFileSync(streams.stdout, captured.stdout.text); writeFileSync(streams.stderr, captured.stderr.text); }
+      save();
+      process.stderr.write(JSON.stringify({ type: 'verification-progress', phase: 'finish', label, index: manifest.commands.length, durationMs: entry.durationMs, exitCode: entry.exitCode, status: captured && !captured.timedOut && !captured.overflowed && !captured.cancelled && entry.exitCode === expected ? 'passed' : 'failed' }) + '\n');
     }
     if (captured.timedOut || captured.overflowed || entry.exitCode !== 0) {
       try { entry.doctorAfterFailure = doctor().status; } catch (error) { entry.doctorAfterFailure = error.message; }
@@ -132,6 +153,7 @@ async function run() {
     const canaries = readFileSync(join(evidence, 'canary-network.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
     assert(canaries.some(row => row.action === 'fetch' && !row.allowed) && canaries.some(row => row.action === 'tcp' && !row.allowed), 'Network guard did not intercept both canaries');
     await command('typecheck', ['node_modules/typescript/bin/tsc', '--noEmit']);
+    await command('fast-regressions', ['scripts/verify-fast.mjs']);
     const cacheCase = JSON.parse(await command('cache-case-offline', ['scripts/cache-acceptance.mjs', '--pairs', '1', '--out', join(evidence, 'cache-case.json')]));
     assert.equal(cacheCase.status, 'VERIFIED_WIRE_FIXTURE');
     assert.equal(cacheCase.live, false);
@@ -193,7 +215,7 @@ async function run() {
     assert.equal(network.filter(row => row.mode === 'strict').length, 0, 'A CLI journey attempted network access');
     assert(!interrupted, 'Verification interrupted');
     json(join(evidence, 'network-summary.json'), { monitored: 'Node TCP and fetch entry points; not OS-wide packet capture or child-program network monitoring', loopbackOnly: true, externalAttempts: 0, cliNetworkAttempts: 0, demoModel: 'synthetic', qqTransport: 'synthetic in CLI replay; local WebSocket fixture in protocol tests' });
-    json(join(evidence, 'features.json'), { documents: 'VERIFIED_BY_REAL_CLI', replay: 'VERIFIED_BY_REAL_CLI', agentActions: 'VERIFIED_BY_REAL_CLI_WITH_SYNTHETIC_AGENT_MODEL', followupRepair: { nativeCliAndReplay: 'EXECUTED_WITH_SYNTHETIC_RESPONSES', scopedReplySourcesAndNoticeLifecycle: 'EXECUTED_BY_BEHAVIOR_SUITE', citationBoundaryAndSearchDedup: 'EXECUTED_BY_BEHAVIOR_SUITE', safeSearchFailurePhases: 'EXECUTED_WITH_SYNTHETIC_SEARCH_AND_PAGES', liveConversationQuality: 'NOT_DRIVEN_REQUIRES_SEPARATE_MODEL_ACCEPTANCE' }, curatedQa: 'VERIFIED_BY_REAL_CLI', tracing: { captureAndReplay: 'EXECUTED_BY_BEHAVIOR_SUITE_WITH_SYNTHETIC_DEPENDENCIES', sdkUsageAndPrivacy: 'EXECUTED_WITH_SYNTHETIC_HTTP_AND_SSE', phoenixPlatform: 'NOT_DRIVEN_REQUIRES_SEPARATE_LOCAL_PHOENIX_ACCEPTANCE', liveCollection: 'NOT_DRIVEN_REQUIRES_AUTHORIZED_PRIVATE_CAPTURE_SESSION' }, openai: { responsesSdkAndBudget: 'EXECUTED_BY_BEHAVIOR_SUITE', representativeAcceptanceCli: 'VERIFIED_WITH_SYNTHETIC_MODEL', liveApiInference: 'NOT_DRIVEN_REQUIRES_OPENAI_API_KEY_AND_SEPARATE_AUTHORIZED_SESSION' }, promptCaching: { wireComparison: cacheCase.status, lifecycleAndUsage: 'EXECUTED_BY_BEHAVIOR_SUITE', liveProviderComparison: 'NOT_DRIVEN_REQUIRES_OPENAI_API_KEY_AND_SEPARATE_AUTHORIZED_SESSION' }, retrieval: 'ADJACENT_LIST_AND_CONTEXT_BUDGET_REGRESSIONS_EXECUTED', memory: { receivedTimelineAndStablePagination: 'EXECUTED_BY_BEHAVIOR_SUITE_AND_REAL_OFFLINE_CLI', lifecycleRetentionAndDeletion: 'EXECUTED_IN_REAL_SQLITE', nonDestructivePreferences: 'EXECUTED_BY_BEHAVIOR_SUITE', queryToolsAndIsolation: 'EXECUTED_BY_BEHAVIOR_SUITE', confirmedHistoryAndPreferencesCli: 'EXECUTED_BY_REAL_CLI_WITH_SYNTHETIC_MODEL', scopedSnapshotReplay: 'EXECUTED_IN_SCRATCH_SQLITE', liveModelMemoryQuality: 'NOT_DRIVEN_REQUIRES_SEPARATE_MODEL_ACCEPTANCE', liveQQMemory: 'NOT_DRIVEN_REAL_NAPCAT' }, notion: { snapshotCli: 'EXECUTED_BY_BEHAVIOR_SUITE_AND_CLI', livePageFetch: 'NOT_DRIVEN_REQUIRES_AUTHORIZED_NOTION_CONNECTION' }, operations: { maintenanceCli: 'EXECUTED_BY_BEHAVIOR_SUITE', diagnostics: 'EXECUTED_BY_BEHAVIOR_SUITE_AND_CLI', modelProgressAndDeadlines: 'EXECUTED_WITH_SYNTHETIC_HTTP_AND_SSE', windowsLauncher: launcher.status, manualOps: process.platform === 'win32' ? 'EXECUTED_BY_WINDOWS_BEHAVIOR_SUITE' : 'NOT_DRIVEN_REQUIRES_WINDOWS', liveNapCatLauncher: 'NOT_DRIVEN_BY_OFFLINE_HELPER' }, web: { capturedTransportOfflineQa: 'VERIFIED_WITH_FAKE_DNS_AND_SEARCH_WIRE', liveSearch: 'NOT_DRIVEN_REQUIRES_TAVILY', liveReplay: 'NOT_DRIVEN_REQUIRES_PROVIDER_CREDENTIALS', publicLinkImport: 'NOT_DRIVEN_REQUIRES_PUBLIC_NETWORK', supportingBoundaryTests: 'EXECUTED' }, qq: 'NOT_DRIVEN_REAL_NAPCAT; local protocol fixture executed' });
+    json(join(evidence, 'features.json'), { verificationFeedback: { fastRegressions: 'EXECUTED_BEFORE_FULL_BEHAVIOR_SUITE', liveBoundedEvidence: 'EXECUTED_BY_BEHAVIOR_SUITE', outputObserverAndHeartbeatFailureCleanup: 'EXECUTED_BY_BEHAVIOR_SUITE' }, documents: 'VERIFIED_BY_REAL_CLI', replay: 'VERIFIED_BY_REAL_CLI', agentActions: 'VERIFIED_BY_REAL_CLI_WITH_SYNTHETIC_AGENT_MODEL', followupRepair: { nativeCliAndReplay: 'EXECUTED_WITH_SYNTHETIC_RESPONSES', scopedReplySourcesAndNoticeLifecycle: 'EXECUTED_BY_BEHAVIOR_SUITE', citationBoundaryAndSearchDedup: 'EXECUTED_BY_BEHAVIOR_SUITE', safeSearchFailurePhases: 'EXECUTED_WITH_SYNTHETIC_SEARCH_AND_PAGES', liveConversationQuality: 'NOT_DRIVEN_REQUIRES_SEPARATE_MODEL_ACCEPTANCE' }, curatedQa: 'VERIFIED_BY_REAL_CLI', tracing: { captureAndReplay: 'EXECUTED_BY_BEHAVIOR_SUITE_WITH_SYNTHETIC_DEPENDENCIES', sdkUsageAndPrivacy: 'EXECUTED_WITH_SYNTHETIC_HTTP_AND_SSE', phoenixPlatform: 'NOT_DRIVEN_REQUIRES_SEPARATE_LOCAL_PHOENIX_ACCEPTANCE', liveCollection: 'NOT_DRIVEN_REQUIRES_AUTHORIZED_PRIVATE_CAPTURE_SESSION' }, openai: { responsesSdkAndBudget: 'EXECUTED_BY_BEHAVIOR_SUITE', representativeAcceptanceCli: 'VERIFIED_WITH_SYNTHETIC_MODEL', liveApiInference: 'NOT_DRIVEN_REQUIRES_OPENAI_API_KEY_AND_SEPARATE_AUTHORIZED_SESSION' }, promptCaching: { wireComparison: cacheCase.status, lifecycleAndUsage: 'EXECUTED_BY_BEHAVIOR_SUITE', liveProviderComparison: 'NOT_DRIVEN_REQUIRES_OPENAI_API_KEY_AND_SEPARATE_AUTHORIZED_SESSION' }, retrieval: 'ADJACENT_LIST_AND_CONTEXT_BUDGET_REGRESSIONS_EXECUTED', memory: { receivedTimelineAndStablePagination: 'EXECUTED_BY_BEHAVIOR_SUITE_AND_REAL_OFFLINE_CLI', lifecycleRetentionAndDeletion: 'EXECUTED_IN_REAL_SQLITE', nonDestructivePreferences: 'EXECUTED_BY_BEHAVIOR_SUITE', queryToolsAndIsolation: 'EXECUTED_BY_BEHAVIOR_SUITE', confirmedHistoryAndPreferencesCli: 'EXECUTED_BY_REAL_CLI_WITH_SYNTHETIC_MODEL', scopedSnapshotReplay: 'EXECUTED_IN_SCRATCH_SQLITE', liveModelMemoryQuality: 'NOT_DRIVEN_REQUIRES_SEPARATE_MODEL_ACCEPTANCE', liveQQMemory: 'NOT_DRIVEN_REAL_NAPCAT' }, notion: { snapshotCli: 'EXECUTED_BY_BEHAVIOR_SUITE_AND_CLI', livePageFetch: 'NOT_DRIVEN_REQUIRES_AUTHORIZED_NOTION_CONNECTION' }, operations: { maintenanceCli: 'EXECUTED_BY_BEHAVIOR_SUITE', diagnostics: 'EXECUTED_BY_BEHAVIOR_SUITE_AND_CLI', modelProgressAndDeadlines: 'EXECUTED_WITH_SYNTHETIC_HTTP_AND_SSE', windowsLauncher: launcher.status, manualOps: process.platform === 'win32' ? 'EXECUTED_BY_WINDOWS_BEHAVIOR_SUITE' : 'NOT_DRIVEN_REQUIRES_WINDOWS', liveNapCatLauncher: 'NOT_DRIVEN_BY_OFFLINE_HELPER' }, web: { capturedTransportOfflineQa: 'VERIFIED_WITH_FAKE_DNS_AND_SEARCH_WIRE', liveSearch: 'NOT_DRIVEN_REQUIRES_TAVILY', liveReplay: 'NOT_DRIVEN_REQUIRES_PROVIDER_CREDENTIALS', publicLinkImport: 'NOT_DRIVEN_REQUIRES_PUBLIC_NETWORK', supportingBoundaryTests: 'EXECUTED' }, qq: 'NOT_DRIVEN_REAL_NAPCAT; local protocol fixture executed' });
   } catch (error) { failure = error; let health; try { health = doctor().status; } catch (doctorError) { health = doctorError.message; } json(join(evidence, 'failure.json'), { message: error.message, doctorAfterFailure: health }); }
   finally {
     process.removeListener('SIGINT', interrupt); process.removeListener('SIGTERM', interrupt);

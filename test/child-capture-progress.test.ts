@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 
 interface OutputSnapshot { stream: 'stdout' | 'stderr'; text: string; totalBytes: number; retainedBytes: number; truncated: boolean }
-interface Captured { code: number | null; overflowed: boolean; stdout: Omit<OutputSnapshot, 'stream'>; stderr: Omit<OutputSnapshot, 'stream'> }
-const { captureChild } = await import('../.agents/skills/verify-qqbot/scripts/child-capture.mjs') as {
-  captureChild(child: ChildProcess, options: { limit: number; timeoutMs: number; onOutput(snapshot: OutputSnapshot): void }): Promise<Captured>;
+interface Captured { code: number | null; overflowed: boolean; cancelled: boolean; stdout: Omit<OutputSnapshot, 'stream'>; stderr: Omit<OutputSnapshot, 'stream'> }
+const { captureChild } = await import(new URL('../.agents/skills/verify-qqbot/scripts/child-capture.mjs', import.meta.url).href) as {
+  captureChild(child: ChildProcess, options: { limit: number; timeoutMs: number; signal?: AbortSignal; onOutput(snapshot: OutputSnapshot): void }): Promise<Captured>;
 };
 
 test('child output snapshots are available before exit and preserve the final UTF8 streams', async () => {
@@ -34,4 +34,29 @@ test('output observer failure stops and reaps its owned child before rejecting',
   const child = spawn(process.execPath, ['-e', "setInterval(()=>process.stdout.write('tick'),10)"], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
   await assert.rejects(captureChild(child, { limit: 128, timeoutMs: 5000, onOutput() { throw new Error('EVIDENCE_WRITE_FAILED'); } }), /EVIDENCE_WRITE_FAILED/);
   assert(child.exitCode !== null || child.signalCode !== null);
+});
+
+for (const stream of ['stdout', 'stderr'] as const) test(`${stream} live snapshots retain the same bounded tail when output exceeds quota`, async () => {
+  const child = spawn(process.execPath, ['-e', `process.${stream}.write('x'.repeat(4096));setInterval(()=>{},1000);`], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
+  let latest: OutputSnapshot | undefined;
+  const result = await captureChild(child, { limit: 128, timeoutMs: 5000, onOutput(snapshot) {
+    assert(snapshot.retainedBytes <= 128);
+    if (snapshot.stream === stream) latest = snapshot;
+  } });
+  assert.equal(result.overflowed, true);
+  assert.equal(result[stream].truncated, true);
+  assert.equal(result[stream].text, latest!.text);
+  assert.equal(result[stream].totalBytes, latest!.totalBytes);
+});
+
+test('cancellation retains live output and removes the output observer after close', async () => {
+  const signal = new AbortController();
+  const child = spawn(process.execPath, ['-e', "process.stdout.write('before-cancel');setInterval(()=>{},1000)"], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
+  let observed = 0;
+  const result = await captureChild(child, { limit: 128, timeoutMs: 5000, signal: signal.signal, onOutput() { observed++; signal.abort(); } });
+  assert.equal(result.cancelled, true);
+  assert.equal(result.stdout.text, 'before-cancel');
+  const count = observed;
+  child.stdout!.emit('data', Buffer.from('after-close'));
+  assert.equal(observed, count);
 });

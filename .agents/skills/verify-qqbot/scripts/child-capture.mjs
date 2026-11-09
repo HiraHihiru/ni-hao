@@ -44,13 +44,14 @@ function captureStream(stream, limit) {
   };
 }
 
-export function captureChild(child, { limit = CHILD_OUTPUT_LIMIT, timeoutMs = 120_000, signal } = {}) {
+export function captureChild(child, { limit = CHILD_OUTPUT_LIMIT, timeoutMs = 120_000, signal, onOutput } = {}) {
   const stdout = captureStream(child.stdout, limit);
   const stderr = captureStream(child.stderr, limit);
   let timedOut = false;
   let overflowed = false;
   let cancelled = false;
   let settled = false;
+  let captureError;
   let closeFallback;
   const stop = () => {
     terminateOwnedTree(child);
@@ -67,8 +68,15 @@ export function captureChild(child, { limit = CHILD_OUTPUT_LIMIT, timeoutMs = 12
   else signal?.addEventListener('abort', abort, { once: true });
   const timer = timeoutMs ? setTimeout(() => { if (settled) return; timedOut = true; stop(); }, timeoutMs) : undefined;
   const overflow = () => { if (settled || overflowed) return; overflowed = true; stop(); };
-  const onStdout = data => { if (stdout.push(data)) overflow(); };
-  const onStderr = data => { if (stderr.push(data)) overflow(); };
+  const output = (stream, capture, data) => {
+    if (settled || captureError) return;
+    const exceeded = capture.push(data);
+    try { onOutput?.({ stream, ...capture.result() }); }
+    catch (error) { captureError = { error }; stop(); return; }
+    if (exceeded) overflow();
+  };
+  const onStdout = data => output('stdout', stdout, data);
+  const onStderr = data => output('stderr', stderr, data);
   child.stdout?.on('data', onStdout);
   child.stderr?.on('data', onStderr);
   return new Promise((resolveDone, reject) => {
@@ -90,6 +98,7 @@ export function captureChild(child, { limit = CHILD_OUTPUT_LIMIT, timeoutMs = 12
       if (settled) return;
       settled = true;
       cleanup();
+      if (captureError) { reject(captureError.error); return; }
       resolveDone({ code, signal: signalName, timedOut, overflowed, cancelled, stdout: stdout.result(), stderr: stderr.result() });
     });
   });

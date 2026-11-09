@@ -16,6 +16,7 @@ import { agentActionSchema, modelResultSchema } from './model-schema.ts';
 import { sanitizeFailure } from './model-failure.ts';
 import { readCapture, sameCaptured, Transcript, TurnCapture, turnContext } from './turn-capture.ts';
 import type { CaptureBody } from './turn-capture.ts';
+import { readUrlResultSchema } from './url-reader.ts';
 
 const evidenceSchema = z.object({ id: z.string().max(100), title: z.string().max(200), locator: z.string().max(300), text: z.string().max(100000), kind: z.enum(['web', 'local']), url: z.url().optional() }).strict();
 const supplementSchema = z.union([z.object({ kind: z.literal('evidence'), evidence: z.array(evidenceSchema).max(128) }).strict(), z.object({ kind: z.enum(['empty', 'denied', 'failed']) }).strict()]);
@@ -36,16 +37,18 @@ export function validateTranscript(body: CaptureBody): void {
       if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'history-list') historyPageSchema.parse(entry.result);
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'history-read') historyDetailSchema.parse(entry.result);
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'history') z.array(recallHitSchema).max(4).parse(entry.result);
+      else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'source-list') z.object({ total: z.number().int().nonnegative(), titles: z.array(z.string().max(160)).max(20) }).strict().parse(entry.result);
       else z.array(evidenceSchema).max(8).parse(entry.result);
     }
     else if (entry.port === 'supplement') supplementSchema.parse(entry.result);
+    else if (entry.port === 'url-read') readUrlResultSchema.parse(entry.result);
     else sendResultSchema.parse(entry.result);
   }
 }
 
 export async function replayCapture(filename: string): Promise<{ status: 'matched'; runId: string; replayOf: string; checks: string[] }> {
   const body = readCapture(filename);
-  if (body.schemaVersion !== 4 || !body.complete || !body.replayable || !body.conversation || !body.outcome || body.memoryTime === undefined || (body.outcome?.delivery === 'confirmed' && body.commitTime === undefined)) throw new Error(`Capture is view-only: ${body.replayReason ?? body.incompleteReason ?? 'missing-outcome'}`);
+  if (body.schemaVersion !== 5 || !body.complete || !body.replayable || !body.conversation || !body.outcome || body.memoryTime === undefined || (body.outcome?.delivery === 'confirmed' && body.commitTime === undefined)) throw new Error(`Capture is view-only: ${body.replayReason ?? body.incompleteReason ?? 'missing-outcome'}`);
   validateTranscript(body);
   const transcript = new Transcript(body.entries);
   const scratch = mkdtempSync(join(tmpdir(), 'qqbot-captured-replay-'));
@@ -63,6 +66,7 @@ export async function replayCapture(filename: string): Promise<{ status: 'matche
       try { db.prepare('INSERT INTO conversations(key,value,updated_at) VALUES(?,?,?)').run(session, JSON.stringify(body.conversation), body.memoryTime); } finally { db.close(); }
     }
     store.retrieve = (group, question, limit = 4) => transcript.consume<Evidence[]>('retrieve', { group, question, limit });
+    store.sourceCatalog = group => transcript.consume('retrieve', { target: 'source-list', group });
     store.memory.search = (scope, query, options = {}) => transcript.consume('retrieve', { target: 'history', scope, query, ...(options.after !== undefined ? { after: options.after } : {}), ...(options.before !== undefined ? { before: options.before } : {}) });
     const listHistory = store.memory.listHistory.bind(store.memory);
     const readHistory = store.memory.readHistory.bind(store.memory);
@@ -78,11 +82,12 @@ export async function replayCapture(filename: string): Promise<{ status: 'matche
       if (!sameCaptured(actual, expected)) throw new Error('Captured history read divergence');
       return actual;
     };
-    const model: AnswerModel = { ...(body.promptIdentity ? { promptIdentity: body.promptIdentity } : {}), async answer(question, evidence) { return transcript.consume('answer', { question, evidence }); } };
+    const model: AnswerModel = { ...(body.promptIdentity ? { promptIdentity: body.promptIdentity } : {}), ...(body.modelInfo ? { publicInfo: body.modelInfo } : {}), async answer(question, evidence) { return transcript.consume('answer', { question, evidence }); } };
     if (body.agent) model.act = async (question, evidence, step, context: AgentContext) => transcript.consume('act', { question, evidence, step, context });
     const supplement: Supplement | undefined = body.supplement ? { async retrieve(question, proposedQuery) { return transcript.consume('supplement', { question, ...(proposedQuery !== undefined ? { proposedQuery } : {}) }); } } : undefined;
     const transport: Transport = { async send(question, text) { return transcript.consume('send', { question, text }); } };
-    const app = new Assistant({ store, model, groups: new Set([question.group]), selfId: body.selfId, supplement, transport });
+    const urlReader = { async read(url: string, offset = 0) { return readUrlResultSchema.parse(transcript.consume('url-read', { url, offset })); } };
+    const app = new Assistant({ store, model, groups: new Set([question.group]), selfId: body.selfId, supplement, transport, urlReader });
     const runId = randomUUID();
     const replay = new TurnCapture({ ...body, runId, replayOf: body.runId, entries: [], observations: [], outcome: undefined });
     const raw = { post_type: 'message', message_type: 'group', self_id: body.selfId, user_id: question.senderId, message_id: question.messageId, group_id: question.group, message: [{ type: 'at', data: { qq: body.selfId } }, { type: 'text', data: { text: question.text } }] };

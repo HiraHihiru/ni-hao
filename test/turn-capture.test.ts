@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { Assistant } from '../src/assistant.ts';
+import type { UrlReader } from '../src/url-reader.ts';
 import { KnowledgeStore } from '../src/store.ts';
 import { groupScope } from '../src/domain.ts';
 import type { AnswerModel, SendResult, Supplement } from '../src/domain.ts';
@@ -86,12 +87,12 @@ function rewrite(filename: string, change: (body: any) => void) {
   value.checksum = createHash('sha256').update(JSON.stringify(value.capture)).digest('hex');
   writeFileSync(filename, JSON.stringify(value));
 }
-async function fixture(model: AnswerModel = new DemoModel(), send: () => Promise<SendResult> = async () => ({ kind: 'confirmed', messageId: 'fixture' }), supplement?: Supplement) {
+async function fixture(model: AnswerModel = new DemoModel(), send: () => Promise<SendResult> = async () => ({ kind: 'confirmed', messageId: 'fixture' }), supplement?: Supplement, urlReader?: Pick<UrlReader, 'read'>) {
   const dir = mkdtempSync(join(tmpdir(), 'qqbot-trace-test-'));
   const manager = (await configureCapture(join(dir, 'captures'), 'http://127.0.0.1:19998/v1/traces'))!;
   const store = new KnowledgeStore(join(dir, 'source.sqlite'));
   store.importSource(group, { key: 'note', title: '记忆', text: '记忆保存跨会话信息。', kind: 'local' });
-  const app = new Assistant({ store, model, transport: { send }, supplement, groups: new Set([group]), selfId: '42' });
+  const app = new Assistant({ store, model, transport: { send }, supplement, urlReader, groups: new Set([group]), selfId: '42' });
   return { dir, manager, store, app, files: () => readdirSync(join(dir, 'captures')).filter(name => name.endsWith('.json')).map(name => join(dir, 'captures', name)), async close() { await manager.close(); store.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
 
@@ -333,5 +334,34 @@ test('date browsing, continuation and indexed detail replay canonical snapshots 
     try {
       for (const filename of f.files().filter(filename => Number(readCapture(filename).question.messageId) >= 20)) assert.equal((await replayCapture(filename)).status, 'matched');
     } finally { Date.now = wallClock; }
+  } finally { await f.close(); }
+});
+
+
+test('explicit URL acquisition and public model metadata replay without network access', async () => {
+  let reads = 0;
+  const model: AnswerModel = {
+    publicInfo: { provider: 'openai', configuredModel: 'fixture-public-model' },
+    async answer() { throw new Error('Agent only'); },
+    async act(_question, evidence, _step, context) {
+      assert.equal(context.self?.configuredModel, 'fixture-public-model');
+      assert.equal(evidence.length, 1);
+      return { kind: 'answered', text: '文章说明应用控制工具执行。', evidenceIds: [evidence[0]!.id] };
+    },
+  };
+  const f = await fixture(model, undefined, undefined, { async read(url) {
+    reads++;
+    return { kind: 'evidence', requestedUrl: url, finalUrl: url, offset: 0, truncated: false,
+      evidence: { id: 'fixture-url', title: '合成文章', locator: '网页正文 [0:12]', text: '应用控制工具执行。', kind: 'web', url } };
+  } });
+  try {
+    await f.app.handle(event(1, '总结 https://example.com/article'));
+    const filename = f.files()[0]!;
+    const body = readCapture(filename);
+    assert.equal(body.schemaVersion, 5);
+    assert.equal(body.entries.filter(entry => entry.port === 'url-read').length, 1);
+    assert.deepEqual(body.modelInfo, model.publicInfo);
+    assert.equal((await replayCapture(filename)).status, 'matched');
+    assert.equal(reads, 1);
   } finally { await f.close(); }
 });

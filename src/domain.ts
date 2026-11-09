@@ -40,8 +40,10 @@ export type ModelResult =
   | { kind: 'need-more' }
   | { kind: 'unknown' };
 
-export type AgentTerminal = ModelResult | { kind: 'chat'; text: string } | { kind: 'clarify'; text: string; options: string[] } | { kind: 'recalled'; text: string; historyIds: string[] };
-export type AgentAction = AgentTerminal | { kind: 'search'; query: string } | { kind: 'local-search'; query?: string } | { kind: 'history-search'; query: string; after?: number; before?: number } | { kind: 'history-read'; id: string; offset?: number } | { kind: 'invalid'; failure?: FormatFailureDetail };
+export type AgentTerminal = ModelResult | { kind: 'chat'; text: string } | { kind: 'clarify'; text: string; options: string[] } | { kind: 'recalled'; text: string; historyIds: string[] } | { kind: 'contextual'; basis: 'self' | 'preferences' | 'user-text' | 'creative'; text: string };
+export type AgentAction = AgentTerminal | { kind: 'search'; query: string } | { kind: 'local-search'; query?: string } | { kind: 'history-search'; query: string; after?: number; before?: number } | { kind: 'history-read'; id: string; offset?: number } | { kind: 'read-url'; url: string; offset?: number } | { kind: 'self-info'; topic: 'runtime' | 'preferences' | 'capabilities' } | { kind: 'source-list' } | { kind: 'invalid'; failure?: FormatFailureDetail };
+export interface PublicModelInfo { provider: string; configuredModel: string }
+export interface AgentFeedback { code: 'invalid-action' | 'invalid-citation' | 'acquisition-required' | 'tool-result'; message: string }
 export interface AgentContext {
   conversation?: import('./conversation.ts').ConversationState;
   preferences?: readonly import('./memory.ts').Preference[];
@@ -52,10 +54,14 @@ export interface AgentContext {
   step?: number;
   now?: number;
   prompt?: import('./prompt-context.ts').PromptRequest;
+  self?: PublicModelInfo & { capabilities: readonly string[] };
+  feedback?: AgentFeedback;
 }
 
 export interface AnswerModel {
   readonly promptIdentity?: string;
+  readonly publicInfo?: PublicModelInfo;
+  forTurn?(): AnswerModel;
   answer(question: string, evidence: readonly Evidence[], signal?: AbortSignal): Promise<ModelResult>;
   act?(question: string, evidence: readonly Evidence[], step: number, context: AgentContext, signal?: AbortSignal): Promise<AgentAction>;
 }

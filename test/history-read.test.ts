@@ -45,5 +45,5 @@ test('model request settings reject invalid budgets and preserve explicit compat
   assert.throws(() => modelRequestSettings({ QQBOT_MODEL_TIMEOUT_MS: '-1' }));
   assert.throws(() => modelRequestSettings({ QQBOT_MODEL_PROGRESS_TIMEOUT_MS: '120001' }));
   assert.throws(() => modelRequestSettings({ OPENAI_STRUCTURED_OUTPUT: 'unexpected' }));
-  assert.deepEqual(modelRequestSettings({ OPENAI_STRUCTURED_OUTPUT: 'prompt', QQBOT_MODEL_TIMEOUT_MS: '60000', QQBOT_MODEL_FIRST_EVENT_TIMEOUT_MS: '15000' }), { structuredOutput: 'prompt', timeoutMs: 60000, firstEventTimeoutMs: 15000 });
+  assert.deepEqual(modelRequestSettings({ OPENAI_STRUCTURED_OUTPUT: 'prompt', QQBOT_MODEL_TIMEOUT_MS: '60000', QQBOT_MODEL_FIRST_EVENT_TIMEOUT_MS: '15000' }), { structuredOutput: 'prompt', toolMode: 'native', timeoutMs: 60000, firstEventTimeoutMs: 15000 });
 });

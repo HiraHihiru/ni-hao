@@ -4,11 +4,11 @@ import type { AgentContext, Evidence } from './domain.ts';
 import type { ConversationState } from './conversation.ts';
 import type { RecallHit, Preference } from './memory.ts';
 
-export const PROMPT_FORMAT = 'qqbot-context-v1';
+export const PROMPT_FORMAT = 'qqbot-context-v2';
 export const PROMPT_REQUEST_CHARS = 96000;
 export const PROMPT_REQUEST_BYTES = 256 * 1024;
 const blockSchema = z.object({ json: z.string().max(PROMPT_REQUEST_CHARS).refine(value => {
-  try { const block = JSON.parse(value); return block !== null && typeof block === 'object' && !Array.isArray(block) && ['base', 'round', 'evidence', 'recalled', 'control', 'confirmed-reply'].includes(block.kind); }
+  try { const block = JSON.parse(value); return block !== null && typeof block === 'object' && !Array.isArray(block) && ['base', 'round', 'context', 'evidence', 'recalled', 'control', 'confirmed-reply'].includes(block.kind); }
   catch { return false; }
 }), checkpoint: z.boolean() }).strict();
 export const promptEpochSchema = z.object({
@@ -48,7 +48,7 @@ export class PromptTurn {
     this.blocks.push({ json: JSON.stringify(value), checkpoint });
   }
 
-  request(evidence: readonly Evidence[], recalled: readonly RecallHit[], execution: Pick<AgentContext, 'step' | 'now' | 'toolsUsed' | 'lastToolResult' | 'lastActionInvalid'>): PromptRequest {
+  request(evidence: readonly Evidence[], recalled: readonly RecallHit[], execution: Pick<AgentContext, 'step' | 'now' | 'toolsUsed' | 'lastToolResult' | 'lastActionInvalid' | 'self' | 'feedback'>): PromptRequest {
     this.appendCurrent(evidence, recalled, execution);
     let serialized = JSON.stringify(this.blocks);
     if (this.blocks.length > 128 || serialized.length > PROMPT_REQUEST_CHARS || Buffer.byteLength(serialized) > PROMPT_REQUEST_BYTES) {
@@ -61,7 +61,7 @@ export class PromptTurn {
     return { turn: this.turn, blocks: this.blocks.map(item => ({ ...item })) };
   }
 
-  private appendCurrent(evidence: readonly Evidence[], recalled: readonly RecallHit[], execution: Pick<AgentContext, 'step' | 'now' | 'toolsUsed' | 'lastToolResult' | 'lastActionInvalid'>): void {
+  private appendCurrent(evidence: readonly Evidence[], recalled: readonly RecallHit[], execution: Pick<AgentContext, 'step' | 'now' | 'toolsUsed' | 'lastToolResult' | 'lastActionInvalid' | 'self' | 'feedback'>): void {
     for (const [kind, items] of [['evidence', evidence], ['recalled', recalled]] as const) {
       const added = items.filter(item => {
         const key = JSON.stringify([kind, item]);
@@ -71,6 +71,7 @@ export class PromptTurn {
       });
       if (added.length) this.append({ kind, turn: this.turn, items: added.map(item => ({ ...item, id: promptHandle(this.turn, item.id) })) }, true);
     }
+    if (execution.self || execution.feedback) this.append({ kind: 'context', turn: this.turn, self: execution.self, feedback: execution.feedback }, false);
     const status = { step: execution.step, now: execution.now, toolsUsed: [...execution.toolsUsed], lastToolResult: execution.lastToolResult, lastActionInvalid: execution.lastActionInvalid };
     this.append({ kind: 'control', turn: this.turn, execution: status, evidenceIds: evidence.map(item => promptHandle(this.turn, item.id)), historyIds: recalled.map(item => promptHandle(this.turn, item.id)) }, false);
   }

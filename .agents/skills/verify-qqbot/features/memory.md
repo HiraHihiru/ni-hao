@@ -9,6 +9,6 @@
 | 有限主题搜索与模型读取 | `test/history-read.test.ts` 核对 history-read 只读取本轮命中，和 history-search 共享两次预算。`test/context-search.test.ts`、`test/memory-assistant.test.ts` 核对查询、条数、字符预算和历史来源与事实来源的区分。搜索命中不代表完整时间线。 |
 | 偏好新增、更改与遗忘 | `test/memory.test.ts`、`test/memory-assistant.test.ts`、`test/memory-cli.test.ts` 核对明确命令、容量、隔离和幂等。`test/history-store.test.ts` 核对历史与账本正文保留、短会话失效和晚到真实确认回复。 |
 | 删除、保留与迁移 | `test/history-store.test.ts` 检查单条删除仅清理目标正文、30 天边界、短会话与游标失效，以及恢复与晚到回调不复活正文。迁移只保留幸存旧记录，并标注旧确认时间。`test/memory.test.ts` 补充每范围 200 条与全库 20000 条保留及索引同步。 |
-| 轨迹回放 | `test/turn-capture.test.ts` 与 `test/prompt-cache-cli.test.ts` 检查 schema 4 在 scratch SQLite 恢复时间线、游标、浏览状态和前后快照。旧 schema 只读查看。超限或不完整记录只允许查看。 |
+| 轨迹回放 | `test/turn-capture.test.ts` 与 `test/prompt-cache-cli.test.ts` 检查 schema 5 在 scratch SQLite 恢复时间线、游标、浏览状态和前后快照。旧 schema 只读查看。超限或不完整记录只允许查看。 |
 
 完整运行后检查 `features.json` 的 `memory` 项及对应测试日志。真实 SQLite、跨进程 CLI 与合成模型结果分别报告。`liveModelMemoryQuality` 与 `liveQQMemory` 保留未驱动状态，离线结果不证明真实模型回忆质量或 QQ 送达。

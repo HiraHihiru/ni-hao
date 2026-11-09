@@ -21,16 +21,20 @@ const clarifySchema = z.object({
   options: z.array(z.string().trim().min(1).max(160).refine(noLinksOrPaths)).min(2).max(5).refine(values => new Set(values).size === values.length),
 }).strict();
 const recalledSchema = z.object({ kind: z.literal('recalled'), text: z.string().trim().min(1).max(6000), historyIds: z.array(z.string().max(100)).min(1).max(4) }).strict();
-export const agentTerminalSchema = z.discriminatedUnion('kind', [answeredSchema, z.object({ kind: z.literal('need-more') }), z.object({ kind: z.literal('unknown') }), chatSchema, clarifySchema, recalledSchema]);
+const contextualSchema = z.object({ kind: z.literal('contextual'), basis: z.enum(['self', 'preferences', 'user-text', 'creative']), text: z.string().trim().min(1).max(6000) }).strict();
+export const agentTerminalSchema = z.discriminatedUnion('kind', [answeredSchema, z.object({ kind: z.literal('need-more') }), z.object({ kind: z.literal('unknown') }), chatSchema, clarifySchema, recalledSchema, contextualSchema]);
 
 export const agentActionSchema = z.discriminatedUnion('kind', [
   answeredSchema,
   z.object({ kind: z.literal('need-more') }),
   z.object({ kind: z.literal('unknown') }),
-  chatSchema, clarifySchema, recalledSchema,
+  chatSchema, clarifySchema, recalledSchema, contextualSchema,
   z.object({ kind: z.literal('search'), query: z.string().max(160) }),
   z.object({ kind: z.literal('local-search'), query: z.string().trim().min(1).max(500).optional() }).strict(),
   z.object({ kind: z.literal('history-search'), query: z.string().trim().max(500), after: z.number().int().nonnegative().optional(), before: z.number().int().nonnegative().optional() }).strict(),
   z.object({ kind: z.literal('history-read'), id: z.string().min(1).max(100), offset: z.number().int().min(0).max(20000).optional() }).strict(),
+  z.object({ kind: z.literal('read-url'), url: z.string().min(1).max(2048), offset: z.number().int().min(0).max(48000).optional() }).strict(),
+  z.object({ kind: z.literal('self-info'), topic: z.enum(['runtime', 'preferences', 'capabilities']) }).strict(),
+  z.object({ kind: z.literal('source-list') }).strict(),
   z.object({ kind: z.literal('invalid') }),
 ]);

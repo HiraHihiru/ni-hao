@@ -8,14 +8,14 @@
 | `trace-replay --capture` | 在新 SQLite 中调用真实 Assistant，严格比较调用输入与顺序、完整消费、渲染发送、语义与送达结果、账本和短会话。TCP 和 fetch 均被拒绝的真实 CLI 子进程仍须成功。拒绝 `--db`，不构造真实模型、搜索和 QQ 客户端。 |
 | `trace-inspect --capture` | `test/retro-diagnostics.test.ts` 驱动实际 CLI，验证安全摘要不包含私有 canary、显式内容分页、UTF-8 输出预算、旧源码只读查看、checksum 拒绝、旧发送结果和无效 metadata 隔离。环境 trace 配置不会启用采集，不接受数据库或远程 URL。 |
 | 发送诊断 | `test/onebot-client.test.ts` 覆盖固定原因、有效 echo、关闭与写失败、重复确认和不重发；`test/turn-capture.test.ts` 覆盖 metadata 完整回放和旧 metadata-less 记录。捕获 root 与 send span 附安全诊断属性，不改变语义/送达/账本区分。 |
-| 模型与工具轨迹 | 两个实际 SDK adapter 的离线 HTTP/SSE 响应夹具覆盖 OpenAI 和 CommandCode，确认构造的提示词、模型文本、叶节点真实用量，以及缺失用量不补零。外层合成工具循环不计 token。 |
+| 模型与工具轨迹 | 实际 SDK adapter 的离线 HTTP/SSE 响应夹具确认构造的提示词、模型文本、叶节点真实用量，以及缺失用量不补零。原生协议夹具检查 assistant/tool 消息配对，应用执行循环不计 token。 |
 | 状态与会话 | 覆盖正常回答、第二候选澄清、格式错误后恢复、公开补充、模型错误通知，以及确认、失败、不确定和抛错的发送结果。并发发送者必须属于各自根节点，同会话排队单独可见。 |
 | 拒绝不可靠回放 | 篡改、源码版本不符、顺序变化、多余调用均失败。取消后晚到回调不能改写已落盘文件。超限、恢复时缺少原状态和未记录的账本确认故障为 view-only。 |
 | 失败隔离与隐私 | 本机 HTTP 接收夹具确认配置密钥、环境导出鉴权头和原始异常 canary 不落盘或发送。重定向不能访问目标，持续滴流的响应不能无限阻塞关闭。采集目录写入失败不改变回复或账本。 |
 
 `test/fixtures/synthetic-env.ts` 与主验证 helper 清除继承的 `QQBOT_TRACE_*`。独立 live web-case 同样移除这些变量，避免沿用个人采集配置。
 
-严格回放要求源码摘要匹配的 schema 4。schema 1、2、3 仍可查看。新版摘要展示安全数值 `modelUsage` 和 `modelProgress`，不包含提示词、推理文本或资料正文。`test/prompt-cache-cli.test.ts` 验证带精确提示词块的跨轮捕获和严格回放；`test/turn-capture.test.ts` 覆盖时间线、游标与浏览状态的隔离恢复和比较。
+严格回放要求源码摘要匹配的 schema 5。schema 1、2、3、4 仍可查看。新版摘要展示安全数值 `modelUsage` 和 `modelProgress`，不包含提示词、推理文本或资料正文。`test/prompt-cache-cli.test.ts` 验证带精确提示词块的跨轮捕获和严格回放；`test/turn-capture.test.ts` 覆盖时间线、游标与浏览状态的隔离恢复和比较。
 
 完整 `run` 成功后，`features.json` 的 `tracing.captureAndReplay` 与 `tracing.sdkUsageAndPrivacy` 记录行为套件的合成依赖覆盖；`tracing.phoenixPlatform` 与 `tracing.liveCollection` 保留未驱动状态。前两项不能作为后两项验收通过的依据。
 

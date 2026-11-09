@@ -36,10 +36,11 @@ test('CLI distinguishes conflicting model actions from an unavailable search ser
   assert.doesNotMatch(JSON.stringify(diagnosis), /SECRET_CANARY|Bearer|博丽灵梦|failure-model/);
 });
 
-test('CLI recovers from empty non-stop model output within the action budget', () => {
+test('CLI recovers from empty output then refuses repeated unknown without acquisition', () => {
   const { reply, diagnosis } = replayFailure('no-output');
   assert.doesNotMatch(reply.text, /格式|不可用|模型请求/);
-  assert.match(reply.text, /不知道/);
+  assert.match(reply.text, /尚未执行必要的信息获取/);
+  assert.equal(diagnosis.stages.filter((stage: { stage: string; result: string }) => stage.stage === 'model' && stage.result === 'started').length, 3);
   const invalid = diagnosis.stages.filter((stage: { stage: string; result: string }) => stage.stage === 'model' && stage.result === 'invalid');
   assert.equal(invalid.length, 1);
   assert.equal((invalid[0] as { failure?: { code?: string } }).failure?.code, 'no-output');

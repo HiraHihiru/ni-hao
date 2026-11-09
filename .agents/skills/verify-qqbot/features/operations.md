@@ -13,7 +13,7 @@
 - `ops.ps1` 通过仓库外无密钥部署清单提供 status、start、stop、restart 和 check-model。只管理本工具启动、receipt 与运行快照均匹配的实例。
 - `services-preflight --inventory` 只读检查独立静态清单的路径存在性和回环 TCP，不执行 launcher、不读取配置或二维码内容。`test/retro-diagnostics.test.ts` 驱动真实 CLI，覆盖 scratch 路径、无协议数据的回环连接、清单字节不变、隐私、严格字段拒绝和 required 缺项。它不证明 QQ 登录、模型或送达。
 - `diagnose` 即使 capture 关闭也可返回 safe sendDiagnostic。损坏的 metadata 只丢弃详情；旧库只读不迁移。实际 CLI 测试确认 uncertain 和 duplicate 不触发重发。
-- `modelProgress` 只返回请求数值里程碑、供应商和固定结束原因。`test/model-progress.test.ts` 覆盖首事件、有效 delta、终止与关闭、绝对期限、无进展期限和取消；`test/model-usage.test.ts` 检查默认关闭 capture 时的独立持久化与只读诊断。`test/history-read.test.ts` 检查三个环境期限均只接受 1 至 120000 的整数，`OPENAI_STRUCTURED_OUTPUT` 仅接受 schema 或 prompt。测试使用合成响应，不证明真实供应商延迟。
+- `modelProgress` 只返回请求数值里程碑、供应商和固定结束原因。`test/model-progress.test.ts` 覆盖首事件、有效 delta、终止与关闭、绝对期限、无进展期限和取消；`test/model-usage.test.ts` 检查默认关闭 capture 时的独立持久化与只读诊断。`test/history-read.test.ts` 检查三个环境期限均只接受 1 至 120000 的整数，`OPENAI_STRUCTURED_OUTPUT` 仅接受 schema 或 prompt。`QQBOT_MODEL_TOOL_MODE` 仅接受 native 或 json，CLI 默认为 native。测试使用合成响应，不证明真实供应商延迟。
 - `diagnose` 在关闭完整采集时仍可读取 `modelUsage`。供应商未返回的缓存字段保持缺失，见[提示词缓存复用](prompt-caching.md)。
 
 ## How to get to it (user POV)

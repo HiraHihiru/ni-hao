@@ -1,0 +1,45 @@
+import { tool } from 'ai';
+import { z } from 'zod';
+import type { AgentAction, AgentContext, Evidence } from './domain.ts';
+import { agentActionSchema, agentTerminalSchema } from './model-schema.ts';
+import { promptHandle } from './prompt-context.ts';
+
+export const nativeTools = {
+  local_search: tool({ description: 'Search local knowledge.', inputSchema: z.object({ query: z.string().trim().min(1).max(500).optional() }).strict(), strict: false }),
+  public_search: tool({ description: 'Search public information using the current user request.', inputSchema: z.object({ query: z.string().max(160) }).strict(), strict: false }),
+  history_search: tool({ description: 'Recall this user’s confirmed past interactions.', inputSchema: z.object({ query: z.string().max(500), after: z.number().int().nonnegative().optional(), before: z.number().int().nonnegative().optional() }).strict(), strict: false }),
+  history_read: tool({ description: 'Read an already returned current-turn history ID.', inputSchema: z.object({ id: z.string().min(1).max(100), offset: z.number().int().min(0).max(20000).optional() }).strict(), strict: false }),
+  read_url: tool({ description: 'Read a public URL requested by the user or returned by a current source.', inputSchema: z.object({ url: z.string().min(1).max(2048), offset: z.number().int().min(0).max(48000).optional() }).strict(), strict: false }),
+  self_info: tool({ description: 'Inspect trusted runtime metadata, saved preferences, or capabilities.', inputSchema: z.object({ topic: z.enum(['runtime', 'preferences', 'capabilities']) }).strict(), strict: false }),
+  source_list: tool({ description: 'List the current group knowledge catalog, without document contents.', inputSchema: z.object({}).strict(), strict: false }),
+  finish: tool({ description: 'Propose a final response. Knowledge requires current evidence citations. Contextual responses use their declared basis.', inputSchema: agentTerminalSchema, strict: false }),
+};
+
+export const nativeToolIdentity = Object.entries(nativeTools).map(([name, definition]) => ({ name, description: definition.description, strict: definition.strict, schema: z.toJSONSchema(definition.inputSchema as z.ZodType) }));
+
+const kinds = { local_search: 'local-search', public_search: 'search', history_search: 'history-search', history_read: 'history-read', read_url: 'read-url', self_info: 'self-info', source_list: 'source-list' } as const;
+export function nativeAction(name: string, input: unknown): unknown {
+  if (name === 'finish') return input;
+  if (!(name in kinds) || typeof input !== 'object' || input === null || Array.isArray(input)) return undefined;
+  return { ...input, kind: kinds[name as keyof typeof kinds] };
+}
+
+export function normalizeAgentAction(value: unknown, evidence: readonly Evidence[], context?: AgentContext): AgentAction {
+  const parsed = agentActionSchema.safeParse(value);
+  const invalid: AgentAction = { kind: 'invalid', failure: { kind: 'format', code: 'invalid-action' } };
+  if (!parsed.success) return invalid;
+  const answer = parsed.data;
+  if (!context?.prompt) return answer;
+  const turn = context.prompt.turn;
+  if (answer.kind === 'history-read') {
+    const item = context.recalled?.find(hit => promptHandle(turn, hit.id) === answer.id);
+    return item ? { ...answer, id: item.id } : invalid;
+  }
+  if (answer.kind !== 'answered' && answer.kind !== 'recalled') return answer;
+  const current = answer.kind === 'answered' ? evidence : context.recalled ?? [];
+  const byHandle = new Map(current.map(item => [promptHandle(turn, item.id), item.id]));
+  const ids = answer.kind === 'answered' ? answer.evidenceIds : answer.historyIds;
+  if (ids.some(id => !byHandle.has(id))) return invalid;
+  const resolved = ids.map(id => byHandle.get(id)!);
+  return answer.kind === 'answered' ? { ...answer, evidenceIds: resolved } : { ...answer, historyIds: resolved };
+}

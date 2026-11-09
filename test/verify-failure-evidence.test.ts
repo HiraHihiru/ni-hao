@@ -17,7 +17,12 @@ test('verifier exposes both streams before child exit and retains them after fai
     writeFileSync(preload, `import cp from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 const original = cp.spawn;
-cp.spawn = (command, args, options) => args.includes('--test') ? original(process.execPath, ['-e', ${JSON.stringify(`const fs=require('node:fs');console.log('TEST_STDOUT_EVIDENCE');console.error('TEST_STDERR_EVIDENCE');const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(gate)})){clearInterval(timer);process.exit(1)}},20)`)}], options) : original(command, args, options);
+cp.spawn = (command, args, options) => {
+  if(args.includes('--test'))return original(process.execPath, ['-e', ${JSON.stringify(`const fs=require('node:fs');console.log('TEST_STDOUT_EVIDENCE');console.error('TEST_STDERR_EVIDENCE');const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(gate)})){clearInterval(timer);process.exit(1)}},20)`)}], options);
+  if(args.includes('scripts/verify-fast.mjs')||args.some(arg=>String(arg).includes('typescript/bin/tsc')))return original(process.execPath,['-e','process.exit(0)'],options);
+  if(args.includes('scripts/cache-acceptance.mjs'))return original(process.execPath,['-e',"console.log(JSON.stringify({status:'VERIFIED_WIRE_FIXTURE',live:false,prefixChecks:1}))"],options);
+  return original(command,args,options);
+};
 syncBuiltinESMExports();`);
     child = spawn(process.execPath, ['--import', pathToFileURL(preload).href, '.agents/skills/verify-qqbot/scripts/verify.mjs', 'run'], { windowsHide: true, detached: process.platform !== 'win32', env: { ...process.env, QQBOT_VERIFY_PROOF_ROOT: proof } });
     let stdout = '', stderr = '';
@@ -70,7 +75,11 @@ test('a failing fast gate stops full verification before the long behavior suite
     writeFileSync(preload, `import cp from 'node:child_process';
 import {syncBuiltinESMExports} from 'node:module';
 const original=cp.spawn;
-cp.spawn=(command,args,options)=>args.includes('scripts/verify-fast.mjs')?original(process.execPath,['-e',"console.error('FAST_GATE_FAILED');process.exit(7)"],options):original(command,args,options);
+cp.spawn=(command,args,options)=>{
+  if(args.includes('scripts/verify-fast.mjs'))return original(process.execPath,['-e',"console.error('FAST_GATE_FAILED');process.exit(7)"],options);
+  if(args.some(arg=>String(arg).includes('typescript/bin/tsc')))return original(process.execPath,['-e','process.exit(0)'],options);
+  return original(command,args,options);
+};
 syncBuiltinESMExports();`);
     const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, '.agents/skills/verify-qqbot/scripts/verify.mjs', 'run'], { encoding: 'utf8', timeout: 60000, windowsHide: true, env: { ...process.env, QQBOT_VERIFY_PROOF_ROOT: proof } });
     assert.equal(result.status, 1, result.stdout + result.stderr);

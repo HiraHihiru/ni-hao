@@ -15,6 +15,10 @@
 
 从应用仓库根目录运行 `node .agents/skills/verify-qqbot/scripts/verify.mjs run`。每轮参数、输入和结果在返回的证据目录中。数据库只读快照用于核对副作用，不用于制造测试前提。
 
+开发时可先用 `npm run verify:fast` 运行五个既有故障与原生协议测试文件。完整验证同样先执行此入口，失败不会进入长套件。完整套件保留所有测试，没有因快速入口而跳过文件。
+
+子命令执行中可读取编号 stdout/stderr 的有界尾部。stderr 每五秒输出无正文的 running 元数据；最终计数和通过结论仍以测试结束结果为准。`test/child-capture-progress.test.ts` 和 `test/verify-failure-evidence.test.ts` 检查退出前日志可见、观察失败清理与元数据不泄漏正文。
+
 `verify.mjs run` 包含 `web-case-offline`：空知识库、假 DNS/Tavily 响应、真实 Assistant 与抓取链路、捕获传输。单独复跑用 `node .agents/skills/verify-qqbot/scripts/web-case.mjs`；显式 `--live` 才读取 provider 配置并执行一次真实 replay。
 
 ## Proof and skip reporting

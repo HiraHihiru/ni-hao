@@ -1,15 +1,16 @@
+import { syntheticReadyTaskChoice } from './fixtures/task-choice.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { Assistant } from '../src/assistant.ts';
-import { KnowledgeStore } from '../src/store.ts';
-import { groupScope } from '../src/domain.ts';
-import type { AgentContext, AgentAction, SendResult } from '../src/domain.ts';
-import { conversationKey, CONVERSATION_TTL_MS } from '../src/conversation.ts';
-import { memoryScope } from '../src/memory.ts';
+import { Assistant } from '../src/agent/assistant.ts';
+import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { groupScope } from '../src/agent/domain.ts';
+import type { AgentContext, AgentAction, SendResult } from '../src/agent/domain.ts';
+import { conversationKey, CONVERSATION_TTL_MS } from '../src/memory/conversation.ts';
+import { memoryScope } from '../src/memory/memory.ts';
 
 const group = groupScope('101');
 const question = (id: number) => ({ key: `42:101:${id}`, group, messageId: String(id), senderId: '7', text: '合成问题' });
@@ -25,7 +26,7 @@ function fixture() {
   const sent: string[] = [];
   let delivery: SendResult = { kind: 'confirmed', messageId: 'synthetic-reply' };
   let action: () => AgentAction = () => ({ kind: 'chat', text: '合成回应' });
-  const model = {
+  const model = { resolveTask: syntheticReadyTaskChoice,
     promptIdentity: 'synthetic-lifecycle-v1',
     async answer() { return { kind: 'unknown' as const }; },
     async act(_question: string, _evidence: unknown, _step: number, context: AgentContext) {

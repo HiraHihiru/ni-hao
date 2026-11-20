@@ -2,9 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { groupScope } from '../src/domain.ts';
-import type { Question, SendResult } from '../src/domain.ts';
-import { OneBotClient } from '../src/onebot-client.ts';
+import { groupScope } from '../src/agent/domain.ts';
+import type { Question, SendResult } from '../src/agent/domain.ts';
+import { OneBotClient } from '../src/onebot/onebot-client.ts';
 
 function delivery(actual: SendResult, expected: { kind: SendResult['kind']; messageId?: string }, reason: string) {
   const { diagnostic, ...result } = actual; assert.deepEqual(result, expected); assert.equal(diagnostic?.reason, reason);

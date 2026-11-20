@@ -4,10 +4,10 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { KnowledgeStore } from '../src/store.ts';
-import { groupScope } from '../src/domain.ts';
-import { modelAcceptance } from '../src/model-acceptance.ts';
-import { ModelFailureError } from '../src/model-failure.ts';
+import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { groupScope } from '../src/agent/domain.ts';
+import { modelAcceptance } from '../src/model/model-acceptance.ts';
+import { ModelFailureError } from '../src/model/model-failure.ts';
 import { syntheticEnv } from './fixtures/synthetic-env.ts';
 
 function fixture() {

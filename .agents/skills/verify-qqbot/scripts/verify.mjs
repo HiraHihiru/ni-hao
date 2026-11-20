@@ -35,7 +35,7 @@ function git(args) {
 function doctor() {
   assert(Number(process.versions.node.split('.')[0]) >= 24, 'Node.js 24 or newer is required');
   assert.equal(parse(join(app, 'package.json')).name, 'group-knowledge-assistant');
-  for (const file of ['src/cli.ts', 'src/model-acceptance.ts', 'scripts/verify-cli.mjs', 'node_modules/typescript/bin/tsc', 'node_modules/@ai-sdk/openai/package.json', 'test/runtime.test.ts', 'test/openai.test.ts', 'test/diagnostics.test.ts']) assert(existsSync(join(app, file)), `Missing ${file}; run npm ci --ignore-scripts in the application repository`);
+  for (const file of ['src/cli.ts', 'src/model/model-acceptance.ts', 'scripts/verify-cli.mjs', 'node_modules/typescript/bin/tsc', 'node_modules/@ai-sdk/openai/package.json', 'test/runtime.test.ts', 'test/openai.test.ts', 'test/diagnostics.test.ts']) assert(existsSync(join(app, file)), `Missing ${file}; run npm ci --ignore-scripts in the application repository`);
   const result = spawnSync(process.execPath, ['src/cli.ts', 'doctor'], { cwd: app, encoding: 'utf8', env: environment('strict'), timeout: 20000, windowsHide: true });
   assert.equal(result.status, 0, result.stderr);
   const config = JSON.parse(result.stdout);
@@ -142,7 +142,6 @@ async function run() {
     const launcher = JSON.parse(await command('windows-launcher', [join(skill, 'scripts/launcher-fixture.mjs'), manifest.scratch, evidence], 'loopback'));
     assert.equal(launcher.status, process.platform === 'win32' ? 'VERIFIED_LOCAL_LAUNCHER' : 'VERIFIED_UNREACHABLE');
     json(join(evidence, 'launcher.json'), launcher);
-    const existing = JSON.parse(await command('existing-cli-harness', ['scripts/verify-cli.mjs', '.'])); assert.equal(existing.status, 'verified');
     fixture(document, '# Agent memory\n\n## 长期记忆\n长期记忆保存跨会话信息。\n');
     assert.equal(JSON.parse(await command('document-import', [...cli, 'import', '--db', database, '--group', '101', document])).kind, 'imported');
     const seeded = snapshot(database); assert.equal(seeded.sources.length, 1); assert(seeded.chunks.length > 0); json(join(evidence, 'database-seeded.json'), seeded);

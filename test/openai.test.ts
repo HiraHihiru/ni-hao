@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { OpenAIModel, configuredModelIdentity, groundedMessages } from '../src/model.ts';
-import { ModelFailureError } from '../src/model-failure.ts';
-import type { Evidence } from '../src/domain.ts';
+import { OpenAIModel, configuredModelIdentity, groundedMessages } from '../src/model/model.ts';
+import { ModelFailureError } from '../src/model/model-failure.ts';
+import type { Evidence } from '../src/agent/domain.ts';
 
 const evidence: Evidence[] = [{ id: 'note-1', title: '记忆', locator: '第1节', text: '长期记忆保存跨会话信息。', kind: 'local' }];
 import { openaiResponse as response } from './fixtures/openai-response.ts';
@@ -74,7 +74,7 @@ test('cancelled and oversized contexts do not reach the request fixture', async 
   assert.equal(calls, 0);
 });
 
-import { CommandCodeModel } from '../src/model.ts';
+import { CommandCodeModel } from '../src/model/model.ts';
 
 test('CommandCode keeps its structured chat completions request and does not retry service failures', async () => {
   let calls = 0;
@@ -99,15 +99,15 @@ test('CommandCode keeps its structured chat completions request and does not ret
 test('CommandCode converts structured parse failures into invalid agent actions', async () => {
   const model = new CommandCodeModel({ apiKey: 'synthetic-key', baseUrl: 'https://example.org/v1', model: 'synthetic-model' }, async () =>
     Response.json({ choices: [{ message: { content: 'not json' } }] }));
-  assert.deepEqual(await model.act('问题', evidence, 1, { toolsUsed: [] }), { kind: 'invalid', failure: { kind: 'format', code: 'invalid-action' } });
+  assert.deepEqual(await model.act('问题', evidence, 1, { toolPolicy: { publicWeb: 'allowed' as const }, toolsUsed: [] }), { kind: 'invalid', failure: { kind: 'format', code: 'invalid-action' } });
 });
 
 
 test('OpenAI agent emits application actions and rejects malformed output without executing it', async () => {
   const model = new OpenAIModel({ apiKey: 'synthetic', baseUrl: 'https://example.invalid', model: 'synthetic' }, async () => response({ kind: 'local-search' }));
-  assert.deepEqual(await model.act('问题', evidence, 1, { toolsUsed: [] }), { kind: 'local-search' });
+  assert.deepEqual(await model.act('问题', evidence, 1, { toolPolicy: { publicWeb: 'allowed' as const }, toolsUsed: [] }), { kind: 'local-search' });
   const malformed = new OpenAIModel({ apiKey: 'synthetic', baseUrl: 'https://example.invalid', model: 'synthetic' }, async () => response({ kind: 'answered', text: '无引用' }));
-  assert.deepEqual(await malformed.act('问题', evidence, 1, { toolsUsed: [] }), { kind: 'invalid', failure: { kind: 'format', code: 'invalid-action' } });
+  assert.deepEqual(await malformed.act('问题', evidence, 1, { toolPolicy: { publicWeb: 'allowed' as const }, toolsUsed: [] }), { kind: 'invalid', failure: { kind: 'format', code: 'invalid-action' } });
 });
 
 test('actual HTTP failures retain only safe status and are never retried', async () => {
@@ -124,7 +124,7 @@ test('actual HTTP failures retain only safe status and are never retried', async
 test('an empty completed OpenAI response is a no-output format failure', async () => {
   const model = new OpenAIModel({ apiKey: 'synthetic', baseUrl: 'https://example.invalid', model: 'synthetic' }, async () => new Response(
     `event: response.completed\ndata: ${JSON.stringify({ type: 'response.completed', response: { id: 'empty', object: 'response', created_at: 0, status: 'completed', output: [], usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 } } })}\n\n`, { headers: { 'content-type': 'text/event-stream' } }));
-  assert.deepEqual(await model.act('问题', [], 1, { toolsUsed: [] }), { kind: 'invalid', failure: { kind: 'format', code: 'no-output' } });
+  assert.deepEqual(await model.act('问题', [], 1, { toolPolicy: { publicWeb: 'allowed' as const }, toolsUsed: [] }), { kind: 'invalid', failure: { kind: 'format', code: 'no-output' } });
 });
 
 test('CommandCode accepts repeated identical actions and rejects conflicting actions', async () => {
@@ -133,7 +133,7 @@ test('CommandCode accepts repeated identical actions and rejects conflicting act
     ['{"kind":"local-search"}{"kind":"unknown"}', { kind: 'invalid', failure: { kind: 'format', code: 'invalid-action' } }],
   ] as const) {
     const model = new CommandCodeModel({ apiKey: 'synthetic', baseUrl: 'https://example.invalid', model: 'synthetic' }, async () => Response.json({ choices: [{ message: { content } }] }));
-    assert.deepEqual(await model.act('问题', evidence, 1, { toolsUsed: [] }), expected);
+    assert.deepEqual(await model.act('问题', evidence, 1, { toolPolicy: { publicWeb: 'allowed' as const }, toolsUsed: [] }), expected);
   }
 });
 

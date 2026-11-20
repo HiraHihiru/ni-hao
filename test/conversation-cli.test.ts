@@ -31,7 +31,7 @@ test('CLI greets without citations and resumes a clarification in a new process'
     assert.match(greeting.text, /你好/);
     assert.doesNotMatch(greeting.text, /来源|不知道|无法核实/);
     const clarification = ask('这个记忆怎么做？', 2);
-    assert.match(clarification.text, /短期上下文.*长期记忆/);
+    assert.match(clarification.text, /1\. 短期上下文\n2\. 长期记忆/);
     assert.doesNotMatch(clarification.text, /来源|不知道/);
     const answer = ask('第二个', 3);
     assert.match(answer.text, /持久化存储/);

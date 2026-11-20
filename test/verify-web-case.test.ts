@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { SEARCH_BUDGET } from '../src/search-budget.ts';
+import { SEARCH_BUDGET } from '../src/knowledge/search-budget.ts';
 
 interface WebCaseReport {
   schemaVersion: number;
@@ -63,7 +63,7 @@ const readCapture = (directory: string) => JSON.parse(readFileSync(join(director
 const sleeper = () => spawn(process.execPath, ['--input-type=module', '-e', "process.stdout.write('partial');setInterval(()=>{},1000)"], { detached: process.platform !== 'win32', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
 const replySpawn = (payload: unknown) => () => spawn(process.execPath, ['--input-type=module', '-e', `process.stdout.write(${JSON.stringify(JSON.stringify(payload))})`], { detached: process.platform !== 'win32', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
 
-test('offline case drives the real assistant, supplement, search and fetcher chain', async () => {
+test('offline case drives the real chain and checks alternate traces and broken evidence contracts', async () => {
   const proofRoot = temporary('web-qa-positive-');
   const previous = process.env.COMMANDCODE_API_KEY;
   process.env.COMMANDCODE_API_KEY = 'LEAK_SENTINEL';
@@ -87,17 +87,6 @@ test('offline case drives the real assistant, supplement, search and fetcher cha
     assert(!JSON.stringify(report).includes('最小权限'));
     assert(!JSON.stringify(report).includes('LEAK_SENTINEL'));
     assert(!JSON.stringify(readCapture(evidence)).includes('LEAK_SENTINEL'));
-  } finally {
-    if (previous === undefined) delete process.env.COMMANDCODE_API_KEY; else process.env.COMMANDCODE_API_KEY = previous;
-    rmSync(proofRoot, { recursive: true, force: true });
-  }
-});
-
-test('offline verdict accepts alternate bounded traces and rejects broken evidence contracts', async () => {
-  const proofRoot = temporary('web-qa-contract-');
-  try {
-    const { report, evidence } = await webCase.runOffline({ casePath: canonical, proofRoot });
-    assert.equal(report.status, 'passed');
     const capture = JSON.parse(readFileSync(join(evidence, 'capture.json'), 'utf8')) as {
       modelCalls: WebCaseReport['modelCalls'];
       supplementCall: { question: string; proposedQuery: string; signalProvided: boolean };
@@ -135,7 +124,10 @@ test('offline verdict accepts alternate bounded traces and rejects broken eviden
       mutate(changed);
       assert.equal(passed(changed), false, name);
     }
-  } finally { rmSync(proofRoot, { recursive: true, force: true }); }
+  } finally {
+    if (previous === undefined) delete process.env.COMMANDCODE_API_KEY; else process.env.COMMANDCODE_API_KEY = previous;
+    rmSync(proofRoot, { recursive: true, force: true });
+  }
 });
 
 test('invalid and oversized cases are rejected with retained evidence and no scratch residue', async () => {

@@ -87,9 +87,9 @@ test('Windows ops owns only its startup, checks live handles, and cleans failed 
     assert.notEqual(afterRecovery.diagnosis.runtime.managedStartupId, second.diagnosis.runtime.managedStartupId);
     assert.equal((await ops('stop')).status, 'stopped'); originalReceipt = undefined;
     assert.equal(existsSync(receiptPath), false);
-    const { RuntimeLease } = await import('../src/runtime-lease.ts'); const lease = new RuntimeLease(database); lease.close();
-    const { KnowledgeStore } = await import('../src/store.ts');
-    const { groupScope } = await import('../src/domain.ts');
+    const { RuntimeLease } = await import('../src/ops/runtime-lease.ts'); const lease = new RuntimeLease(database); lease.close();
+    const { KnowledgeStore } = await import('../src/knowledge/store.ts');
+    const { groupScope } = await import('../src/agent/domain.ts');
     const store = new KnowledgeStore(database);
     store.importSource(groupScope('101'), { key: 'ops', title: 'Ops fixture', kind: 'web', url: 'https://example.org/ops', text: 'OPS_ACCEPTANCE grounded details.' }); store.close();
     const acceptanceCasePath = join(root, 'acceptance.json');

@@ -1,14 +1,15 @@
+import { syntheticReadyTaskChoice } from './fixtures/task-choice.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { groupScope } from '../src/domain.ts';
-import type { AnswerModel, Evidence, Transport } from '../src/domain.ts';
-import { KnowledgeStore } from '../src/store.ts';
-import { Assistant } from '../src/assistant.ts';
-import { DemoModel, CommandCodeModel } from '../src/model.ts';
-import { SEARCH_BUDGET } from '../src/search-budget.ts';
+import { groupScope } from '../src/agent/domain.ts';
+import type { AnswerModel, Evidence, Transport } from '../src/agent/domain.ts';
+import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { Assistant } from '../src/agent/assistant.ts';
+import { DemoModel, CommandCodeModel } from '../src/model/model.ts';
+import { SEARCH_BUDGET } from '../src/knowledge/search-budget.ts';
 
 const group = groupScope('101');
 function event(messageId = 9, groupId = 101, addressed = true, userId = 7) {
@@ -116,7 +117,7 @@ test('a search service failure is not presented as no reliable information', asy
 test('agent chooses public search, incorporates evidence and stops at a grounded answer', async () => {
   const f = fixture(); const seen: string[] = []; const replies: string[] = []; let steps = 0;
   const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { async answer() { throw new Error('legacy path used'); }, async act(_q, evidence) { steps++; return steps === 1 ? { kind: 'local-search' } : evidence.some(item => item.kind === 'web') ? { kind: 'answered', text: '公开资料补足了答案。', evidenceIds: [evidence.find(item => item.kind === 'web')!.id] } : { kind: 'search', query: 'Taylor Swift' }; } },
+    model: { resolveTask: syntheticReadyTaskChoice, async answer() { throw new Error('legacy path used'); }, async act(_q, evidence) { steps++; return steps === 1 ? { kind: 'local-search' } : evidence.some(item => item.kind === 'web') ? { kind: 'answered', text: '公开资料补足了答案。', evidenceIds: [evidence.find(item => item.kind === 'web')!.id] } : { kind: 'search', query: 'Taylor Swift' }; } },
     supplement: { async retrieve(_q, query) { seen.push(query ?? ''); return { kind: 'evidence', evidence: [{ id: 'web:1', title: 'Source', locator: 'page', text: 'facts', kind: 'web', url: 'https://example.org' }] }; } },
     transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
   });
@@ -126,7 +127,7 @@ test('agent chooses public search, incorporates evidence and stops at a grounded
 test('agent cannot send identifiers or credentials to public search and stops at the step cap', async () => {
   const f = fixture(); const queries: string[] = []; let steps = 0; const replies: string[] = [];
   const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { async answer() { return { kind: 'unknown' }; }, async act(_q, _e, step) { steps++; return { kind: 'search', query: step === 1 ? 'QQ 123456789' : 'safe topic' }; } },
+    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, _e, step) { steps++; return { kind: 'search', query: step === 1 ? 'QQ 123456789' : 'safe topic' }; } },
     supplement: { async retrieve(_q, query) { queries.push(query ?? ''); return { kind: 'empty' }; } },
     transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
   });
@@ -145,7 +146,7 @@ test('agent retains local and public evidence in either search order', async () 
   for (const order of ['local-first', 'public-first'] as const) {
     const f = fixture(); let step = 0; let captured: readonly Evidence[] = [];
     const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-      model: { async answer() { return { kind: 'unknown' }; }, async act(_q, evidence) {
+      model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, evidence) {
         captured = evidence;
         step++;
         if (step === 1) return order === 'local-first' ? { kind: 'local-search' } : { kind: 'search', query: 'Agent' };
@@ -166,7 +167,7 @@ test('agent retains local and public evidence in either search order', async () 
 test('agent keeps a grounded local answer when public search fails', async () => {
   const f = fixture(); const replies: string[] = []; let step = 0;
   const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { async answer() { return { kind: 'unknown' }; }, async act(_q, evidence) {
+    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, evidence) {
       step++;
       if (step === 1) return { kind: 'local-search' };
       if (step === 2) return { kind: 'search', query: 'memory' };
@@ -186,7 +187,7 @@ test('agent keeps a grounded local answer when public search fails', async () =>
 test('agent can reconsider an unknown result after empty local search', async () => {
   const f = fixture(); const replies: string[] = []; let step = 0;
   const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { async answer() { return { kind: 'unknown' }; }, async act(_q, evidence) {
+    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, evidence) {
       step++;
       if (step === 1) return { kind: 'local-search' };
       if (step === 2) return { kind: 'unknown' };
@@ -204,29 +205,28 @@ test('agent can reconsider an unknown result after empty local search', async ()
   } finally { f.close(); }
 });
 
-test('agent tries public search after repeated unknown on empty local knowledge', async () => {
+test('repeated unknown on empty local knowledge does not force public search', async () => {
   const f = fixture(); let step = 0; let searches = 0; const replies: string[] = [];
   const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { async answer() { return { kind: 'unknown' }; }, async act(_q, evidence) {
+    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() {
       step++;
       if (step === 1) return { kind: 'local-search' };
-      if (step < 4) return { kind: 'unknown' };
-      return { kind: 'answered', text: '公开资料支持回答。', evidenceIds: evidence.map(item => item.id) };
+      return { kind: 'unknown' };
     } },
     supplement: { async retrieve() { searches++; return { kind: 'evidence', evidence: [{ id: 'web-id', title: 'Web', locator: 'page', text: '公开资料', kind: 'web', url: 'https://example.org' }] }; } },
     transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
   });
   try {
-    await app.handle({ ...event(), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '银河织梦' } }] });
-    assert.equal(searches, 1);
-    assert.match(replies[0]!, /公开资料支持回答/);
+    await app.handle({ ...event(), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '我想问下年假怎么休' } }] });
+    assert.equal(searches, 0);
+    assert.match(replies[0]!, /现有证据不足以回答/);
   } finally { f.close(); }
 });
 
 test('invalid model action is retried within the turn budget without executing tools', async () => {
   const f = fixture(); let step = 0; let acknowledged = false; const replies: string[] = [];
   const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { async answer() { return { kind: 'unknown' }; }, async act(_q, evidence, _step, context) {
+    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, evidence, _step, context) {
       step++;
       if (step === 1) return { kind: 'invalid' };
       if (step === 2) { acknowledged = context.lastActionInvalid === true; return { kind: 'local-search' }; }
@@ -241,7 +241,7 @@ test('explicit local-only request does not call public search', async () => {
   for (const question of ['只查知识库 memory', '请勿上网 memory']) {
   const f = fixture(); let searches = 0; const replies: string[] = [];
   const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { async answer() { return { kind: 'unknown' }; }, async act() { return { kind: 'search', query: 'memory' }; } },
+    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() { return { kind: 'search', query: 'memory' }; } },
     supplement: { async retrieve() { searches++; return { kind: 'empty' }; } },
     transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
   });
@@ -256,7 +256,7 @@ test('explicit local-only request does not call public search', async () => {
 test('local search reports an empty result even when public evidence already exists', async () => {
   const f = fixture(); let step = 0; let localResult: string | undefined;
   const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { async answer() { return { kind: 'unknown' }; }, async act(_q, evidence, _step, context) {
+    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, evidence, _step, context) {
       step++;
       if (step === 1) return { kind: 'search', query: '银河织梦' };
       if (step === 2) return { kind: 'local-search' };
@@ -276,7 +276,7 @@ test('failed public search remains a service failure after need-more or empty fi
   for (const finalAction of ['need-more', 'empty-search'] as const) {
     const f = fixture(); const replies: string[] = []; let step = 0;
     const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-      model: { async answer() { return { kind: 'unknown' }; }, async act() { step++; return step === 1 ? { kind: 'search', query: 'memory' } : { kind: finalAction === 'need-more' ? 'need-more' : 'unknown' }; } },
+      model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() { step++; return step === 1 ? { kind: 'search', query: 'memory' } : { kind: finalAction === 'need-more' ? 'need-more' : 'unknown' }; } },
       supplement: { async retrieve() { return { kind: 'failed' }; } },
       transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
     });
@@ -291,7 +291,7 @@ test('failed public search remains a service failure after need-more or empty fi
 test('turn deadline aborts model work and prevents later actions', async () => {
   const f = fixture(); let calls = 0; const replies: string[] = [];
   const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42', turnTimeoutMs: 10,
-    model: { async answer() { return { kind: 'unknown' }; }, async act(_q, _e, _step, _context, signal) {
+    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, _e, _step, _context, signal) {
       calls++;
       await new Promise<void>((resolve, reject) => signal!.addEventListener('abort', () => reject(new Error('aborted')), { once: true }));
       return { kind: 'local-search' };
@@ -308,7 +308,7 @@ test('turn deadline aborts model work and prevents later actions', async () => {
 test('repeated local search receives bounded tool state instead of leaking an internal reply', async () => {
   const f = fixture(); let step = 0; let lastContext: { toolsUsed: readonly string[] } | undefined; const replies: string[] = [];
   const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { async answer() { return { kind: 'unknown' }; }, async act(_q, evidence, _step, context) {
+    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, evidence, _step, context) {
       step++; lastContext = context;
       if (step < 3) return { kind: 'local-search' };
       return { kind: 'answered', text: '本地证据支持这个回答。', evidenceIds: evidence.map(item => item.id) };
@@ -325,7 +325,7 @@ test('repeated local search receives bounded tool state instead of leaking an in
 test('repeated public searches execute once and stop within the production step budget', async () => {
   const f = fixture(); let steps = 0; let searches = 0; const replies: string[] = [];
   const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { async answer() { return { kind: 'unknown' }; }, async act() { steps++; return { kind: 'search', query: 'memory' }; } },
+    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() { steps++; return { kind: 'search', query: 'memory' }; } },
     supplement: { async retrieve() { searches++; return { kind: 'empty' }; } },
     transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
   });
@@ -342,7 +342,7 @@ test('repeated public searches execute once and stop within the production step 
 test('agent can use new evidence after four earlier tool steps', async () => {
   const f = fixture(); let steps = 0; let searches = 0; let captured: readonly Evidence[] = []; const replies: string[] = [];
   const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { async answer() { return { kind: 'unknown' }; }, async act(_q, evidence) {
+    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, evidence) {
       steps++; captured = evidence;
       if (steps === 1) return { kind: 'local-search' };
       if (steps <= 5) return { kind: 'search', query: ['Agent', 'memory', '长期记忆', '怎么做'][steps - 2]! };
@@ -367,7 +367,7 @@ test(`supplement items of ${itemChars} characters are bounded before the model w
   const f = fixture(); let steps = 0; let captured: readonly Evidence[] = []; const replies: string[] = [];
   const web = Array.from({ length: 14 }, (_, index) => ({ id: `web:${index}`, title: 'Web source', locator: 'page', text: 'w'.repeat(itemChars), kind: 'web' as const, url: `https://example.org/${index}` }));
   const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { async answer() { return { kind: 'unknown' }; }, async act(_q, evidence) {
+    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, evidence) {
       steps++;
       if (steps === 1) return { kind: 'local-search' };
       if (steps === 2) return { kind: 'search', query: 'memory' };
@@ -399,7 +399,7 @@ test(`supplement items of ${itemChars} characters are bounded before the model w
 test('a thrown SDK tool failure stops further model calls and preserves failure diagnosis', async () => {
   const f = fixture(); let calls = 0; const replies: string[] = [];
   const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { async answer() { return { kind: 'unknown' }; }, async act() { calls++; return { kind: 'search', query: 'memory' }; } },
+    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() { calls++; return { kind: 'search', query: 'memory' }; } },
     supplement: { async retrieve() { throw new Error('synthetic transport failure'); } },
     transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
   });

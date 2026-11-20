@@ -1,3 +1,4 @@
+import { syntheticReadyTaskChoice } from './fixtures/task-choice.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -7,23 +8,74 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
-import { Assistant } from '../src/assistant.ts';
-import type { UrlReader } from '../src/url-reader.ts';
-import { KnowledgeStore } from '../src/store.ts';
-import { groupScope } from '../src/domain.ts';
-import type { AnswerModel, SendResult, Supplement } from '../src/domain.ts';
-import { configureCapture, loopbackEndpoint, readCapture } from '../src/turn-capture.ts';
-import { replayCapture } from '../src/captured-replay.ts';
-import { CommandCodeModel, DemoModel, OpenAIModel } from '../src/model.ts';
-import { ModelFailureError } from '../src/model-failure.ts';
+import { Assistant } from '../src/agent/assistant.ts';
+import type { UrlReader } from '../src/knowledge/url-reader.ts';
+import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { groupScope } from '../src/agent/domain.ts';
+import type { AnswerModel, SendResult, Supplement } from '../src/agent/domain.ts';
+import { configureCapture, loopbackEndpoint, readCapture } from '../src/ops/turn-capture.ts';
+import { replayCapture } from '../src/ops/captured-replay.ts';
+import { CommandCodeModel, DemoModel, OpenAIModel } from '../src/model/model.ts';
+import { ModelFailureError } from '../src/model/model-failure.ts';
 import { openaiResponse } from './fixtures/openai-response.ts';
-import { memoryScope } from '../src/memory.ts';
+import { memoryScope } from '../src/memory/memory.ts';
+import { inspectCapture } from '../src/ops/trace-inspect.ts';
 
 const group = groupScope('101');
 const event = (id: number, text = '记忆怎么做', user = 7) => ({ post_type: 'message', message_type: 'group', self_id: 42, user_id: user, message_id: id, group_id: 101, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text } }] });
 
+test('capture 11 replays resolver ready, clarification and failure in exact order', async () => {
+  for (const choice of ['ready', 'clarify', 'failure'] as const) {
+    let resolutions = 0;
+    const model: AnswerModel = {
+      async answer() { return { kind: 'unknown' }; },
+      async act(_question, evidence) { return evidence.length ? { kind: 'answered', text: '资料中的事实。', evidenceIds: [evidence[0]!.id] } : { kind: 'local-search', query: '记忆' }; },
+      async resolveTask(input) { resolutions++; assert(input.evidence.length); if (choice === 'failure') throw new ModelFailureError({ kind: 'request', code: 'timeout' }); return choice === 'clarify' ? { kind: 'clarify', task: 'current', text: '你选哪个方案？', options: ['短期', '长期'] } : { kind: 'ready' }; },
+    };
+    const f = await fixture(model);
+    try {
+      await f.app.handle(event(1));
+      assert.equal(resolutions, 1);
+      const file = f.files()[0]!, body = readCapture(file);
+      assert.equal(body.schemaVersion, 11);
+      assert.equal(body.entries.filter(entry => entry.port === 'resolve-task').length, 1);
+      const resolutionIndex = body.entries.findIndex(entry => entry.port === 'resolve-task');
+      assert.equal(body.entries[resolutionIndex - 1]!.port, 'act');
+      assert.equal(body.entries[resolutionIndex + 1]!.port, 'send');
+      const summary = JSON.parse(inspectCapture(file));
+      assert.equal(summary.counts.byPort['resolve-task'], 1);
+      assert(summary.stages.some((stage: any) => stage.stage === 'task-resolution'));
+      assert.equal((await replayCapture(file)).status, 'matched');
+      rewrite(file, capture => { const resolution = capture.entries.splice(resolutionIndex, 1)[0]; capture.entries.splice(resolutionIndex - 1, 0, resolution); });
+      await assert.rejects(replayCapture(file), /transcript|dependency|order|input|divergence/i);
+    } finally { await f.close(); }
+  }
+});
+
+test('new captures replay exact tool policy and schema 10 remains readable but view-only', async () => {
+  const model: AnswerModel = { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() { return { kind: 'chat', text: '你好。' }; } };
+  const f = await fixture(model);
+  try {
+    await f.app.handle(event(1, '不要联网，你好'));
+    const filename = f.files()[0]!;
+    const body = readCapture(filename);
+    assert.equal(body.schemaVersion, 11);
+    const input = body.entries.find(entry => entry.port === 'act')!.input as { context: { toolPolicy: unknown } };
+    assert.deepEqual(input.context.toolPolicy, { publicWeb: 'forbidden' });
+    assert.equal((await replayCapture(filename)).status, 'matched');
+    for (const schemaVersion of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) {
+      rewrite(filename, capture => { capture.schemaVersion = schemaVersion; });
+      assert.equal(readCapture(filename).schemaVersion, schemaVersion);
+      const summary = JSON.parse(inspectCapture(filename));
+      assert.equal(summary.sourceCompatibility, 'matching');
+      assert.equal(summary.replayEligible, false);
+      await assert.rejects(replayCapture(filename), /view-only/);
+    }
+  } finally { await f.close(); }
+});
+
 test('memory commands and history recall replay real scratch mutations and reject changed final state', async () => {
-  const model: AnswerModel = { async answer() { return { kind: 'unknown' }; }, async act(question, _evidence, step, context) {
+  const model: AnswerModel = { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(question, _evidence, step, context) {
     if (question === '回忆上次方案') {
       if (step === 1) return { kind: 'history-search', query: '方案' };
       assert(context.recalled?.length);
@@ -110,7 +162,7 @@ test('disabled tracing never loads the telemetry runtime in the actual CLI', () 
     const result = spawnSync(process.execPath, ['--import', pathToFileURL(guard).href, 'src/cli.ts', 'doctor'], { encoding: 'utf8', timeout: 10000 });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(JSON.parse(result.stdout).note, 'Configuration presence is not live verification.');
-    const enabled = spawnSync(process.execPath, ['--import', pathToFileURL(guard).href, '--input-type=module', '-e', "const { configureCapture } = await import('./src/turn-capture.ts'); await configureCapture(process.argv[1], 'http://127.0.0.1:19998/v1/traces');", dir], { encoding: 'utf8', timeout: 10000 });
+    const enabled = spawnSync(process.execPath, ['--import', pathToFileURL(guard).href, '--input-type=module', '-e', "const { configureCapture } = await import('./src/ops/turn-capture.ts'); await configureCapture(process.argv[1], 'http://127.0.0.1:19998/v1/traces');", dir], { encoding: 'utf8', timeout: 10000 });
     assert.equal(enabled.status, 1);
     assert.match(enabled.stderr, /TELEMETRY_RUNTIME_DENIED/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -169,8 +221,8 @@ test('answer-only exact evidence replay and all transport outcomes preserve scra
 });
 
 test('queued clarification second option records actual full conversation and invalid recovery', async () => {
-  const model: AnswerModel = { async answer() { return { kind: 'unknown' }; }, async act(question, _evidence, step, context) {
-    if (question === '选哪个') return { kind: 'clarify', text: '选一个', options: ['短期记忆', '长期记忆'] };
+  const model: AnswerModel = { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(question, _evidence, step, context) {
+    if (question === '选哪个') return { kind: 'clarify', task: 'current', text: '选一个', options: ['短期记忆', '长期记忆'] };
     assert.match(question, /用户选择：长期记忆/); assert.equal(context.conversation?.pending?.options[1], '长期记忆');
     return step === 1 ? { kind: 'invalid', failure: { kind: 'format', code: 'invalid-action' } } : { kind: 'chat', text: '已选择长期记忆' };
   } };
@@ -184,6 +236,28 @@ test('queued clarification second option records actual full conversation and in
   } finally { await f.close(); }
 });
 
+test('schema 11 exactly replays natural clarification and two accumulated choices', async () => {
+  let turn = 0;
+  const root = '不联网。白鹭哪个版本允许几个并发任务？';
+  const model: AnswerModel = { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() {
+    turn++;
+    if (turn < 3) return { kind: 'clarify', task: turn === 1 ? 'current' : 'pending', text: '请选择版本。', options: ['入门版', '专业版'] };
+    if (turn === 3) return { kind: 'clarify', task: 'pending', text: '请选择部署方式。', options: ['本地部署', '托管部署'] };
+    return { kind: 'chat', text: '已接收全部条件。' };
+  } };
+  const f = await fixture(model);
+  try {
+    for (const [index, text] of [root, '不联网，版本还未确定。', '第二个', '第一个'].entries()) await f.app.handle(event(index + 1, text));
+    const files = f.files();
+    assert.equal(files.length, 4);
+    for (const filename of files) { assert.equal(readCapture(filename).schemaVersion, 11); assert.equal((await replayCapture(filename)).status, 'matched'); }
+    const last = files.map(readCapture).find(body => body.question.messageId === '4')!;
+    const input = last.entries.find(entry => entry.port === 'act')!.input as { question: string };
+    assert.equal(input.question, `${root}\n用户补充：不联网，版本还未确定。\n用户选择：专业版\n用户选择：本地部署`);
+    assert.equal(last.conversation?.pending?.originalQuestion, '不联网，版本还未确定。');
+  } finally { await f.close(); }
+});
+
 test('supplement and typed model failure replay preserve semantic versus delivery outcome', async () => {
   let calls = 0;
   const model: AnswerModel = { async answer(_q, evidence) { calls++; if (calls === 1) return { kind: 'need-more' }; return { kind: 'answered', text: evidence.at(-1)!.text, evidenceIds: [evidence.at(-1)!.id] }; } };
@@ -191,6 +265,28 @@ test('supplement and typed model failure replay preserve semantic versus deliver
   try { await f.app.handle(event(1)); assert.equal((await replayCapture(f.files()[0]!)).status, 'matched'); } finally { await f.close(); }
   const failed = await fixture({ async answer() { throw new ModelFailureError({ kind: 'request', code: 'http', httpStatus: 429 }); } });
   try { await failed.app.handle(event(1)); const body = readCapture(failed.files()[0]!); assert.equal(body.outcome?.semantic, 'failed'); assert.equal(body.outcome?.delivery, 'confirmed'); const spans = body.observations.filter((item: any) => item.type === 'sdk-span') as any[]; assert.equal(spans.find(item => item.name === 'qqbot.turn')?.status.code, 2); assert.equal(spans.find(item => item.name === 'qqbot.send')?.status.code, 1); assert.equal((await replayCapture(failed.files()[0]!)).status, 'matched'); } finally { await failed.close(); }
+});
+
+test('page failure diagnostics survive capture and exact replay', async () => {
+  const pageFailures = [
+    { candidate: 1, code: 'http-status', httpStatus: 403 },
+    { candidate: 2, code: 'challenge', httpStatus: 403 },
+  ] as const;
+  const f = await fixture({ async answer() { return { kind: 'need-more' }; } }, undefined, {
+    async retrieve() {
+      return { kind: 'failed', failure: { kind: 'supplement', phase: 'page', code: 'http-status', httpStatus: 403 }, pageFailures };
+    },
+  });
+  try {
+    await f.app.handle(event(1));
+    const file = f.files()[0]!;
+    const body = readCapture(file);
+    const entry = body.entries.find(item => item.port === 'supplement');
+    assert.deepEqual(entry?.result, { kind: 'failed', failure: { kind: 'supplement', phase: 'page', code: 'http-status', httpStatus: 403 }, pageFailures });
+    assert.equal((await replayCapture(file)).status, 'matched');
+    rewrite(file, capture => { capture.entries.find((item: { port: string }) => item.port === 'supplement').result.pageFailures[0].url = 'https://example.org/PRIVATE_CANARY'; });
+    await assert.rejects(replayCapture(file));
+  } finally { await f.close(); }
 });
 
 test('cancellation late callbacks, quota and recovery are precise view-only captures', async () => {
@@ -323,7 +419,7 @@ test('both actual SDK adapters attribute usage only to real leaves and exclude c
 
 test('date browsing, continuation and indexed detail replay canonical snapshots after retention age', async () => {
   let calls = 0;
-  const f = await fixture({ async answer() { return { kind: 'unknown' }; }, async act() { calls++; return { kind: 'chat', text: '已确认的历史答复' }; } });
+  const f = await fixture({ resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() { calls++; return { kind: 'chat', text: '已确认的历史答复' }; } });
   try {
     for (let index = 1; index <= 12; index++) await f.app.handle(event(index, `合成历史问题 ${index}`));
     const before = calls;
@@ -338,28 +434,34 @@ test('date browsing, continuation and indexed detail replay canonical snapshots 
 });
 
 
-test('explicit URL acquisition and public model metadata replay without network access', async () => {
+test('focused URL acquisition and public model metadata replay without network access', async () => {
   let reads = 0;
-  const model: AnswerModel = {
+  const model: AnswerModel = { resolveTask: syntheticReadyTaskChoice,
     publicInfo: { provider: 'openai', configuredModel: 'fixture-public-model' },
     async answer() { throw new Error('Agent only'); },
     async act(_question, evidence, _step, context) {
-      assert.equal(context.self?.configuredModel, 'fixture-public-model');
+      assert.equal(Object.hasOwn(context, 'self'), false);
       assert.equal(evidence.length, 1);
       return { kind: 'answered', text: '文章说明应用控制工具执行。', evidenceIds: [evidence[0]!.id] };
     },
   };
-  const f = await fixture(model, undefined, undefined, { async read(url) {
+  const focus = '这篇文档怎么控制工具执行？';
+  const f = await fixture(model, undefined, undefined, { async read(url, offset, _signal, phrase) {
     reads++;
-    return { kind: 'evidence', requestedUrl: url, finalUrl: url, offset: 0, truncated: false,
-      evidence: { id: 'fixture-url', title: '合成文章', locator: '网页正文 [0:12]', text: '应用控制工具执行。', kind: 'web', url } };
+    assert.equal(offset, 0);
+    assert.equal(phrase, focus);
+    const text = '应用控制工具执行。';
+    return { kind: 'evidence', requestedUrl: url, finalUrl: url, offset: 9000, truncated: false, textLength: 9000 + text.length,
+      sections: [{ title: '工具执行', offset: 9000 }],
+      evidence: { id: 'fixture-url', title: '合成文章', locator: '工具执行', text, kind: 'web', url } };
   } });
   try {
-    await f.app.handle(event(1, '总结 https://example.com/article'));
+    await f.app.handle(event(1, `${focus} https://example.com/article`));
     const filename = f.files()[0]!;
     const body = readCapture(filename);
-    assert.equal(body.schemaVersion, 6);
+    assert.equal(body.schemaVersion, 11);
     assert.equal(body.entries.filter(entry => entry.port === 'url-read').length, 1);
+    assert.deepEqual(body.entries.find(entry => entry.port === 'url-read')?.input, { url: 'https://example.com/article', offset: 0, focus });
     assert.deepEqual(body.modelInfo, model.publicInfo);
     assert.equal((await replayCapture(filename)).status, 'matched');
     assert.equal(reads, 1);
@@ -369,7 +471,7 @@ test('explicit URL acquisition and public model metadata replay without network 
 
 test('public page failure persists safe phase diagnostics and replays the same notice', async () => {
   let searches = 0;
-  const f = await fixture({
+  const f = await fixture({ resolveTask: syntheticReadyTaskChoice,
     async answer() { return { kind: 'unknown' }; },
     async act(_question, _evidence, step) { return step === 1 ? { kind: 'search', query: '记忆' } : { kind: 'unknown' }; },
   }, undefined, { async retrieve() {
@@ -379,7 +481,7 @@ test('public page failure persists safe phase diagnostics and replays the same n
   try {
     const result = await f.app.handle(event(1));
     assert.equal(result.kind, 'replied');
-    if (result.kind === 'replied') assert.match(result.text, /公开检索服务暂时不可用/);
+    if (result.kind === 'replied') assert.match(result.text, /公开搜索找到了结果.*原网页未能读取/u);
     const failure = f.store.diagnostics(group, '1')?.find(stage => stage.stage === 'supplement' && stage.result === 'failed')?.failure;
     assert.deepEqual(failure, { kind: 'supplement', phase: 'page', code: 'timeout' });
     const filename = f.files()[0]!;

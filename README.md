@@ -2,6 +2,8 @@
 
 面向 QQ 群的 AI Agent 开发与使用知识助手。管理员导入资料，群友通过 @ 提问，助手优先检索群内知识，必要时联网补充，并附实际使用的来源。
 
+Agent 在发送有效事实草稿前另发一次关键选择确认请求，需要用户选择时先澄清。确认与工具动作共享原八步和 120 秒期限，不重试。合成演示显式返回 ready，真实选择质量需独立验收。接口与证明范围见 [Agent 验证说明](docs/agent-verification.md)。
+
 协议为 NapCat 与 OneBot 11，应用语言为 TypeScript，首版运行于 Windows 的 Node.js 24。
 
 ## 验证本地问答
@@ -31,6 +33,8 @@ node src/cli.ts doctor
 完整离线验证由本仓库的 [.agents/skills/verify-qqbot](.agents/skills/verify-qqbot/SKILL.md) 维护，CI 使用相同的 `npm run verify`。证据位于 outputs/qqbot-verification，个人凭据和实际群助手不参与该命令。
 
 切换模型前使用[代表问题验收](docs/model-acceptance.md)。没有回复时，使用[只读运行诊断](docs/operations.md#排查没有回复)核对进程、连接和消息阶段。
+
+真实模型的核心场景质量评测见 [eval 使用说明](eval/README.md)。固定合成用例通过完整 Assistant 执行，语义标准由人工判分。离线演练与工程验证不代表回答质量通过。
 
 产品规格见 [首版规格](docs/spec.md)。实施任务见 [GitHub 父规格](https://github.com/HiraHihiru/ni-hao/issues/1) 的子任务。
 

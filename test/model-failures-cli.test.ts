@@ -68,7 +68,7 @@ test('CLI identifies a model request failure without blaming retrieval or leakin
 
 test('CLI accepts a valid unknown on the last step after seven invalid actions', () => {
   const { reply, diagnosis } = replayFailure('last-unknown');
-  assert.match(reply.text, /不知道/);
+  assert.match(reply.text, /现有证据不足.*博丽灵梦是谁.*无法确认/);
   assert.doesNotMatch(reply.text, /格式|模型请求/);
   assert.equal(diagnosis.stages.filter((stage: { result: string }) => stage.result === 'invalid').length, 7);
   assert.equal(diagnosis.stages.filter((stage: { stage: string; result: string }) => stage.stage === 'model' && stage.result === 'started').length, 8);

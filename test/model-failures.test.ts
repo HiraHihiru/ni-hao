@@ -6,12 +6,12 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { NoOutputGeneratedError } from 'ai';
 import { APICallError } from 'ai';
-import { OpenAIModel } from '../src/model.ts';
-import { Assistant } from '../src/assistant.ts';
-import { diagnose } from '../src/diagnostics.ts';
-import { ModelFailureError, failureReply, sanitizeFailure } from '../src/model-failure.ts';
-import { KnowledgeStore } from '../src/store.ts';
-import { groupScope } from '../src/domain.ts';
+import { OpenAIModel } from '../src/model/model.ts';
+import { Assistant } from '../src/agent/assistant.ts';
+import { diagnose } from '../src/ops/diagnostics.ts';
+import { ModelFailureError, failureReply, sanitizeFailure } from '../src/model/model-failure.ts';
+import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { groupScope } from '../src/agent/domain.ts';
 
 const event = (id = 1) => ({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: id, group_id: 101,
   message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '模型失败测试' } }] });
@@ -48,7 +48,7 @@ test('failure sanitizer rebuilds allowed fields and rejects invalid combinations
 
 test('missing SDK output is an invalid format action and a typed answer failure', async () => {
   const model = modelWithFailure(new NoOutputGeneratedError({ message: 'SECRET_CANARY' }));
-  assert.deepEqual(await model.act('问题', [], 1, { toolsUsed: [] }), { kind: 'invalid', failure: { kind: 'format', code: 'no-output' } });
+  assert.deepEqual(await model.act('问题', [], 1, { toolPolicy: { publicWeb: 'allowed' as const }, toolsUsed: [] }), { kind: 'invalid', failure: { kind: 'format', code: 'no-output' } });
   await assert.rejects(model.answer('问题', []), error => error instanceof ModelFailureError
     && error.failure.kind === 'format' && error.failure.code === 'no-output' && !JSON.stringify(error).includes('SECRET_CANARY'));
 });

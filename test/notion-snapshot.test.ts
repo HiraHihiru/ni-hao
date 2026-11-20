@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
-import { KnowledgeStore } from '../src/store.ts';
-import { groupScope } from '../src/domain.ts';
-import type { NotionSnapshot, NotionSnapshotPage } from '../src/notion-snapshot.ts';
+import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { groupScope } from '../src/agent/domain.ts';
+import type { NotionSnapshot, NotionSnapshotPage } from '../src/knowledge/notion-snapshot.ts';
 
 const PAGE_ID = '0123456789abcdef0123456789abcdef';
 const OTHER_ID = 'fedcba9876543210fedcba9876543210';
@@ -99,8 +99,11 @@ test('a changed Notion body replaces old chunks', () => {
 
     const oldAnswer = replay(directory, database, GROUP, 'legacy-alpha-token');
     assert.equal(oldAnswer.kind, 'replied');
-    assert(!oldAnswer.text.includes('legacy-alpha-token'));
-    assert.match(oldAnswer.text, /没有足够可靠依据/);
+    assert.match(oldAnswer.text, /现有证据不足.*legacy-alpha-token.*无法确认/);
+    assert.doesNotMatch(oldAnswer.text, /旧内容|来源/);
+    const store = new KnowledgeStore(database);
+    try { assert.equal(store.retrieve(groupScope(GROUP), 'legacy-alpha-token').length, 0); }
+    finally { store.close(); }
 
     const newAnswer = replay(directory, database, GROUP, 'current-beta-token');
     assert.match(newAnswer.text, /current-beta-token/);
@@ -133,8 +136,13 @@ test('a Notion page imported for one group is not retrievable by another group',
     assert.equal(imported.status, 0, imported.stderr);
 
     const answer = replay(directory, database, '102', 'group-isolation-token');
-    assert.match(answer.text, /没有足够可靠依据/);
-    assert(!answer.text.includes('group-isolation-token'));
+    assert.match(answer.text, /现有证据不足.*group-isolation-token.*无法确认/);
+    assert.doesNotMatch(answer.text, /来源|内容。/);
+    const store = new KnowledgeStore(database);
+    try {
+      assert(store.retrieve(groupScope(GROUP), 'group-isolation-token').length > 0);
+      assert.equal(store.retrieve(groupScope('102'), 'group-isolation-token').length, 0);
+    } finally { store.close(); }
     assert(!answer.text.includes(`https://app.notion.com/p/${PAGE_ID}`));
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });

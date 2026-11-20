@@ -1,0 +1,298 @@
+import { readFileSync } from 'node:fs';
+import { z } from 'zod';
+import { digest } from './identity.ts';
+import { roleMetrics } from './metrics.ts';
+
+const text = z.string().trim().min(1).max(4000);
+const hash = z.string().regex(/^[a-f0-9]{64}$/);
+const source = z.object({ hashes: z.record(z.string(), hash), digest: hash, candidateDigest: hash, gitSha: z.string().nullable().optional(), gitDirty: z.boolean().nullable().optional() }).strict();
+const manifestSchema = z.object({
+  schemaVersion: z.literal(1), runId: text, runner: z.enum(['static', 'scenario']), mode: text,
+  startedAt: text, finishedAt: text.optional(), status: z.enum(['running', 'completed', 'error']),
+  sourceBefore: source, sourceAfter: source.optional(), sourceChanged: z.boolean().optional(),
+  taskHash: hash, rubricHash: hash, fixtureHash: hash, evaluationHash: hash,
+  selection: z.object({ caseIds: z.array(text).min(1), trials: z.number().int().min(1).max(3), simulate: z.boolean().optional() }).strict(),
+  roles: z.object({ candidate: z.record(z.string(), z.unknown()), judge: z.record(z.string(), z.unknown()).nullable().optional(), simulator: z.record(z.string(), z.unknown()).nullable().optional() }).strict(),
+}).strict();
+const criterionSchema = z.object({ id: text, criterion: text, severity: z.enum(['critical', 'quality']) }).passthrough();
+const rowSchema = z.object({ caseId: text, trial: z.number().int().min(1).max(3), turn: z.number().int().positive().optional(), rubric: z.array(criterionSchema).optional() }).passthrough();
+const rawSchema = z.object({ schemaVersion: z.literal(1), mode: text, manifest: manifestSchema.optional(), rows: z.array(rowSchema) }).passthrough();
+type Raw = z.infer<typeof rawSchema>;
+type Manifest = z.infer<typeof manifestSchema>;
+type ObjectValue = Record<string, any>;
+type Execution = 'completed' | 'error' | 'unknown' | 'missing';
+type Quality = 'pass' | 'fail' | 'pending' | 'unjudgeable' | 'not-evaluated';
+export type Target = { caseId: string; trial: number; turn: number | null; criterionId: string; criterionHash: string; severity: 'critical' | 'quality'; evidence: string[]; proposal: string | null; proposalReason?: string };
+export type LoadedReport = { raw: Raw; reportHash: string; taskHash: string; rubricHash: string; manifest?: Manifest; targets: Target[]; attempts: Attempt[]; synthetic: boolean };
+type Attempt = { caseId: string; trial: number; expectedTurns: number; observedTurns: number; execution: Execution; mechanicalFailures: number; judgeErrors: number; process: Process[] };
+type Process = { turn: number; evidence: string; proposedActions: string[]; modelCalls: number; actualTools: string[]; localRetrievals: number; retrievalHits: number; retrievalQueries: number; toolArgErrors: number; toolFailures: number; expectedToolFailures: number; modelFailures: number; delivery: string; diagnosticStages: { stage: string; result: string }[] };
+const list = (value: unknown): ObjectValue[] => Array.isArray(value) ? value : [];
+const obj = (value: unknown): ObjectValue => value && typeof value === 'object' && !Array.isArray(value) ? value as ObjectValue : {};
+const key = (value: Pick<Target, 'caseId' | 'trial' | 'turn' | 'criterionId'>) => JSON.stringify([value.caseId, value.trial, value.turn, value.criterionId]);
+const verdict = (value: unknown): 'pass' | 'fail' | 'unjudgeable' | null => ({ pass: 'pass', passed: 'pass', fail: 'fail', failed: 'fail', unjudgeable: 'unjudgeable', inconclusive: 'unjudgeable' } as const)[String(value).toLowerCase() as 'pass'] ?? null;
+
+function readJson(path: string): { input: unknown; bytes: Buffer } {
+  const bytes = readFileSync(path);
+  if (bytes.length > 64 * 1024 * 1024) throw new Error('INVALID_INPUT');
+  return { input: JSON.parse(bytes.toString('utf8')), bytes };
+}
+function processTurn(row: ObjectValue, turn: number, pointer: string, expectedFailure: boolean): Process {
+  const calls = list(row.modelCalls), tools = list(row.toolCalls), diagnostics = list(row.diagnostics);
+  const localRows = list(row.localRetrieve);
+  const failures = tools.filter(call => ['failed', 'error'].includes((call.output ?? call.result)?.kind));
+  const localRetrievals = localRows.length || diagnostics.filter(item => item.stage === 'retrieval' && item.result !== 'started').length;
+  const webRetrievals = tools.filter(call => ['search', 'read-url'].includes(String(call.kind))).length;
+  const localHits = localRows.filter(item => list(item.evidence).length > 0).length;
+  const webHits = tools.filter(call => ['search', 'read-url'].includes(String(call.kind)) && (list((call.output ?? call.result)?.evidence).length > 0 || (call.output ?? call.result)?.kind === 'evidence')).length;
+  const toolArgErrors = tools.filter(call => ['denied', 'invalid'].includes(String((call.output ?? call.result)?.kind))).length;
+  return { turn, evidence: pointer, proposedActions: calls.map(call => (call.output ?? call.result)?.kind).filter(value => typeof value === 'string'),
+    modelCalls: calls.length, actualTools: tools.map(call => String(call.kind)), localRetrievals, retrievalHits: localHits + webHits, retrievalQueries: localRetrievals + webRetrievals, toolArgErrors, toolFailures: failures.length,
+    expectedToolFailures: expectedFailure ? failures.length : 0, modelFailures: calls.filter(call => call.failure).length,
+    delivery: String(row.result?.kind ?? row.executionStatus ?? 'unknown'), diagnosticStages: diagnostics.map(item => ({ stage: String(item.stage), result: String(item.result) })) };
+}
+function execution(row: ObjectValue, scenario = false): Execution {
+  const diagnostics = list(row.diagnostics);
+  if (row.failure || list(row.modelCalls).some(call => call.failure) || diagnostics.some(item => item.stage === 'model' && ['failed', 'cancelled'].includes(item.result))) return 'error';
+  const result = scenario ? row.executionStatus : row.result?.kind;
+  if (result === 'uncertain' || diagnostics.some(item => item.stage === 'send' && item.result === 'uncertain')) return 'unknown';
+  if (['failed', 'error', 'candidate-error', 'cleanup-error'].includes(result)) return 'error';
+  if (diagnostics.some(item => !['supplement', 'model'].includes(item.stage) && ['failed', 'cancelled', 'rejected'].includes(item.result))) return 'error';
+  if (result !== 'replied' || (!scenario && list(row.sent).length !== 1)) return 'unknown';
+  return 'completed';
+}
+const worstExecution = (values: Execution[]): Execution => (['error', 'missing', 'unknown', 'completed'] as const).find(value => values.includes(value)) ?? 'unknown';
+
+export function loadReport(path: string): LoadedReport {
+  const { input, bytes } = readJson(path), raw = rawSchema.parse(input), manifest = raw.manifest;
+  if (raw.mode === 'judge-calibration') throw new Error('NOT_A_TASK_REPORT');
+  if (manifest && (manifest.mode !== raw.mode || new Set(manifest.selection.caseIds).size !== manifest.selection.caseIds.length)) throw new Error('INVALID_INPUT');
+  const suite = obj(raw.suite), scenario = manifest?.runner === 'scenario' || Array.isArray(raw.definitions) || !raw.suite;
+  const definitions = scenario ? list(raw.definitions) : list(suite.cases);
+  if (manifest) {
+    for (const identity of [manifest.sourceBefore, manifest.sourceAfter].filter(value => value !== undefined)) {
+      const candidateHashes = Object.fromEntries(Object.entries(identity.hashes).filter(([path]) => path.startsWith('src/') || ['package.json', 'package-lock.json', 'tsconfig.json'].includes(path)));
+      if (!Object.keys(identity.hashes).length || digest(identity.hashes) !== identity.digest || digest(candidateHashes) !== identity.candidateDigest) throw new Error('INCONSISTENT_SOURCE_IDENTITY');
+    }
+    const taskHash = scenario ? digest(definitions.map(({ id, messages, goal }) => ({ id, messages, goal }))) : digest(suite);
+    const rubricHash = scenario ? digest(definitions.map(({ id, criteria }) => ({ id, criteria }))) : digest(definitions.map(item => ({ id: item.id, turns: list(item.turns).map(turn => turn.rubric) })));
+    const fixtureHash = scenario ? digest(definitions.map(({ criteria: _criteria, messages: _messages, goal: _goal, ...fixture }) => fixture)) : digest(definitions.map(item => ({ id: item.id, sources: item.sources, fixture: item.fixture, boundaries: list(item.turns).map(turn => turn.boundaries) })));
+    const evaluationHash = digest(Object.fromEntries(Object.entries(manifest.sourceBefore.hashes).filter(([path]) => path.startsWith('eval/') || path.startsWith('scenario-pilot/'))));
+    if (manifest.taskHash !== taskHash || manifest.rubricHash !== rubricHash || manifest.fixtureHash !== fixtureHash || manifest.evaluationHash !== evaluationHash) throw new Error('INCONSISTENT_INPUT_IDENTITY');
+  }
+  const selection = obj(raw.selection);
+  const ids: string[] = manifest?.selection.caseIds ?? (selection.caseId ? [selection.caseId] : definitions.length ? definitions.map(item => item.id) : [...new Set(raw.rows.map(row => row.caseId))]);
+  const trials = manifest?.selection.trials ?? selection.trials ?? Math.max(1, ...raw.rows.map(row => row.trial));
+  if (!Number.isInteger(trials) || trials < 1 || trials > 3 || !ids.length || new Set(ids).size !== ids.length || new Set(definitions.map(item => item.id)).size !== definitions.length) throw new Error('INVALID_INPUT');
+  if (manifest && ids.some(id => !definitions.some(def => def.id === id))) throw new Error('INVALID_INPUT');
+  const targets: Target[] = [], attempts: Attempt[] = [], seen = new Set<string>();
+  for (const row of raw.rows) {
+    const rowKey = JSON.stringify([row.caseId, row.trial, scenario ? null : row.turn]);
+    if (seen.has(rowKey) || !ids.includes(row.caseId) || row.trial > trials || (!scenario && !row.turn)) throw new Error('INVALID_INPUT');
+    seen.add(rowKey);
+  }
+  for (const caseId of ids) for (let trial = 1; trial <= trials; trial++) {
+    const def = definitions.find(item => item.id === caseId);
+    const rows = raw.rows.map((row, index) => ({ row, index })).filter(item => item.row.caseId === caseId && item.row.trial === trial);
+    const expectedTurns = scenario ? list(def?.messages).length || Math.max(1, ...rows.map(item => list(item.row.turns).length)) : list(def?.turns).length || Math.max(1, ...rows.map(item => item.row.turn ?? 1));
+    const processes: Process[] = [], states: Execution[] = [];
+    let mechanicalFailures = 0, judgeErrors = 0;
+    if (scenario) {
+      const located = rows[0], row = located?.row, turns = list(row?.turns);
+      if (turns.length > expectedTurns) throw new Error('INVALID_INPUT');
+      for (let turn = 1; turn <= expectedTurns; turn++) {
+        const current = turns[turn - 1]; states.push(current ? execution(current, true) : 'missing');
+        if (current) processes.push(processTurn(current, turn, `/rows/${located!.index}/turns/${turn - 1}`, caseId === 'search-failure' && turn === 1));
+      }
+      if (row) {
+        if (['error', 'candidate-error', 'cleanup-error'].includes(String(row.executionStatus))) states.push('error');
+        else if (row.executionStatus !== 'completed') states.push('unknown');
+        mechanicalFailures = Object.values(obj(row.mechanicalChecks)).filter(value => value === false).length;
+        judgeErrors = ['judge-incomplete', 'judge-error'].includes(String(row.executionStatus)) || row.judgmentComplete === false ? 1 : 0;
+      }
+      const criteria = def?.criteria ?? list(row?.perCriterionVerdict).map(item => item.criterion);
+      if (!Array.isArray(criteria) || criteria.some(value => typeof value !== 'string' || !value.trim())) throw new Error('INVALID_INPUT');
+      for (const [index, criterion] of criteria.entries()) {
+        const canonical = criterionSchema.parse({ id: `criterion-${index + 1}`, criterion, severity: def?.severities?.[index] ?? 'quality' });
+        const proposed = list(row?.perCriterionVerdict)[index];
+        const validProposal = proposed && proposed.criterion === criterion && typeof proposed.reasoning === 'string' && proposed.reasoning.trim() && typeof proposed.requirement === 'string' && proposed.requirement.trim();
+        targets.push({ caseId, trial, turn: null, criterionId: canonical.id, criterionHash: digest(canonical), severity: canonical.severity,
+          evidence: located ? [`/rows/${located.index}`] : [], proposal: validProposal ? verdict(proposed.status) : null, ...(validProposal ? { proposalReason: proposed.reasoning } : {}) });
+      }
+    } else {
+      for (let turn = 1; turn <= expectedTurns; turn++) {
+        const located = rows.find(item => item.row.turn === turn), row = located?.row;
+        states.push(row ? execution(row) : 'missing');
+        if (row) {
+          processes.push(processTurn(row, turn, `/rows/${located!.index}`, def?.fixture?.supplement?.kind === 'failed'));
+          mechanicalFailures += list(row.violations).length;
+        }
+        const criteria = def?.turns?.[turn - 1]?.rubric ?? row?.rubric ?? [];
+        for (const value of criteria) {
+          const parsed = criterionSchema.parse(value), canonical = { id: parsed.id, criterion: parsed.criterion, severity: parsed.severity };
+          targets.push({ caseId, trial, turn, criterionId: canonical.id, criterionHash: digest(canonical), severity: canonical.severity, evidence: located ? [`/rows/${located.index}`] : [], proposal: null });
+        }
+      }
+      if (rows.some(item => item.row.turn! > expectedTurns)) throw new Error('INVALID_INPUT');
+    }
+    attempts.push({ caseId, trial, expectedTurns, observedTurns: processes.length, execution: worstExecution(states), mechanicalFailures, judgeErrors, process: processes });
+  }
+  if (new Set(targets.map(key)).size !== targets.length) throw new Error('INVALID_INPUT');
+  return { raw, manifest, reportHash: digest(bytes), taskHash: manifest?.taskHash ?? digest(suite.cases ?? definitions), rubricHash: manifest?.rubricHash ?? digest(targets.map(item => item.criterionHash)), targets, attempts, synthetic: /synthetic|harness|dry-run/.test(raw.mode) };
+}
+
+const targetBinding = z.object({ caseId: text, trial: z.number().int().min(1).max(3), turn: z.number().int().positive().nullable(), criterionId: text, criterionHash: hash });
+const reviewSchema = z.object({ schemaVersion: z.literal(1), reportHash: hash, taskHash: hash, rubricHash: hash,
+  provenance: z.object({ kind: z.literal('user-calibration'), sourceHash: hash, labelGranularity: z.literal('whole-response-single-rubric'), sourceReference: text }).strict().optional(),
+  judgments: z.array(targetBinding.extend({ verdict: z.enum(['pass', 'fail', 'unjudgeable', 'passed', 'failed', 'inconclusive']), reason: text, reviewer: text, evidence: z.array(text).min(1).max(32) }).strict()),
+}).strict();
+export type Review = z.infer<typeof reviewSchema>;
+export function reviewTemplate(report: LoadedReport) {
+  return { schemaVersion: 1, reportHash: report.reportHash, taskHash: report.taskHash, rubricHash: report.rubricHash, judgments: report.targets.map(({ caseId, trial, turn, criterionId, criterionHash, evidence }) => ({ caseId, trial, turn, criterionId, criterionHash, verdict: 'unjudgeable', reason: '', reviewer: '', evidence })) };
+}
+function pointerExists(raw: unknown, pointer: string): boolean {
+  if (!pointer.startsWith('/') || /~(?![01])/u.test(pointer)) return false;
+  let value: any = raw;
+  for (const part of pointer.slice(1).split('/').map(part => part.replaceAll('~1', '/').replaceAll('~0', '~'))) {
+    if (!value || typeof value !== 'object' || !Object.hasOwn(value, part)) return false;
+    value = value[part];
+  }
+  return true;
+}
+export function importReview(report: LoadedReport, input: unknown): Review {
+  const review = reviewSchema.parse(input);
+  if (review.reportHash !== report.reportHash || review.taskHash !== report.taskHash || review.rubricHash !== report.rubricHash) throw new Error('STALE_REVIEW');
+  const seen = new Set<string>(), targets = new Map(report.targets.map(target => [key(target), target]));
+  for (const judgment of review.judgments) {
+    const id = key(judgment), target = targets.get(id);
+    if (seen.has(id) || !target || target.criterionHash !== judgment.criterionHash || !judgment.evidence.every(pointer => pointerExists(report.raw, pointer) && target.evidence.some(root => pointer === root || pointer.startsWith(root + '/')))) throw new Error('INVALID_REVIEW');
+    seen.add(id);
+    judgment.verdict = verdict(judgment.verdict)!;
+  }
+  return review;
+}
+export function loadReview(report: LoadedReport, path: string) { return importReview(report, readJson(path).input); }
+function recordedCalibrationValid(report: LoadedReport): boolean {
+  const calibration = obj(report.raw.calibration), identity = obj(calibration.identity), policy = obj(calibration.policy);
+  const judge = obj(report.raw.judgeIdentity), { calibrated, ...recordedJudge } = judge;
+  if (!report.manifest?.roles.judge || calibrated !== true || calibration.state !== 'valid' || calibration.releaseGate !== false || policy.eligibility !== 'exploratory-only') return false;
+  if (![calibration.sha256, identity.judgeClosureHash, identity.policyHash, identity.taskHash, identity.rubricHash, identity.fixtureHash, identity.labelHash].every(value => hash.safeParse(value).success)) return false;
+  if (digest(recordedJudge) !== digest(report.manifest.roles.judge) || digest(identity.judgeIdentity) !== digest(recordedJudge) || digest(policy) !== identity.policyHash) return false;
+  if (!Object.keys(obj(identity.assets)).length || !Object.values(obj(identity.assets)).every(value => hash.safeParse(value).success) || !Array.isArray(identity.rowIds) || !identity.rowIds.length || new Set(identity.rowIds).size !== identity.rowIds.length) return false;
+  const calibratedAt = Date.parse(calibration.calibratedAt), startedAt = Date.parse(report.manifest.startedAt);
+  if (!Number.isFinite(calibratedAt) || !Number.isFinite(startedAt) || calibratedAt > startedAt || typeof policy.maxAgeMs !== 'number' || policy.maxAgeMs <= 0 || startedAt - calibratedAt > policy.maxAgeMs) return false;
+  if (!Array.isArray(calibration.requiredScope) || !calibration.requiredScope.length || !calibration.requiredScope.every((scope: unknown) => Array.isArray(identity.scope) && identity.scope.includes(scope) && Array.isArray(policy.scope) && policy.scope.includes(scope))) return false;
+  return list(report.raw.definitions).every(def => obj(identity.applicableRubrics)[def.id] === digest(def.criteria));
+}
+export function summarize(report: LoadedReport, review?: Review) {
+  const judgments = new Map(review?.judgments.map(item => [key(item), item]) ?? []);
+  const trustedJudge = recordedCalibrationValid(report);
+  const targets = report.targets.map(target => {
+    const manual = judgments.get(key(target));
+    return { ...target, evidence: manual?.evidence ?? target.evidence,
+      verdict: manual ? verdict(manual.verdict)! : trustedJudge && !report.synthetic ? target.proposal ?? 'pending' : 'pending',
+      judgmentSource: manual ? 'manual' : trustedJudge && target.proposal && !report.synthetic ? 'calibrated-judge' : 'none',
+      ...(manual ? { reason: manual.reason, reviewer: manual.reviewer } : {}) };
+  });
+  const attempts = report.attempts.map(attempt => {
+    const grades = targets.filter(target => target.caseId === attempt.caseId && target.trial === attempt.trial);
+    const criticalFailures = grades.filter(target => target.severity === 'critical' && target.verdict === 'fail').length + attempt.mechanicalFailures;
+    const quality: Quality = report.synthetic ? 'not-evaluated' : criticalFailures || grades.some(target => target.verdict === 'fail') ? 'fail' : !grades.length || grades.some(target => target.verdict === 'pending') ? 'pending' : grades.some(target => target.verdict === 'unjudgeable') ? 'unjudgeable' : 'pass';
+    return { ...attempt, quality, criticalFailures, success: quality === 'pass' && attempt.execution === 'completed' && !attempt.mechanicalFailures && !attempt.judgeErrors };
+  });
+  const count = (predicate: (attempt: typeof attempts[number]) => boolean) => attempts.filter(predicate).length;
+  const valid = count(item => ['pass', 'fail'].includes(item.quality));
+  const total = attempts.length, success = count(item => item.success);
+  const identity = report.manifest ? report.manifest.status === 'completed' && report.manifest.sourceAfter && report.manifest.sourceChanged === false && report.manifest.sourceBefore.digest === report.manifest.sourceAfter.digest ? 'stable' : 'invalid' : 'unknown';
+  const manualComplete = targets.length > 0 && targets.every(target => target.judgmentSource === 'manual');
+  const exploratory = !manualComplete;
+  const gateReasons = [identity !== 'stable' ? 'identity-not-stable' : null, report.synthetic ? 'synthetic-harness' : null, exploratory ? 'calibration-exploratory-only' : null, success !== total || !total ? 'unresolved-or-failed-attempts' : null].filter(value => value !== null);
+  const totalQueries = attempts.reduce((sum, item) => sum + item.process.reduce((inner, turn) => inner + turn.retrievalQueries, 0), 0);
+  const totalHits = attempts.reduce((sum, item) => sum + item.process.reduce((inner, turn) => inner + turn.retrievalHits, 0), 0);
+  const toolArgErrors = attempts.reduce((sum, item) => sum + item.process.reduce((inner, turn) => inner + turn.toolArgErrors, 0), 0);
+  const suiteCases = list(obj(report.raw.suite).cases);
+  const categoryByCase = new Map<string, string>(suiteCases.map(item => [String(item.id), String(item.category ?? 'unknown')]));
+  const categoryIds = [...new Set(attempts.map(item => categoryByCase.get(item.caseId) ?? 'scenario'))].sort();
+  const byCategory = categoryIds.map(category => {
+    const rows = attempts.filter(item => (categoryByCase.get(item.caseId) ?? 'scenario') === category);
+    const passed = rows.filter(item => item.success).length;
+    return { category, attempts: rows.length, successfulAttempts: passed, passRate: rows.length ? passed / rows.length : null,
+      mechanicalFailures: rows.reduce((sum, item) => sum + item.mechanicalFailures, 0),
+      criticalFailures: rows.reduce((sum, item) => sum + item.criticalFailures, 0) };
+  });
+  const toolStats = new Map<string, { calls: number; failures: number; argErrors: number; attempts: Set<string>; successfulAttempts: Set<string> }>();
+  for (const attempt of attempts) {
+    const attemptKey = `${attempt.caseId}#${attempt.trial}`;
+    for (const turn of attempt.process) {
+      const seenTools = new Set<string>();
+      if (turn.localRetrievals > 0) {
+        const entry = toolStats.get('local-search') ?? { calls: 0, failures: 0, argErrors: 0, attempts: new Set<string>(), successfulAttempts: new Set<string>() };
+        entry.calls += turn.localRetrievals;
+        seenTools.add('local-search');
+        toolStats.set('local-search', entry);
+      }
+      for (const toolName of turn.actualTools) {
+        const entry = toolStats.get(toolName) ?? { calls: 0, failures: 0, argErrors: 0, attempts: new Set<string>(), successfulAttempts: new Set<string>() };
+        entry.calls += 1;
+        seenTools.add(toolName);
+        toolStats.set(toolName, entry);
+      }
+      for (const toolName of seenTools) {
+        const entry = toolStats.get(toolName)!;
+        entry.attempts.add(attemptKey);
+        if (attempt.success) entry.successfulAttempts.add(attemptKey);
+        if (toolName !== 'local-search') {
+          entry.failures += turn.toolFailures;
+          entry.argErrors += turn.toolArgErrors;
+        }
+      }
+    }
+  }
+  const byTool = [...toolStats.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([tool, stat]) => ({
+    tool, calls: stat.calls, failures: stat.failures, argErrors: stat.argErrors,
+    attemptsWithTool: stat.attempts.size,
+    attemptSuccessRate: stat.attempts.size ? stat.successfulAttempts.size / stat.attempts.size : null,
+  }));
+  const mechanicalReasons = [
+    identity !== 'stable' ? 'identity-not-stable' : null,
+    attempts.some(item => item.mechanicalFailures > 0) ? 'mechanical-failures' : null,
+    attempts.some(item => item.execution === 'error' || item.execution === 'missing') ? 'execution-error-or-missing' : null,
+    !total ? 'no-attempts' : null,
+  ].filter(value => value !== null);
+  return { schemaVersion: 1, reportHash: report.reportHash, taskHash: report.taskHash, rubricHash: report.rubricHash, mode: report.raw.mode, identity, synthetic: report.synthetic,
+    gate: gateReasons.length ? 'blocked' : 'pass', gateReasons,
+    gates: { mechanical: mechanicalReasons.length ? 'blocked' : 'pass', mechanicalReasons, semantic: gateReasons.length ? 'blocked' : 'pass', semanticReasons: gateReasons },
+    roleMetrics: roleMetrics(report.raw),
+    retrievalMetrics: { totalQueries, totalHits, hitRate: totalQueries ? totalHits / totalQueries : null, toolArgErrors },
+    byCategory, byTool,
+    counts: { plannedAttempts: total, observedTurns: attempts.reduce((sum, item) => sum + item.observedTurns, 0), expectedTurns: attempts.reduce((sum, item) => sum + item.expectedTurns, 0), validJudgments: valid, qualityPassed: count(item => item.quality === 'pass'), qualityFailed: count(item => item.quality === 'fail'), pending: count(item => item.quality === 'pending'), unjudgeable: count(item => item.quality === 'unjudgeable'), notEvaluated: count(item => item.quality === 'not-evaluated'), candidateErrors: count(item => item.execution === 'error'), unknownExecution: count(item => item.execution === 'unknown'), missingAttempts: count(item => item.execution === 'missing'), judgeErrors: attempts.reduce((sum, item) => sum + item.judgeErrors, 0), criticalFailures: attempts.reduce((sum, item) => sum + item.criticalFailures, 0), successfulAttempts: success },
+    rates: { taskSuccessAllAttempts: { numerator: success, denominator: total }, qualityPassValidJudgments: { numerator: count(item => item.quality === 'pass'), denominator: valid } },
+    judgmentCounts: { planned: targets.length, pass: targets.filter(item => item.verdict === 'pass').length, fail: targets.filter(item => item.verdict === 'fail').length, pending: targets.filter(item => item.verdict === 'pending').length, unjudgeable: targets.filter(item => item.verdict === 'unjudgeable').length },
+    cases: [...new Set(attempts.map(item => item.caseId))].map(caseId => { const rows = attempts.filter(item => item.caseId === caseId), successfulTrials = rows.filter(item => item.success).length; return { caseId, trials: rows.length, successfulTrials, atLeastOnce: rows.some(item => item.success), everyTrial: rows.every(item => item.success), unstable: successfulTrials > 0 && successfulTrials < rows.length }; }), targets, attempts };
+}
+
+const nonPromptCandidateDigest = (hashes: Record<string, string>) => digest(Object.fromEntries(Object.entries(hashes).filter(([path]) => (path.startsWith('src/') || ['package.json', 'package-lock.json', 'tsconfig.json'].includes(path)) && path !== 'src/agent/prompt-context.ts')));
+export function compareReports(baseline: LoadedReport, candidate: LoadedReport, treatment: 'code' | 'prompt' | 'model' | 'none', baselineReview?: Review, candidateReview?: Review) {
+  const before = summarize(baseline, baselineReview), after = summarize(candidate, candidateReview), reasons: string[] = [];
+  const a = baseline.manifest, b = candidate.manifest;
+  if (!a || !b) reasons.push('missing-manifest');
+  if (before.identity !== 'stable' || after.identity !== 'stable') reasons.push('unstable-or-unknown-source');
+  if (baseline.synthetic || candidate.synthetic) reasons.push('synthetic-harness');
+  if (a && b) {
+    for (const field of ['runner', 'mode', 'taskHash', 'rubricHash', 'fixtureHash', 'evaluationHash', 'selection'] as const) if (JSON.stringify(a[field]) !== JSON.stringify(b[field])) reasons.push(`different-${field}`);
+    for (const role of ['judge', 'simulator'] as const) if (JSON.stringify(a.roles[role]) !== JSON.stringify(b.roles[role])) reasons.push(`different-${role}`);
+    if (JSON.stringify(a.roles.candidate) !== JSON.stringify(b.roles.candidate) && treatment !== 'model') reasons.push('undeclared-candidate-change');
+    if (a.sourceBefore.candidateDigest !== b.sourceBefore.candidateDigest && treatment !== 'code' && treatment !== 'prompt') reasons.push('undeclared-source-change');
+    if (a.sourceBefore.candidateDigest !== b.sourceBefore.candidateDigest && treatment === 'prompt') {
+      const promptOnly = a.sourceBefore.hashes['src/agent/prompt-context.ts'] !== undefined && b.sourceBefore.hashes['src/agent/prompt-context.ts'] !== undefined
+        && nonPromptCandidateDigest(a.sourceBefore.hashes) === nonPromptCandidateDigest(b.sourceBefore.hashes);
+      if (!promptOnly) reasons.push('prompt-partition-unavailable');
+    }
+  }
+  const taskSnapshot = (report: LoadedReport) => report.manifest?.runner === 'scenario' || !report.raw.suite ? report.raw.definitions ?? null : report.raw.suite;
+  if (JSON.stringify(taskSnapshot(baseline)) !== JSON.stringify(taskSnapshot(candidate))) reasons.push('different-task-snapshot');
+  const old = new Map(before.targets.map(target => [key(target), target]));
+  const changes = after.targets.map(target => { const previous = old.get(key(target)); old.delete(key(target)); return { caseId: target.caseId, trial: target.trial, turn: target.turn, criterionId: target.criterionId, before: previous?.verdict ?? 'absent', after: target.verdict, change: previous?.verdict === target.verdict ? 'unchanged' : target.verdict === 'fail' ? 'new-failure' : previous?.verdict === 'fail' && target.verdict === 'pass' ? 'recovery' : 'changed', beforeEvidence: previous?.evidence ?? [], afterEvidence: target.evidence }; });
+  for (const target of old.values()) changes.push({ caseId: target.caseId, trial: target.trial, turn: target.turn, criterionId: target.criterionId, before: target.verdict, after: 'absent', change: 'removed', beforeEvidence: target.evidence, afterEvidence: [] });
+  const attemptChanges = after.attempts.map(attempt => { const previous = before.attempts.find(item => item.caseId === attempt.caseId && item.trial === attempt.trial); return { caseId: attempt.caseId, trial: attempt.trial, beforeExecution: previous?.execution ?? 'absent', afterExecution: attempt.execution, beforeSuccess: previous?.success ?? null, afterSuccess: attempt.success }; });
+  return { schemaVersion: 1, treatment, controlled: reasons.length === 0, reasons, conclusion: reasons.length ? 'different-experiments' : before.gate === 'pass' && after.gate === 'pass' ? 'both-passed' : 'inspect-changes', baseline: before, candidate: after, changes, attemptChanges };
+}

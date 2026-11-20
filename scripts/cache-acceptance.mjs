@@ -2,14 +2,15 @@ import assert from 'node:assert/strict';
 import { parseArgs } from 'node:util';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { OpenAIModel } from '../src/model.ts';
-import { modelRequestSettings } from '../src/model-settings.ts';
-import { Assistant } from '../src/assistant.ts';
-import { KnowledgeStore } from '../src/store.ts';
-import { groupScope } from '../src/domain.ts';
-import { PROMPT_FORMAT } from '../src/prompt-context.ts';
+import { OpenAIModel } from '../src/model/model.ts';
+import { modelRequestSettings } from '../src/model/model-settings.ts';
+import { Assistant } from '../src/agent/assistant.ts';
+import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { groupScope } from '../src/agent/domain.ts';
+import { PROMPT_FORMAT } from '../src/agent/prompt-context.ts';
 import { nativeResponse } from '../test/fixtures/openai-native-response.ts';
 import { openaiResponse } from '../test/fixtures/openai-response.ts';
+import { isTaskChoiceRequest, syntheticTaskChoiceResponse } from '../test/fixtures/task-choice-wire.ts';
 
 const { values } = parseArgs({ options: { live: { type: 'boolean' }, pairs: { type: 'string', default: '5' }, out: { type: 'string' }, prices: { type: 'string' } }, strict: true });
 const pairs = Number(values.pairs);
@@ -37,6 +38,7 @@ if (values.live && !process.env.OPENAI_API_KEY) {
   ];
   const rows = [];
   let prefixChecks = 0;
+  let dialoguePrefixChecks = 0;
   const record = async (arm, pair) => {
     const requests = [];
     let turn = 0;
@@ -48,6 +50,7 @@ if (values.live && !process.env.OPENAI_API_KEY) {
       try {
         let response;
         if (values.live) response = await fetch(url, init);
+        else if (isTaskChoiceRequest(wire)) response = syntheticTaskChoiceResponse(wire);
         else {
           const blocks = wire.input.filter(item => item.role === 'user').flatMap(item => Array.isArray(item.content) ? item.content.map(part => JSON.parse(part.text)) : [JSON.parse(item.content)]);
           const control = blocks.findLast(item => item.kind === 'control');
@@ -74,7 +77,7 @@ if (values.live && !process.env.OPENAI_API_KEY) {
       }
     };
     const actual = new OpenAIModel({ apiKey: values.live ? process.env.OPENAI_API_KEY : 'synthetic', model: modelId, baseUrl: (values.live ? process.env.OPENAI_BASE_URL : undefined) ?? 'https://api.openai.com/v1', ...modelRequestSettings(values.live ? process.env : {}), promptCache: arm === 'baseline' ? 'implicit' : 'auto', promptCacheKey: `${PROMPT_FORMAT}:acceptance:${arm}` }, request);
-    const model = arm === 'candidate' ? actual : { answer: actual.answer.bind(actual), act: actual.act.bind(actual), forTurn() { const turnModel = actual.forTurn(); return { answer: turnModel.answer, act: turnModel.act }; } };
+    const model = arm === 'candidate' ? actual : { answer: actual.answer.bind(actual), act: actual.act.bind(actual), resolveTask: actual.resolveTask.bind(actual), forTurn() { const turnModel = actual.forTurn(); return { answer: turnModel.answer, act: turnModel.act, resolveTask: turnModel.resolveTask }; } };
     const store = new KnowledgeStore(':memory:');
     const sends = [];
     try {
@@ -101,12 +104,19 @@ if (values.live && !process.env.OPENAI_API_KEY) {
         rows.push({ pair: pair + 1, arm, turn: turn + 1, success: Boolean(checks && Object.values(checks).every(Boolean)), checks, error, result, sends: sends.slice(firstSend), requests: requests.slice(firstRequest), usage, ...(values.live ? { durationMs: performance.now() - started } : {}) });
       }
       if (arm === 'candidate') {
-        for (let index = 1; index < requests.length; index++) {
-          if (requests[index].wire.tools && requests[index].turn !== requests[index - 1].turn) continue;
-          const previous = requests[index - 1].wire.input;
-          const current = requests[index].wire.input;
-          const row = rows.findLast(item => item.arm === arm && item.pair === pair + 1 && item.requests.includes(requests[index]));
+        const actions = requests.filter(item => !isTaskChoiceRequest(item.wire));
+        for (let index = 1; index < actions.length; index++) {
+          const previous = actions[index - 1].wire.input;
+          const current = actions[index].wire.input;
+          const row = rows.findLast(item => item.arm === arm && item.pair === pair + 1 && item.requests.includes(actions[index]));
           try {
+            if (actions[index].turn !== actions[index - 1].turn) {
+              const runtime = previous.findIndex(item => item.role === 'user' && (Array.isArray(item.content) ? item.content : [{ text: item.content }]).some(part => !['base', 'round', 'confirmed-reply'].includes(JSON.parse(part.text).kind)));
+              assert(runtime > 0, 'Candidate must expose its dialogue prefix before runtime state');
+              assert.deepEqual(current.slice(0, runtime), previous.slice(0, runtime), 'Candidate must retain the dialogue prefix across rounds');
+              dialoguePrefixChecks++;
+              continue;
+            }
             assert.deepEqual(current.slice(0, previous.length), previous, 'Candidate must retain exact previous wire messages');
             assert(current.length > previous.length, 'Candidate must append current execution state');
             prefixChecks++;
@@ -127,6 +137,6 @@ if (values.live && !process.env.OPENAI_API_KEY) {
     return [arm, { turns: samples.length, requests: samples.reduce((sum, row) => sum + row.requests.length, 0), errors: samples.filter(row => !row.success).length, ...(values.live ? { turnDurationsMs: samples.map(row => row.durationMs), pricedCosts: samples.flatMap(row => row.usage.map(cost)) } : {}) }];
   }));
   const errors = rows.filter(row => !row.success).length;
-  publish({ status: errors ? 'FAILED' : values.live ? 'LIVE_OBSERVATIONS' : 'VERIFIED_WIRE_FIXTURE', live: Boolean(values.live), model: modelId, pairs, requests: rows.reduce((sum, row) => sum + row.requests.length, 0), errors, prefixChecks, summary, rows, limitations: ['Synthetic local factual workload and captured confirmed transport; no QQ delivery measurement', 'Baseline omits promptIdentity; both arms retain the configured tool protocol', 'Native exact-prefix checks cover within-turn requests only; cross-turn provider transcripts are not persisted', ...(values.live ? ['Shared fixed instruction prefix may warm both arms; routing keys do not prove cache isolation', 'Raw usage capture buffers a cloned response before SDK parsing; timings include instrumentation', 'No speedup or savings verdict is inferred from these observations'] : ['Fixture usage is synthetic; no network or real cache measurements', 'No latency, cache-hit rate or cost claim'])] });
+  publish({ status: errors ? 'FAILED' : values.live ? 'LIVE_OBSERVATIONS' : 'VERIFIED_WIRE_FIXTURE', live: Boolean(values.live), model: modelId, pairs, requests: rows.reduce((sum, row) => sum + row.requests.length, 0), errors, prefixChecks, dialoguePrefixChecks, summary, rows, limitations: ['Synthetic local factual workload and captured confirmed transport; no QQ delivery measurement', 'Baseline omits promptIdentity; both arms retain the configured tool protocol', 'Exact full-prefix checks cover within-turn requests only in both protocols; cross-turn epochs retain dialogue only and omit runtime evidence and provider transcripts', ...(values.live ? ['Shared fixed instruction prefix may warm both arms; routing keys do not prove cache isolation', 'Raw usage capture buffers a cloned response before SDK parsing; timings include instrumentation', 'No speedup or savings verdict is inferred from these observations'] : ['Fixture usage is synthetic; no network or real cache measurements', 'No latency, cache-hit rate or cost claim'])] });
   if (errors) process.exitCode = 1;
 }

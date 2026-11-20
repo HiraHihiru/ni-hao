@@ -16,13 +16,14 @@ test('real CLI browses a stable Shanghai timeline across processes without consu
   writeFileSync(preload, `
     import net from 'node:net';
     import { appendFileSync } from 'node:fs';
+    import { syntheticAgentInput } from ${JSON.stringify(new URL('./fixtures/task-choice-wire.ts', import.meta.url).href)};
     Date.now = () => Number(process.env.HISTORY_FIXTURE_NOW);
     net.Socket.prototype.connect = function () { throw new Error('HISTORY_NETWORK_DENIED'); };
     globalThis.fetch = async (url, init) => {
       if (String(url) !== 'https://history-model.invalid/chat/completions') throw new Error('HISTORY_NETWORK_DENIED');
       if (process.env.HISTORY_FIXTURE_NO_MODEL === '1') throw new Error('HISTORY_BROWSER_CALLED_MODEL');
       const body = JSON.parse(init.body);
-      const input = JSON.parse(body.messages.find(message => message.role === 'user').content);
+      const input = syntheticAgentInput(body);
       appendFileSync(process.env.HISTORY_FIXTURE_LOG, JSON.stringify(input) + '\\n');
       if (input.question === '今日问题_12') throw new Error('SYNTHETIC_HISTORY_MODEL_FAILURE');
       const action = { kind: 'chat', text: '合成确认回复 ' + input.question };

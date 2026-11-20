@@ -1,0 +1,54 @@
+import type { ModelConfig } from './model.ts';
+
+export const DEFAULT_MODEL_TIMEOUT_MS = 45000;
+export const MAIN_REQUEST_LIMITS = { maxOutputTokens: 1800, maxRetries: 0 } as const;
+export const TASK_CHOICE_REQUEST_LIMITS = { maxOutputTokens: 500, maxRetries: 0 } as const;
+export const STREAM_REQUEST_LIMITS = { streamRetries: 0 } as const;
+export const NATIVE_REQUEST_OPTIONS = { parallelToolCalls: false } as const;
+
+export function responsesCompatibility(config: Pick<ModelConfig, 'baseUrl'>) {
+  return new URL(config.baseUrl).origin === 'https://api.deepseek.com'
+    ? { provider: 'deepseek', reasoning: { reasoningEffort: 'none', forceReasoning: true } } as const
+    : { provider: 'openai', reasoning: { reasoningEffort: 'low' } } as const;
+}
+
+export function candidateRequestSettings(provider: 'openai' | 'commandcode', config: Pick<ModelConfig, 'baseUrl' | 'toolMode' | 'structuredOutput' | 'timeoutMs' | 'firstEventTimeoutMs' | 'progressTimeoutMs'>) {
+  const openai = provider === 'openai';
+  const common = openai
+    ? { streaming: true, ...STREAM_REQUEST_LIMITS, store: false, ...responsesCompatibility(config).reasoning, ...(config.toolMode === 'native' ? NATIVE_REQUEST_OPTIONS : {}) }
+    : { streaming: false, reasoningEffort: null, structuredOutput: 'schema' };
+  return {
+    settings: {
+      structuredOutput: config.structuredOutput ?? 'schema', toolMode: config.toolMode ?? 'json',
+      timeoutMs: config.timeoutMs ?? DEFAULT_MODEL_TIMEOUT_MS,
+      firstEventTimeoutMs: config.firstEventTimeoutMs ?? null, progressTimeoutMs: config.progressTimeoutMs ?? null,
+      requestSettingsVersion: 1,
+      requestSettingsScope: 'client-configured-requested-sdk-options',
+      timeoutScope: 'per-logical-model-request', retryScope: 'per-sdk-request',
+      mainRequestSettings: { ...MAIN_REQUEST_LIMITS, ...common, ...(!openai ? { protocol: 'structured-json' } : {}) },
+    },
+    taskChoiceSettings: {
+      ...TASK_CHOICE_REQUEST_LIMITS, ...common,
+      protocol: openai && config.toolMode === 'native' ? 'resolve_task-tool' : 'flat-structured-json',
+    },
+  };
+}
+
+export function modelRequestSettings(env: Record<string, string | undefined>): Pick<ModelConfig, 'toolMode' | 'structuredOutput' | 'timeoutMs' | 'firstEventTimeoutMs' | 'progressTimeoutMs'> {
+  const structuredOutput = env.OPENAI_STRUCTURED_OUTPUT ?? 'schema';
+  if (structuredOutput !== 'schema' && structuredOutput !== 'prompt') throw new Error('OPENAI_STRUCTURED_OUTPUT must be schema or prompt');
+  const toolMode = env.QQBOT_MODEL_TOOL_MODE ?? 'native';
+  if (toolMode !== 'native' && toolMode !== 'json') throw new Error('QQBOT_MODEL_TOOL_MODE must be native or json');
+  const result: ReturnType<typeof modelRequestSettings> = { structuredOutput, toolMode };
+  for (const [name, key] of [
+    ['QQBOT_MODEL_TIMEOUT_MS', 'timeoutMs'],
+    ['QQBOT_MODEL_FIRST_EVENT_TIMEOUT_MS', 'firstEventTimeoutMs'],
+    ['QQBOT_MODEL_PROGRESS_TIMEOUT_MS', 'progressTimeoutMs'],
+  ] as const) {
+    const value = env[name];
+    if (value === undefined) continue;
+    if (!/^[0-9]+$/u.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) < 1 || Number(value) > 120000) throw new Error(`${name} must be an integer from 1 to 120000`);
+    result[key] = Number(value);
+  }
+  return result;
+}

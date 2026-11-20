@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
-import { PublicHttpFetcher, PublicWebError, SafePublicQuery, TavilySearch, type DnsResolver, type HttpDial } from "../src/public-web.ts";
-import { PublicSupplement } from "../src/supplement.ts";
-import { groundedMessages } from "../src/model.ts";
-import { SEARCH_BUDGET } from "../src/search-budget.ts";
+import { Assistant } from '../src/agent/assistant.ts';
+import { groupScope } from '../src/agent/domain.ts';
+import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { PublicHttpFetcher, PublicWebError, SafePublicQuery, TavilySearch, type DnsResolver, type HttpDial } from "../src/knowledge/public-web.ts";
+import { PublicSupplement } from "../src/knowledge/supplement.ts";
+import { groundedMessages } from "../src/model/model.ts";
+import { SEARCH_BUDGET } from "../src/knowledge/search-budget.ts";
+import { syntheticReadyTaskChoice } from './fixtures/task-choice.ts';
 
 const encoder = new TextEncoder();
 const publicDns: DnsResolver = async () => [{ address: "93.184.216.34", family: 4 }];
@@ -130,7 +134,7 @@ test("slow DNS times out before any dial", async () => {
 });
 
 test('cancelled DNS does not leave a deadline timer keeping the process alive', () => {
-  const moduleUrl = new URL('../src/public-web.ts', import.meta.url).href;
+  const moduleUrl = new URL('../src/knowledge/public-web.ts', import.meta.url).href;
   const script = `import {PublicHttpFetcher} from ${JSON.stringify(moduleUrl)}; const controller=new AbortController(); const fetcher=PublicHttpFetcher.forTesting(()=>new Promise(()=>{}),()=>{throw Error('unexpected dial')}); const pending=fetcher.fetchByDeadline('https://example.com',Date.now()+5000,controller.signal); setTimeout(()=>controller.abort(),10); await pending.catch(()=>{});`;
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], { timeout: 2000, encoding: 'utf8', windowsHide: true });
   assert.ifError(child.error);
@@ -176,7 +180,81 @@ test("Tavily adapter performs one search and caps page reads at its configured l
 
 test("page retrieval failures remain failures rather than empty evidence", async () => {
   const { fetcher } = harness([{ headers: { 'content-type': 'application/json' }, chunks: ['{"results":[{"url":"https://example.org/page"}]}'] }, { status: 503 }]);
-  assert.deepEqual(await new TavilySearch({ apiKey: 'synthetic' }, fetcher).supplement('LangGraph memory'), { status: 'temporary-failure', reason: 'network', phase: 'page' });
+  assert.deepEqual(await new TavilySearch({ apiKey: 'synthetic' }, fetcher).supplement('LangGraph memory'), {
+    status: 'temporary-failure', reason: 'http-status', phase: 'page', httpStatus: 503,
+    pageFailures: [{ candidate: 1, code: 'http-status', httpStatus: 503 }],
+  });
+});
+
+test('candidate diagnostics distinguish a bare 403 and challenge pages without retaining their bodies', async () => {
+  const results = [1, 2, 3].map(index => ({ url: `https://example.org/page-${index}?private=URL_CANARY`, title: 'TITLE_CANARY' }));
+  const { fetcher } = harness([
+    { headers: { 'content-type': 'application/json' }, chunks: [JSON.stringify({ results, answer: 'ANSWER_CANARY' })] },
+    { status: 403, chunks: ['BODY_CANARY'] },
+    { status: 403, headers: { 'content-type': 'text/html', 'cf-mitigated': 'challenge' }, chunks: ['BODY_CANARY'] },
+    { status: 200, headers: { 'content-type': 'text/html', 'cf-mitigated': 'challenge' }, chunks: ['BODY_CANARY'] },
+  ]);
+  const result = await new TavilySearch({ apiKey: 'synthetic' }, fetcher).supplement('白鹭专业版并发数');
+  assert.equal(result.status, 'temporary-failure');
+  if (result.status !== 'temporary-failure') return;
+  assert.deepEqual(result.pageFailures, [
+    { candidate: 1, code: 'http-status', httpStatus: 403 },
+    { candidate: 2, code: 'challenge', httpStatus: 403 },
+    { candidate: 3, code: 'challenge', httpStatus: 200 },
+  ]);
+  assert.doesNotMatch(JSON.stringify(result), /CANARY/u);
+});
+
+test('provider excerpts are labeled and keep their URL when the original page is blocked', async () => {
+  const url = 'https://example.org/guide';
+  const content = '白鹭专业版支持12个并发任务。';
+  const { fetcher } = harness([
+    { headers: { 'content-type': 'application/json' }, chunks: [JSON.stringify({ results: [{ url, title: '白鹭操作手册', content }], answer: 'ANSWER_CANARY' })] },
+    { status: 403, headers: { 'content-type': 'text/html', 'cf-mitigated': 'challenge' }, chunks: ['BODY_CANARY'] },
+  ]);
+  const store = new KnowledgeStore(':memory:');
+  const sent: string[] = [];
+  const group = groupScope('101');
+  const app = new Assistant({ store, selfId: '42', groups: new Set([group]),
+    supplement: new PublicSupplement(new TavilySearch({ apiKey: 'synthetic' }, fetcher)),
+    model: {
+      resolveTask: syntheticReadyTaskChoice,
+      async answer() { throw new Error('Agent only'); },
+      async act(_question, evidence, step) {
+        if (step === 1) return { kind: 'search', query: '白鹭专业版并发数' };
+        assert.equal(evidence.length, 1);
+        assert.equal(evidence[0]?.text, content);
+        assert.equal(evidence[0]?.url, url);
+        assert.match(evidence[0]?.locator ?? '', /搜索摘录.*原网页未读取/u);
+        return { kind: 'answered', text: content, evidenceIds: evidence.map(item => item.id) };
+      },
+    },
+    transport: { async send(_question, reply) { sent.push(reply); return { kind: 'confirmed', messageId: 'reply-1' }; } },
+  });
+  try {
+    await app.handle({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, group_id: 101, message_id: 1,
+      message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '请搜索白鹭专业版并发数' } }] });
+    assert.equal(sent.length, 1);
+    assert.ok(sent[0]?.includes(content));
+    assert.ok(sent[0]?.includes(url));
+    assert.match(sent[0]!, /搜索摘录.*原网页未读取/u);
+    assert.doesNotMatch(sent[0]!, /CANARY|服务暂时不可用/u);
+    const retrieval = store.diagnostics(group, '1')?.find(item => item.stage === 'supplement' && item.result === 'ok');
+    assert.deepEqual(retrieval?.pageFailures, [{ candidate: 1, code: 'challenge', httpStatus: 403 }]);
+  } finally { store.close(); }
+});
+
+test('a search excerpt cannot turn a blocked network destination into evidence', async () => {
+  const results = [{ url: 'https://private.example.org/guide', content: '白鹭专业版支持12个并发任务。' }];
+  const dns: DnsResolver = async host => host === 'private.example.org'
+    ? [{ address: '127.0.0.1', family: 4 }]
+    : publicDns(host);
+  const { fetcher, calls } = harness([
+    { headers: { 'content-type': 'application/json' }, chunks: [JSON.stringify({ results })] },
+  ], dns);
+  const result = await new PublicSupplement(new TavilySearch({ apiKey: 'synthetic' }, fetcher)).retrieve('白鹭专业版并发数');
+  assert.notEqual(result.kind, 'evidence');
+  assert.deepEqual(calls.map(call => call.hostname), ['api.tavily.com']);
 });
 
 test('special-purpose IPv6 destinations are blocked before any dial', async () => {

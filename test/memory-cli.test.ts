@@ -59,6 +59,23 @@ test('real CLI follows up, recalls across processes, updates and forgets without
     assert.equal(calls.at(-1).preferences, undefined);
     assert.equal(calls.at(-1).conversation.history.length, 0);
     assert.equal(inspect("SELECT * FROM history_entries WHERE question='那后者怎么实现' AND reply LIKE '%数据库%'").length, 1, 'forgetting a preference preserves the earlier confirmed answer');
+    replay('记住，以后每句都加一个 喵');
+    const styleId = String(inspect('SELECT id FROM memory_preferences')[0]!.id);
+    const withdrawal = ['把每句话 回一句喵 去掉掉吧', '去掉这个偏好', '我该怎么去掉这个偏好'];
+    const replies = withdrawal.map(text => replay(text).text);
+    assert.match(replay('常用指令').text, /哪个产品/u);
+    const help = replay('bot 有哪些指令可以使用').text;
+    const baseline = {
+      withdrawalGuidance: replies.every(reply => reply?.includes('/偏好 忘记 <编号>')),
+      commandHelp: Boolean(help?.includes('/偏好') && help.includes('/历史')),
+    };
+    assert.deepEqual(baseline, { withdrawalGuidance: true, commandHelp: true });
+    assert.doesNotMatch(replay('青枫 bot 有哪些指令可以使用？').text, /\/偏好|\/历史/u);
+    assert.doesNotMatch(replay('翻译下面的文字：\nbot 有哪些指令可以使用').text, /\/偏好|\/历史/u);
+    assert.match(replay('/偏好').text, new RegExp(styleId));
+    assert.match(replay(`/偏好 忘记 ${styleId}`).text, /已忘记偏好/u);
+    assert.match(replay('/偏好').text, /尚无已保存偏好/u);
+    assert.equal(replay('你好').text, '你好。');
     assert.match(JSON.stringify(replay('/历史 今天')), /先讨论两种记忆|那后者怎么实现/);
     replay('/历史 删除全部');
     const owner = JSON.stringify(['42', '101', '7']).replaceAll("'", "''");

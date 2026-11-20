@@ -159,6 +159,8 @@ node src/cli.ts diagnose --db C:\qqbot-ops\data\knowledge.sqlite --group 101 --m
 
 `ledgerState` 是消息账本中的处理或发送状态。`stages` 保留最近 34 条阶段事件（覆盖 8 步 Agent 循环），包含检索证据 ID、模型结果、耗时、时间和固定失败类别。诊断 JSON 使用 `errorCategory` 字段。`started` 表示阶段尚未记录完成。`confirmed` 对应发送回执；发送不明仍由账本记录为 uncertain，不自动重发。
 
+`task-resolution` 阶段表示 Agent 在有效事实草稿发送前确认关键用户选择。它使用独立模型请求，并共享原八步与 120 秒期限。`ok` 表示取得合法 ready 或 clarify；`invalid`、`failed` 与 `cancelled` 保留相应安全失败类别，草稿均不发送，也不重试确认。该阶段不判断事实正确性或发布质量。
+
 `modelProgress` 独立记录每次模型请求的供应商、开始时间 `startedAt`、总耗时 `durationMs` 和结束原因 `endReason`。可选毫秒字段 `headersMs`、`firstEventMs`、`firstProgressMs`、`lastProgressMs`、`terminalMs`、`closedMs` 表示相对请求开始的里程碑，缺失表示未观察到。`httpStatus` 仅记录有效数值状态。结束原因区分 success、failure、cancelled、absolute-timeout、first-event-timeout 和 progress-timeout。记录不包含事件内容、推理文本、问题或凭据，关闭完整 capture 时也可由 `diagnose` 读取。`trace-inspect` 安全摘要提供相同数值。期限配置见[运行配置](configuration.md)。
 
 按阶段判断故障位置：

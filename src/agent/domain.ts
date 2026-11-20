@@ -1,0 +1,157 @@
+export type { SendResult } from '../ops/send-diagnostic.ts';
+import type { SendResult } from '../ops/send-diagnostic.ts';
+import type { SendDiagnostic } from '../ops/send-diagnostic.ts';
+import type { FailureDetail, FormatFailureDetail, SupplementFailureDetail } from '../model/model-failure.ts';
+import type { PageReadFailure } from '../knowledge/public-web.ts';
+
+export type GroupScope = string & { readonly __group: unique symbol };
+
+export function groupScope(value: string): GroupScope {
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(value)) throw new Error('Invalid group scope');
+  return value as GroupScope;
+}
+
+export interface Evidence {
+  id: string;
+  title: string;
+  locator: string;
+  text: string;
+  kind: 'local' | 'web';
+  url?: string;
+}
+
+export const SEARCH_EXCERPT_LOCATOR = '公开搜索摘录（原网页未读取）';
+
+export interface Question {
+  key: string;
+  group: GroupScope;
+  messageId: string;
+  senderId?: string;
+  text: string;
+}
+
+export interface SourceInput {
+  key: string;
+  title: string;
+  text: string;
+  kind: 'local' | 'web';
+  url?: string;
+}
+
+export type ModelResult =
+  | { kind: 'answered'; text: string; evidenceIds: string[] }
+  | { kind: 'need-more' }
+  | { kind: 'unknown' };
+
+export type AgentTerminal = ModelResult | { kind: 'chat'; text: string } | { kind: 'clarify'; task: 'current' | 'pending'; text: string; options: string[] } | { kind: 'recalled'; text: string; historyIds: string[] } | { kind: 'contextual'; basis: 'self' | 'preferences' | 'user-text' | 'creative'; text: string } | { kind: 'contextual'; basis: 'conversation'; replyId: string; quote: string; text: string };
+export type AgentAction = AgentTerminal | { kind: 'search'; query: string } | { kind: 'local-search'; query?: string } | { kind: 'history-search'; query: string; after?: number; before?: number } | { kind: 'history-read'; id: string; offset?: number } | { kind: 'read-url'; url: string; offset?: number } | { kind: 'self-info'; topic: 'runtime' | 'preferences' | 'capabilities' } | { kind: 'source-list' } | { kind: 'invalid'; failure?: FormatFailureDetail };
+export interface PublicModelInfo { provider: string; configuredModel: string }
+export interface ConversationReply { id: string; text: string }
+export interface AgentFeedback { code: 'invalid-action' | 'invalid-citation' | 'acquisition-required' | 'tool-result'; message: string }
+export interface AgentToolPolicy { publicWeb: 'allowed' | 'forbidden' }
+export interface AgentContext {
+  toolPolicy: AgentToolPolicy;
+  conversation?: import('../memory/conversation.ts').ConversationState;
+  preferences?: readonly import('../memory/memory.ts').Preference[];
+  recalled?: readonly import('../memory/memory.ts').RecallHit[];
+  toolsUsed: readonly string[];
+  lastToolResult?: 'evidence' | 'empty' | 'denied' | 'failed' | 'budget-exhausted';
+  lastActionInvalid?: boolean;
+  step?: number;
+  now?: number;
+  prompt?: import('./prompt-context.ts').PromptRequest;
+  feedback?: AgentFeedback;
+  replies?: readonly ConversationReply[];
+}
+
+export interface TaskChoiceInput {
+  localQuestion: string;
+  conversation: Pick<import('../memory/conversation.ts').ConversationState, 'history' | 'pending'>;
+  evidence: readonly Evidence[];
+}
+export type TaskChoice = { kind: 'ready' } | Extract<AgentAction, { kind: 'clarify' }>;
+
+interface ModelInfo {
+  readonly promptIdentity?: string;
+  readonly publicInfo?: PublicModelInfo;
+  answer(question: string, evidence: readonly Evidence[], signal?: AbortSignal): Promise<ModelResult>;
+}
+export interface AgentAnswerModel extends ModelInfo {
+  forTurn?(): AgentAnswerModel;
+  act(question: string, evidence: readonly Evidence[], step: number, context: AgentContext, signal?: AbortSignal): Promise<AgentAction>;
+  resolveTask(input: TaskChoiceInput, signal?: AbortSignal): Promise<TaskChoice>;
+}
+export interface LegacyAnswerModel extends ModelInfo {
+  forTurn?(): LegacyAnswerModel;
+  act?: never;
+  resolveTask?: never;
+}
+export type AnswerModel = AgentAnswerModel | LegacyAnswerModel;
+
+export interface Transport {
+  send(question: Question, text: string): Promise<SendResult>;
+}
+
+export type MessageState = 'processing' | 'sending' | 'sent' | 'uncertain' | 'failed';
+
+export type TurnResult =
+  | { kind: 'ignored' | 'duplicate' }
+  | { kind: 'replied'; text: string }
+  | { kind: 'failed' | 'uncertain' };
+
+export type SupplementResult = (
+  | { kind: 'evidence'; evidence: Evidence[] }
+  | { kind: 'denied' }
+  | { kind: 'empty' }
+  | { kind: 'failed'; failure?: SupplementFailureDetail }
+) & { pageFailures?: readonly PageReadFailure[] };
+
+export interface Supplement {
+  retrieve(question: string, proposedQuery?: string, signal?: AbortSignal, seenCandidates?: Set<string>): Promise<SupplementResult>;
+}
+
+export type TraceStage = 'retrieval' | 'model' | 'task-resolution' | 'supplement' | 'send';
+export type TraceResult = 'started' | 'ok' | 'empty' | 'denied' | 'invalid' | 'failed' | 'cancelled' | 'rejected' | 'confirmed' | 'uncertain' | 'answered' | 'need-more' | 'unknown';
+export type TraceErrorCategory = 'retrieval' | 'model' | 'supplement' | 'send' | 'citation' | 'cancelled';
+export interface TraceEvent {
+  stage: TraceStage;
+  result: TraceResult;
+  durationMs: number;
+  evidenceIds: readonly string[];
+  errorCategory?: TraceErrorCategory;
+  failure?: FailureDetail;
+  pageFailures?: readonly PageReadFailure[];
+  sendDiagnostic?: SendDiagnostic;
+  recordedAt?: number;
+}
+export interface AcceptanceCaseV1 {
+  schemaVersion: 1;
+  question: string;
+  requiredAnswerTerms: string[];
+  expectedSourceUrl: string;
+}
+export interface AcceptanceReportV1 {
+  schemaVersion: 1;
+  status: 'passed' | 'failed';
+  checks: { answerTerms: boolean; citations: boolean; expectedSource: boolean };
+  evidenceIds: string[];
+  failure?: FailureDetail;
+  sendDiagnostic?: SendDiagnostic;
+}
+export type RuntimeConnection = 'connecting' | 'connected' | 'disconnected' | 'unknown';
+export type RuntimeLifecycle = 'starting' | 'ready' | 'stopping';
+export interface RuntimeDiagnosticSnapshot {
+  instanceId: string;
+  pid: number;
+  processIdentity: string | null;
+  managedStartupId?: string;
+  databasePathHash: string;
+  startedAt: number;
+  heartbeatAt: number;
+  connection: RuntimeConnection;
+  lifecycle: RuntimeLifecycle;
+  provider: string;
+  model: string;
+  gitRevision: string | null;
+  gitDirty: boolean | null;
+}

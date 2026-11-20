@@ -1,10 +1,11 @@
+import { syntheticReadyTaskChoice } from './fixtures/task-choice.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { hasValidAnswerEvidence, hasValidReferences } from '../src/answer-evidence.ts';
-import { Assistant } from '../src/assistant.ts';
-import { KnowledgeStore } from '../src/store.ts';
-import { groupScope } from '../src/domain.ts';
-import type { AnswerModel } from '../src/domain.ts';
+import { hasValidAnswerEvidence, hasValidReferences } from '../src/agent/answer-evidence.ts';
+import { Assistant } from '../src/agent/assistant.ts';
+import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { groupScope } from '../src/agent/domain.ts';
+import type { AnswerModel } from '../src/agent/domain.ts';
 
 const group = groupScope('101');
 const event = (messageId = 1) => ({ post_type: 'message', message_type: 'group', self_id: 42, group_id: 101, user_id: 7, message_id: messageId,
@@ -35,7 +36,7 @@ test('shared citation validation rejects complete and incomplete provider syntax
 
 for (const corrected of [true, false]) test(`cited agent reply ${corrected ? 'repairs' : 'blocks'} provider syntax within one correction`, async () => {
   let calls = 0;
-  const f = fixture({
+  const f = fixture({ resolveTask: syntheticReadyTaskChoice,
     async answer() { throw new Error('Agent only'); },
     async act(_question, evidence, _step, context) {
       calls++;
@@ -68,7 +69,7 @@ test('answer-only path cannot publish provider citation metadata', async () => {
 
 test('history recall shares the same provider syntax rejection and can repair', async () => {
   let calls = 0;
-  const f = fixture({
+  const f = fixture({ resolveTask: syntheticReadyTaskChoice,
     async answer() { throw new Error('Agent only'); },
     async act(_question, _evidence, _step, context) {
       calls++;

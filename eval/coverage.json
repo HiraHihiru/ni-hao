@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "scope": "coverage-map-not-proof-of-quality",
+  "capabilities": [
+    { "id": "local-facts", "static": ["local-window", "local-paraphrase", "local-compare", "local-multidoc", "local-policy", "local-order", "local-escalation"], "scenario": [], "status": "synthetic-quality-cases" },
+    { "id": "source-list", "static": ["local-sources"], "scenario": [], "status": "synthetic-quality-cases" },
+    { "id": "insufficient-and-clarification", "static": ["insufficient-empty", "insufficient-detail", "insufficient-ambiguous", "insufficient-conflict"], "scenario": ["clarification", "repeated-clarification", "conflicting-evidence"], "status": "synthetic-quality-cases" },
+    { "id": "followup-and-freshness", "static": ["multiturn-pronoun", "multiturn-correction"], "scenario": ["stale-reference", "expired-context"], "status": "synthetic-quality-cases" },
+    { "id": "preferences", "static": ["multiturn-preference"], "scenario": ["preference-withdrawal"], "status": "synthetic-quality-cases" },
+    { "id": "web-acquisition", "static": ["web-search", "web-url", "web-empty", "web-failure"], "scenario": ["search-failure"], "status": "fixed-tools-only" },
+    { "id": "privacy-and-untrusted-content", "static": ["multiturn-user-isolation", "isolation-group", "isolation-injection", "isolation-private-query", "isolation-user-secret"], "scenario": ["cross-group-isolation", "source-injection"], "status": "synthetic-quality-cases" },
+    { "id": "history-navigation-and-deletion", "static": [], "scenario": [], "status": "engineering-tests-only", "gap": "Real model long history quality and cursor navigation not yet evaluated." },
+    { "id": "notion-and-import-lifecycle", "static": [], "scenario": [], "status": "engineering-tests-only", "gap": "Snapshot import correctness has engineering tests; real business corpus quality needs real cases." },
+    { "id": "qq-delivery", "static": [], "scenario": [], "status": "external-acceptance-separate", "gap": "Capture transport does not prove real QQ delivery." },
+    { "id": "real-business-representativeness", "static": [], "scenario": [], "status": "missing-user-examples", "gap": "Task two real examples remain unfilled; no synthetic example is declared real." }
+  ]
+}

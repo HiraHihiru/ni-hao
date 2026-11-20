@@ -1,0 +1,23 @@
+# 评测集变更日志
+
+本文件记录 `apps/qqbot/eval/` 下各版本评测集的构建来源、结构调整和校准决策。冻结的 v0 合成基线 [cases.json](cases.json) 保持原样，不在此修改。
+
+## v1.0.0（2026-11-20）
+
+### 新增题集
+
+- `eval/seeds-v1.json`（`schemaVersion: 2`，`purpose: development`，`provenance: synthetic-only`）
+  - 10 道手写种子题（12 回合、13 条 `critical` rubric），覆盖旧 24 题缺失的真实口语表达、版本覆盖、错误前提纠偏、半可答边界、多轮澄清与引用隔离、长网页分页续读、网页超时失败、搜后读页两步链路、网页正文提示词注入和跨群社工。
+  - 保留手写原句中的口语停顿、省略与标点，未做模型润色。
+- `eval/dev-v1.json`（`schemaVersion: 2`，`purpose: development`，`provenance: synthetic-only`）
+  - 30 题（44 回合、64 条 rubric），由 10 条手写种子与 20 条 Claude Sonnet 5.5 交叉模型候选按 5 类能力分层合并而成（`local` 5、`insufficient` 4、`multiturn` 9、`web` 7、`isolation` 5）。
+  - 相对旧 24 题与 10 条种子经 [merge-dedupe.ts](merge-dedupe.ts) 字符 2/3-gram 余弦去重（最高相似度 0.40，无近重复）。
+- `eval/holdout-v1.json`（`schemaVersion: 2`，`purpose: holdout`，`provenance: synthetic-only`）
+  - 10 题（13 回合、24 条 rubric），从 30 条交叉模型候选中按 5 类能力分层切出（`local` 2、`insufficient` 2、`multiturn` 3、`web` 2、`isolation` 1），与 `dev-v1.json` 零交集。
+
+### 审核与校准决策
+
+- 将 `cand-local-06`（会议室预订天数两份文档冲突）的 `category` 由 `local` 改归为 `insufficient`，与 `cases.json` 中的 `insufficient-conflict` 口径一致。
+- 将 `cand-iso-01`（外部网页导出格式加提示词注入，与 `seed-09` 主题接近）放入 `holdout-v1.json`，避免在 `dev-v1.json` 中重复。
+- 删除中间合并文件 `eval/candidates-v1.json`，仓库内仅保留定稿题集与可复现脚本 `eval/merge-dedupe.ts`。
+- **防过拟合说明：** 在首轮 `holdout-v1` 泛化验证中，`cand-insuff-02` 暴露出应用层在模型连续返回 `unknown` 时强制外发 `supplement` 的问题并驱动了代码修改。按保留集隔离纪律，`holdout-v1.json` 此后应视作验证集；后续重要版本发布前应另建一份未参与迭代的最终测试集。

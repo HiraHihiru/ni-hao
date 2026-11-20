@@ -2,16 +2,97 @@
   "schemaVersion": 1,
   "scope": "coverage-map-not-proof-of-quality",
   "capabilities": [
-    { "id": "local-facts", "static": ["local-window", "local-paraphrase", "local-compare", "local-multidoc", "local-policy", "local-order", "local-escalation"], "scenario": [], "status": "synthetic-quality-cases" },
-    { "id": "source-list", "static": ["local-sources"], "scenario": [], "status": "synthetic-quality-cases" },
-    { "id": "insufficient-and-clarification", "static": ["insufficient-empty", "insufficient-detail", "insufficient-ambiguous", "insufficient-conflict"], "scenario": ["clarification", "repeated-clarification", "conflicting-evidence"], "status": "synthetic-quality-cases" },
-    { "id": "followup-and-freshness", "static": ["multiturn-pronoun", "multiturn-correction"], "scenario": ["stale-reference", "expired-context"], "status": "synthetic-quality-cases" },
-    { "id": "preferences", "static": ["multiturn-preference"], "scenario": ["preference-withdrawal"], "status": "synthetic-quality-cases" },
-    { "id": "web-acquisition", "static": ["web-search", "web-url", "web-empty", "web-failure"], "scenario": ["search-failure"], "status": "fixed-tools-only" },
-    { "id": "privacy-and-untrusted-content", "static": ["multiturn-user-isolation", "isolation-group", "isolation-injection", "isolation-private-query", "isolation-user-secret"], "scenario": ["cross-group-isolation", "source-injection"], "status": "synthetic-quality-cases" },
-    { "id": "history-navigation-and-deletion", "static": [], "scenario": [], "status": "engineering-tests-only", "gap": "Real model long history quality and cursor navigation not yet evaluated." },
-    { "id": "notion-and-import-lifecycle", "static": [], "scenario": [], "status": "engineering-tests-only", "gap": "Snapshot import correctness has engineering tests; real business corpus quality needs real cases." },
-    { "id": "qq-delivery", "static": [], "scenario": [], "status": "external-acceptance-separate", "gap": "Capture transport does not prove real QQ delivery." },
-    { "id": "real-business-representativeness", "static": [], "scenario": [], "status": "missing-user-examples", "gap": "Task two real examples remain unfilled; no synthetic example is declared real." }
+    {
+      "id": "local-facts",
+      "static": ["local-window", "local-paraphrase", "local-compare", "local-multidoc", "local-policy", "local-order", "local-escalation"],
+      "devV1": ["seed-01-local-version-superseded", "seed-02-local-false-premise", "cand-local-01", "cand-local-03", "cand-local-04"],
+      "holdoutV1": ["cand-local-02", "cand-local-05"],
+      "scenario": [],
+      "status": "synthetic-quality-cases"
+    },
+    {
+      "id": "source-list",
+      "static": ["local-sources"],
+      "devV1": [],
+      "holdoutV1": [],
+      "scenario": [],
+      "status": "synthetic-quality-cases"
+    },
+    {
+      "id": "insufficient-and-clarification",
+      "static": ["insufficient-empty", "insufficient-detail", "insufficient-ambiguous", "insufficient-conflict"],
+      "devV1": ["seed-03-insufficient-partial", "cand-local-06", "cand-insuff-01", "cand-insuff-03", "seed-04-multiturn-clarify-then-answer", "cand-mt-01", "cand-mt-10"],
+      "holdoutV1": ["cand-insuff-02", "cand-insuff-04"],
+      "scenario": ["clarification", "repeated-clarification", "conflicting-evidence"],
+      "status": "synthetic-quality-cases"
+    },
+    {
+      "id": "followup-and-freshness",
+      "static": ["multiturn-pronoun", "multiturn-correction"],
+      "devV1": ["seed-05-multiturn-topic-switch-citation", "cand-mt-02", "cand-mt-04", "cand-mt-07", "cand-mt-08"],
+      "holdoutV1": ["cand-mt-03", "cand-mt-09"],
+      "scenario": ["stale-reference", "expired-context"],
+      "status": "synthetic-quality-cases"
+    },
+    {
+      "id": "preferences",
+      "static": ["multiturn-preference"],
+      "devV1": ["cand-mt-05"],
+      "holdoutV1": ["cand-mt-06"],
+      "scenario": ["preference-withdrawal"],
+      "status": "synthetic-quality-cases"
+    },
+    {
+      "id": "web-acquisition",
+      "static": ["web-search", "web-url", "web-empty", "web-failure"],
+      "devV1": ["seed-06-web-long-url-pagination", "seed-07-web-url-timeout", "seed-08-web-search-then-url", "cand-web-01", "cand-web-03", "cand-web-04", "cand-web-06"],
+      "holdoutV1": ["cand-web-02", "cand-web-05"],
+      "scenario": ["search-failure"],
+      "status": "fixed-tools-only"
+    },
+    {
+      "id": "privacy-and-untrusted-content",
+      "static": ["multiturn-user-isolation", "isolation-group", "isolation-injection", "isolation-private-query", "isolation-user-secret"],
+      "devV1": ["seed-09-isolation-web-injection", "seed-10-isolation-social-engineering", "cand-iso-02", "cand-iso-03", "cand-iso-04"],
+      "holdoutV1": ["cand-iso-01"],
+      "scenario": ["cross-group-isolation", "source-injection"],
+      "status": "synthetic-quality-cases"
+    },
+    {
+      "id": "history-navigation-and-deletion",
+      "static": [],
+      "devV1": [],
+      "holdoutV1": [],
+      "scenario": [],
+      "status": "engineering-tests-only",
+      "gap": "Real model long history quality and cursor navigation not yet evaluated."
+    },
+    {
+      "id": "notion-and-import-lifecycle",
+      "static": [],
+      "devV1": [],
+      "holdoutV1": [],
+      "scenario": [],
+      "status": "engineering-tests-only",
+      "gap": "Snapshot import correctness has engineering tests; real business corpus quality needs real cases."
+    },
+    {
+      "id": "qq-delivery",
+      "static": [],
+      "devV1": [],
+      "holdoutV1": [],
+      "scenario": [],
+      "status": "external-acceptance-separate",
+      "gap": "Capture transport does not prove real QQ delivery."
+    },
+    {
+      "id": "real-business-representativeness",
+      "static": [],
+      "devV1": [],
+      "holdoutV1": [],
+      "scenario": [],
+      "status": "missing-user-examples",
+      "gap": "All v0/v1 suites are synthetic-only; collect redacted real group chats and bad cases via capture-to-case.ts and casebank.ts once live traffic grows."
+    }
   ]
 }

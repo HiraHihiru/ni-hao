@@ -106,7 +106,7 @@ test('expected search failure is a tool event and model failures remain candidat
   const directory = scratch();
   try {
     const suite = loadSuite();
-    const report = await runSuite(suite, { mode: 'live-model', caseId: 'web-failure', modelFactory: () => ({ resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_question, _evidence, step) { return step === 1 ? { kind: 'local-search' } : step === 2 ? { kind: 'search', query: 'question' } : { kind: 'unknown' }; } }) });
+    const report = await runSuite(suite, { mode: 'live-model', caseId: 'web-failure', modelFactory: () => ({ resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_question, _evidence, step) { return step === 1 ? { kind: 'local-search' } : step === 2 ? { kind: 'search', query: '北柯工具最新版' } : { kind: 'unknown' }; } }) });
     const path = save(directory, 'search-failure.json', report), loaded = loadReport(path), summary = summarize(loaded, reviewed(path));
     assert.equal(summary.attempts[0]!.execution, 'completed');
     assert.equal(summary.attempts[0]!.process[0]!.expectedToolFailures, 1);

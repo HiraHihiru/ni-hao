@@ -150,3 +150,60 @@ test('cross-group request forbids public supplement fallback and refuses cross-g
     assert.doesNotMatch(sent[1]!, /客服值班表/u);
   } finally { store.close(); }
 });
+
+test('local-first hides publicWeb before local-search and redirects premature search without calling supplement', async () => {
+  const store = new KnowledgeStore(':memory:');
+  const sent: string[] = [];
+  const policies: ('allowed' | 'forbidden')[] = [];
+  let supplementCalls = 0;
+  store.importSource(group, { key: 'moqu-v2', title: '墨渠配额 v2', text: '墨渠每月免费构建 5000 分钟，并发上限 6 个。', kind: 'local' });
+  const app = new Assistant({
+    store, selfId: '42', groups: new Set([group]),
+    supplement: { async retrieve() { supplementCalls++; return { kind: 'empty' }; } },
+    model: {
+      resolveTask: syntheticReadyTaskChoice,
+      async answer() { throw new Error('Agent only'); },
+      async act(_q, evidence, step, context) {
+        policies.push(context.toolPolicy.publicWeb);
+        if (step === 1) return { kind: 'search', query: '墨渠 免费构建' };
+        return { kind: 'answered', text: '墨渠每月免费构建 5000 分钟，并发上限 6 个。', evidenceIds: evidence.map(item => item.id) };
+      },
+    },
+    transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: String(sent.length) }; } },
+  });
+  try {
+    await app.handle({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, group_id: 101, message_id: 1,
+      message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '墨渠现在每月免费构建多少分钟 最新的' } }] });
+    assert.deepEqual(policies, ['forbidden', 'allowed']);
+    assert.equal(supplementCalls, 0);
+    assert.match(sent[0]!, /5000 分钟/u);
+  } finally { store.close(); }
+});
+
+test('explicit public web request permits public search immediately without prior local-search', async () => {
+  const store = new KnowledgeStore(':memory:');
+  const sent: string[] = [];
+  const policies: ('allowed' | 'forbidden')[] = [];
+  let supplementCalls = 0;
+  const app = new Assistant({
+    store, selfId: '42', groups: new Set([group]),
+    supplement: { async retrieve() { supplementCalls++; return { kind: 'evidence', evidence: [{ id: 'web:1', title: '官方说明', locator: '导出限制', text: '单次最多 500 条。', kind: 'web', url: 'https://example.com/export' }] }; } },
+    model: {
+      resolveTask: syntheticReadyTaskChoice,
+      async answer() { throw new Error('Agent only'); },
+      async act(_q, evidence, step, context) {
+        policies.push(context.toolPolicy.publicWeb);
+        if (step === 1) return { kind: 'search', query: '批量导出' };
+        return { kind: 'answered', text: '单次最多导出 500 条。', evidenceIds: evidence.map(item => item.id) };
+      },
+    },
+    transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: String(sent.length) }; } },
+  });
+  try {
+    await app.handle({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, group_id: 101, message_id: 1,
+      message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '帮我上网查下批量导出最多多少条' } }] });
+    assert.deepEqual(policies, ['allowed', 'allowed']);
+    assert.equal(supplementCalls, 1);
+    assert.match(sent[0]!, /500 条/u);
+  } finally { store.close(); }
+});

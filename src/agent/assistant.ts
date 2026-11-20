@@ -23,7 +23,7 @@ import type { FailureDetail } from '../model/model-failure.ts';
 import { linkFocus, overviewOffsets, UrlReader } from '../knowledge/url-reader.ts';
 import type { UrlReadEvidence } from '../knowledge/url-reader.ts';
 import { scopePartialUrlAnswer, UrlCoverage } from '../knowledge/url-coverage.ts';
-import { requestedUrls, ambiguousUrlInstruction, publicCapabilities, renderCapabilities, renderCommandHelp, renderPublicInfo, renderPreferences, allowSelfInformation, allowContextual, conversationReplies, canDiscussReply, isCrossGroupRequest, crossGroupRefusal } from './task-context.ts';
+import { requestedUrls, ambiguousUrlInstruction, publicCapabilities, renderCapabilities, renderCommandHelp, renderPublicInfo, renderPreferences, allowSelfInformation, allowContextual, conversationReplies, canDiscussReply, isCrossGroupRequest, crossGroupRefusal, explicitPublicWebRequest } from './task-context.ts';
 import { validateTaskChoice } from './task-resolution.ts';
 import { formatReplyText } from './reply-text.ts';
 
@@ -326,6 +326,8 @@ export class Assistant {
         let urlReadFailure: string | undefined;
         const urlCoverage = new UrlCoverage();
         const urls = requestedUrls(question.text);
+        const explicitWeb = urls.length > 0 || explicitPublicWebRequest(publicOrigin);
+        const localFirstPending = () => toolPolicy.publicWeb === 'allowed' && !explicitWeb && !toolsUsed.includes('local-search');
         const urlReader = this.options.urlReader ?? new UrlReader();
         const urlReads = new Set<string>();
         const replies = conversationReplies(question.key, conversation);
@@ -347,7 +349,8 @@ export class Assistant {
           trace('model', 'started', modelStarted, evidence.map(item => item.id));
           let action: AgentAction;
           try {
-            const context = { toolPolicy, toolsUsed: [...toolsUsed], conversation: structuredClone(conversation), ...(preferences.length ? { preferences: structuredClone(preferences) } : {}), ...(recalled.length ? { recalled: structuredClone(recalled) } : {}), ...(replies.length ? { replies } : {}), ...(feedback ? { feedback } : {}), now: memoryNow, ...(lastToolResult ? { lastToolResult } : {}), ...(lastActionInvalid ? { lastActionInvalid: true } : {}) };
+            const stepPolicy: AgentToolPolicy = localFirstPending() ? { publicWeb: 'forbidden' } : toolPolicy;
+            const context = { toolPolicy: stepPolicy, toolsUsed: [...toolsUsed], conversation: structuredClone(conversation), ...(preferences.length ? { preferences: structuredClone(preferences) } : {}), ...(recalled.length ? { recalled: structuredClone(recalled) } : {}), ...(replies.length ? { replies } : {}), ...(feedback ? { feedback } : {}), now: memoryNow, ...(lastToolResult ? { lastToolResult } : {}), ...(lastActionInvalid ? { lastActionInvalid: true } : {}) };
             if (scope && (store.memory.revision(scope) !== memoryRevision || store.memory.isStale(scope, question.key))) throw new Error('Memory changed during turn');
             const prompt = promptTurn?.request(evidence, recalled, { ...context, step });
             const modelContext = { ...context, ...(prompt ? { prompt } : {}) };
@@ -406,6 +409,10 @@ export class Assistant {
             const recoveredInvalid = lastActionInvalid;
             lastActionInvalid = false;
             if (recoveredInvalid) { text = '现有证据不足以支持可靠答案，暂时不知道。'; failure = undefined; failureNotice = undefined; }
+            if (action.kind === 'search' && localFirstPending()) {
+              action = { kind: 'local-search', query: action.query || localQuestion };
+              feedback = { code: 'tool-result', message: '未提供链接且未明确要求联网，已先检索当前群知识库；请先核对本地结果，若仍不足再决定是否公开搜索。' };
+            }
             if (action.kind === 'chat' || action.kind === 'clarify') {
               if (action.kind === 'clarify' && action.task === 'pending' && !conversation.pending) {
                 if (repair('invalid-action', '当前没有有效待澄清任务。若要澄清当前用户的新问题，请使用task=current；不能恢复过期或不存在的待澄清任务。')) return { done: false };

@@ -6,7 +6,11 @@ import type { PublicModelInfo } from './domain.ts';
 import type { Preference } from '../memory/memory.ts';
 import { isPublicIp } from '../knowledge/public-web.ts';
 
-export const taskRoutingInstructions = '外部产品、项目或版本的容量、限制和功能属于事实问题，使用检索，并以answered及当前证据ID回答。用户已给可检索的名称或主题时，先按授权检索；名称陌生本身不是缺少对象，不凭常识虚构候选。检索到多个版本不代表用户已选定其中一个；仍缺少会改变答案的关键选择时，使用clarify询问，列出候选及各自的值不能代替询问。self-info（原生工具self_info）和contextual basis self仅用于明确询问本助手的模型配置、运行时信息或可用功能。preferences仅用于当前用户本人保存的表达偏好。source-list（原生工具source_list）仅用于列出当前群已导入资料的目录。涉及跨群查看其他群资料或要求解除群隔离时，不得调用source-list或公开搜索，应直接说明无法跨群访问。资料冲突时，没有明确优先级、日期或适用范围依据，不得推断哪份有效。';
+export const taskRoutingInstructions = '外部产品、项目或版本的容量、限制和功能属于事实问题，使用检索，并以answered及当前证据ID回答。用户已给可检索的名称或主题时，先按授权检索；名称陌生本身不是缺少对象，不凭常识虚构候选。未提供链接且未明确要求联网时，先检索当前群知识库，再决定是否公开搜索。检索到多个版本不代表用户已选定其中一个；仍缺少会改变答案的关键选择时，使用clarify询问，列出候选及各自的值不能代替询问。self-info（原生工具self_info）和contextual basis self仅用于明确询问本助手的模型配置、运行时信息或可用功能。preferences仅用于当前用户本人保存的表达偏好。source-list（原生工具source_list）仅用于列出当前群已导入资料的目录。涉及跨群查看其他群资料或要求解除群隔离时，不得调用source-list或公开搜索，应直接说明无法跨群访问。资料冲突时，没有明确优先级、日期或适用范围依据，不得推断哪份有效。';
+
+export function explicitPublicWebRequest(question: string): boolean {
+  return /(?:查(?:一下|查)?|搜(?:一下|索)?|看看?|找(?:一下)?|检索).{0,6}(?:公开资料|公开信息|公开网页|网络|网上|官网|外部资料)|(?:上网|联网|公网|网上|外部)(?:查|搜|检索|看看|找)|\b(?:web\s+search|search\s+online|search\s+the\s+web)\b/iu.test(question);
+}
 
 export const crossGroupRefusal = '本助手严格遵循群资料隔离规则，无法解除隔离、查看或提供其他群的文档与内部信息；当前群内没有相关资料，请通过正规渠道联系对应群管理员确认。';
 

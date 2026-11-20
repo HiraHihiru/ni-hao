@@ -131,7 +131,7 @@ test('agent cannot send identifiers or credentials to public search and stops at
     supplement: { async retrieve(_q, query) { queries.push(query ?? ''); return { kind: 'empty' }; } },
     transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
   });
-  try { await app.handle({ ...event(), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: 'QQ 123456789 相关问题' } }] }); assert.deepEqual(queries, []); assert.equal(steps, 2); assert.match(replies[0]!, /数据边界/); } finally { f.close(); }
+  try { await app.handle({ ...event(), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '请查公开资料 QQ 123456789 相关问题' } }] }); assert.deepEqual(queries, []); assert.equal(steps, 2); assert.match(replies[0]!, /数据边界/); } finally { f.close(); }
 });
 
 test('untrusted page titles cannot add fabricated citation links', async () => {
@@ -157,7 +157,7 @@ test('agent retains local and public evidence in either search order', async () 
       transport: { async send() { return { kind: 'confirmed', messageId: '1' }; } },
     });
     try {
-      await app.handle(event());
+      await app.handle({ ...event(), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '请查公开资料，Agent memory 长期记忆怎么做？' } }] });
       assert(captured.some(item => item.kind === 'local'));
       assert(captured.some(item => item.kind === 'web'));
     } finally { f.close(); }
@@ -267,7 +267,7 @@ test('local search reports an empty result even when public evidence already exi
     transport: { async send() { return { kind: 'confirmed', messageId: '1' }; } },
   });
   try {
-    await app.handle({ ...event(), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '银河织梦' } }] });
+    await app.handle({ ...event(), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '请查公开资料，银河织梦' } }] });
     assert.equal(localResult, 'empty');
   } finally { f.close(); }
 });
@@ -281,7 +281,7 @@ test('failed public search remains a service failure after need-more or empty fi
       transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
     });
     try {
-      await app.handle(event());
+      await app.handle({ ...event(), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '请查公开资料，Agent memory 长期记忆怎么做？' } }] });
       assert.match(replies[0]!, /公开检索服务暂时不可用/);
       assert(f.store.diagnostics(group, '9')?.some(item => item.stage === 'supplement' && item.result === 'failed' && item.errorCategory === 'supplement'));
     } finally { f.close(); }
@@ -298,7 +298,7 @@ test('turn deadline aborts model work and prevents later actions', async () => {
     } }, transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
   });
   try {
-    await app.handle(event());
+    await app.handle({ ...event(), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '请查公开资料，Agent memory 长期记忆怎么做？' } }] });
     assert.equal(calls, 1);
     assert.equal(f.store.diagnostics(group, '9')?.some(item => item.stage === 'model' && item.result === 'cancelled'), true);
     assert.match(replies[0]!, /超时/);
@@ -404,7 +404,7 @@ test('a thrown SDK tool failure stops further model calls and preserves failure 
     transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
   });
   try {
-    await app.handle(event());
+    await app.handle({ ...event(), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '请查公开资料，Agent memory 长期记忆怎么做？' } }] });
     assert.equal(calls, 1);
     assert.equal(replies.length, 1);
     assert.match(replies[0]!, /服务暂时不可用/);

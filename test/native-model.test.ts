@@ -31,7 +31,7 @@ test('Assistant sends per-turn public web permission to the real native SDK tool
   const store = new KnowledgeStore(':memory:');
   const app = new Assistant({ store, model, selfId: '42', groups: new Set([groupScope('101')]), transport: { async send() { return { kind: 'confirmed', messageId: 'reply' }; } } });
   try {
-    for (const [index, text] of ['不要联网，你好', '你好'].entries()) {
+    for (const [index, text] of ['不要联网，你好', '请搜索，你好'].entries()) {
       const result = await app.handle({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: index + 1, group_id: 101, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text } }] });
       assert.equal(result.kind, 'replied');
     }

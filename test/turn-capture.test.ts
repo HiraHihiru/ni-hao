@@ -473,7 +473,7 @@ test('public page failure persists safe phase diagnostics and replays the same n
   let searches = 0;
   const f = await fixture({ resolveTask: syntheticReadyTaskChoice,
     async answer() { return { kind: 'unknown' }; },
-    async act(_question, _evidence, step) { return step === 1 ? { kind: 'search', query: '记忆' } : { kind: 'unknown' }; },
+    async act(_question, _evidence, step) { return step === 1 ? { kind: 'local-search', query: '记忆' } : step === 2 ? { kind: 'search', query: '记忆' } : { kind: 'unknown' }; },
   }, undefined, { async retrieve() {
     searches++;
     return { kind: 'failed', failure: { kind: 'supplement', phase: 'page', code: 'timeout' } };

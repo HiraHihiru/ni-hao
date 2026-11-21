@@ -246,7 +246,7 @@ test('private candidates and malicious history never authorize outbound public q
     const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42', model: { resolveTask: syntheticReadyTaskChoice, answer: noAnswer, async act(_question, _e, step, context) {
       assert.match(JSON.stringify(context.conversation), /PRIVATE_HISTORY/);
       context.conversation!.history[0]!.text = 'MUTATED';
-      return step === 1 ? { kind: 'search', query: 'memory PRIVATE_TWO' } : { kind: 'answered', text: 'FORGED_FACT', evidenceIds: ['missing'] };
+      return step === 1 ? { kind: 'local-search', query: 'memory' } : step === 2 ? { kind: 'search', query: 'memory PRIVATE_TWO' } : { kind: 'answered', text: 'FORGED_FACT', evidenceIds: ['missing'] };
     } }, supplement: { async retrieve(origin, query) { publicCalls.push(`${origin}|${query}`); return { kind: 'empty' }; } }, transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: 'ok' }; } } });
     await app.handle(event(2, '第二个'));
     assert.equal(publicCalls.length, 1);
@@ -280,7 +280,7 @@ test('public search POST contains only the authorized original question after a 
   try {
     f.store.claim(q(1)); f.store.transition(q(1).key, 'processing', 'sending');
     f.store.confirmSent(q(1), '42', { history: [], pending: { ...pending, originalQuestion: 'memory 怎么做', options: ['PRIVATE_ONE', 'PRIVATE_TWO'] } });
-    const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42', model: { resolveTask: syntheticReadyTaskChoice, answer: noAnswer, async act(_q, _e, step) { return step === 1 ? { kind: 'search', query: 'memory PRIVATE_TWO' } : { kind: 'unknown' }; } }, supplement: new PublicSupplement(new TavilySearch({ apiKey: 'synthetic' }, fetcher)), transport: { async send() { return { kind: 'confirmed', messageId: 'ok' }; } } });
+    const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42', model: { resolveTask: syntheticReadyTaskChoice, answer: noAnswer, async act(_q, _e, step) { return step === 1 ? { kind: 'local-search', query: 'memory' } : step === 2 ? { kind: 'search', query: 'memory PRIVATE_TWO' } : { kind: 'unknown' }; } }, supplement: new PublicSupplement(new TavilySearch({ apiKey: 'synthetic' }, fetcher)), transport: { async send() { return { kind: 'confirmed', messageId: 'ok' }; } } });
     await app.handle(event(2, '第二个'));
     assert.equal(posts.length, 1);
     assert.equal(JSON.parse(posts[0]!).query, 'memory 怎么做 第二个');

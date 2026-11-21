@@ -207,3 +207,32 @@ test('explicit public web request permits public search immediately without prio
     assert.match(sent[0]!, /500 条/u);
   } finally { store.close(); }
 });
+
+test('explicit search verb permits public search immediately even when local sources exist', async () => {
+  const store = new KnowledgeStore(':memory:');
+  const sent: string[] = [];
+  const policies: ('allowed' | 'forbidden')[] = [];
+  let supplementCalls = 0;
+  store.importSource(group, { key: 'moqu-v2', title: '墨渠配额 v2', text: '墨渠每月免费构建 5000 分钟。', kind: 'local' });
+  const app = new Assistant({
+    store, selfId: '42', groups: new Set([group]),
+    supplement: { async retrieve() { supplementCalls++; return { kind: 'evidence', evidence: [{ id: 'web:1', title: '官方说明', locator: '并发上限', text: '白鹭专业版支持 12 个并发任务。', kind: 'web', url: 'https://example.com/egret' }] }; } },
+    model: {
+      resolveTask: syntheticReadyTaskChoice,
+      async answer() { throw new Error('Agent only'); },
+      async act(_q, evidence, step, context) {
+        policies.push(context.toolPolicy.publicWeb);
+        if (step === 1) return { kind: 'search', query: '白鹭专业版并发数' };
+        return { kind: 'answered', text: '白鹭专业版支持 12 个并发任务。', evidenceIds: evidence.map(item => item.id) };
+      },
+    },
+    transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: String(sent.length) }; } },
+  });
+  try {
+    await app.handle({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, group_id: 101, message_id: 1,
+      message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '请搜索白鹭专业版并发数' } }] });
+    assert.deepEqual(policies, ['allowed', 'allowed']);
+    assert.equal(supplementCalls, 1);
+    assert.match(sent[0]!, /12 个并发任务/u);
+  } finally { store.close(); }
+});

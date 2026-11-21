@@ -128,3 +128,65 @@ test('official DeepSeek HTTP 400 remains a safe request failure with one attempt
     assert.equal(calls, 2);
   }
 });
+
+test('official DeepSeek HTTP 400 retains only allow-listed error metadata and drops raw message', async () => {
+  const body = JSON.stringify({
+    error: {
+      type: 'invalid_request_error',
+      code: 'context_length_exceeded',
+      param: 'input[9].output',
+      message: 'SECRET_PROMPT_LEAK_NEVER_LOG_THIS',
+    },
+  });
+  const model = new OpenAIModel({ ...config, toolMode: 'native' }, async () =>
+    new Response(body, { status: 400, headers: { 'content-type': 'application/json', 'x-request-id': 'PRIVATE_REQ_ID' } }));
+  await assert.rejects(model.act('问题', [], 1, context), (error: unknown) => {
+    assert.ok(error instanceof ModelFailureError);
+    assert.deepEqual(error.failure, {
+      kind: 'request',
+      code: 'http',
+      httpStatus: 400,
+      errorType: 'invalid_request_error',
+      errorCode: 'context_length_exceeded',
+      errorParam: 'input[9].output',
+    });
+    assert.doesNotMatch(JSON.stringify(error), /SECRET_PROMPT_LEAK_NEVER_LOG_THIS|PRIVATE_REQ_ID/);
+    return true;
+  });
+});
+
+test('native multi-step act with PromptTurn does not duplicate evidence text inside function_call_output', async () => {
+  const requests: any[] = [];
+  let callNum = 0;
+  const webBody = '乙'.repeat(4000);
+  const model = new OpenAIModel({ ...config, toolMode: 'native' }, async (_url, init) => {
+    callNum++;
+    const body = JSON.parse(String(init?.body));
+    requests.push(body);
+    if (body.tools?.length === 1 && body.tools[0].name === 'resolve_task') return nativeResponse([{ id: 'res', name: 'resolve_task', input: ready }]);
+    if (callNum === 1) return nativeResponse([{ id: 'c1', name: 'local_search', input: { query: '本地' } }]);
+    if (callNum === 2) return nativeResponse([{ id: 'c2', name: 'public_search', input: { query: '网页' } }]);
+    const blocks = body.input.filter((item: any) => item.role === 'user').flatMap((item: any) => item.content.map((part: any) => JSON.parse(part.text)));
+    const control = blocks.filter((item: any) => item.kind === 'control').at(-1);
+    return nativeResponse([{ id: 'c3', name: 'finish', input: { kind: 'answered', text: '已找到网页与本地依据。', evidenceIds: control.evidenceIds } }]);
+  });
+  const group = groupScope('101');
+  const store = new KnowledgeStore(':memory:');
+  store.importSource(group, { key: 'local-1', title: '本地说明', kind: 'local', text: '甲'.repeat(1100) });
+  const app = new Assistant({
+    store, model, selfId: '42', groups: new Set([group]),
+    supplement: { async retrieve() { return { kind: 'evidence', evidence: [{ id: 'web:1', title: '网页1', locator: '正文', text: webBody, kind: 'web', url: 'https://example.org/p1' }] }; } },
+    transport: { async send() { return { kind: 'confirmed', messageId: '1' }; } },
+  });
+  try {
+    const result = await app.handle({ post_type: 'message', message_type: 'group', self_id: 42, group_id: 101, user_id: 7, message_id: 1, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '本地 网页' } }] });
+    assert.equal(result.kind, 'replied');
+    const step3 = requests[2];
+    const toolOut = step3.input.find((item: any) => item.type === 'function_call_output' && item.call_id === 'c2');
+    assert.ok(toolOut, 'step 3 has paired function_call_output for c2');
+    assert.doesNotMatch(toolOut.output, /乙{100}/, 'function_call_output must not duplicate full web evidence text');
+    assert.ok(toolOut.output.length < 500, `expected compact tool output, got ${toolOut.output.length} chars`);
+    const parsedOut = JSON.parse(toolOut.output);
+    assert.equal(parsedOut.evidenceIds.length, 2);
+  } finally { store.close(); }
+});

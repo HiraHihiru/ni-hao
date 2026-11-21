@@ -14,7 +14,7 @@ import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
 import { taskRoutingInstructions } from '../agent/task-context.ts';
 import { conversationSchema } from '../memory/conversation.ts';
 import { preferenceSchema, recallHitSchema } from '../memory/memory.ts';
-import { ModelFailureError } from './model-failure.ts';
+import { ModelFailureError, extractSafeHttpErrorMeta } from './model-failure.ts';
 import type { FailureDetail } from './model-failure.ts';
 import { modelUsage, reportModelUsage } from './model-usage.ts';
 import { PROMPT_FORMAT, promptHandle } from '../agent/prompt-context.ts';
@@ -165,8 +165,27 @@ export class OpenAIModel implements AgentAnswerModel {
         let response = await this.request(input, { ...init, redirect: 'error' });
         response = activeModelRequest.getStore()?.response(response, true) ?? response;
         if (!response.ok) {
-          void response.body?.cancel().catch(() => undefined);
-          throw new ModelFailureError({ kind: 'request', code: 'http', httpStatus: response.status });
+          let bodyText: string | undefined;
+          try {
+            const reader = response.body?.getReader();
+            if (reader) {
+              const chunks: Uint8Array[] = [];
+              let size = 0;
+              while (size < 4096) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                const slice = value.subarray(0, 4096 - size);
+                chunks.push(slice);
+                size += slice.byteLength;
+              }
+              void reader.cancel().catch(() => undefined);
+              bodyText = Buffer.concat(chunks).toString('utf8');
+            }
+          } catch {
+            void response.body?.cancel().catch(() => undefined);
+          }
+          const meta = extractSafeHttpErrorMeta(bodyText);
+          throw new ModelFailureError({ kind: 'request', code: 'http', httpStatus: response.status, ...meta });
         }
         if (!response.body) throw new ModelFailureError({ kind: 'request', code: 'request-failed' });
         return response;
@@ -224,13 +243,22 @@ export class OpenAIModel implements AgentAnswerModel {
     const grounded = groundedMessages(question, evidence, { ...context, step });
     const scoped = (id: string) => context.prompt ? promptHandle(context.prompt.turn, id) : id;
     if (state.pending.length) {
-      const value = {
-        feedback: state.rejectedBatch ? { code: 'invalid-action', message: 'Multiple tool calls were rejected. No action was executed. Call exactly one tool.' } : context.feedback ?? { code: 'tool-result', message: context.lastToolResult ?? 'Action processed.' },
-        evidence: evidence.map(item => ({ ...item, id: scoped(item.id) })),
-        recalled: context.recalled?.map(item => ({ ...item, id: scoped(item.id) })),
-        replies: context.replies,
-        preferences: context.preferences,
-      };
+      const feedback = state.rejectedBatch
+        ? { code: 'invalid-action', message: 'Multiple tool calls were rejected. No action was executed. Call exactly one tool.' }
+        : context.feedback ?? { code: 'tool-result', message: context.lastToolResult ?? 'Action processed.' };
+      const value = context.prompt
+        ? {
+            feedback,
+            evidenceIds: evidence.map(item => scoped(item.id)),
+            ...(context.recalled?.length ? { historyIds: context.recalled.map(item => scoped(item.id)) } : {}),
+          }
+        : {
+            feedback,
+            evidence: evidence.map(item => ({ ...item, id: scoped(item.id) })),
+            recalled: context.recalled?.map(item => ({ ...item, id: scoped(item.id) })),
+            replies: context.replies,
+            preferences: context.preferences,
+          };
       state.messages.push({ role: 'tool', content: state.pending.map(call => ({ type: 'tool-result' as const, ...call, output: { type: 'text' as const, value: JSON.stringify(value) } })) });
       state.pending = [];
       state.rejectedBatch = false;
@@ -365,8 +393,27 @@ export class CommandCodeModel implements AgentAnswerModel {
         }
         response = activeModelRequest.getStore()?.response(response, false) ?? response;
         if (!response.ok) {
-          void response.body?.cancel().catch(() => undefined);
-          throw new ModelFailureError({ kind: 'request', code: 'http', httpStatus: response.status });
+          let bodyText: string | undefined;
+          try {
+            const reader = response.body?.getReader();
+            if (reader) {
+              const chunks: Uint8Array[] = [];
+              let size = 0;
+              while (size < 4096) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                const slice = value.subarray(0, 4096 - size);
+                chunks.push(slice);
+                size += slice.byteLength;
+              }
+              void reader.cancel().catch(() => undefined);
+              bodyText = Buffer.concat(chunks).toString('utf8');
+            }
+          } catch {
+            void response.body?.cancel().catch(() => undefined);
+          }
+          const meta = extractSafeHttpErrorMeta(bodyText);
+          throw new ModelFailureError({ kind: 'request', code: 'http', httpStatus: response.status, ...meta });
         }
         if (!response.body) throw new ModelFailureError({ kind: 'request', code: 'request-failed' });
         const data = await boundedJson(response);

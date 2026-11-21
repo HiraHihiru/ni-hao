@@ -33,7 +33,7 @@ for (const mode of ['http', 'timeout']) test(`model-check CLI returns safe JSON 
     assert.equal(child.status, 1, child.stderr);
     assert(child.stdout.trim(), child.stderr);
     const report = JSON.parse(child.stdout);
-    assert.deepEqual(report, { schemaVersion: 1, status: 'failed', checks: { answerTerms: false, citations: false, expectedSource: false }, evidenceIds: [], failure: mode === 'http' ? { kind: 'request', code: 'http', httpStatus: 429 } : { kind: 'request', code: 'timeout' }, mode: 'live-model', provider: 'commandcode', model: 'synthetic' });
+    assert.deepEqual(report, { schemaVersion: 1, status: 'failed', checks: { answerTerms: false, citations: false, expectedSource: false }, evidenceIds: [], failure: mode === 'http' ? { kind: 'request', code: 'http', httpStatus: 429, errorCode: 'rate_limit_exceeded' } : { kind: 'request', code: 'timeout' }, mode: 'live-model', provider: 'commandcode', model: 'synthetic' });
     assert.doesNotMatch(child.stdout + child.stderr, /SECRET_CANARY|PRIVATE_PROMPT|Bearer|synthetic-model/);
     assert.equal(readFileSync(log, 'utf8'), 'model-call\n');
     assert.deepEqual(readFileSync(f.database), before);

@@ -11,10 +11,31 @@ export type SupplementFailureDetail = {
   httpStatus?: number;
 };
 
+export type HttpErrorType =
+  | 'invalid_request_error'
+  | 'authentication_error'
+  | 'permission_error'
+  | 'not_found_error'
+  | 'rate_limit_error'
+  | 'server_error'
+  | 'insufficient_quota'
+  | 'api_error'
+  | 'content_filter'
+  | 'context_length_exceeded';
+
+export type HttpFailureDetail = {
+  kind: 'request';
+  code: 'http';
+  httpStatus: number;
+  errorType?: HttpErrorType;
+  errorCode?: string;
+  errorParam?: string;
+};
+
 export type FailureDetail =
   | FormatFailureDetail
   | SupplementFailureDetail
-  | { kind: 'request'; code: 'http'; httpStatus: number }
+  | HttpFailureDetail
   | { kind: 'request'; code: 'timeout' | 'request-failed' | 'authorization' | 'usage-limit' | 'connection-busy' | 'network' | 'stream' }
   | { kind: 'internal'; code: 'unexpected' }
   | { kind: 'cancelled'; code: 'cancelled' };
@@ -23,6 +44,27 @@ export const FAILURE_JSON_LIMIT = 256;
 
 const formatCodes = new Set(['invalid-json', 'invalid-action', 'no-output', 'output-limit']);
 const supplementCodes = new Set<SupplementFailureDetail['code']>(['denied', 'dependency-unavailable', 'challenge', 'http-status', 'invalid-response', 'network', 'timeout', 'too-large', 'unsupported-content-type']);
+const httpErrorTypes = new Set<HttpErrorType>(['invalid_request_error', 'authentication_error', 'permission_error', 'not_found_error', 'rate_limit_error', 'server_error', 'insufficient_quota', 'api_error', 'content_filter', 'context_length_exceeded']);
+
+function safeToken(value: unknown, pattern: RegExp): string | undefined {
+  return typeof value === 'string' && pattern.test(value) ? value : undefined;
+}
+
+export function extractSafeHttpErrorMeta(bodyText: string | undefined): Pick<HttpFailureDetail, 'errorType' | 'errorCode' | 'errorParam'> {
+  const meta: Pick<HttpFailureDetail, 'errorType' | 'errorCode' | 'errorParam'> = {};
+  if (!bodyText) return meta;
+  try {
+    const parsed = JSON.parse(bodyText);
+    const err = record(parsed) && record(parsed.error) ? parsed.error : record(parsed) ? parsed : undefined;
+    if (!err) return meta;
+    if (typeof err.type === 'string' && httpErrorTypes.has(err.type as HttpErrorType)) meta.errorType = err.type as HttpErrorType;
+    const errorCode = safeToken(err.code, /^[a-zA-Z0-9_.-]{1,48}$/u);
+    if (errorCode) meta.errorCode = errorCode;
+    const errorParam = safeToken(err.param, /^[a-zA-Z0-9_.\[\]-]{1,48}$/u);
+    if (errorParam) meta.errorParam = errorParam;
+  } catch {}
+  return meta;
+}
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -55,7 +97,17 @@ export function sanitizeFailure(value: unknown): FailureDetail | undefined {
     failure = { kind: 'supplement', phase: value.phase, code: value.code as SupplementFailureDetail['code'], ...(httpStatus === undefined ? {} : { httpStatus }) };
   } else if (value.kind === 'request' && value.code === 'http') {
     if (Number.isSafeInteger(value.httpStatus) && (value.httpStatus as number) >= 400 && (value.httpStatus as number) <= 599) {
-      failure = { kind: 'request', code: 'http', httpStatus: value.httpStatus as number };
+      const base: HttpFailureDetail = { kind: 'request', code: 'http', httpStatus: value.httpStatus as number };
+      const errorType = typeof value.errorType === 'string' && httpErrorTypes.has(value.errorType as HttpErrorType) ? value.errorType as HttpErrorType : undefined;
+      const errorCode = safeToken(value.errorCode, /^[a-zA-Z0-9_.-]{1,48}$/u);
+      const errorParam = safeToken(value.errorParam, /^[a-zA-Z0-9_.\[\]-]{1,48}$/u);
+      const enriched: HttpFailureDetail = {
+        ...base,
+        ...(errorType ? { errorType } : {}),
+        ...(errorCode ? { errorCode } : {}),
+        ...(errorParam ? { errorParam } : {}),
+      };
+      failure = JSON.stringify(enriched).length <= FAILURE_JSON_LIMIT ? enriched : base;
     }
   } else if (value.kind === 'request' && (value.code === 'timeout' || value.code === 'request-failed' || value.code === 'authorization' || value.code === 'usage-limit' || value.code === 'connection-busy' || value.code === 'network' || value.code === 'stream')) {
     failure = { kind: 'request', code: value.code };

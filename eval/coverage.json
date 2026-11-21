@@ -13,7 +13,7 @@
     {
       "id": "source-list",
       "static": ["local-sources"],
-      "devV1": [],
+      "devV1": ["cand-local-07-source-list"],
       "holdoutV1": [],
       "scenario": [],
       "status": "synthetic-quality-cases"
@@ -61,11 +61,11 @@
     {
       "id": "history-navigation-and-deletion",
       "static": [],
-      "devV1": [],
+      "devV1": ["cand-mt-11-history-recall", "cand-mt-12-history-delete-isolation"],
       "holdoutV1": [],
       "scenario": [],
-      "status": "engineering-tests-only",
-      "gap": "Real model long history quality and cursor navigation not yet evaluated."
+      "status": "synthetic-quality-cases",
+      "gap": "Basic history search and delete-all are covered in dev-v1; long-history cursor pagination remains engineering-tests-only."
     },
     {
       "id": "notion-and-import-lifecycle",

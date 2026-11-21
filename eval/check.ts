@@ -9,6 +9,7 @@ const SUITES = [
   'eval/seeds-v1.json',
   'eval/dev-v1.json',
   'eval/holdout-v1.json',
+  'eval/final-test-v1.json',
 ] as const;
 
 export function checkAllSuites() {
@@ -17,10 +18,18 @@ export function checkAllSuites() {
     const lint = lintSuite(suite);
     return { file: rel, version: suite.version ?? 'v0', purpose: suite.purpose ?? 'frozen', ok: lint.ok, errors: lint.errors, warnings: lint.warnings.length, cases: lint.stats.cases, turns: lint.stats.turns, rubrics: lint.stats.rubrics };
   });
-  const dev = loadSuite(join(root, 'eval/dev-v1.json'));
-  const holdout = loadSuite(join(root, 'eval/holdout-v1.json'));
-  const holdoutIds = new Set(holdout.cases.map(c => c.id));
-  const overlap = dev.cases.filter(c => holdoutIds.has(c.id)).map(c => c.id);
+  const splitSuites = ['eval/dev-v1.json', 'eval/holdout-v1.json', 'eval/final-test-v1.json'].map(rel => ({
+    rel,
+    ids: new Set(loadSuite(join(root, rel)).cases.map(c => c.id)),
+  }));
+  const overlap: string[] = [];
+  for (let i = 0; i < splitSuites.length; i++) {
+    for (let j = i + 1; j < splitSuites.length; j++) {
+      for (const id of splitSuites[i]!.ids) {
+        if (splitSuites[j]!.ids.has(id)) overlap.push(`${id}(${splitSuites[i]!.rel}<->${splitSuites[j]!.rel})`);
+      }
+    }
+  }
   const ok = results.every(r => r.ok) && overlap.length === 0;
   return { ok, overlap, suites: results };
 }

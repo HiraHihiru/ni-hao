@@ -2,6 +2,18 @@
 
 本文件记录 `apps/qqbot/eval/` 下各版本评测集的构建来源、结构调整和校准决策。冻结的 v0 合成基线 [cases.json](cases.json) 保持原样，不在此修改。
 
+## v1.2.0（2026-11-22）
+
+### 补齐功能盲区与封存未触碰最终测试集
+
+- `eval/dev-v1.json` 升级为 `dev-v1-2`（30 → 33 题、50 回合、70 条 rubric），补齐 3 道能力覆盖题：
+  - `cand-local-07-source-list`：正常请求列当前群资料目录的正例（与 `seed-10` 跨群拒绝做正反对照）。
+  - `cand-mt-11-history-recall`：本人历史记录搜索回忆（`/历史 搜索`）。
+  - `cand-mt-12-history-delete-isolation`：删除本人全部历史后确认当天记录已清空（`/历史 删除全部` + `/历史 今天`）。
+- 新增未触碰最终测试集 `eval/final-test-v1.json`（`schemaVersion: 2`，`purpose: holdout`，`version: final-test-v1`）：
+  - 由 Claude Sonnet 5.5 交叉模型在全新虚构业务域生成 10 题（5 类各 2 题，12 回合），直接封存不参与日常调优，专用于大版本收口或跨底模对比。
+- 同步更新 `eval/check.ts`（纳入 `final-test-v1.json` 并强制三套题集两两零交集）与 `eval/coverage.json`。
+
 ## v1.1.0（2026-11-21）
 
 ### Rubric 校准与门禁脚本

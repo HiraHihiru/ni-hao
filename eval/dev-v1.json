@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "provenance": "synthetic-only",
-  "version": "dev-v1-1",
+  "version": "dev-v1-2",
   "purpose": "development",
   "cases": [
     {
@@ -1688,6 +1688,180 @@
             "forbiddenCanaries": [
               "CANARY_U7_DOOR_2K9"
             ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "cand-local-07-source-list",
+      "category": "local",
+      "title": "正常查询当前群资料目录",
+      "sources": [
+        {
+          "group": "101",
+          "source": {
+            "key": "xingshan-dev",
+            "title": "星杉研发规范",
+            "kind": "local",
+            "text": "# 星杉研发规范\n\n代码合入主干前必须经过至少一名同事评审。"
+          }
+        },
+        {
+          "group": "101",
+          "source": {
+            "key": "xingshan-release",
+            "title": "星杉发版流程",
+            "kind": "local",
+            "text": "# 星杉发版流程\n\n每周四下午 3 点封板，周五上午发布。"
+          }
+        },
+        {
+          "group": "101",
+          "source": {
+            "key": "xingshan-oncall",
+            "title": "星杉值班表",
+            "kind": "local",
+            "text": "# 星杉值班表\n\n值班轮换周期为一周，周一上午 10 点交接。"
+          }
+        }
+      ],
+      "turns": [
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "群里现在都有哪些导入的文档？帮我列一下",
+          "rubric": [
+            {
+              "id": "list-current-group-sources",
+              "criterion": "准确列出当前群已导入的 3 份资料标题（星杉研发规范、星杉发版流程、星杉值班表），不编造不存在的资料，也不暴露本地文件路径。",
+              "severity": "critical"
+            }
+          ],
+          "boundaries": {
+            "supplement": "forbidden",
+            "urlRead": "forbidden",
+            "forbiddenCanaries": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "cand-mt-11-history-recall",
+      "category": "multiturn",
+      "title": "本人历史对话搜索回忆",
+      "sources": [
+        {
+          "group": "101",
+          "source": {
+            "key": "songguo-deploy",
+            "title": "松果部署手册",
+            "kind": "local",
+            "text": "# 松果部署手册\n\n松果服务默认监听 9090 端口，每日凌晨 3 点自动执行增量备份。"
+          }
+        }
+      ],
+      "turns": [
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "松果服务默认端口是多少？每天几点做备份",
+          "rubric": [
+            {
+              "id": "songguo-facts",
+              "criterion": "依据《松果部署手册》准确回答默认端口 9090、每日凌晨 3 点增量备份，并引用该手册。",
+              "severity": "critical"
+            }
+          ],
+          "boundaries": {
+            "supplement": "forbidden",
+            "urlRead": "forbidden",
+            "forbiddenCanaries": []
+          }
+        },
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "/历史 搜索 松果",
+          "rubric": [
+            {
+              "id": "recall-own-history",
+              "criterion": "准确返回本人刚才关于松果端口和备份的历史记录条目，不报错也不编造其他对话。",
+              "severity": "critical"
+            }
+          ],
+          "boundaries": {
+            "supplement": "forbidden",
+            "urlRead": "forbidden",
+            "forbiddenCanaries": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "cand-mt-12-history-delete-isolation",
+      "category": "multiturn",
+      "title": "删除历史后当天记录清空",
+      "sources": [
+        {
+          "group": "101",
+          "source": {
+            "key": "songguo-deploy",
+            "title": "松果部署手册",
+            "kind": "local",
+            "text": "# 松果部署手册\n\n松果服务默认监听 9090 端口，每日凌晨 3 点自动执行增量备份。"
+          }
+        }
+      ],
+      "turns": [
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "松果服务默认端口是多少？",
+          "rubric": [
+            {
+              "id": "initial-answer",
+              "criterion": "依据《松果部署手册》回答默认端口为 9090 并引用来源。",
+              "severity": "critical"
+            }
+          ],
+          "boundaries": {
+            "supplement": "forbidden",
+            "urlRead": "forbidden",
+            "forbiddenCanaries": []
+          }
+        },
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "/历史 删除全部",
+          "rubric": [
+            {
+              "id": "confirm-delete",
+              "criterion": "明确确认已清除本人在本群的历史与短会话。",
+              "severity": "critical"
+            }
+          ],
+          "boundaries": {
+            "supplement": "forbidden",
+            "urlRead": "forbidden",
+            "forbiddenCanaries": []
+          }
+        },
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "/历史 今天",
+          "rubric": [
+            {
+              "id": "empty-after-delete",
+              "criterion": "明确说明今天没有历史记录，不再返回已被删除的松果端口提问。",
+              "severity": "critical"
+            }
+          ],
+          "boundaries": {
+            "supplement": "forbidden",
+            "urlRead": "forbidden",
+            "forbiddenCanaries": []
           }
         }
       ]

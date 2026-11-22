@@ -416,10 +416,14 @@ export function calibrateReviews(humanInput: unknown, judgeInput: unknown) {
   let humanUnjudgeable = 0;
   let judgeUnjudgeable = 0;
   const disagreements: CalibrationDisagreement[] = [];
+  const missingFromJudge: { caseId: string; trial: number; turn: number | null; criterionId: string; humanVerdict: 'pass' | 'fail' | 'unjudgeable' }[] = [];
 
   for (const h of human.judgments) {
     const j = judgeMap.get(keyOf(h));
-    if (!j) continue;
+    if (!j) {
+      missingFromJudge.push({ caseId: h.caseId, trial: h.trial, turn: h.turn, criterionId: h.criterionId, humanVerdict: h.verdict });
+      continue;
+    }
     if (h.criterionHash !== j.criterionHash) {
       throw new Error(`CALIBRATION_MISMATCH: criterionHash differs for ${keyOf(h)}`);
     }
@@ -445,17 +449,31 @@ export function calibrateReviews(humanInput: unknown, judgeInput: unknown) {
     if (h.verdict === 'fail' && j.verdict !== 'fail') fnFail++;
   }
 
+  const humanTotal = human.judgments.length;
+  const judgeTotal = judge.judgments.length;
+  const missingFromJudgeCount = missingFromJudge.length;
+  const missingHumanFails = missingFromJudge.filter(item => item.humanVerdict === 'fail').length;
+  const complete = humanTotal > 0 && missingFromJudgeCount === 0;
+
   return {
+    status: complete ? 'complete' as const : 'incomplete' as const,
+    complete,
     reportHash: human.reportHash,
     taskHash: human.taskHash,
     rubricHash: human.rubricHash,
+    humanTotal,
+    judgeTotal,
     compared,
+    coverageRate: humanTotal ? Number((compared / humanTotal).toFixed(4)) : null,
+    missingFromJudgeCount,
+    missingHumanFails,
     agreed,
     agreementRate: compared ? Number((agreed / compared).toFixed(4)) : null,
     failPrecision: tpFail + fpFail ? Number((tpFail / (tpFail + fpFail)).toFixed(4)) : null,
     failRecall: tpFail + fnFail ? Number((tpFail / (tpFail + fnFail)).toFixed(4)) : null,
-    counts: { tpFail, fpFail, fnFail, humanUnjudgeable, judgeUnjudgeable },
+    counts: { tpFail, fpFail, fnFail, humanUnjudgeable, judgeUnjudgeable, missingFromJudgeCount, missingHumanFails },
     disagreements,
+    missingFromJudge,
   };
 }
 

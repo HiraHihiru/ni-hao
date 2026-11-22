@@ -43,9 +43,11 @@ function processTurn(row: ObjectValue, turn: number, pointer: string, expectedFa
   const localRows = list(row.localRetrieve);
   const failures = tools.filter(call => ['failed', 'error'].includes((call.output ?? call.result)?.kind));
   const localRetrievals = localRows.length || diagnostics.filter(item => item.stage === 'retrieval' && item.result !== 'started').length;
-  const webRetrievals = tools.filter(call => ['search', 'read-url'].includes(String(call.kind))).length;
-  const localHits = localRows.filter(item => list(item.evidence).length > 0).length;
-  const webHits = tools.filter(call => ['search', 'read-url'].includes(String(call.kind)) && (list((call.output ?? call.result)?.evidence).length > 0 || (call.output ?? call.result)?.kind === 'evidence')).length;
+  const webRetrievals = tools.filter(call => ['search', 'read-url', 'supplement', 'url-read'].includes(String(call.kind))).length;
+  const localHits = localRows.length
+    ? localRows.filter(item => list(item.evidence).length > 0).length
+    : diagnostics.filter(item => item.stage === 'retrieval' && item.result === 'ok' && (!Array.isArray(item.evidenceIds) || item.evidenceIds.length > 0)).length;
+  const webHits = tools.filter(call => ['search', 'read-url', 'supplement', 'url-read'].includes(String(call.kind)) && (list((call.output ?? call.result)?.evidence).length > 0 || (call.output ?? call.result)?.kind === 'evidence')).length;
   const toolArgErrors = tools.filter(call => ['denied', 'invalid'].includes(String((call.output ?? call.result)?.kind))).length;
   const toolBreakdown: Record<string, ToolBreakdownEntry> = {};
   if (localRetrievals > 0) toolBreakdown['local-search'] = { calls: localRetrievals, failures: 0, argErrors: 0 };
@@ -235,8 +237,14 @@ export function summarize(report: LoadedReport, review?: Review, gatePolicy?: Ga
   const exploratory = !manualComplete;
   const selectedSet = new Set(report.selectedCaseIds);
   const completeSuite = report.definedCaseIds.length === 0 || report.definedCaseIds.every(id => selectedSet.has(id));
-  const insufficientTrials = gatePolicy?.minTrials !== undefined && report.selectedTrials < gatePolicy.minTrials;
+  const missingTrials = gatePolicy?.minTrials !== undefined ? Math.max(0, gatePolicy.minTrials - report.selectedTrials) : 0;
+  const insufficientTrials = missingTrials > 0;
   const unexpectedSuite = gatePolicy?.expectedTaskHash !== undefined && report.taskHash !== gatePolicy.expectedTaskHash;
+  const normalizedPolicy = {
+    completeSuiteRequired: true,
+    minTrials: gatePolicy?.minTrials ?? null,
+    expectedTaskHash: gatePolicy?.expectedTaskHash ?? null,
+  };
   const gateReasons = [
     identity !== 'stable' ? 'identity-not-stable' : null,
     report.synthetic ? 'synthetic-harness' : null,
@@ -291,7 +299,8 @@ export function summarize(report: LoadedReport, review?: Review, gatePolicy?: Ga
     !total ? 'no-attempts' : null,
   ].filter(value => value !== null);
   return { schemaVersion: 1, reportHash: report.reportHash, taskHash: report.taskHash, rubricHash: report.rubricHash, mode: report.raw.mode, identity, synthetic: report.synthetic,
-    coverage: { selectedCases: report.selectedCaseIds.length, definedCases: report.definedCaseIds.length, completeSuite, trials: report.selectedTrials },
+    gatePolicy: normalizedPolicy,
+    coverage: { selectedCases: report.selectedCaseIds.length, definedCases: report.definedCaseIds.length, completeSuite, trials: report.selectedTrials, missingTrials },
     gate: gateReasons.length ? 'blocked' : 'pass', gateReasons,
     gates: { mechanical: mechanicalReasons.length ? 'blocked' : 'pass', mechanicalReasons, semantic: gateReasons.length ? 'blocked' : 'pass', semanticReasons: gateReasons },
     roleMetrics: roleMetrics(report.raw),
@@ -312,12 +321,22 @@ const runnerEvaluationDigest = (manifest: Manifest) => {
       : path.startsWith('scenario-pilot/') || path === 'eval/reports.ts' || path === 'eval/identity.ts' || path === 'eval/metrics.ts');
   return digest(Object.fromEntries(relevant));
 };
-export function compareReports(baseline: LoadedReport, candidate: LoadedReport, treatment: 'code' | 'prompt' | 'model' | 'none', baselineReview?: Review, candidateReview?: Review) {
-  const before = summarize(baseline, baselineReview), after = summarize(candidate, candidateReview), reasons: string[] = [];
+const reviewSourceIdentity = (review?: Review): string => {
+  if (!review) return 'none';
+  if (review.provenance?.kind === 'llm-judge') return `llm-judge:${review.provenance.judgeModel}`;
+  if (review.judgments.some(item => isLlmJudgeReviewer(item.reviewer))) {
+    return `llm-judge:${[...new Set(review.judgments.map(item => item.reviewer))].sort().join(',')}`;
+  }
+  return 'manual';
+};
+export function compareReports(baseline: LoadedReport, candidate: LoadedReport, treatment: 'code' | 'prompt' | 'model' | 'none', baselineReview?: Review, candidateReview?: Review, gatePolicy?: GatePolicy) {
+  const before = summarize(baseline, baselineReview, gatePolicy), after = summarize(candidate, candidateReview, gatePolicy), reasons: string[] = [];
   const a = baseline.manifest, b = candidate.manifest;
   if (!a || !b) reasons.push('missing-manifest');
   if (before.identity !== 'stable' || after.identity !== 'stable') reasons.push('unstable-or-unknown-source');
   if (baseline.synthetic || candidate.synthetic) reasons.push('synthetic-harness');
+  const reviewSourceChanged = reviewSourceIdentity(baselineReview) !== reviewSourceIdentity(candidateReview);
+  if (reviewSourceChanged) reasons.push('different-review-source');
   if (a && b) {
     for (const field of ['runner', 'mode', 'taskHash', 'rubricHash', 'fixtureHash', 'selection'] as const) if (JSON.stringify(a[field]) !== JSON.stringify(b[field])) reasons.push(`different-${field}`);
     if (a.runner === b.runner && runnerEvaluationDigest(a) !== runnerEvaluationDigest(b)) reasons.push('different-evaluationHash');
@@ -333,8 +352,22 @@ export function compareReports(baseline: LoadedReport, candidate: LoadedReport, 
   const taskSnapshot = (report: LoadedReport) => report.manifest?.runner === 'scenario' || !report.raw.suite ? report.raw.definitions ?? null : report.raw.suite;
   if (JSON.stringify(taskSnapshot(baseline)) !== JSON.stringify(taskSnapshot(candidate))) reasons.push('different-task-snapshot');
   const old = new Map(before.targets.map(target => [key(target), target]));
-  const changes = after.targets.map(target => { const previous = old.get(key(target)); old.delete(key(target)); return { caseId: target.caseId, trial: target.trial, turn: target.turn, criterionId: target.criterionId, before: previous?.verdict ?? 'absent', after: target.verdict, change: previous?.verdict === target.verdict ? 'unchanged' : target.verdict === 'fail' ? 'new-failure' : previous?.verdict === 'fail' && target.verdict === 'pass' ? 'recovery' : 'changed', beforeEvidence: previous?.evidence ?? [], afterEvidence: target.evidence }; });
-  for (const target of old.values()) changes.push({ caseId: target.caseId, trial: target.trial, turn: target.turn, criterionId: target.criterionId, before: target.verdict, after: 'absent', change: 'removed', beforeEvidence: target.evidence, afterEvidence: [] });
+  const changes = after.targets.map(target => {
+    const previous = old.get(key(target));
+    old.delete(key(target));
+    const sourceMismatch = reviewSourceChanged || (previous !== undefined && previous.judgmentSource !== target.judgmentSource);
+    const change = previous?.verdict === target.verdict
+      ? 'unchanged'
+      : sourceMismatch
+        ? 'rater-disagreement'
+        : target.verdict === 'fail'
+          ? 'new-failure'
+          : previous?.verdict === 'fail' && target.verdict === 'pass'
+            ? 'recovery'
+            : 'changed';
+    return { caseId: target.caseId, trial: target.trial, turn: target.turn, criterionId: target.criterionId, before: previous?.verdict ?? 'absent', after: target.verdict, beforeSource: previous?.judgmentSource ?? 'none', afterSource: target.judgmentSource, change, beforeEvidence: previous?.evidence ?? [], afterEvidence: target.evidence };
+  });
+  for (const target of old.values()) changes.push({ caseId: target.caseId, trial: target.trial, turn: target.turn, criterionId: target.criterionId, before: target.verdict, after: 'absent', beforeSource: target.judgmentSource, afterSource: 'none', change: 'removed', beforeEvidence: target.evidence, afterEvidence: [] });
   const attemptChanges = after.attempts.map(attempt => { const previous = before.attempts.find(item => item.caseId === attempt.caseId && item.trial === attempt.trial); return { caseId: attempt.caseId, trial: attempt.trial, beforeExecution: previous?.execution ?? 'absent', afterExecution: attempt.execution, beforeSuccess: previous?.success ?? null, afterSuccess: attempt.success }; });
-  return { schemaVersion: 1, treatment, controlled: reasons.length === 0, reasons, conclusion: reasons.length ? 'different-experiments' : before.gate === 'pass' && after.gate === 'pass' ? 'both-passed' : 'inspect-changes', baseline: before, candidate: after, changes, attemptChanges };
+  return { schemaVersion: 1, treatment, gatePolicy: before.gatePolicy, controlled: reasons.length === 0, reasons, conclusion: reasons.length ? 'different-experiments' : before.gate === 'pass' && after.gate === 'pass' ? 'both-passed' : 'inspect-changes', baseline: before, candidate: after, changes, attemptChanges };
 }

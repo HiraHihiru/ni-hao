@@ -63,6 +63,35 @@ test('calibrateReviews computes agreement, fail precision/recall, and enforces r
   const badCrit = structuredClone(judge);
   badCrit.judgments[0]!.criterionHash = digest('different-crit');
   assert.throws(() => calibrateReviews(human, badCrit), /CALIBRATION_MISMATCH/);
+
+  const partialHuman = {
+    reportHash,
+    taskHash,
+    rubricHash,
+    provenance: { kind: 'manual' },
+    judgments: [
+      { caseId: 'c1', trial: 1, turn: 1, criterionId: 'r1', criterionHash: critHash, verdict: 'pass', reason: 'ok', reviewer: 'operator' },
+      { caseId: 'c2', trial: 1, turn: 1, criterionId: 'r1', criterionHash: critHash, verdict: 'fail', reason: 'wrong fact', reviewer: 'operator' },
+    ],
+  };
+  const partialJudge = {
+    reportHash,
+    taskHash,
+    rubricHash,
+    provenance: { kind: 'llm-judge', judgeModel: 'claude-sonnet-5-5' },
+    judgments: [
+      { caseId: 'c1', trial: 1, turn: 1, criterionId: 'r1', criterionHash: critHash, verdict: 'pass', reason: 'ok', reviewer: 'llm-judge:claude-sonnet-5-5' },
+    ],
+  };
+  const incomplete = calibrateReviews(partialHuman, partialJudge);
+  assert.equal(incomplete.status, 'incomplete');
+  assert.equal(incomplete.complete, false);
+  assert.equal(incomplete.humanTotal, 2);
+  assert.equal(incomplete.compared, 1);
+  assert.equal(incomplete.coverageRate, 0.5);
+  assert.equal(incomplete.agreementRate, 1);
+  assert.equal(incomplete.missingFromJudgeCount, 1);
+  assert.equal(incomplete.missingHumanFails, 1);
 });
 
 test('all-pass llm-judge review is never treated as manual and remains blocked at release gate', async () => {

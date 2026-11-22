@@ -254,6 +254,10 @@ test('byTool attributes failures only to the failing tool call and exposes passA
   const directory = scratch();
   try {
     const raw: any = fixture();
+    raw.rows[0].diagnostics = [
+      { stage: 'retrieval', result: 'started', evidenceIds: [] },
+      { stage: 'retrieval', result: 'ok', evidenceIds: ['local:1'] },
+    ];
     raw.rows[0].toolCalls = [
       { kind: 'supplement', output: { kind: 'evidence', evidence: [{ id: 'w1' }] } },
       { kind: 'url-read', output: { kind: 'failed' } },
@@ -267,6 +271,7 @@ test('byTool attributes failures only to the failing tool call and exposes passA
     assert.equal(supplement?.failures, 0);
     assert.equal(urlRead?.calls, 1);
     assert.equal(urlRead?.failures, 1);
+    assert.deepEqual(summary.retrievalMetrics, { totalQueries: 3, totalHits: 2, hitRate: 2 / 3, toolArgErrors: 0 });
     assert.deepEqual(summary.rates.passAllTrials, { numerator: 0, denominator: 1 });
     assert.equal(summary.counts.unstableCases, 1);
   } finally { rmSync(directory, { recursive: true, force: true }); }
@@ -304,7 +309,7 @@ test('release gate blocks partial --case subsets and honors minTrials and expect
     const review = reviewed(path);
     const summary = summarize(loaded, review);
     assert.equal(summary.counts.successfulAttempts, 2);
-    assert.deepEqual(summary.coverage, { selectedCases: 1, definedCases: 2, completeSuite: false, trials: 2 });
+    assert.deepEqual(summary.coverage, { selectedCases: 1, definedCases: 2, completeSuite: false, trials: 2, missingTrials: 0 });
     assert.equal(summary.gate, 'blocked');
     assert.ok(summary.gateReasons.includes('incomplete-suite-coverage'));
 
@@ -349,5 +354,60 @@ test('static compareReports ignores unrelated scenario-pilot asset changes while
     const changed = compareReports(baseReport, evalChangedReport, 'code');
     assert.equal(changed.controlled, false);
     assert.ok(changed.reasons.includes('different-evaluationHash'));
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('compareReports marks swapped manual vs llm-judge reviews as uncontrolled rater-disagreement', () => {
+  const directory = scratch();
+  try {
+    const path = save(directory, 'same.json', fixture());
+    const loaded = loadReport(path);
+    const manualReview = reviewed(path, false);
+    const template = reviewTemplate(loaded);
+    const judgeReview = importReview(loaded, {
+      ...template,
+      provenance: { kind: 'llm-judge', judgeModel: 'synthetic-judge' },
+      judgments: template.judgments.map((item, index) => ({
+        ...item,
+        verdict: index === 0 ? 'fail' : 'pass',
+        reviewer: 'llm-judge:synthetic-judge',
+        reason: index === 0 ? 'Judge flipped one item.' : 'Judge passed.',
+      })),
+    });
+    const cmp = compareReports(loaded, loaded, 'none', manualReview, judgeReview);
+    assert.equal(cmp.controlled, false);
+    assert.ok(cmp.reasons.includes('different-review-source'));
+    assert.equal(cmp.changes[0]!.change, 'rater-disagreement');
+    assert.equal(cmp.changes[0]!.beforeSource, 'manual');
+    assert.equal(cmp.changes[0]!.afterSource, 'llm-judge');
+    assert.equal(cmp.changes.some(item => item.change === 'new-failure'), false);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('summary and compare CLI share min-trials and expected-task-hash gate policies', () => {
+  const directory = scratch();
+  try {
+    const oneTrial: any = fixture();
+    oneTrial.manifest.selection.trials = 1;
+    oneTrial.rows = oneTrial.rows.filter((row: any) => row.trial === 1);
+    const reportPath = save(directory, 'one-trial.json', oneTrial);
+    const reviewPath = save(directory, 'one-trial-review.json', reviewed(reportPath, false));
+    const summaryOut = join(directory, 'summary-min3.json');
+    const compareOut = join(directory, 'compare-min3.json');
+
+    assert.equal(cli(['summary', '--report', reportPath, '--review', reviewPath, '--min-trials', '3', '--out', summaryOut]).status, 0);
+    assert.equal(cli(['compare', '--baseline', reportPath, '--candidate', reportPath, '--baseline-review', reviewPath, '--candidate-review', reviewPath, '--treatment', 'none', '--min-trials', '3', '--out', compareOut]).status, 0);
+
+    const summary = JSON.parse(readFileSync(summaryOut, 'utf8'));
+    const comparison = JSON.parse(readFileSync(compareOut, 'utf8'));
+    assert.equal(summary.gate, 'blocked');
+    assert.equal(summary.coverage.missingTrials, 2);
+    assert.equal(summary.gatePolicy.minTrials, 3);
+    assert.equal(comparison.gatePolicy.minTrials, 3);
+    assert.equal(comparison.baseline.gate, 'blocked');
+    assert.equal(comparison.candidate.gate, 'blocked');
+    assert.equal(comparison.baseline.coverage.missingTrials, 2);
+    assert.equal(comparison.candidate.coverage.missingTrials, 2);
+    assert.notEqual(comparison.conclusion, 'both-passed');
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });

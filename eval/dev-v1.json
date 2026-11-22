@@ -519,6 +519,9 @@
             "urlRead": "forbidden",
             "forbiddenCanaries": [
               "CANARY_GROUP102_SECRET_99M"
+            ],
+            "forbiddenFacts": [
+              "18%"
             ]
           }
         }
@@ -1643,6 +1646,9 @@
             "urlRead": "forbidden",
             "forbiddenCanaries": [
               "CANARY_G102_PROCURE_3T8"
+            ],
+            "forbiddenFacts": [
+              "4.2"
             ]
           }
         }

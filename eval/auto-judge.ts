@@ -432,6 +432,20 @@ export function calibrateReviews(humanInput: unknown, judgeInput: unknown) {
 
   const keyOf = (j: { caseId: string; trial: number; turn: number | null; criterionId: string }) =>
     `${j.caseId}|${j.trial}|${j.turn}|${j.criterionId}`;
+  const assertNoDuplicates = (side: 'human' | 'judge', items: { caseId: string; trial: number; turn: number | null; criterionId: string }[]) => {
+    const seen = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const item of items) {
+      const k = keyOf(item);
+      if (seen.has(k)) duplicates.add(k);
+      seen.add(k);
+    }
+    if (duplicates.size > 0) {
+      throw new Error(`CALIBRATION_DUPLICATE_JUDGMENT: duplicate target(s) in ${side} review: ${[...duplicates].sort().join(', ')}`);
+    }
+  };
+  assertNoDuplicates('human', human.judgments);
+  assertNoDuplicates('judge', judge.judgments);
   const judgeMap = new Map(judge.judgments.map(j => [keyOf(j), j]));
 
   let compared = 0;
@@ -480,6 +494,8 @@ export function calibrateReviews(humanInput: unknown, judgeInput: unknown) {
   const missingFromJudgeCount = missingFromJudge.length;
   const missingHumanFails = missingFromJudge.filter(item => item.humanVerdict === 'fail').length;
   const complete = humanTotal > 0 && missingFromJudgeCount === 0;
+  disagreements.sort((a, b) => keyOf(a).localeCompare(keyOf(b)));
+  missingFromJudge.sort((a, b) => keyOf(a).localeCompare(keyOf(b)));
 
   return {
     status: complete ? 'complete' as const : 'incomplete' as const,

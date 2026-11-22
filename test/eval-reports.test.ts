@@ -384,6 +384,32 @@ test('compareReports marks swapped manual vs llm-judge reviews as uncontrolled r
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
+test('compareReports marks swapped human reviewer A vs reviewer B as uncontrolled rater-disagreement', () => {
+  const directory = scratch();
+  try {
+    const path = save(directory, 'same-human.json', fixture());
+    const loaded = loadReport(path);
+    const template = reviewTemplate(loaded);
+    const aliceReview = importReview(loaded, {
+      ...template,
+      provenance: { kind: 'manual', reviewer: 'alice' },
+      judgments: template.judgments.map(item => ({ ...item, verdict: 'pass', reviewer: 'alice', reason: 'Alice passed.' })),
+    });
+    const bobReview = importReview(loaded, {
+      ...template,
+      provenance: { kind: 'manual', reviewer: 'bob' },
+      judgments: template.judgments.map((item, index) => ({ ...item, verdict: index === 0 ? 'fail' : 'pass', reviewer: 'bob', reason: 'Bob disagreed on first item.' })),
+    });
+    const cmp = compareReports(loaded, loaded, 'none', aliceReview, bobReview);
+    assert.equal(cmp.controlled, false);
+    assert.ok(cmp.reasons.includes('different-review-source'));
+    assert.equal(cmp.changes[0]!.change, 'rater-disagreement');
+    assert.equal(cmp.changes[0]!.beforeReviewer, 'alice');
+    assert.equal(cmp.changes[0]!.afterReviewer, 'bob');
+    assert.equal(cmp.changes.some(item => item.change === 'new-failure'), false);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
 test('summary and compare CLI share min-trials and expected-task-hash gate policies', () => {
   const directory = scratch();
   try {

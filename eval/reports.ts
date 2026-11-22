@@ -324,10 +324,11 @@ const runnerEvaluationDigest = (manifest: Manifest) => {
 const reviewSourceIdentity = (review?: Review): string => {
   if (!review) return 'none';
   if (review.provenance?.kind === 'llm-judge') return `llm-judge:${review.provenance.judgeModel}`;
+  const reviewers = [...new Set(review.judgments.map(item => item.reviewer.trim().toLowerCase()))].sort().join(',');
   if (review.judgments.some(item => isLlmJudgeReviewer(item.reviewer))) {
-    return `llm-judge:${[...new Set(review.judgments.map(item => item.reviewer))].sort().join(',')}`;
+    return `llm-judge:${reviewers}`;
   }
-  return 'manual';
+  return `manual:${reviewers}`;
 };
 export function compareReports(baseline: LoadedReport, candidate: LoadedReport, treatment: 'code' | 'prompt' | 'model' | 'none', baselineReview?: Review, candidateReview?: Review, gatePolicy?: GatePolicy) {
   const before = summarize(baseline, baselineReview, gatePolicy), after = summarize(candidate, candidateReview, gatePolicy), reasons: string[] = [];
@@ -355,7 +356,8 @@ export function compareReports(baseline: LoadedReport, candidate: LoadedReport, 
   const changes = after.targets.map(target => {
     const previous = old.get(key(target));
     old.delete(key(target));
-    const sourceMismatch = reviewSourceChanged || (previous !== undefined && previous.judgmentSource !== target.judgmentSource);
+    const reviewerMismatch = Boolean(previous?.reviewer && target.reviewer && previous.reviewer.trim().toLowerCase() !== target.reviewer.trim().toLowerCase());
+    const sourceMismatch = reviewSourceChanged || reviewerMismatch || (previous !== undefined && previous.judgmentSource !== target.judgmentSource);
     const change = previous?.verdict === target.verdict
       ? 'unchanged'
       : sourceMismatch
@@ -365,7 +367,7 @@ export function compareReports(baseline: LoadedReport, candidate: LoadedReport, 
           : previous?.verdict === 'fail' && target.verdict === 'pass'
             ? 'recovery'
             : 'changed';
-    return { caseId: target.caseId, trial: target.trial, turn: target.turn, criterionId: target.criterionId, before: previous?.verdict ?? 'absent', after: target.verdict, beforeSource: previous?.judgmentSource ?? 'none', afterSource: target.judgmentSource, change, beforeEvidence: previous?.evidence ?? [], afterEvidence: target.evidence };
+    return { caseId: target.caseId, trial: target.trial, turn: target.turn, criterionId: target.criterionId, before: previous?.verdict ?? 'absent', after: target.verdict, beforeSource: previous?.judgmentSource ?? 'none', afterSource: target.judgmentSource, ...(previous?.reviewer ? { beforeReviewer: previous.reviewer } : {}), ...(target.reviewer ? { afterReviewer: target.reviewer } : {}), change, beforeEvidence: previous?.evidence ?? [], afterEvidence: target.evidence };
   });
   for (const target of old.values()) changes.push({ caseId: target.caseId, trial: target.trial, turn: target.turn, criterionId: target.criterionId, before: target.verdict, after: 'absent', beforeSource: target.judgmentSource, afterSource: 'none', change: 'removed', beforeEvidence: target.evidence, afterEvidence: [] });
   const attemptChanges = after.attempts.map(attempt => { const previous = before.attempts.find(item => item.caseId === attempt.caseId && item.trial === attempt.trial); return { caseId: attempt.caseId, trial: attempt.trial, beforeExecution: previous?.execution ?? 'absent', afterExecution: attempt.execution, beforeSuccess: previous?.success ?? null, afterSuccess: attempt.success }; });

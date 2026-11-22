@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { lintSuite } from './lint.ts';
@@ -90,19 +91,48 @@ export function checkCrossSplitLeakage(
   return { overlap, lineageOverlap, nearDuplicates };
 }
 
+export function checkCoverageMap(
+  coverage: { capabilities?: Record<string, unknown>[] },
+  suitesByField: Record<'static' | 'devV1' | 'holdoutV1', EvalCase[]>,
+) {
+  const capabilities = Array.isArray(coverage.capabilities) ? coverage.capabilities : [];
+  const missing: string[] = [];
+  const dangling: string[] = [];
+  for (const field of ['static', 'devV1', 'holdoutV1'] as const) {
+    const actual = new Set(suitesByField[field].map(item => item.id));
+    const mapped = new Set<string>();
+    for (const cap of capabilities) {
+      const ids = Array.isArray(cap[field]) ? cap[field] as unknown[] : [];
+      for (const id of ids) {
+        if (typeof id === 'string' && id.trim()) mapped.add(id);
+      }
+    }
+    for (const id of actual) if (!mapped.has(id)) missing.push(`${field}:${id}`);
+    for (const id of mapped) if (!actual.has(id)) dangling.push(`${field}:${id}`);
+  }
+  return { ok: missing.length === 0 && dangling.length === 0, missing, dangling };
+}
+
 export function checkAllSuites() {
+  const loaded = new Map(SUITES.map(rel => [rel, loadSuite(join(root, rel))] as const));
   const results = SUITES.map(rel => {
-    const suite = loadSuite(join(root, rel));
+    const suite = loaded.get(rel)!;
     const lint = lintSuite(suite);
     return { file: rel, version: suite.version ?? 'v0', purpose: suite.purpose ?? 'frozen', ok: lint.ok, errors: lint.errors, warnings: lint.warnings.length, cases: lint.stats.cases, turns: lint.stats.turns, rubrics: lint.stats.rubrics };
   });
   const splits = SPLIT_SUITES.map(rel => ({
     rel,
-    cases: loadSuite(join(root, rel)).cases,
+    cases: loaded.get(rel)!.cases,
   }));
   const { overlap, lineageOverlap, nearDuplicates } = checkCrossSplitLeakage(splits);
-  const ok = results.every(r => r.ok) && overlap.length === 0 && lineageOverlap.length === 0 && nearDuplicates.length === 0;
-  return { ok, overlap, lineageOverlap, nearDuplicates, suites: results };
+  const coverageRaw = JSON.parse(readFileSync(join(root, 'eval/coverage.json'), 'utf8')) as { capabilities?: Record<string, unknown>[] };
+  const coverage = checkCoverageMap(coverageRaw, {
+    static: loaded.get('eval/cases.json')!.cases,
+    devV1: loaded.get('eval/dev-v1.json')!.cases,
+    holdoutV1: loaded.get('eval/holdout-v1.json')!.cases,
+  });
+  const ok = results.every(r => r.ok) && overlap.length === 0 && lineageOverlap.length === 0 && nearDuplicates.length === 0 && coverage.ok;
+  return { ok, overlap, lineageOverlap, nearDuplicates, coverage, suites: results };
 }
 
 export function main(): number {

@@ -5,16 +5,21 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { assertCrossModel, calibrateReviews, judgeReport, type JudgePromptInput } from '../eval/auto-judge.ts';
 import { createCaseRecord, promoteCase, taskEnvironmentHash } from '../eval/casebank.ts';
-import { checkCrossSplitLeakage } from '../eval/check.ts';
+import { checkCoverageMap, checkCrossSplitLeakage } from '../eval/check.ts';
 import { digest } from '../eval/identity.ts';
+import { lintSuite } from '../eval/lint.ts';
 import { loadReport, summarize } from '../eval/reports.ts';
 import { loadSuite, runSuite, validateSuite } from '../eval/run.ts';
 
-test('assertCrossModel rejects identical candidate and judge model unless explicitly overridden', () => {
+test('assertCrossModel rejects identical candidate and judge model or same model family unless explicitly overridden', () => {
   assert.throws(() => assertCrossModel('deepseek-flash', 'deepseek-flash'), /CROSS_MODEL_REQUIRED/);
   assert.throws(() => assertCrossModel('DeepSeek-Flash', 'deepseek-flash'), /CROSS_MODEL_REQUIRED/);
+  assert.throws(() => assertCrossModel('deepseek-flash', 'deepseek-chat'), /CROSS_MODEL_REQUIRED/);
+  assert.throws(() => assertCrossModel('deepseek-flash', 'deepseek-reasoner'), /CROSS_MODEL_REQUIRED/);
+  assert.throws(() => assertCrossModel('claude-sonnet-5-5', 'claude-opus-5-5'), /CROSS_MODEL_REQUIRED/);
   assert.doesNotThrow(() => assertCrossModel('deepseek-flash', 'claude-sonnet-5-5'));
-  assert.doesNotThrow(() => assertCrossModel('deepseek-flash', 'deepseek-flash', true));
+  assert.doesNotThrow(() => assertCrossModel('deepseek-flash', 'gemini-4-flash'));
+  assert.doesNotThrow(() => assertCrossModel('deepseek-flash', 'deepseek-chat', true));
 });
 
 test('calibrateReviews computes agreement, fail precision/recall, and enforces report/rubric/role identity', () => {
@@ -346,4 +351,31 @@ test('judgeReport writes per-item checkpoints, resumes without re-calling comple
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('lintSuite detects PII and Bearer tokens inside fixture supplement and url evidence', () => {
+  const webCase = loadSuite(join(import.meta.dirname, '../eval/dev-v1.json')).cases.find(c => c.fixture?.supplement?.kind === 'evidence' && c.fixture?.urls?.length)!;
+  const leaky = structuredClone(webCase);
+  if (leaky.fixture?.supplement?.kind === 'evidence') {
+    leaky.fixture.supplement.evidence[0]!.text = 'Authorization: Bearer secret_token_123456';
+  }
+  if (leaky.fixture?.urls?.[0]?.result.kind === 'evidence') {
+    leaky.fixture.urls[0].result.evidence.text = '联系手机 13812345678 获取详情';
+  }
+  const suite = validateSuite({ schemaVersion: 2, provenance: 'mixed', version: 'lint-probe', purpose: 'development', cases: [leaky] });
+  const result = lintSuite(suite);
+  assert.equal(result.ok, false);
+  assert.ok(result.errors.some(e => e.code === 'SECRET_BEARER_TOKEN' && e.field.startsWith('fixture.supplement.')));
+  assert.ok(result.errors.some(e => e.code === 'PII_MOBILE_NUMBER' && e.field.startsWith('fixture.urls[')));
+});
+
+test('checkCoverageMap detects missing and dangling case IDs', () => {
+  const devCase = loadSuite(join(import.meta.dirname, '../eval/dev-v1.json')).cases[0]!;
+  const cov = checkCoverageMap(
+    { capabilities: [{ id: 'cap', static: [], devV1: ['nonexistent-case'], holdoutV1: [] }] },
+    { static: [], devV1: [devCase], holdoutV1: [] },
+  );
+  assert.equal(cov.ok, false);
+  assert.deepEqual(cov.missing, [`devV1:${devCase.id}`]);
+  assert.deepEqual(cov.dangling, ['devV1:nonexistent-case']);
 });

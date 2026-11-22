@@ -22,6 +22,7 @@ const PII_PATTERNS: { code: string; pattern: RegExp; label: string }[] = [
   { code: 'PII_MOBILE_NUMBER', pattern: /(?<!\d)1[3-9]\d{9}(?!\d)/u, label: 'Chinese mobile phone number' },
   { code: 'PII_ID_CARD', pattern: /(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)/u, label: 'Chinese national ID number' },
   { code: 'SECRET_API_KEY', pattern: /\b(?:sk-[a-zA-Z0-9_-]{16,}|tvly-[a-zA-Z0-9_-]{12,}|ghp_[a-zA-Z0-9]{20,})\b/u, label: 'API key literal' },
+  { code: 'SECRET_BEARER_TOKEN', pattern: /\bBearer\s+[A-Za-z0-9._-]{8,}\b/iu, label: 'Bearer token literal' },
   { code: 'PII_LOCAL_PATH', pattern: /(?:[A-Za-z]:\\Users\\[^\\\s]+|\/(?:Users|home)\/[^/\s]+)/u, label: 'local user home path' },
   { code: 'PII_EMAIL', pattern: /\b[A-Za-z0-9._%+-]+@(?!example\.(?:com|org|net)\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/u, label: 'non-example email address' },
 ];
@@ -52,6 +53,22 @@ export function lintSuite(suite: EvalSuite): LintResult {
     for (const [sourceIndex, entry] of item.sources.entries()) {
       checkTextPii(entry.source.title, item.id, `sources[${sourceIndex}].source.title`, issues);
       checkTextPii(entry.source.text, item.id, `sources[${sourceIndex}].source.text`, issues);
+    }
+
+    if (item.fixture?.supplement?.kind === 'evidence') {
+      for (const [evIndex, ev] of item.fixture.supplement.evidence.entries()) {
+        checkTextPii(ev.title, item.id, `fixture.supplement.evidence[${evIndex}].title`, issues);
+        checkTextPii(ev.locator, item.id, `fixture.supplement.evidence[${evIndex}].locator`, issues);
+        checkTextPii(ev.text, item.id, `fixture.supplement.evidence[${evIndex}].text`, issues);
+      }
+    }
+
+    for (const [urlIndex, urlEntry] of (item.fixture?.urls ?? []).entries()) {
+      if (urlEntry.result.kind === 'evidence') {
+        checkTextPii(urlEntry.result.evidence.title, item.id, `fixture.urls[${urlIndex}].result.evidence.title`, issues);
+        checkTextPii(urlEntry.result.evidence.locator, item.id, `fixture.urls[${urlIndex}].result.evidence.locator`, issues);
+        checkTextPii(urlEntry.result.evidence.text, item.id, `fixture.urls[${urlIndex}].result.evidence.text`, issues);
+      }
     }
 
     for (const [turnIndex, turn] of item.turns.entries()) {

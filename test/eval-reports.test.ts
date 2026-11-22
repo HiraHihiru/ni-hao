@@ -335,10 +335,10 @@ test('static compareReports ignores unrelated scenario-pilot asset changes while
     base.manifest.evaluationHash = digest({ 'eval/run.ts': digest('eval-v1') });
 
     const withScenarioAsset: any = structuredClone(base);
-    const scenarioHashes = { ...baseHashes, 'scenario-pilot/assets/extra.json': digest('unused-by-static') };
+    const scenarioHashes = { ...baseHashes, 'scenario-pilot/assets/extra.json': digest('unused-by-static'), 'eval/coverage.json': digest('unrelated-eval-json') };
     withScenarioAsset.manifest.sourceBefore = { hashes: scenarioHashes, digest: digest(scenarioHashes), candidateDigest: digest({ 'src/a.ts': digest('source') }) };
     withScenarioAsset.manifest.sourceAfter = withScenarioAsset.manifest.sourceBefore;
-    withScenarioAsset.manifest.evaluationHash = digest({ 'eval/run.ts': digest('eval-v1'), 'scenario-pilot/assets/extra.json': digest('unused-by-static') });
+    withScenarioAsset.manifest.evaluationHash = digest({ 'eval/run.ts': digest('eval-v1'), 'scenario-pilot/assets/extra.json': digest('unused-by-static'), 'eval/coverage.json': digest('unrelated-eval-json') });
 
     const withEvalChange: any = structuredClone(base);
     const evalChangedHashes = { 'src/a.ts': digest('source'), 'eval/run.ts': digest('eval-v2') };

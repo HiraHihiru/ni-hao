@@ -67,11 +67,37 @@ export function candidateModelName(report: LoadedReport): string | null {
   return typeof model === 'string' && model.trim() ? model.trim() : null;
 }
 
+const MODEL_FAMILIES: { family: string; pattern: RegExp }[] = [
+  { family: 'deepseek', pattern: /(?:^|[/._-])deepseek(?:$|[/._-])/u },
+  { family: 'claude', pattern: /(?:^|[/._-])claude(?:$|[/._-])/u },
+  { family: 'gemini', pattern: /(?:^|[/._-])gemini(?:$|[/._-])/u },
+  { family: 'openai-gpt', pattern: /(?:^|[/._-])(?:gpt|chatgpt|o[134](?:-mini|-pro)?)(?:$|[/._-])/u },
+  { family: 'qwen', pattern: /(?:^|[/._-])qwen(?:$|[/._-])/u },
+  { family: 'llama', pattern: /(?:^|[/._-])llama(?:$|[/._-])/u },
+  { family: 'mistral', pattern: /(?:^|[/._-])(?:mistral|mixtral|codestral)(?:$|[/._-])/u },
+  { family: 'grok', pattern: /(?:^|[/._-])grok(?:$|[/._-])/u },
+  { family: 'glm', pattern: /(?:^|[/._-])glm(?:$|[/._-])/u },
+  { family: 'kimi', pattern: /(?:^|[/._-])(?:kimi|moonshot)(?:$|[/._-])/u },
+];
+
+export function modelFamily(modelName: string): string | null {
+  const normalized = modelName.trim().toLowerCase();
+  for (const entry of MODEL_FAMILIES) {
+    if (entry.pattern.test(normalized)) return entry.family;
+  }
+  return null;
+}
+
 export function assertCrossModel(candidateModel: string | null, judgeModel: string, allowSameModel = false): void {
   if (allowSameModel || !candidateModel) return;
   const normalize = (value: string) => value.trim().toLowerCase();
   if (normalize(candidateModel) === normalize(judgeModel)) {
     throw new Error(`CROSS_MODEL_REQUIRED: judge model (${judgeModel}) matches candidate model (${candidateModel}); pass --allow-same-model only for debugging`);
+  }
+  const candidateFamily = modelFamily(candidateModel);
+  const judgeFamily = modelFamily(judgeModel);
+  if (candidateFamily && judgeFamily && candidateFamily === judgeFamily) {
+    throw new Error(`CROSS_MODEL_REQUIRED: judge model (${judgeModel}) shares model family "${candidateFamily}" with candidate model (${candidateModel}); pass --allow-same-model only for debugging`);
   }
 }
 
@@ -477,8 +503,9 @@ export function calibrateReviews(humanInput: unknown, judgeInput: unknown) {
   };
 }
 
-function makeOpenAiJudge(options: { apiKey: string; baseURL?: string; model: string }): JudgeInvoker {
+function makeOpenAiJudge(options: { apiKey: string; baseURL?: string; model: string; timeoutMs?: number }): JudgeInvoker {
   const provider = createOpenAI({ apiKey: options.apiKey, ...(options.baseURL ? { baseURL: options.baseURL } : {}) });
+  const timeoutMs = options.timeoutMs ?? 60_000;
   return async input => {
     const prompt = [
       '你是严格的二元评测裁判。只能依据提供的用户问题、前序回合（priorTurns）、最终回答引用证据（citedEvidenceIds/citedEvidence/missingCitedIds）、最终回答时可见证据（finalStepEvidence）、实际检索证据（retrievedEvidence）、背景知识库资料（caseSources）、工具调用（toolCalls）、实际回复和边界违规记录判断，不得给部分分。',
@@ -494,6 +521,7 @@ function makeOpenAiJudge(options: { apiKey: string; baseURL?: string; model: str
       prompt,
       temperature: 0,
       maxRetries: 0,
+      abortSignal: AbortSignal.timeout(timeoutMs),
     });
     const raw = response.text.trim().replace(/^```(?:json)?\s*|\s*```$/gu, '');
     return judgeVerdictSchema.parse(JSON.parse(raw));
@@ -512,6 +540,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
         judge: { type: 'string' },
         model: { type: 'string' },
         checkpoint: { type: 'string' },
+        'timeout-ms': { type: 'string' },
         'allow-same-model': { type: 'boolean' },
       },
     });
@@ -535,10 +564,14 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       const judgeModel = values.model ?? process.env.EVAL_JUDGE_MODEL;
       const baseURL = process.env.EVAL_JUDGE_BASE_URL;
       if (!apiKey || !judgeModel) throw new Error('MISSING_JUDGE_CONFIG: set EVAL_JUDGE_API_KEY and EVAL_JUDGE_MODEL');
+      const timeoutMs = values['timeout-ms'] !== undefined ? Number(values['timeout-ms']) : undefined;
+      if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 600_000)) {
+        throw new Error('INVALID_ARGS: --timeout-ms must be an integer between 1000 and 600000');
+      }
       const report = loadReport(resolve(values.report));
       const review = await judgeReport(report, {
         judgeModel,
-        invoke: makeOpenAiJudge({ apiKey, baseURL, model: judgeModel }),
+        invoke: makeOpenAiJudge({ apiKey, baseURL, model: judgeModel, ...(timeoutMs !== undefined ? { timeoutMs } : {}) }),
         allowSameModel: Boolean(values['allow-same-model']),
         ...(values.checkpoint ? { checkpointPath: resolve(values.checkpoint) } : {}),
       });

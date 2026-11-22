@@ -317,7 +317,7 @@ const runnerEvaluationDigest = (manifest: Manifest) => {
   const hashes = manifest.sourceBefore.hashes;
   const relevant = Object.entries(hashes).filter(([path]) =>
     manifest.runner === 'static'
-      ? path.startsWith('eval/')
+      ? path.startsWith('eval/') && !path.endsWith('.json')
       : path.startsWith('scenario-pilot/') || path === 'eval/reports.ts' || path === 'eval/identity.ts' || path === 'eval/metrics.ts');
   return digest(Object.fromEntries(relevant));
 };

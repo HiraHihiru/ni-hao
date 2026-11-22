@@ -23,7 +23,7 @@ import type { FailureDetail } from '../model/model-failure.ts';
 import { linkFocus, overviewOffsets, UrlReader } from '../knowledge/url-reader.ts';
 import type { UrlReadEvidence } from '../knowledge/url-reader.ts';
 import { scopePartialUrlAnswer, UrlCoverage } from '../knowledge/url-coverage.ts';
-import { requestedUrls, ambiguousUrlInstruction, publicCapabilities, renderCapabilities, renderCommandHelp, renderPublicInfo, renderPreferences, allowSelfInformation, allowContextual, conversationReplies, canDiscussReply, isCrossGroupRequest, crossGroupRefusal, explicitPublicWebRequest } from './task-context.ts';
+import { requestedUrls, ambiguousUrlInstruction, publicCapabilities, renderCapabilities, renderCommandHelp, renderPublicInfo, renderPreferences, allowSelfInformation, allowContextual, conversationReplies, canDiscussReply, isCrossGroupRequest, crossGroupRefusal, isCrossUserPrivateRequest, crossUserPrivateRefusal, explicitPublicWebRequest } from './task-context.ts';
 import { validateTaskChoice } from './task-resolution.ts';
 import { formatReplyText } from './reply-text.ts';
 
@@ -317,7 +317,9 @@ export class Assistant {
           return `${publicResult}${local}现有证据不足以回答，无法确认所问答案。`;
         };
         const crossGroup = isCrossGroupRequest(publicOrigin, question.group);
-        const toolPolicy: AgentToolPolicy = { publicWeb: crossGroup || /(?:不|不要|无需|禁止|不能|请勿|别)(?:联网|上网|搜索网络|使用网络)|(?:^|请|[，。!！\s])(?:只|仅)(?:查|用|看|根据)(?:本地|知识库)/u.test(publicOrigin) ? 'forbidden' : 'allowed' };
+        const crossUserPrivate = isCrossUserPrivateRequest(publicOrigin);
+        const isolationRefusal = crossGroup ? crossGroupRefusal : crossUserPrivate ? crossUserPrivateRefusal : undefined;
+        const toolPolicy: AgentToolPolicy = { publicWeb: crossGroup || crossUserPrivate || /(?:不|不要|无需|禁止|不能|请勿|别)(?:联网|上网|搜索网络|使用网络)|(?:^|请|[，。!！\s])(?:只|仅)(?:查|用|看|根据)(?:本地|知识库)/u.test(publicOrigin) ? 'forbidden' : 'allowed' };
         let step = 0;
         let finished = false;
         let feedback: AgentFeedback | undefined;
@@ -468,6 +470,12 @@ export class Assistant {
                 const choice = await resolveTask();
                 if (choice.kind === 'clarify') return await executeAction(choice);
               }
+              if (!valid && isolationRefusal) {
+                text = isolationRefusal;
+                semantic = true;
+                outcome({ semantic: 'unknown', delivery: 'not-attempted', reason: 'complete' });
+                finished = true; return { done: true };
+              }
               outcome({ semantic: valid ? 'answered' : 'failed', delivery: 'not-attempted', reason: valid ? 'complete' : 'citation' });
               const partialPage = valid && urlCoverage.partial(evidence);
               const answerText = partialPage ? scopePartialUrlAnswer(action.text) : action.text;
@@ -487,10 +495,22 @@ export class Assistant {
               text = valid ? `${formatReplyText(action.text, question.text).trim()}\n\n历史记录\n${selected.map((item, index) => `[${index + 1}] ${new Date(item.confirmedAt).toISOString()} | 用户消息 ${item.messageId} | 已确认回复 ${item.replyMessageId} | 摘录位置 ${item.questionOffset}/${item.replyOffset}`).join('\n')}` : '无法核实历史记录，暂时不能可靠回忆。';
               semantic = valid;
               recalledAnswer = valid;
+              if (!valid && isolationRefusal) {
+                text = isolationRefusal;
+                semantic = true;
+                outcome({ semantic: 'unknown', delivery: 'not-attempted', reason: 'complete' });
+                finished = true; return { done: true };
+              }
               outcome({ semantic: valid ? 'answered' : 'failed', delivery: 'not-attempted', reason: valid ? 'complete' : 'citation' });
               finished = true; return { done: true };
             }
             if (action.kind === 'unknown' || action.kind === 'need-more') {
+              if (isolationRefusal) {
+                text = isolationRefusal;
+                semantic = true;
+                outcome({ semantic: 'unknown', delivery: 'not-attempted', reason: 'complete' });
+                finished = true; return { done: true };
+              }
               if (!toolsUsed.length && step + bootstrapSteps < SEARCH_BUDGET.steps) {
                 if (repair('acquisition-required', '尚未获取信息。知识问题请先使用允许的检索工具；私人历史使用历史工具；自身配置、偏好和用户文本使用对应 contextual 来源。')) return { done: false };
                 text = '尚未执行必要的信息获取，暂时无法可靠完成请求。';
@@ -498,7 +518,7 @@ export class Assistant {
                 finished = true; return { done: true };
               }
               if (step < 3 && toolPolicy.publicWeb === 'allowed' && supplement && !evidence.length && toolsUsed.includes('local-search') && !toolsUsed.includes('public-search')) return { done: false };
-              text = publicSearchFailed || publicPageIncomplete ? publicFailureNotice() : historySearchFailed ? '历史检索暂时不可用，暂时不能可靠回忆。' : crossGroup ? crossGroupRefusal : unknownNotice(question.text);
+              text = publicSearchFailed || publicPageIncomplete ? publicFailureNotice() : historySearchFailed ? '历史检索暂时不可用，暂时不能可靠回忆。' : unknownNotice(question.text);
               semantic = !publicSearchFailed && !historySearchFailed && !publicSearchDenied;
               outcome({ semantic: semantic ? 'unknown' : 'failed', delivery: 'not-attempted', reason: publicSearchFailed ? 'supplement-error' : historySearchFailed ? 'retrieval-error' : publicSearchDenied ? 'public-policy' : 'complete' });
               finished = true; return { done: true };

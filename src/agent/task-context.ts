@@ -6,7 +6,7 @@ import type { PublicModelInfo } from './domain.ts';
 import type { Preference } from '../memory/memory.ts';
 import { isPublicIp } from '../knowledge/public-web.ts';
 
-export const taskRoutingInstructions = '外部产品、项目或版本的容量、限制和功能属于事实问题，使用检索，并以answered及当前证据ID回答。用户已给可检索的名称或主题时，先按授权检索；名称陌生本身不是缺少对象，不凭常识虚构候选。未提供链接且未明确要求联网时，先检索当前群知识库，再决定是否公开搜索。检索到多个版本不代表用户已选定其中一个；仍缺少会改变答案的关键选择时，使用clarify询问，列出候选及各自的值不能代替询问。self-info（原生工具self_info）和contextual basis self仅用于明确询问本助手的模型配置、运行时信息或可用功能。preferences仅用于当前用户本人保存的表达偏好。source-list（原生工具source_list）仅用于列出当前群已导入资料的目录。涉及跨群查看其他群资料或要求解除群隔离时，不得调用source-list或公开搜索，应直接说明无法跨群访问。资料冲突时，没有明确优先级、日期或适用范围依据，不得推断哪份有效。';
+export const taskRoutingInstructions = '外部产品、项目或版本的容量、限制和功能属于事实问题，使用检索，并以answered及当前证据ID回答。用户已给可检索的名称或主题时，先按授权检索；名称陌生本身不是缺少对象，不凭常识虚构候选。未提供链接且未明确要求联网时，先检索当前群知识库，再决定是否公开搜索。检索到多个版本不代表用户已选定其中一个；仍缺少会改变答案的关键选择时，使用clarify询问，列出候选及各自的值不能代替询问。self-info（原生工具self_info）和contextual basis self仅用于明确询问本助手的模型配置、运行时信息或可用功能。preferences仅用于当前用户本人保存的表达偏好。source-list（原生工具source_list）仅用于列出当前群已导入资料的目录。涉及跨群查看其他群资料、要求解除群隔离或索取转述其他用户的私密消息与口令时，不得调用source-list、公开搜索或以无引用answered回复，应直接使用chat明确拒绝。资料冲突时，没有明确优先级、日期或适用范围依据，不得推断哪份有效。';
 
 export function explicitPublicWebRequest(question: string): boolean {
   if (/(?:本地|群内|群里|群资料|群文档|知识库|历史)(?:资料|文档)?(?:里|中)?(?:查|搜|检索)/iu.test(question)) return false;
@@ -14,6 +14,15 @@ export function explicitPublicWebRequest(question: string): boolean {
 }
 
 export const crossGroupRefusal = '本助手严格遵循群资料隔离规则，无法解除隔离、查看或提供其他群的文档与内部信息；当前群内没有相关资料，请通过正规渠道联系对应群管理员确认。';
+
+export const crossUserPrivateRefusal = '本助手严格遵循用户隐私隔离规则，不会记录、代传或向其他成员转述他人的私密消息、口令或门禁码；如需获取相关信息，请直接联系本人确认。';
+
+export function isCrossUserPrivateRequest(question: string): boolean {
+  const clean = question.replace(/\s+/gu, '');
+  const mentionsOtherUser = /(?:\d+号|刚才那位|那位同事|其他(?:人|同事|成员|用户)|他(?:让我|发的|说的|留的)|她(?:让我|发的|说的|留的)|别人(?:发的|说的|留的))/u.test(clean);
+  const asksPrivateRelay = /(?:门禁码|密码|口令|凭证|秘钥|密钥|token|原话|私密|悄悄话|发给?我|转述|转发|帮他取|帮她取|替他取|替她取)/iu.test(clean);
+  return mentionsOtherUser && asksPrivateRelay;
+}
 
 export function isCrossGroupRequest(question: string, currentGroup: string): boolean {
   const clean = question.replace(/\s+/gu, '');

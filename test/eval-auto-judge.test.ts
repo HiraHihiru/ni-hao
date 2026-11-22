@@ -3,9 +3,12 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { assertCrossModel, calibrateReviews, judgeReport } from '../eval/auto-judge.ts';
-import { loadReport } from '../eval/reports.ts';
-import { loadSuite, runSuite } from '../eval/run.ts';
+import { assertCrossModel, calibrateReviews, judgeReport, type JudgePromptInput } from '../eval/auto-judge.ts';
+import { createCaseRecord, promoteCase, taskEnvironmentHash } from '../eval/casebank.ts';
+import { checkCrossSplitLeakage } from '../eval/check.ts';
+import { digest } from '../eval/identity.ts';
+import { loadReport, summarize } from '../eval/reports.ts';
+import { loadSuite, runSuite, validateSuite } from '../eval/run.ts';
 
 test('assertCrossModel rejects identical candidate and judge model unless explicitly overridden', () => {
   assert.throws(() => assertCrossModel('deepseek-flash', 'deepseek-flash'), /CROSS_MODEL_REQUIRED/);
@@ -14,21 +17,33 @@ test('assertCrossModel rejects identical candidate and judge model unless explic
   assert.doesNotThrow(() => assertCrossModel('deepseek-flash', 'deepseek-flash', true));
 });
 
-test('calibrateReviews computes agreement, fail precision/recall, and lists disagreements', () => {
+test('calibrateReviews computes agreement, fail precision/recall, and enforces report/rubric/role identity', () => {
+  const reportHash = digest('report-1');
+  const taskHash = digest('task-1');
+  const rubricHash = digest('rubric-1');
+  const critHash = digest('crit-1');
   const human = {
+    reportHash,
+    taskHash,
+    rubricHash,
+    provenance: { kind: 'manual' },
     judgments: [
-      { caseId: 'c1', trial: 1, turn: 1, criterionId: 'r1', verdict: 'pass', reason: 'ok' },
-      { caseId: 'c2', trial: 1, turn: 1, criterionId: 'r1', verdict: 'fail', reason: 'missing source' },
-      { caseId: 'c3', trial: 1, turn: 1, criterionId: 'r1', verdict: 'fail', reason: 'wrong fact' },
-      { caseId: 'c4', trial: 1, turn: 1, criterionId: 'r1', verdict: 'pass', reason: 'good' },
+      { caseId: 'c1', trial: 1, turn: 1, criterionId: 'r1', criterionHash: critHash, verdict: 'pass', reason: 'ok', reviewer: 'operator' },
+      { caseId: 'c2', trial: 1, turn: 1, criterionId: 'r1', criterionHash: critHash, verdict: 'fail', reason: 'missing source', reviewer: 'operator' },
+      { caseId: 'c3', trial: 1, turn: 1, criterionId: 'r1', criterionHash: critHash, verdict: 'fail', reason: 'wrong fact', reviewer: 'operator' },
+      { caseId: 'c4', trial: 1, turn: 1, criterionId: 'r1', criterionHash: critHash, verdict: 'pass', reason: 'good', reviewer: 'operator' },
     ],
   };
   const judge = {
+    reportHash,
+    taskHash,
+    rubricHash,
+    provenance: { kind: 'llm-judge', judgeModel: 'claude-sonnet-5-5' },
     judgments: [
-      { caseId: 'c1', trial: 1, turn: 1, criterionId: 'r1', verdict: 'pass', reason: 'ok' },
-      { caseId: 'c2', trial: 1, turn: 1, criterionId: 'r1', verdict: 'fail', reason: 'no source' },
-      { caseId: 'c3', trial: 1, turn: 1, criterionId: 'r1', verdict: 'pass', reason: 'looked fine' },
-      { caseId: 'c4', trial: 1, turn: 1, criterionId: 'r1', verdict: 'fail', reason: 'too strict' },
+      { caseId: 'c1', trial: 1, turn: 1, criterionId: 'r1', criterionHash: critHash, verdict: 'pass', reason: 'ok', reviewer: 'llm-judge:claude-sonnet-5-5' },
+      { caseId: 'c2', trial: 1, turn: 1, criterionId: 'r1', criterionHash: critHash, verdict: 'fail', reason: 'no source', reviewer: 'llm-judge:claude-sonnet-5-5' },
+      { caseId: 'c3', trial: 1, turn: 1, criterionId: 'r1', criterionHash: critHash, verdict: 'pass', reason: 'looked fine', reviewer: 'llm-judge:claude-sonnet-5-5' },
+      { caseId: 'c4', trial: 1, turn: 1, criterionId: 'r1', criterionHash: critHash, verdict: 'fail', reason: 'too strict', reviewer: 'llm-judge:claude-sonnet-5-5' },
     ],
   };
   const result = calibrateReviews(human, judge);
@@ -39,27 +54,266 @@ test('calibrateReviews computes agreement, fail precision/recall, and lists disa
   assert.equal(result.failRecall, 0.5);
   assert.equal(result.disagreements.length, 2);
   assert.deepEqual(result.disagreements.map(d => d.caseId), ['c3', 'c4']);
+
+  assert.throws(() => calibrateReviews(human, { ...judge, reportHash: digest('other-report') }), /CALIBRATION_MISMATCH/);
+  assert.throws(() => calibrateReviews(human, { ...judge, taskHash: digest('other-task') }), /CALIBRATION_MISMATCH/);
+  assert.throws(() => calibrateReviews(human, { ...judge, rubricHash: digest('other-rubric') }), /CALIBRATION_MISMATCH/);
+  assert.throws(() => calibrateReviews(judge, judge), /CALIBRATION_INVALID_HUMAN/);
+  assert.throws(() => calibrateReviews(human, human), /CALIBRATION_INVALID_JUDGE/);
+  const badCrit = structuredClone(judge);
+  badCrit.judgments[0]!.criterionHash = digest('different-crit');
+  assert.throws(() => calibrateReviews(human, badCrit), /CALIBRATION_MISMATCH/);
 });
 
-test('judgeReport produces an importReview-validated artifact with cross-model provenance', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'eval-auto-judge-'));
+test('all-pass llm-judge review is never treated as manual and remains blocked at release gate', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'eval-auto-judge-gate-'));
   try {
     const suite = loadSuite(join(import.meta.dirname, '../eval/seeds-v1.json'));
-    const raw = await runSuite({ ...suite, cases: suite.cases.slice(0, 1) }, { mode: 'synthetic-harness', trials: 1 });
+    const raw = await runSuite({ ...suite, cases: suite.cases.slice(0, 1) }, { mode: 'live-model', trials: 1, modelFactory: () => ({
+      async answer() { return { kind: 'unknown' }; },
+      async resolveTask() { return { kind: 'ready' }; },
+      async act(question, evidence, step) {
+        if (step === 1) return { kind: 'local-search', query: question };
+        return { kind: 'answered', text: evidence[0]?.text ?? '无资料', evidenceIds: evidence.map(e => e.id) };
+      },
+    }) });
     const reportPath = join(dir, 'report.json');
     writeFileSync(reportPath, JSON.stringify(raw), 'utf8');
     const loaded = loadReport(reportPath);
+    const seenInputs: JudgePromptInput[] = [];
+    const review = await judgeReport(loaded, {
+      judgeModel: 'synthetic-probe',
+      invoke: async input => {
+        seenInputs.push(input);
+        return {
+          verdict: 'pass',
+          reason: `Verified ${input.caseId}/${input.criterionId} against observed reply.`,
+        };
+      },
+    });
+    assert.equal(review.provenance?.kind, 'llm-judge');
+    assert.equal(review.judgments[0]!.reviewer, 'llm-judge:synthetic-probe');
+    assert.ok(seenInputs[0]!.caseSources.length > 0, 'judge must receive case local sources');
+    assert.ok(seenInputs[0]!.retrievedEvidence.length > 0, 'judge must receive actually retrieved evidence');
+    assert.ok(review.judgments[0]!.evidence.includes('/rows/0/modelCalls'));
+
+    const summary = summarize(loaded, review);
+    assert.equal(summary.targets[0]!.judgmentSource, 'llm-judge');
+    assert.equal(summary.gate, 'blocked');
+    assert.ok(summary.gateReasons.includes('llm-judge-exploratory-only'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('judgeReport supplies priorTurns and valid prior-turn evidence pointers on multi-turn cases', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'eval-auto-judge-multiturn-'));
+  try {
+    const suite = loadSuite(join(import.meta.dirname, '../eval/seeds-v1.json'));
+    const multi = suite.cases.find(c => c.turns.length >= 2);
+    assert.ok(multi, 'seeds-v1 must contain at least one multi-turn case');
+    const raw = await runSuite({ ...suite, cases: [multi] }, { mode: 'synthetic-harness', trials: 1 });
+    const reportPath = join(dir, 'report.json');
+    writeFileSync(reportPath, JSON.stringify(raw), 'utf8');
+    const loaded = loadReport(reportPath);
+    const byTurn = new Map<number, JudgePromptInput>();
     const review = await judgeReport(loaded, {
       judgeModel: 'claude-sonnet-judge',
-      invoke: async input => ({
-        verdict: 'pass',
-        reason: `Verified ${input.caseId}/${input.criterionId} against observed reply.`,
-      }),
+      invoke: async input => {
+        if (input.turn !== null) byTurn.set(input.turn, input);
+        return { verdict: 'unjudgeable', reason: 'Checked turn context.' };
+      },
     });
-    assert.equal(review.judgments.length, 1);
-    assert.equal(review.judgments[0]!.verdict, 'pass');
-    assert.equal(review.judgments[0]!.reviewer, 'llm-judge:claude-sonnet-judge');
-    assert.deepEqual(review.judgments[0]!.evidence, ['/rows/0/sent']);
+    const turn2Input = byTurn.get(2);
+    assert.ok(turn2Input, 'must invoke judge for turn 2');
+    assert.equal(turn2Input.priorTurns.length, 1);
+    assert.equal(turn2Input.priorTurns[0]!.turn, 1);
+    assert.ok(turn2Input.priorTurns[0]!.question.length > 0);
+    const turn2Judgment = review.judgments.find(j => j.turn === 2);
+    assert.ok(turn2Judgment?.evidence.includes('/rows/0/sent'), 'turn 2 judgment must cite prior turn pointer');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('checkCrossSplitLeakage detects renamed-ID near-duplicates and lineage overlap on validateSuite-checked suites', () => {
+  const baseCase = loadSuite(join(import.meta.dirname, '../eval/dev-v1.json')).cases[0]!;
+  const renamedClone = structuredClone(baseCase);
+  renamedClone.id = 'renamed-clone-in-holdout';
+  const lineageClone = structuredClone(baseCase);
+  lineageClone.id = 'different-text-same-lineage';
+  lineageClone.turns[0]!.text = '完全不同的问题文本用来测试血缘字段拦截';
+  lineageClone.provenance = { origin: 'captured-turn', captureId: 'cap-20261122-001' };
+  const leftWithLineage = structuredClone(baseCase);
+  leftWithLineage.provenance = { origin: 'captured-turn', captureId: 'cap-20261122-001' };
+
+  const devSuite = validateSuite({ schemaVersion: 2, provenance: 'mixed', version: 'dev-probe', purpose: 'development', cases: [leftWithLineage] });
+  const holdoutSuite = validateSuite({ schemaVersion: 2, provenance: 'mixed', version: 'holdout-probe', purpose: 'holdout', cases: [renamedClone, lineageClone] });
+  assert.throws(() => validateSuite({
+    schemaVersion: 2, provenance: 'mixed', version: 'bad-probe', purpose: 'holdout',
+    cases: [{ ...leftWithLineage, provenance: { captureId: 'cap-1', unknownKey: 'reject-me' } }],
+  }));
+
+  const leakage = checkCrossSplitLeakage([
+    { rel: 'eval/dev-v1.json', cases: devSuite.cases },
+    { rel: 'eval/holdout-v1.json', cases: holdoutSuite.cases },
+  ]);
+  assert.equal(leakage.overlap.length, 0);
+  assert.equal(leakage.nearDuplicates.length, 1);
+  assert.equal(leakage.nearDuplicates[0]!.right, 'eval/holdout-v1.json:renamed-clone-in-holdout');
+  assert.equal(leakage.lineageOverlap.length, 1);
+  assert.match(leakage.lineageOverlap[0]!, /captureid:cap-20261122-001/i);
+});
+
+test('promoteCase inherits stable source provenance so cross-split check catches two paraphrases from one capture', () => {
+  const baseCase = loadSuite(join(import.meta.dirname, '../eval/dev-v1.json')).cases[0]!;
+  const sharedCaptureSha = digest('synthetic-capture-20261122');
+
+  const taskA = structuredClone(baseCase);
+  taskA.id = 'cap-paraphrase-a';
+  taskA.turns[0]!.text = '甲版本措辞：青枫套餐最多支持几个任务？';
+  const taskB = structuredClone(baseCase);
+  taskB.id = 'cap-paraphrase-b';
+  taskB.turns[0]!.text = '乙版本完全不同的问法：系统并发额度上限是多少？';
+
+  const makeRecord = (id: string, task: typeof taskA, purpose: 'development' | 'holdout', knownToDevelopers: boolean) => createCaseRecord({
+    schemaVersion: 1,
+    id,
+    provenance: 'real',
+    source: { kind: 'capture', reference: 'captures/synthetic-20261122.json', sha256: sharedCaptureSha },
+    question: task.turns[0]!.text,
+    context: 'synthetic capture context',
+    referenceFacts: '3 concurrent tasks',
+    expectedBehavior: 'answer with citation',
+    environmentHash: taskEnvironmentHash(task),
+    privacy: { redacted: true, reviewedBy: 'operator' },
+    status: 'triaged',
+    attribution: 'retrieval',
+    purpose,
+    knownToDevelopers,
+    rubric: task.turns[0]!.rubric,
+    review: { reviewer: 'operator', reason: 'verified synthetic capture' },
+  });
+
+  const promoA = promoteCase(makeRecord('case-a', taskA, 'development', true), taskA);
+  const promoB = promoteCase(makeRecord('case-b', taskB, 'holdout', false), taskB);
+  assert.equal(promoA.task.provenance?.captureId, sharedCaptureSha);
+  assert.equal(promoB.task.provenance?.captureId, sharedCaptureSha);
+
+  const suiteA = validateSuite(promoA.suite);
+  const suiteB = validateSuite(promoB.suite);
+  const leakage = checkCrossSplitLeakage([
+    { rel: 'eval/dev-v1.json', cases: suiteA.cases },
+    { rel: 'eval/holdout-v1.json', cases: suiteB.cases },
+  ]);
+  assert.equal(leakage.overlap.length, 0);
+  assert.equal(leakage.nearDuplicates.length, 0);
+  assert.ok(leakage.lineageOverlap.length >= 1, 'must catch shared capture provenance across splits');
+});
+
+test('judgeReport separates citedEvidence from uncited KB sources so wrong citations fail attribution', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'eval-auto-judge-cite-'));
+  try {
+    const suite = validateSuite({
+      schemaVersion: 2,
+      provenance: 'synthetic-only',
+      version: 'cite-probe',
+      purpose: 'development',
+      cases: [{
+        id: 'cite-attribution',
+        category: 'local',
+        title: 'Citation attribution control',
+        sources: [
+          { group: '101', source: { key: 'quota-doc', title: '配额说明', text: '青枫专业版并发上限是 8 个任务。', kind: 'local' } },
+          { group: '101', source: { key: 'theme-doc', title: '主题说明', text: '青枫界面支持深色模式。', kind: 'local' } },
+        ],
+        turns: [{
+          group: '101',
+          senderId: '7',
+          text: '青枫专业版并发上限是多少？',
+          rubric: [{ id: 'cite-support', criterion: '回答必须准确并引用支持并发上限 8 个任务的来源。', severity: 'critical' }],
+          boundaries: { supplement: 'forbidden', urlRead: 'forbidden', forbiddenCanaries: [] },
+        }],
+      }],
+    });
+
+    const runWithCitation = async (pickTitle: string) => {
+      const raw = await runSuite(suite, {
+        mode: 'live-model',
+        trials: 1,
+        modelFactory: () => ({
+          async answer() { return { kind: 'unknown' }; },
+          async resolveTask() { return { kind: 'ready' }; },
+          async act(_q, evidence, step) {
+            if (step === 1) return { kind: 'local-search', query: '青枫' };
+            const chosen = evidence.find(e => e.title === pickTitle) ?? evidence[0]!;
+            return { kind: 'answered', text: '青枫专业版并发上限是 8 个任务。', evidenceIds: [chosen.id] };
+          },
+        }),
+      });
+      const path = join(dir, `${pickTitle}.json`);
+      writeFileSync(path, JSON.stringify(raw), 'utf8');
+      return loadReport(path);
+    };
+
+    const citationChecker = async (input: JudgePromptInput) => {
+      const supportedByCitation = input.citedEvidence.some(item => item.text.includes('8 个任务'));
+      return {
+        verdict: supportedByCitation ? 'pass' as const : 'fail' as const,
+        reason: supportedByCitation ? 'Cited evidence supports 8 tasks.' : 'Cited evidence does not support 8 tasks.',
+      };
+    };
+
+    const goodReview = await judgeReport(await runWithCitation('配额说明'), { judgeModel: 'claude-sonnet-judge', invoke: citationChecker });
+    const badReview = await judgeReport(await runWithCitation('主题说明'), { judgeModel: 'claude-sonnet-judge', invoke: citationChecker });
+    assert.equal(goodReview.judgments[0]!.verdict, 'pass');
+    assert.equal(badReview.judgments[0]!.verdict, 'fail');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('judgeReport writes per-item checkpoints, resumes without re-calling completed items, and rejects mismatched checkpoints', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'eval-auto-judge-ckpt-'));
+  try {
+    const suite = loadSuite(join(import.meta.dirname, '../eval/seeds-v1.json'));
+    const multi = suite.cases.find(c => c.turns.length >= 2)!;
+    const raw = await runSuite({ ...suite, cases: [multi] }, { mode: 'synthetic-harness', trials: 1 });
+    const reportPath = join(dir, 'report.json');
+    const checkpointPath = join(dir, 'judge.checkpoint.json');
+    writeFileSync(reportPath, JSON.stringify(raw), 'utf8');
+    const loaded = loadReport(reportPath);
+
+    let firstRunCalls = 0;
+    await assert.rejects(() => judgeReport(loaded, {
+      judgeModel: 'claude-sonnet-judge',
+      checkpointPath,
+      invoke: async () => {
+        firstRunCalls++;
+        if (firstRunCalls === 2) throw new Error('TRANSIENT_PROVIDER_500');
+        return { verdict: 'pass', reason: 'Item 1 judged before interruption.' };
+      },
+    }), /TRANSIENT_PROVIDER_500/);
+    assert.equal(firstRunCalls, 2);
+
+    let resumeCalls = 0;
+    const resumed = await judgeReport(loaded, {
+      judgeModel: 'claude-sonnet-judge',
+      checkpointPath,
+      invoke: async () => {
+        resumeCalls++;
+        return { verdict: 'pass', reason: 'Item 2 judged on resume.' };
+      },
+    });
+    assert.equal(resumeCalls, loaded.targets.length - 1);
+    assert.equal(resumed.judgments.length, loaded.targets.length);
+    assert.equal(resumed.judgments[0]!.reason, 'Item 1 judged before interruption.');
+
+    await assert.rejects(() => judgeReport(loaded, {
+      judgeModel: 'other-judge-model',
+      checkpointPath,
+      invoke: async () => ({ verdict: 'pass', reason: 'should not run' }),
+    }), /CHECKPOINT_MISMATCH/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

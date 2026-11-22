@@ -5,11 +5,11 @@ import { parseArgs } from 'node:util';
 import { lintSuite } from './lint.ts';
 import { loadSuite, validateSuite, type EvalCase, type EvalSuite } from './run.ts';
 
-function normalizeText(value: string): string {
+export function normalizeText(value: string): string {
   return value.toLowerCase().replace(/\s+/gu, '').replace(/[，。！？、；：,.!?;:"'“”‘’()（）【】\[\]]+/gu, '');
 }
 
-function charNgrams(value: string): Map<string, number> {
+export function charNgrams(value: string): Map<string, number> {
   const clean = normalizeText(value);
   const counts = new Map<string, number>();
   for (const n of [2, 3]) {
@@ -21,7 +21,7 @@ function charNgrams(value: string): Map<string, number> {
   return counts;
 }
 
-function cosineSimilarity(a: Map<string, number>, b: Map<string, number>): number {
+export function cosineSimilarity(a: Map<string, number>, b: Map<string, number>): number {
   let dot = 0;
   let normA = 0;
   let normB = 0;

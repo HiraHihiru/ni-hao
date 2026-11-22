@@ -74,7 +74,8 @@ test('review boundary rejects stale file bytes, wrong binding, duplicates, unkno
     reject(value => { value.judgments[0].evidence = ['/rows/0/__proto__']; });
     reject(value => { value.secret = 'private'; });
     const withProvenance = importReview(loaded, { ...valid, provenance: { kind: 'user-calibration', sourceHash: digest('labels'), labelGranularity: 'whole-response-single-rubric', sourceReference: 'scenario-pilot/assets/calibration-human.json' } });
-    assert.equal(withProvenance.provenance!.sourceHash, digest('labels'));
+    assert.equal(withProvenance.provenance?.kind, 'user-calibration');
+    if (withProvenance.provenance?.kind === 'user-calibration') assert.equal(withProvenance.provenance.sourceHash, digest('labels'));
     writeFileSync(path, readFileSync(path, 'utf8') + '\n');
     assert.throws(() => importReview(loadReport(path), valid));
     const invalid = save(directory, 'bad-review.json', { ...valid, secret: 'DO_NOT_PRINT_THIS' });
@@ -246,5 +247,107 @@ test('summarize computes retrieval metrics and compareReports attributes prompt-
     assert.deepEqual(summary.byTool.map(item => item.tool), ['local-search', 'search']);
     assert.equal(summary.byTool.find(item => item.tool === 'search')!.argErrors, 1);
     assert.equal(compareReports(baseReport, nextReport, 'prompt').controlled, true);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('byTool attributes failures only to the failing tool call and exposes passAllTrials', () => {
+  const directory = scratch();
+  try {
+    const raw: any = fixture();
+    raw.rows[0].toolCalls = [
+      { kind: 'supplement', output: { kind: 'evidence', evidence: [{ id: 'w1' }] } },
+      { kind: 'url-read', output: { kind: 'failed' } },
+    ];
+    const path = save(directory, 'tool-attribution.json', raw);
+    const loaded = loadReport(path);
+    const summary = summarize(loaded, reviewed(path, true));
+    const supplement = summary.byTool.find(item => item.tool === 'supplement');
+    const urlRead = summary.byTool.find(item => item.tool === 'url-read');
+    assert.equal(supplement?.calls, 1);
+    assert.equal(supplement?.failures, 0);
+    assert.equal(urlRead?.calls, 1);
+    assert.equal(urlRead?.failures, 1);
+    assert.deepEqual(summary.rates.passAllTrials, { numerator: 0, denominator: 1 });
+    assert.equal(summary.counts.unstableCases, 1);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('importReview rejects mismatched provenance and llm-judge reviewer prefix', () => {
+  const directory = scratch();
+  try {
+    const path = save(directory, 'prov.json', fixture());
+    const loaded = loadReport(path);
+    const valid = reviewed(path);
+    const spoofedManual = structuredClone(valid) as any;
+    spoofedManual.provenance = { kind: 'manual' };
+    spoofedManual.judgments[0].reviewer = 'llm-judge:fake';
+    assert.throws(() => importReview(loaded, spoofedManual), /INVALID_REVIEW/);
+
+    const spoofedJudge = structuredClone(valid) as any;
+    spoofedJudge.provenance = { kind: 'llm-judge', judgeModel: 'fake' };
+    spoofedJudge.judgments[0].reviewer = 'human';
+    assert.throws(() => importReview(loaded, spoofedJudge), /INVALID_REVIEW/);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('release gate blocks partial --case subsets and honors minTrials and expectedTaskHash policies', () => {
+  const directory = scratch();
+  try {
+    const partial: any = fixture();
+    partial.suite.cases.push({ id: 'task-2', turns: structuredClone(partial.suite.cases[0].turns) });
+    partial.manifest.taskHash = digest(partial.suite);
+    partial.manifest.rubricHash = digest(partial.suite.cases.map((item: any) => ({ id: item.id, turns: item.turns.map((turn: any) => turn.rubric) })));
+    partial.manifest.fixtureHash = digest(partial.suite.cases.map((item: any) => ({ id: item.id, boundaries: item.turns.map((turn: any) => turn.boundaries) })));
+    // selection stays ['task'] only (1 of 2 cases)
+    const path = save(directory, 'subset.json', partial);
+    const loaded = loadReport(path);
+    const review = reviewed(path);
+    const summary = summarize(loaded, review);
+    assert.equal(summary.counts.successfulAttempts, 2);
+    assert.deepEqual(summary.coverage, { selectedCases: 1, definedCases: 2, completeSuite: false, trials: 2 });
+    assert.equal(summary.gate, 'blocked');
+    assert.ok(summary.gateReasons.includes('incomplete-suite-coverage'));
+
+    const fullPath = save(directory, 'full.json', fixture());
+    const fullLoaded = loadReport(fullPath);
+    const fullReview = reviewed(fullPath);
+    const tooFewTrials = summarize(fullLoaded, fullReview, { minTrials: 3 });
+    assert.equal(tooFewTrials.gate, 'blocked');
+    assert.ok(tooFewTrials.gateReasons.includes('insufficient-trials'));
+    const wrongSuite = summarize(fullLoaded, fullReview, { expectedTaskHash: digest('other-suite') });
+    assert.equal(wrongSuite.gate, 'blocked');
+    assert.ok(wrongSuite.gateReasons.includes('unexpected-suite-task-hash'));
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('static compareReports ignores unrelated scenario-pilot asset changes while catching eval/ changes', () => {
+  const directory = scratch();
+  try {
+    const base: any = fixture();
+    const baseHashes = { 'src/a.ts': digest('source'), 'eval/run.ts': digest('eval-v1') };
+    base.manifest.sourceBefore = { hashes: baseHashes, digest: digest(baseHashes), candidateDigest: digest({ 'src/a.ts': digest('source') }) };
+    base.manifest.sourceAfter = base.manifest.sourceBefore;
+    base.manifest.evaluationHash = digest({ 'eval/run.ts': digest('eval-v1') });
+
+    const withScenarioAsset: any = structuredClone(base);
+    const scenarioHashes = { ...baseHashes, 'scenario-pilot/assets/extra.json': digest('unused-by-static') };
+    withScenarioAsset.manifest.sourceBefore = { hashes: scenarioHashes, digest: digest(scenarioHashes), candidateDigest: digest({ 'src/a.ts': digest('source') }) };
+    withScenarioAsset.manifest.sourceAfter = withScenarioAsset.manifest.sourceBefore;
+    withScenarioAsset.manifest.evaluationHash = digest({ 'eval/run.ts': digest('eval-v1'), 'scenario-pilot/assets/extra.json': digest('unused-by-static') });
+
+    const withEvalChange: any = structuredClone(base);
+    const evalChangedHashes = { 'src/a.ts': digest('source'), 'eval/run.ts': digest('eval-v2') };
+    withEvalChange.manifest.sourceBefore = { hashes: evalChangedHashes, digest: digest(evalChangedHashes), candidateDigest: digest({ 'src/a.ts': digest('source') }) };
+    withEvalChange.manifest.sourceAfter = withEvalChange.manifest.sourceBefore;
+    withEvalChange.manifest.evaluationHash = digest({ 'eval/run.ts': digest('eval-v2') });
+
+    const baseReport = loadReport(save(directory, 'cmp-base.json', base));
+    const scenarioAssetReport = loadReport(save(directory, 'cmp-scenario.json', withScenarioAsset));
+    const evalChangedReport = loadReport(save(directory, 'cmp-eval.json', withEvalChange));
+
+    assert.equal(compareReports(baseReport, scenarioAssetReport, 'code').controlled, true);
+    const changed = compareReports(baseReport, evalChangedReport, 'code');
+    assert.equal(changed.controlled, false);
+    assert.ok(changed.reasons.includes('different-evaluationHash'));
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });

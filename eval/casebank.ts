@@ -42,9 +42,25 @@ export function promoteCase(input: unknown, taskInput: unknown) {
   const target = task.turns.find(turn => turn.text === record.question)!;
   if (digest(target.rubric) !== digest(record.rubric)) throw new Error('RUBRIC_MISMATCH');
   if (record.environmentHash !== taskEnvironmentHash(task)) throw new Error('ENVIRONMENT_MISMATCH');
-  return { schemaVersion: 1, caseId: record.id, caseHash: digest(record), taskId: task.id, taskHash: digest(task), provenance: record.provenance,
-    purpose: record.purpose, knownToDevelopers: record.knownToDevelopers, reviewedBy: record.review.reviewer, task,
-    suite: { schemaVersion: 2, provenance: record.provenance === 'real' ? 'redacted-real' : 'synthetic-only', version: `${record.id.slice(0, 61)}-v1`, purpose: record.purpose, cases: [task] } };
+  const stableSourceToken = record.source.sha256 ?? digest({ kind: record.source.kind, reference: record.source.reference });
+  const inheritedProvenance = {
+    origin: (record.source.kind === 'capture' ? 'captured-turn' : record.provenance === 'real' ? 'redacted-real' : 'synthetic') as 'captured-turn' | 'redacted-real' | 'synthetic',
+    sourceId: stableSourceToken,
+    ...(record.source.kind === 'capture' ? { captureId: stableSourceToken } : {}),
+    derivedFrom: record.id,
+  };
+  if (task.provenance?.sourceId && task.provenance.sourceId !== inheritedProvenance.sourceId) throw new Error('PROVENANCE_MISMATCH');
+  if (task.provenance?.captureId && inheritedProvenance.captureId && task.provenance.captureId !== inheritedProvenance.captureId) throw new Error('PROVENANCE_MISMATCH');
+  const promotedTask = caseSchema.parse({
+    ...task,
+    provenance: {
+      ...task.provenance,
+      ...inheritedProvenance,
+    },
+  });
+  return { schemaVersion: 1, caseId: record.id, caseHash: digest(record), taskId: promotedTask.id, taskHash: digest(promotedTask), provenance: record.provenance,
+    purpose: record.purpose, knownToDevelopers: record.knownToDevelopers, reviewedBy: record.review.reviewer, task: promotedTask,
+    suite: { schemaVersion: 2, provenance: record.provenance === 'real' ? 'redacted-real' : 'synthetic-only', version: `${record.id.slice(0, 61)}-v1`, purpose: record.purpose, cases: [promotedTask] } };
 }
 export function taskEnvironmentHash(task: z.infer<typeof caseSchema>) { return digest({ sources: task.sources, fixture: task.fixture ?? null, boundaries: task.turns.map(turn => turn.boundaries) }); }
 function read(path: string) {

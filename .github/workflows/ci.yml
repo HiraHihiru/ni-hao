@@ -30,6 +30,7 @@ jobs:
           package-manager-cache: false
       - run: npm ci --ignore-scripts
       - run: npm run verify
+      - run: npm run eval:check
       - run: npm run demo
       - name: Preserve verification evidence
         if: always()

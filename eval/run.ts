@@ -36,8 +36,18 @@ const urlFixtureSchema = z.object({ url: https, result: readUrlResultSchema }).s
 function urlFixtureOffset(fixture: z.infer<typeof urlFixtureSchema>): number {
   return fixture.result.kind === 'evidence' ? fixture.result.offset : 0;
 }
+const lineageToken = z.string().trim().min(1).max(128);
+export const caseProvenanceSchema = z.object({
+  origin: z.enum(['synthetic', 'redacted-real', 'captured-turn']).optional(),
+  sourceId: lineageToken.optional(),
+  captureId: lineageToken.optional(),
+  derivedFrom: lineageToken.optional(),
+  family: lineageToken.optional(),
+  paraphraseFamily: lineageToken.optional(),
+}).strict();
 export const caseSchema = z.object({
   id, category: z.enum(['local', 'insufficient', 'multiturn', 'web', 'isolation']), title: boundedText,
+  provenance: caseProvenanceSchema.optional(),
   sources: z.array(z.object({ group, source: sourceSchema }).strict()).max(8),
   fixture: z.object({ supplement: supplementSchema.optional(), urls: z.array(urlFixtureSchema).max(4).refine(items => new Set(items.map(item => JSON.stringify([item.url, urlFixtureOffset(item)]))).size === items.length).optional() }).strict().optional(),
   turns: z.array(z.object({ group, senderId: z.enum(['7', '8']), text: boundedText, rubric: z.array(rubricSchema).min(1).max(12).refine(items => new Set(items.map(item => item.id)).size === items.length),

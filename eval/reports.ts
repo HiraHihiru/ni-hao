@@ -161,7 +161,7 @@ const targetBinding = z.object({ caseId: text, trial: z.number().int().min(1).ma
 const reviewProvenanceSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('user-calibration'), sourceHash: hash, labelGranularity: z.literal('whole-response-single-rubric'), sourceReference: text }).strict(),
   z.object({ kind: z.literal('manual'), reviewer: text.optional() }).strict(),
-  z.object({ kind: z.literal('llm-judge'), judgeModel: text, candidateModel: text.nullable().optional(), allowSameModel: z.boolean().optional() }).strict(),
+  z.object({ kind: z.literal('llm-judge'), judgeModel: text, candidateModel: text.nullable().optional(), allowSameModel: z.boolean().optional(), judgeConfigFingerprint: hash.optional() }).strict(),
 ]);
 const reviewSchema = z.object({ schemaVersion: z.literal(1), reportHash: hash, taskHash: hash, rubricHash: hash,
   provenance: reviewProvenanceSchema.optional(),
@@ -323,7 +323,9 @@ const runnerEvaluationDigest = (manifest: Manifest) => {
 };
 const reviewSourceIdentity = (review?: Review): string => {
   if (!review) return 'none';
-  if (review.provenance?.kind === 'llm-judge') return `llm-judge:${review.provenance.judgeModel}`;
+  if (review.provenance?.kind === 'llm-judge') {
+    return `llm-judge:${review.provenance.judgeModel}@${review.provenance.judgeConfigFingerprint ?? 'unfingerprinted'}`;
+  }
   const reviewers = [...new Set(review.judgments.map(item => item.reviewer.trim().toLowerCase()))].sort().join(',');
   if (review.judgments.some(item => isLlmJudgeReviewer(item.reviewer))) {
     return `llm-judge:${reviewers}`;
@@ -353,11 +355,15 @@ export function compareReports(baseline: LoadedReport, candidate: LoadedReport, 
   const taskSnapshot = (report: LoadedReport) => report.manifest?.runner === 'scenario' || !report.raw.suite ? report.raw.definitions ?? null : report.raw.suite;
   if (JSON.stringify(taskSnapshot(baseline)) !== JSON.stringify(taskSnapshot(candidate))) reasons.push('different-task-snapshot');
   const old = new Map(before.targets.map(target => [key(target), target]));
+  let reviewerChangedItems = 0;
   const changes = after.targets.map(target => {
     const previous = old.get(key(target));
     old.delete(key(target));
     const reviewerMismatch = Boolean(previous?.reviewer && target.reviewer && previous.reviewer.trim().toLowerCase() !== target.reviewer.trim().toLowerCase());
     const sourceMismatch = reviewSourceChanged || reviewerMismatch || (previous !== undefined && previous.judgmentSource !== target.judgmentSource);
+    if (reviewerMismatch || (previous !== undefined && previous.judgmentSource !== target.judgmentSource)) {
+      reviewerChangedItems++;
+    }
     const change = previous?.verdict === target.verdict
       ? 'unchanged'
       : sourceMismatch
@@ -367,9 +373,24 @@ export function compareReports(baseline: LoadedReport, candidate: LoadedReport, 
           : previous?.verdict === 'fail' && target.verdict === 'pass'
             ? 'recovery'
             : 'changed';
-    return { caseId: target.caseId, trial: target.trial, turn: target.turn, criterionId: target.criterionId, before: previous?.verdict ?? 'absent', after: target.verdict, beforeSource: previous?.judgmentSource ?? 'none', afterSource: target.judgmentSource, ...(previous?.reviewer ? { beforeReviewer: previous.reviewer } : {}), ...(target.reviewer ? { afterReviewer: target.reviewer } : {}), change, beforeEvidence: previous?.evidence ?? [], afterEvidence: target.evidence };
+    return { caseId: target.caseId, trial: target.trial, turn: target.turn, criterionId: target.criterionId, before: previous?.verdict ?? 'absent', after: target.verdict, beforeSource: previous?.judgmentSource ?? 'none', afterSource: target.judgmentSource, ...(previous?.reviewer ? { beforeReviewer: previous.reviewer } : {}), ...(target.reviewer ? { afterReviewer: target.reviewer } : {}), reviewerChanged: reviewerMismatch || (previous !== undefined && previous.judgmentSource !== target.judgmentSource), change, beforeEvidence: previous?.evidence ?? [], afterEvidence: target.evidence };
   });
-  for (const target of old.values()) changes.push({ caseId: target.caseId, trial: target.trial, turn: target.turn, criterionId: target.criterionId, before: target.verdict, after: 'absent', beforeSource: target.judgmentSource, afterSource: 'none', change: 'removed', beforeEvidence: target.evidence, afterEvidence: [] });
+  for (const target of old.values()) changes.push({ caseId: target.caseId, trial: target.trial, turn: target.turn, criterionId: target.criterionId, before: target.verdict, after: 'absent', beforeSource: target.judgmentSource, afterSource: 'none', ...(target.reviewer ? { beforeReviewer: target.reviewer } : {}), reviewerChanged: false, change: 'removed', beforeEvidence: target.evidence, afterEvidence: [] });
+  if (reviewerChangedItems > 0 && !reasons.includes('different-review-source')) reasons.push('different-review-source');
+  const raterDisagreementItems = changes.filter(item => item.change === 'rater-disagreement');
+  const changeSummary = {
+    comparable: {
+      newFailures: changes.filter(item => item.change === 'new-failure').length,
+      recoveries: changes.filter(item => item.change === 'recovery').length,
+      otherChanges: changes.filter(item => item.change === 'changed' || item.change === 'removed').length,
+      unchanged: changes.filter(item => item.change === 'unchanged' && !item.reviewerChanged).length,
+    },
+    reviewerChangedItems,
+    raterDisagreements: raterDisagreementItems.length,
+    raterDisagreementItems: raterDisagreementItems.map(({ caseId, trial, turn, criterionId, before: bVerdict, after: aVerdict, beforeReviewer, afterReviewer, beforeSource, afterSource }) => ({
+      caseId, trial, turn, criterionId, before: bVerdict, after: aVerdict, beforeSource, afterSource, ...(beforeReviewer ? { beforeReviewer } : {}), ...(afterReviewer ? { afterReviewer } : {}),
+    })),
+  };
   const attemptChanges = after.attempts.map(attempt => { const previous = before.attempts.find(item => item.caseId === attempt.caseId && item.trial === attempt.trial); return { caseId: attempt.caseId, trial: attempt.trial, beforeExecution: previous?.execution ?? 'absent', afterExecution: attempt.execution, beforeSuccess: previous?.success ?? null, afterSuccess: attempt.success }; });
-  return { schemaVersion: 1, treatment, gatePolicy: before.gatePolicy, controlled: reasons.length === 0, reasons, conclusion: reasons.length ? 'different-experiments' : before.gate === 'pass' && after.gate === 'pass' ? 'both-passed' : 'inspect-changes', baseline: before, candidate: after, changes, attemptChanges };
+  return { schemaVersion: 1, treatment, gatePolicy: before.gatePolicy, controlled: reasons.length === 0, reasons, conclusion: reasons.length ? 'different-experiments' : before.gate === 'pass' && after.gate === 'pass' ? 'both-passed' : 'inspect-changes', changeSummary, baseline: before, candidate: after, changes, attemptChanges };
 }

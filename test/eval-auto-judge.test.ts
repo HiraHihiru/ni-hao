@@ -354,11 +354,29 @@ test('judgeReport writes per-item checkpoints, resumes without re-calling comple
     assert.equal(resumeCalls, loaded.targets.length - 1);
     assert.equal(resumed.judgments.length, loaded.targets.length);
     assert.equal(resumed.judgments[0]!.reason, 'Item 1 judged before interruption.');
+    assert.equal(resumed.provenance?.kind, 'llm-judge');
+    if (resumed.provenance?.kind === 'llm-judge') {
+      assert.match(resumed.provenance.judgeConfigFingerprint ?? '', /^[a-f0-9]{64}$/);
+    }
 
     await assert.rejects(() => judgeReport(loaded, {
       judgeModel: 'other-judge-model',
       checkpointPath,
       invoke: async () => ({ verdict: 'pass', reason: 'should not run' }),
+    }), /CHECKPOINT_MISMATCH/);
+
+    await assert.rejects(() => judgeReport(loaded, {
+      judgeModel: 'claude-sonnet-judge',
+      endpointFingerprint: digest('https://alternate-judge.example.com/v1'),
+      checkpointPath,
+      invoke: async () => ({ verdict: 'fail', reason: 'different endpoint must not resume' }),
+    }), /CHECKPOINT_MISMATCH/);
+
+    await assert.rejects(() => judgeReport(loaded, {
+      judgeModel: 'claude-sonnet-judge',
+      promptVersion: 'custom-prompt-v2',
+      checkpointPath,
+      invoke: async () => ({ verdict: 'fail', reason: 'different prompt must not resume' }),
     }), /CHECKPOINT_MISMATCH/);
   } finally {
     rmSync(dir, { recursive: true, force: true });

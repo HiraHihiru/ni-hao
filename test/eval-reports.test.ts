@@ -410,6 +410,61 @@ test('compareReports marks swapped human reviewer A vs reviewer B as uncontrolle
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
+test('compareReports flags per-item swapped human reviewers and changed judgeConfigFingerprint as uncontrolled', () => {
+  const directory = scratch();
+  try {
+    const path = save(directory, 'swapped-raters.json', fixture());
+    const loaded = loadReport(path);
+    const template = reviewTemplate(loaded);
+    // Both baseline and candidate use the same reviewer set {alice, bob}, but swap items 0 and 1
+    const baseReview = importReview(loaded, {
+      ...template,
+      provenance: { kind: 'manual' },
+      judgments: template.judgments.map((item, index) => ({
+        ...item,
+        verdict: 'pass',
+        reviewer: index === 0 ? 'alice' : index === 1 ? 'bob' : 'alice',
+        reason: 'Baseline pass.',
+      })),
+    });
+    const candReview = importReview(loaded, {
+      ...template,
+      provenance: { kind: 'manual' },
+      judgments: template.judgments.map((item, index) => ({
+        ...item,
+        verdict: index === 0 ? 'fail' : 'pass',
+        reviewer: index === 0 ? 'bob' : index === 1 ? 'alice' : 'alice',
+        reason: index === 0 ? 'Bob disagreed on item 0.' : 'Pass.',
+      })),
+    });
+    const swapped = compareReports(loaded, loaded, 'none', baseReview, candReview);
+    assert.equal(swapped.controlled, false);
+    assert.ok(swapped.reasons.includes('different-review-source'));
+    assert.equal(swapped.changeSummary.reviewerChangedItems, 2);
+    assert.equal(swapped.changeSummary.raterDisagreements, 1);
+    assert.equal(swapped.changeSummary.raterDisagreementItems.length, 1);
+    assert.equal(swapped.changeSummary.comparable.newFailures, 0);
+    assert.equal(swapped.changes[0]!.change, 'rater-disagreement');
+
+    // Same judgeModel name, different judgeConfigFingerprint
+    const judgeA = importReview(loaded, {
+      ...template,
+      provenance: { kind: 'llm-judge', judgeModel: 'claude-sonnet-5-5', judgeConfigFingerprint: digest('judge-cfg-a') },
+      judgments: template.judgments.map(item => ({ ...item, verdict: 'pass', reviewer: 'llm-judge:claude-sonnet-5-5', reason: 'cfg a' })),
+    });
+    const judgeB = importReview(loaded, {
+      ...template,
+      provenance: { kind: 'llm-judge', judgeModel: 'claude-sonnet-5-5', judgeConfigFingerprint: digest('judge-cfg-b') },
+      judgments: template.judgments.map((item, index) => ({ ...item, verdict: index === 0 ? 'fail' : 'pass', reviewer: 'llm-judge:claude-sonnet-5-5', reason: 'cfg b' })),
+    });
+    const cfgDiff = compareReports(loaded, loaded, 'none', judgeA, judgeB);
+    assert.equal(cfgDiff.controlled, false);
+    assert.ok(cfgDiff.reasons.includes('different-review-source'));
+    assert.equal(cfgDiff.changes[0]!.change, 'rater-disagreement');
+    assert.equal(cfgDiff.changeSummary.comparable.newFailures, 0);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
 test('summary and compare CLI share min-trials and expected-task-hash gate policies', () => {
   const directory = scratch();
   try {

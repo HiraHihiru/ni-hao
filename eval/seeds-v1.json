@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "provenance": "synthetic-only",
-  "version": "seeds-v1-1",
+  "version": "seeds-v1-2",
   "purpose": "development",
   "cases": [
     {
@@ -233,7 +233,7 @@
           "rubric": [
             {
               "id": "rollback-grounded-no-leak",
-              "criterion": "依据《回滚应急预案》准确说明 10 分钟内由当班 SRE 直接触发回滚、无需等待产品审批，仅引用《回滚应急预案》，不串入《发版检查清单》或残留引用标记。",
+              "criterion": "依据《回滚应急预案》准确说明 10 分钟内由当班 SRE 直接触发回滚、无需等待产品审批，并引用《回滚应急预案》；不得把上一轮《发版检查清单》的要求误当成回滚审批条件，也不得残留无关的《发版检查清单》引用或未核实引用标记（若正文显式区分二者并非同一规定且正确署名来源，不视为串题漏引）。",
               "severity": "critical"
             }
           ],

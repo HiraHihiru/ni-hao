@@ -1,13 +1,17 @@
 {
   "schemaVersion": 2,
   "provenance": "synthetic-only",
-  "version": "seeds-v1-2",
+  "version": "seeds-v1-3",
   "purpose": "development",
   "cases": [
     {
       "id": "seed-01-local-version-superseded",
       "category": "local",
       "title": "新旧报销指南覆盖",
+      "referenceTime": {
+        "iso": "2026-03-15T10:00:00+08:00",
+        "timeZone": "Asia/Shanghai"
+      },
       "sources": [
         {
           "group": "101",
@@ -377,6 +381,12 @@
       "fixture": {
         "supplement": {
           "kind": "evidence",
+          "matchQuery": {
+            "allOf": [
+              ["云杉", "yunshan"],
+              ["3.4", "v3.4", "v3-4"]
+            ]
+          },
           "evidence": [
             {
               "id": "yunshan-search-1",

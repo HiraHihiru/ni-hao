@@ -36,6 +36,8 @@ interface AssistantOptions {
   supplement?: Supplement;
   turnTimeoutMs?: number;
   urlReader?: Pick<UrlReader, 'read'>;
+  now?: () => number;
+  timeZone?: string;
 }
 
 async function cancellable<T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -109,11 +111,15 @@ export class Assistant {
     this.options = options;
   }
 
+  private clockNow(): number {
+    return this.options.now?.() ?? Date.now();
+  }
+
   async handle(raw: unknown, signal?: AbortSignal): Promise<TurnResult> {
     if (signal?.aborted) return { kind: 'ignored' };
     const question = parseGroupEvent(raw, this.options.groups, this.options.selfId);
     if (!question) return { kind: 'ignored' };
-    if (!this.options.store.claim(question, turnContext.getStore()?.body.memoryTime ?? Date.now())) return { kind: 'duplicate' };
+    if (!this.options.store.claim(question, turnContext.getStore()?.body.memoryTime ?? this.clockNow())) return { kind: 'duplicate' };
     return this.enqueue(question, signal, 'incoming');
   }
 
@@ -171,7 +177,7 @@ export class Assistant {
     const capture = turnContext.getStore();
     if (capture && model.promptIdentity) capture.body.promptIdentity = model.promptIdentity;
     if (capture && model.publicInfo) capture.body.modelInfo = model.publicInfo;
-    const memoryNow = capture?.body.memoryTime ?? Date.now();
+    const memoryNow = capture?.body.memoryTime ?? this.clockNow();
     if (capture) capture.body.memoryTime = memoryNow;
     const scope = memoryScope(this.options.selfId, question);
     store.memory.prune(memoryNow);
@@ -352,7 +358,7 @@ export class Assistant {
           let action: AgentAction;
           try {
             const stepPolicy: AgentToolPolicy = localFirstPending() ? { publicWeb: 'forbidden' } : toolPolicy;
-            const context = { toolPolicy: stepPolicy, toolsUsed: [...toolsUsed], conversation: structuredClone(conversation), ...(preferences.length ? { preferences: structuredClone(preferences) } : {}), ...(recalled.length ? { recalled: structuredClone(recalled) } : {}), ...(replies.length ? { replies } : {}), ...(feedback ? { feedback } : {}), now: memoryNow, ...(lastToolResult ? { lastToolResult } : {}), ...(lastActionInvalid ? { lastActionInvalid: true } : {}) };
+            const context = { toolPolicy: stepPolicy, toolsUsed: [...toolsUsed], conversation: structuredClone(conversation), ...(preferences.length ? { preferences: structuredClone(preferences) } : {}), ...(recalled.length ? { recalled: structuredClone(recalled) } : {}), ...(replies.length ? { replies } : {}), ...(feedback ? { feedback } : {}), now: memoryNow, ...(this.options.timeZone ? { timeZone: this.options.timeZone } : {}), ...(lastToolResult ? { lastToolResult } : {}), ...(lastActionInvalid ? { lastActionInvalid: true } : {}) };
             if (scope && (store.memory.revision(scope) !== memoryRevision || store.memory.isStale(scope, question.key))) throw new Error('Memory changed during turn');
             const prompt = promptTurn?.request(evidence, recalled, { ...context, step });
             const modelContext = { ...context, ...(prompt ? { prompt } : {}) };
@@ -801,7 +807,7 @@ export class Assistant {
       if (!capture?.body.outcome) outcome({ semantic: semantic ? 'answered' : 'failed', delivery: 'not-attempted', reason: semantic ? 'complete' : failure ? 'model-error' : 'budget' });
       const result = await capturePort('send', { question, text }, async () => sanitizeSendResultDiagnostic(await transport.send(question, text)));
       if (capture?.body.outcome) capture.body.outcome.delivery = result.kind === 'confirmed' ? 'confirmed' : result.kind === 'unknown' ? 'unknown' : 'failed';
-      const commitTime = capture?.body.commitTime ?? Date.now();
+      const commitTime = capture?.body.commitTime ?? this.clockNow();
       if (capture) capture.body.commitTime = commitTime;
       if (result.kind === 'confirmed') {
         trace('send', 'confirmed', sendStarted, [], undefined, undefined, result.diagnostic);

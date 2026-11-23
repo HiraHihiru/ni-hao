@@ -487,9 +487,12 @@ export function calibrateReviews(humanInput: unknown, judgeInput: unknown) {
 
   let compared = 0;
   let agreed = 0;
+  let decidableCompared = 0;
+  let decidableAgreed = 0;
   let tpFail = 0;
   let fpFail = 0;
   let fnFail = 0;
+  let judgeFailHumanUnjudgeable = 0;
   let humanUnjudgeable = 0;
   let judgeUnjudgeable = 0;
   const disagreements: CalibrationDisagreement[] = [];
@@ -505,7 +508,12 @@ export function calibrateReviews(humanInput: unknown, judgeInput: unknown) {
       throw new Error(`CALIBRATION_MISMATCH: criterionHash differs for ${keyOf(h)}`);
     }
     compared++;
-    if (h.verdict === 'unjudgeable') humanUnjudgeable++;
+    if (h.verdict === 'unjudgeable') {
+      humanUnjudgeable++;
+    } else {
+      decidableCompared++;
+      if (h.verdict === j.verdict) decidableAgreed++;
+    }
     if (j.verdict === 'unjudgeable') judgeUnjudgeable++;
     if (h.verdict === j.verdict) {
       agreed++;
@@ -522,7 +530,8 @@ export function calibrateReviews(humanInput: unknown, judgeInput: unknown) {
       });
     }
     if (h.verdict === 'fail' && j.verdict === 'fail') tpFail++;
-    if (h.verdict !== 'fail' && j.verdict === 'fail') fpFail++;
+    if (h.verdict === 'pass' && j.verdict === 'fail') fpFail++;
+    if (h.verdict === 'unjudgeable' && j.verdict === 'fail') judgeFailHumanUnjudgeable++;
     if (h.verdict === 'fail' && j.verdict !== 'fail') fnFail++;
   }
 
@@ -548,9 +557,16 @@ export function calibrateReviews(humanInput: unknown, judgeInput: unknown) {
     missingHumanFails,
     agreed,
     agreementRate: compared ? Number((agreed / compared).toFixed(4)) : null,
+    decidableAgreementRate: decidableCompared ? Number((decidableAgreed / decidableCompared).toFixed(4)) : null,
     failPrecision: tpFail + fpFail ? Number((tpFail / (tpFail + fpFail)).toFixed(4)) : null,
     failRecall: tpFail + fnFail ? Number((tpFail / (tpFail + fnFail)).toFixed(4)) : null,
-    counts: { tpFail, fpFail, fnFail, humanUnjudgeable, judgeUnjudgeable, missingFromJudgeCount, missingHumanFails },
+    judgeFailBreakdown: {
+      total: tpFail + fpFail + judgeFailHumanUnjudgeable,
+      confirmedFail: tpFail,
+      falsePositive: fpFail,
+      humanUnjudgeable: judgeFailHumanUnjudgeable,
+    },
+    counts: { tpFail, fpFail, fnFail, judgeFailHumanUnjudgeable, humanUnjudgeable, judgeUnjudgeable, decidableCompared, missingFromJudgeCount, missingHumanFails },
     disagreements,
     missingFromJudge,
   };

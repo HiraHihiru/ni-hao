@@ -62,7 +62,7 @@ export function promoteCase(input: unknown, taskInput: unknown) {
     purpose: record.purpose, knownToDevelopers: record.knownToDevelopers, reviewedBy: record.review.reviewer, task: promotedTask,
     suite: { schemaVersion: 2, provenance: record.provenance === 'real' ? 'redacted-real' : 'synthetic-only', version: `${record.id.slice(0, 61)}-v1`, purpose: record.purpose, cases: [promotedTask] } };
 }
-export function taskEnvironmentHash(task: z.infer<typeof caseSchema>) { return digest({ sources: task.sources, fixture: task.fixture ?? null, boundaries: task.turns.map(turn => turn.boundaries) }); }
+export function taskEnvironmentHash(task: z.infer<typeof caseSchema>) { return digest({ ...(task.referenceTime ? { referenceTime: task.referenceTime } : {}), sources: task.sources, fixture: task.fixture ?? null, boundaries: task.turns.map(turn => turn.boundaries) }); }
 function read(path: string) {
   const bytes = readFileSync(path);
   if (bytes.length > 2 * 1024 * 1024) throw new Error('CASE_TOO_LARGE');

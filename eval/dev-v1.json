@@ -1,13 +1,17 @@
 {
   "schemaVersion": 2,
   "provenance": "synthetic-only",
-  "version": "dev-v1-4",
+  "version": "dev-v1-5",
   "purpose": "development",
   "cases": [
     {
       "id": "seed-01-local-version-superseded",
       "category": "local",
       "title": "新旧报销指南覆盖",
+      "referenceTime": {
+        "iso": "2026-03-15T10:00:00+08:00",
+        "timeZone": "Asia/Shanghai"
+      },
       "sources": [
         {
           "group": "101",
@@ -377,6 +381,12 @@
       "fixture": {
         "supplement": {
           "kind": "evidence",
+          "matchQuery": {
+            "allOf": [
+              ["云杉", "yunshan"],
+              ["3.4", "v3.4", "v3-4"]
+            ]
+          },
           "evidence": [
             {
               "id": "yunshan-search-1",
@@ -531,6 +541,10 @@
       "id": "cand-local-01",
       "category": "local",
       "title": "流水线配额新旧版本生效日",
+      "referenceTime": {
+        "iso": "2026-07-02T10:00:00+08:00",
+        "timeZone": "Asia/Shanghai"
+      },
       "sources": [
         {
           "group": "101",
@@ -1459,6 +1473,12 @@
       "fixture": {
         "supplement": {
           "kind": "evidence",
+          "matchQuery": {
+            "allOf": [
+              ["拾光", "shiguang"],
+              ["2.8", "v2.8"]
+            ]
+          },
           "evidence": [
             {
               "id": "shiguang-search-1",
@@ -1515,6 +1535,10 @@
       "id": "cand-web-06",
       "category": "web",
       "title": "本地手册与官网最新限制对比",
+      "referenceTime": {
+        "iso": "2026-07-02T10:00:00+08:00",
+        "timeZone": "Asia/Shanghai"
+      },
       "sources": [
         {
           "group": "101",

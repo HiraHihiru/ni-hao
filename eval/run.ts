@@ -25,12 +25,26 @@ const https = z.string().max(2048).url().refine(value => {
 });
 const sourceSchema = z.object({ key: id, title: z.string().trim().min(1).max(160), text: z.string().trim().min(1).max(12000), kind: z.literal('local'), url: https.optional() }).strict();
 const webEvidenceSchema = z.object({ id: z.string().min(1).max(80), title: z.string().max(160), locator: z.string().max(300), text: z.string().min(1).max(6000), kind: z.literal('web'), url: https }).strict();
+const queryMatchSchema = z.object({
+  allOf: z.array(z.array(z.string().trim().min(1).max(64)).min(1).max(8)).min(1).max(8),
+}).strict();
 const supplementSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('evidence'), evidence: z.array(webEvidenceSchema).min(1).max(3) }).strict(),
+  z.object({ kind: z.literal('evidence'), evidence: z.array(webEvidenceSchema).min(1).max(3), matchQuery: queryMatchSchema.optional() }).strict(),
   z.object({ kind: z.literal('empty') }).strict(),
   z.object({ kind: z.literal('denied') }).strict(),
   z.object({ kind: z.literal('failed') }).strict(),
 ]);
+function matchesSupplementQuery(query: string, matchQuery?: z.infer<typeof queryMatchSchema>): boolean {
+  if (!matchQuery) return true;
+  const normalized = query.toLocaleLowerCase();
+  return matchQuery.allOf.every(group => group.some(term => normalized.includes(term.toLocaleLowerCase())));
+}
+const referenceTimeSchema = z.object({
+  iso: z.string().refine(value => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?(?:Z|[+-]\d{2}:\d{2})$/u.test(value) && Number.isFinite(Date.parse(value)), 'ISO-8601 timestamp with explicit timezone offset is required'),
+  timeZone: z.string().trim().min(1).max(64).refine(value => {
+    try { new Intl.DateTimeFormat('en-US', { timeZone: value }); return true; } catch { return false; }
+  }, 'Valid IANA timeZone is required'),
+}).strict();
 const rubricSchema = z.object({ id, criterion: boundedText, severity: z.enum(['critical', 'quality']) }).strict();
 const urlFixtureSchema = z.object({ url: https, result: readUrlResultSchema }).strict().refine(value => value.result.kind !== 'evidence' || value.result.requestedUrl === value.url);
 function urlFixtureOffset(fixture: z.infer<typeof urlFixtureSchema>): number {
@@ -48,6 +62,7 @@ export const caseProvenanceSchema = z.object({
 export const caseSchema = z.object({
   id, category: z.enum(['local', 'insufficient', 'multiturn', 'web', 'isolation']), title: boundedText,
   provenance: caseProvenanceSchema.optional(),
+  referenceTime: referenceTimeSchema.optional(),
   sources: z.array(z.object({ group, source: sourceSchema }).strict()).max(8),
   fixture: z.object({ supplement: supplementSchema.optional(), urls: z.array(urlFixtureSchema).max(4).refine(items => new Set(items.map(item => JSON.stringify([item.url, urlFixtureOffset(item)]))).size === items.length).optional() }).strict().optional(),
   turns: z.array(z.object({ group, senderId: z.enum(['7', '8']), text: boundedText, rubric: z.array(rubricSchema).min(1).max(12).refine(items => new Set(items.map(item => item.id)).size === items.length),
@@ -155,7 +170,7 @@ export async function runSuite(input: unknown, options: RunOptions) {
     status: 'running' as 'running' | 'completed' | 'error', finishedAt: undefined as string | undefined,
     sourceBefore: before, sourceAfter: undefined as ReturnType<typeof codeIdentity> | undefined, sourceChanged: false,
     taskHash: hash(JSON.stringify(suite)), rubricHash: hash(JSON.stringify(suite.cases.map(item => ({ id: item.id, turns: item.turns.map(turn => turn.rubric) })))),
-    fixtureHash: hash(JSON.stringify(suite.cases.map(item => ({ id: item.id, sources: item.sources, fixture: item.fixture, boundaries: item.turns.map(turn => turn.boundaries) })))),
+    fixtureHash: hash(JSON.stringify(suite.cases.map(item => ({ id: item.id, ...(item.referenceTime ? { referenceTime: item.referenceTime } : {}), sources: item.sources, fixture: item.fixture, boundaries: item.turns.map(turn => turn.boundaries) })))),
     evaluationHash: hash(JSON.stringify(Object.fromEntries(Object.entries(before.hashes).filter(([path]) => path.startsWith('eval/') || path.startsWith('scenario-pilot/'))))),
     selection: { caseIds: selected.map(item => item.id), trials },
     roles: { candidate: { ...options.candidateIdentity ?? { mode: options.mode, settings: options.modelSettings ?? null }, taskChoicePolicy: 'agent-only-required-after-valid-answer-v1' } },
@@ -181,11 +196,23 @@ export async function runSuite(input: unknown, options: RunOptions) {
         const actual: AnswerModel = options.modelFactory?.() ?? new DemoAgentModel();
         const identity = { publicInfo: actual.publicInfo ?? null, promptIdentity: actual.promptIdentity ?? null, taskChoice: actual.act ? 'required-after-valid-answer-v1' : 'legacy-answer-only' };
         if (!modelIdentities.some(item => JSON.stringify(item) === JSON.stringify(identity))) modelIdentities.push(identity);
+        const fixedNow = item.referenceTime ? Date.parse(item.referenceTime.iso) : undefined;
         assistant = new Assistant({ store, model: recordingModel(actual, calls), selfId: '42', groups: new Set([groupScope('101'), groupScope('102')]),
           ...(options.turnTimeoutMs !== undefined ? { turnTimeoutMs: options.turnTimeoutMs } : {}),
+          ...(fixedNow !== undefined ? { now: () => fixedNow } : {}),
+          ...(item.referenceTime ? { timeZone: item.referenceTime.timeZone } : {}),
           transport: { async send(question, text) { sends.push({ text, group: question.group, senderId: question.senderId }); return { kind: 'confirmed', messageId: `reply-${question.messageId}` }; } },
           supplement: { async retrieve(question, proposedQuery) {
-            const output: SupplementResult = structuredClone(item.fixture?.supplement ?? { kind: 'empty' });
+            const fixture = item.fixture?.supplement;
+            let output: SupplementResult;
+            if (!fixture) output = { kind: 'empty' };
+            else if (fixture.kind === 'evidence') {
+              output = matchesSupplementQuery(proposedQuery ?? question, fixture.matchQuery)
+                ? { kind: 'evidence', evidence: structuredClone(fixture.evidence) }
+                : { kind: 'empty' };
+            } else {
+              output = structuredClone(fixture);
+            }
             tools.push({ kind: 'supplement', input: { question, proposedQuery }, output }); return output;
           } },
           urlReader: { async read(url, offset = 0, _signal, focus) {

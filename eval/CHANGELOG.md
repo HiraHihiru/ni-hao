@@ -2,6 +2,14 @@
 
 本文件记录 `apps/qqbot/eval/` 下各版本评测集的构建来源、结构调整和校准决策。冻结的 v0 合成基线 [cases.json](cases.json) 保持原样，不在此修改。
 
+## v1.5.0（2026-11-23）
+
+### 补齐搜索查询夹具匹配条件与时效题固定参考日期
+
+- 升级 `eval/dev-v1.json` 为 `dev-v1-5`，同步升级 `eval/seeds-v1.json` 为 `seeds-v1-3`：
+  - `seed-08-web-search-then-url` 与 `cand-web-04`：为 `fixture.supplement` 增加 `matchQuery`（对象与版本号必填组），缺少搜索对象或版本号的偏离查询返回 `{ kind: "empty" }`，仅合理查询返回目标搜索摘要页。
+  - `cand-local-01`、`seed-01-local-version-superseded` 与 `cand-web-06`：显式绑定 `referenceTime`（ISO-8601 含时区偏移 + IANA `timeZone`），由 `eval/run.ts` 注入 `Assistant` 固定时钟并纳入 `taskHash` / `fixtureHash`，消除跨日期运行导致的不可复现与误扣分。
+
 ## v1.4.0（2026-11-23）
 
 ### 基于 5e18af5 人工复核补全源文档日期与收敛跨轮引用 Rubric

@@ -59,6 +59,7 @@ export interface AgentContext {
   lastActionInvalid?: boolean;
   step?: number;
   now?: number;
+  timeZone?: string;
   prompt?: import('./prompt-context.ts').PromptRequest;
   feedback?: AgentFeedback;
   replies?: readonly ConversationReply[];

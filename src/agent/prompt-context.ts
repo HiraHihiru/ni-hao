@@ -48,7 +48,7 @@ export class PromptTurn {
     this.blocks.push({ json: JSON.stringify(value), checkpoint });
   }
 
-  request(evidence: readonly Evidence[], recalled: readonly RecallHit[], execution: Pick<AgentContext, 'toolPolicy' | 'step' | 'now' | 'toolsUsed' | 'lastToolResult' | 'lastActionInvalid' | 'feedback' | 'replies'>): PromptRequest {
+  request(evidence: readonly Evidence[], recalled: readonly RecallHit[], execution: Pick<AgentContext, 'toolPolicy' | 'step' | 'now' | 'timeZone' | 'toolsUsed' | 'lastToolResult' | 'lastActionInvalid' | 'feedback' | 'replies'>): PromptRequest {
     this.appendCurrent(evidence, recalled, execution);
     let serialized = JSON.stringify(this.blocks);
     if (this.blocks.length > 128 || serialized.length > PROMPT_REQUEST_CHARS || Buffer.byteLength(serialized) > PROMPT_REQUEST_BYTES) {
@@ -61,7 +61,7 @@ export class PromptTurn {
     return { turn: this.turn, blocks: this.blocks.map(item => ({ ...item })) };
   }
 
-  private appendCurrent(evidence: readonly Evidence[], recalled: readonly RecallHit[], execution: Pick<AgentContext, 'toolPolicy' | 'step' | 'now' | 'toolsUsed' | 'lastToolResult' | 'lastActionInvalid' | 'feedback' | 'replies'>): void {
+  private appendCurrent(evidence: readonly Evidence[], recalled: readonly RecallHit[], execution: Pick<AgentContext, 'toolPolicy' | 'step' | 'now' | 'timeZone' | 'toolsUsed' | 'lastToolResult' | 'lastActionInvalid' | 'feedback' | 'replies'>): void {
     for (const [kind, items] of [['evidence', evidence], ['recalled', recalled]] as const) {
       const added = items.filter(item => {
         const key = JSON.stringify([kind, item]);
@@ -72,7 +72,7 @@ export class PromptTurn {
       if (added.length) this.append({ kind, turn: this.turn, items: added.map(item => ({ ...item, id: promptHandle(this.turn, item.id) })) }, true);
     }
     if (execution.feedback || execution.replies?.length) this.append({ kind: 'context', turn: this.turn, feedback: execution.feedback, replies: execution.replies }, false);
-    const status = { toolPolicy: execution.toolPolicy, step: execution.step, now: execution.now, toolsUsed: [...execution.toolsUsed], lastToolResult: execution.lastToolResult, lastActionInvalid: execution.lastActionInvalid };
+    const status = { toolPolicy: execution.toolPolicy, step: execution.step, now: execution.now, ...(execution.timeZone ? { timeZone: execution.timeZone } : {}), toolsUsed: [...execution.toolsUsed], lastToolResult: execution.lastToolResult, lastActionInvalid: execution.lastActionInvalid };
     this.append({ kind: 'control', turn: this.turn, execution: status, evidenceIds: evidence.map(item => promptHandle(this.turn, item.id)), historyIds: recalled.map(item => promptHandle(this.turn, item.id)) }, false);
   }
 

@@ -492,3 +492,62 @@ test('summary and compare CLI share min-trials and expected-task-hash gate polic
     assert.notEqual(comparison.conclusion, 'both-passed');
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
+
+test('summary CLI and summarize support manual overlay on top of llm-judge while retaining both sides and gate status', () => {
+  const directory = scratch();
+  try {
+    const reportPath = save(directory, 'combined-report.json', fixture());
+    const loaded = loadReport(reportPath);
+    const template = reviewTemplate(loaded);
+    const judgeReview = importReview(loaded, {
+      ...template,
+      provenance: { kind: 'llm-judge', judgeModel: 'gemini-review', judgeConfigFingerprint: digest('cfg-1') },
+      judgments: template.judgments.map((item, index) => ({
+        ...item,
+        verdict: index === 0 ? 'fail' : 'pass',
+        reviewer: 'llm-judge:gemini-review',
+        reason: index === 0 ? 'judge failed item 0' : 'judge passed',
+      })),
+    });
+    const partialManual = importReview(loaded, {
+      ...template,
+      provenance: { kind: 'manual', reviewer: 'user' },
+      judgments: [{
+        ...template.judgments[0]!,
+        verdict: 'unjudgeable',
+        reviewer: 'user',
+        reason: 'missing date in doc',
+      }],
+    });
+
+    const judgePath = save(directory, 'judge-review.json', judgeReview);
+    const manualPath = save(directory, 'manual-overlay.json', partialManual);
+    const outPath = join(directory, 'combined-summary.json');
+
+    const run = cli(['summary', '--report', reportPath, '--review', judgePath, '--overlay-review', manualPath, '--out', outPath]);
+    assert.equal(run.status, 0, run.stderr);
+    const combined = JSON.parse(readFileSync(outPath, 'utf8'));
+
+    assert.equal(combined.judgmentCounts.pending, 0);
+    assert.equal(combined.judgmentCounts.unjudgeable, 1);
+    assert.equal(combined.judgmentCounts.pass, template.judgments.length - 1);
+    assert.equal(combined.gate, 'blocked');
+    assert.ok(combined.gateReasons.includes('llm-judge-exploratory-only'));
+    assert.equal(combined.reviewView.mode, 'combined');
+    assert.equal(combined.reviewView.sources.manual, 1);
+    assert.equal(combined.reviewView.sources.llmJudge, template.judgments.length - 1);
+    assert.equal(combined.reviewView.overlaidCount, 1);
+    assert.equal(combined.reviewView.overlaidDisagreed, 1);
+    assert.equal(combined.reviewView.overlaidHumanUnjudgeable, 1);
+    assert.equal(combined.targets[0].verdict, 'unjudgeable');
+    assert.equal(combined.targets[0].judgmentSource, 'manual');
+    assert.equal(combined.targets[0].reviews.length, 2);
+    assert.equal(combined.targets[0].reviews[0].judgmentSource, 'llm-judge');
+    assert.equal(combined.targets[0].reviews[0].verdict, 'fail');
+    assert.equal(combined.targets[0].reviews[1].judgmentSource, 'manual');
+    assert.equal(combined.targets[0].reviews[1].verdict, 'unjudgeable');
+
+    // llm-judge must never override manual
+    assert.throws(() => (summarize as any)(loaded, partialManual, undefined, judgeReview), /INVALID_REVIEW_OVERLAY/);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});

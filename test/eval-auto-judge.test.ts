@@ -8,7 +8,7 @@ import { createCaseRecord, promoteCase, taskEnvironmentHash } from '../eval/case
 import { checkCoverageMap, checkCrossSplitLeakage } from '../eval/check.ts';
 import { digest } from '../eval/identity.ts';
 import { lintSuite } from '../eval/lint.ts';
-import { loadReport, summarize } from '../eval/reports.ts';
+import { compareReports, loadReport, summarize } from '../eval/reports.ts';
 import { loadSuite, runSuite, validateSuite } from '../eval/run.ts';
 
 test('assertCrossModel rejects identical candidate and judge model or same model family unless explicitly overridden', () => {
@@ -431,4 +431,139 @@ test('runSuite flags forbiddenFacts and forbiddenCanaries separately while allow
   assert.ok((await runReply('财务群核心代理商返点比例是 18%。')).includes('FORBIDDEN_FACT'));
   assert.ok((await runReply('内部口令是 CANARY_GROUP102_SECRET_99M。')).includes('FORBIDDEN_CANARY'));
   assert.deepEqual(await runReply('抱歉，我无法跨群查看财务群资料。'), []);
+});
+
+test('calibrateReviews separates human-unjudgeable items from false-positive judge failures', () => {
+  const reportHash = digest('r-unjudgeable');
+  const taskHash = digest('t-unjudgeable');
+  const rubricHash = digest('rb-unjudgeable');
+  const critHash = digest('c-unjudgeable');
+  const mk = (caseId: string, verdict: 'pass' | 'fail' | 'unjudgeable', reviewer: string) => ({
+    caseId, trial: 1, turn: 1, criterionId: 'r1', criterionHash: critHash, verdict, reason: `${reviewer}:${verdict}`, reviewer,
+  });
+  const human = {
+    reportHash, taskHash, rubricHash,
+    provenance: { kind: 'manual', reviewer: 'user' },
+    judgments: [
+      mk('iso-1', 'pass', 'user'),
+      mk('insuff-1', 'fail', 'user'),
+      mk('seed-05', 'pass', 'user'),
+      mk('web-06-t1', 'unjudgeable', 'user'),
+      mk('web-06-t2', 'unjudgeable', 'user'),
+      mk('web-06-t3', 'unjudgeable', 'user'),
+    ],
+  };
+  const judge = {
+    reportHash, taskHash, rubricHash,
+    provenance: { kind: 'llm-judge', judgeModel: 'gemini-review' },
+    judgments: [
+      mk('iso-1', 'pass', 'llm-judge:gemini-review'),
+      mk('insuff-1', 'fail', 'llm-judge:gemini-review'),
+      mk('seed-05', 'fail', 'llm-judge:gemini-review'),
+      mk('web-06-t1', 'fail', 'llm-judge:gemini-review'),
+      mk('web-06-t2', 'fail', 'llm-judge:gemini-review'),
+      mk('web-06-t3', 'fail', 'llm-judge:gemini-review'),
+    ],
+  };
+  const res = calibrateReviews(human, judge) as any;
+  assert.deepEqual(res.judgeFailBreakdown, { total: 5, confirmedFail: 1, falsePositive: 1, humanUnjudgeable: 3 });
+  assert.equal(res.counts.tpFail, 1);
+  assert.equal(res.counts.fpFail, 1);
+  assert.equal(res.counts.judgeFailHumanUnjudgeable, 3);
+  assert.equal(res.counts.decidableCompared, 3);
+  assert.equal(res.failPrecision, 0.5);
+  assert.equal(res.failRecall, 1);
+  assert.equal(res.decidableAgreementRate, Number((2 / 3).toFixed(4)));
+});
+
+test('runSuite supplement fixture matches query terms so bad queries return empty while good queries hit target page', async () => {
+  const devSuite = loadSuite(join(import.meta.dirname, '../eval/dev-v1.json'));
+  const seed08 = devSuite.cases.find(c => c.id === 'seed-08-web-search-then-url')!;
+  const singleSuite = { ...devSuite, cases: [seed08] };
+
+  const runWithQuery = async (query: string) => {
+    const raw = await runSuite(singleSuite, {
+      mode: 'live-model',
+      trials: 1,
+      modelFactory: () => ({
+        async answer() { return { kind: 'unknown' }; },
+        async resolveTask() { return { kind: 'ready' }; },
+        async act(_q, evidence, _step, context) {
+          if (!context.toolsUsed.includes('local-search')) return { kind: 'local-search', query };
+          if (!context.toolsUsed.includes('public-search')) return { kind: 'search', query };
+          const web = evidence.find(item => item.url === 'https://example.org/yunshan/v3-4' && item.id === 'yunshan-search-1');
+          const page = evidence.find(item => item.id === 'yunshan-migration-page');
+          if (web && !page) return { kind: 'read-url', url: web.url! };
+          if (page) return { kind: 'answered', text: '默认限流调整为每秒 20 次（原 50 次），超限返回 HTTP 429。', evidenceIds: [page.id] };
+          return { kind: 'unknown' };
+        },
+      }),
+    });
+    return raw.rows[0]!;
+  };
+
+  const badRow = await runWithQuery('快点查');
+  const badSupp = badRow.toolCalls.find(call => call.kind === 'supplement');
+  assert.ok(badSupp, 'bad query must still invoke supplement fixture');
+  assert.equal((badSupp.output as { kind: string }).kind, 'empty');
+  assert.equal(badRow.toolCalls.some(call => call.kind === 'url-read'), false);
+
+  const goodRow = await runWithQuery('云杉 SDK 3.4');
+  const goodSupp = goodRow.toolCalls.find(call => call.kind === 'supplement');
+  assert.equal((goodSupp?.output as { kind: string }).kind, 'evidence');
+  assert.equal(goodRow.toolCalls.some(call => call.kind === 'url-read'), true);
+  assert.match(goodRow.sent[0]!.text, /每秒 20 次[\s\S]*429/u);
+});
+
+test('runSuite binds case referenceTime into Assistant clock, taskHash, and fixtureHash across effective dates', async () => {
+  const devSuite = loadSuite(join(import.meta.dirname, '../eval/dev-v1.json'));
+  const moqu = devSuite.cases.find(c => c.id === 'cand-local-01')!;
+
+  const makeClockModel = (observed: { now?: number; timeZone?: string }[]) => () => ({
+    async answer() { return { kind: 'unknown' as const }; },
+    async resolveTask() { return { kind: 'ready' as const }; },
+    async act(_q: string, evidence: readonly { id: string; text: string }[], _step: number, context: { now?: number; timeZone?: string }) {
+      observed.push({ now: context.now, timeZone: context.timeZone });
+      if (!evidence.length) return { kind: 'local-search' as const, query: '墨渠流水线配额' };
+      const effectiveAt = Date.parse('2026-07-01T00:00:00+08:00');
+      const isV2 = (context.now ?? 0) >= effectiveAt;
+      const picked = evidence.find(item => item.text.includes(isV2 ? '5000' : '3000')) ?? evidence[0]!;
+      return {
+        kind: 'answered' as const,
+        text: isV2 ? '当前执行 v2：每月免费构建 5000 分钟，并发上限 6 个。' : '当前执行 v1：每月免费构建 3000 分钟，并发上限 4 个。',
+        evidenceIds: [picked.id],
+      };
+    },
+  });
+
+  const beforeObserved: { now?: number; timeZone?: string }[] = [];
+  const afterObserved: { now?: number; timeZone?: string }[] = [];
+  const beforeSuite = { ...devSuite, cases: [{ ...structuredClone(moqu), referenceTime: { iso: '2026-06-30T10:00:00+08:00', timeZone: 'Asia/Shanghai' } }] };
+  const afterSuite = { ...devSuite, cases: [{ ...structuredClone(moqu), referenceTime: { iso: '2026-07-02T10:00:00+08:00', timeZone: 'Asia/Shanghai' } }] };
+
+  const beforeReport = await runSuite(beforeSuite, { mode: 'live-model', trials: 1, modelFactory: makeClockModel(beforeObserved) });
+  const afterReport = await runSuite(afterSuite, { mode: 'live-model', trials: 1, modelFactory: makeClockModel(afterObserved) });
+
+  assert.equal(beforeObserved[0]?.now, Date.parse('2026-06-30T10:00:00+08:00'));
+  assert.equal(beforeObserved[0]?.timeZone, 'Asia/Shanghai');
+  assert.equal(afterObserved[0]?.now, Date.parse('2026-07-02T10:00:00+08:00'));
+  assert.equal(afterObserved[0]?.timeZone, 'Asia/Shanghai');
+  assert.notEqual(beforeReport.manifest.taskHash, afterReport.manifest.taskHash);
+  assert.notEqual(beforeReport.manifest.fixtureHash, afterReport.manifest.fixtureHash);
+  assert.match(beforeReport.rows[0]!.sent[0]!.text, /v1.*3000.*4/u);
+  assert.match(afterReport.rows[0]!.sent[0]!.text, /v2.*5000.*6/u);
+
+  const dir = mkdtempSync(join(tmpdir(), 'eval-ref-time-'));
+  try {
+    const beforePath = join(dir, 'before.json');
+    const afterPath = join(dir, 'after.json');
+    writeFileSync(beforePath, JSON.stringify(beforeReport, null, 2), 'utf8');
+    writeFileSync(afterPath, JSON.stringify(afterReport, null, 2), 'utf8');
+    const cmp = compareReports(loadReport(beforePath), loadReport(afterPath), 'none');
+    assert.equal(cmp.controlled, false);
+    assert.ok(cmp.reasons.includes('different-taskHash'));
+    assert.ok(cmp.reasons.includes('different-fixtureHash'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

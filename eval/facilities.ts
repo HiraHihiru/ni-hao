@@ -7,9 +7,10 @@ import { compareReports, loadReport, loadReview, reviewTemplate, summarize } fro
 export function main(args = process.argv.slice(2)): number {
   try {
     const [command, ...rest] = args;
-    const { values } = parseArgs({ args: rest, strict: true, options: Object.fromEntries(['report', 'review', 'out', 'baseline', 'candidate', 'baseline-review', 'candidate-review', 'treatment', 'min-trials', 'expected-task-hash'].map(name => [name, { type: 'string' as const }])) });
-    const allowed = command === 'compare' ? ['baseline', 'candidate', 'baseline-review', 'candidate-review', 'treatment', 'out', 'min-trials', 'expected-task-hash'] : command === 'review-template' ? ['report', 'out'] : command === 'summary' ? ['report', 'review', 'out', 'min-trials', 'expected-task-hash'] : ['report', 'review', 'out'];
+    const { values } = parseArgs({ args: rest, strict: true, options: Object.fromEntries(['report', 'review', 'overlay-review', 'out', 'baseline', 'candidate', 'baseline-review', 'candidate-review', 'treatment', 'min-trials', 'expected-task-hash'].map(name => [name, { type: 'string' as const }])) });
+    const allowed = command === 'compare' ? ['baseline', 'candidate', 'baseline-review', 'candidate-review', 'treatment', 'out', 'min-trials', 'expected-task-hash'] : command === 'review-template' ? ['report', 'out'] : command === 'summary' ? ['report', 'review', 'overlay-review', 'out', 'min-trials', 'expected-task-hash'] : ['report', 'review', 'out'];
     if (!values.out || Object.keys(values).some(name => !allowed.includes(name))) throw new Error('INVALID_INPUT');
+    if (values['overlay-review'] && !values.review) throw new Error('INVALID_INPUT');
     const minTrials = values['min-trials'] !== undefined ? Number(values['min-trials']) : undefined;
     if (minTrials !== undefined && (!Number.isInteger(minTrials) || minTrials < 1 || minTrials > 3)) throw new Error('INVALID_INPUT');
     const gatePolicy = minTrials !== undefined || values['expected-task-hash'] !== undefined ? { ...(minTrials !== undefined ? { minTrials } : {}), ...(values['expected-task-hash'] ? { expectedTaskHash: values['expected-task-hash'] } : {}) } : undefined;
@@ -21,7 +22,9 @@ export function main(args = process.argv.slice(2)): number {
     } else {
       if (!values.report || !['summary', 'review-template', 'review-import'].includes(command ?? '') || (command === 'review-import' && !values.review)) throw new Error('INVALID_INPUT');
       const report = loadReport(values.report);
-      result = command === 'review-template' ? reviewTemplate(report) : command === 'review-import' ? loadReview(report, values.review!) : summarize(report, values.review ? loadReview(report, values.review) : undefined, gatePolicy);
+      const baseReview = values.review ? loadReview(report, values.review) : undefined;
+      const overlayReview = values['overlay-review'] ? loadReview(report, values['overlay-review']) : undefined;
+      result = command === 'review-template' ? reviewTemplate(report) : command === 'review-import' ? baseReview! : summarize(report, baseReview, gatePolicy, overlayReview);
     }
     const output = resolve(values.out); mkdirSync(dirname(output), { recursive: true });
     writeFileSync(output, JSON.stringify(result, null, 2) + '\n', { flag: 'wx' });

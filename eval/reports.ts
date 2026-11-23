@@ -22,6 +22,7 @@ type Manifest = z.infer<typeof manifestSchema>;
 type ObjectValue = Record<string, any>;
 type Execution = 'completed' | 'error' | 'unknown' | 'missing';
 type Quality = 'pass' | 'fail' | 'pending' | 'unjudgeable' | 'not-evaluated';
+type Verdict = 'pass' | 'fail' | 'unjudgeable';
 export type Target = { caseId: string; trial: number; turn: number | null; criterionId: string; criterionHash: string; severity: 'critical' | 'quality'; evidence: string[]; proposal: string | null; proposalReason?: string };
 export type LoadedReport = { raw: Raw; reportHash: string; taskHash: string; rubricHash: string; manifest?: Manifest; definedCaseIds: string[]; selectedCaseIds: string[]; selectedTrials: number; targets: Target[]; attempts: Attempt[]; synthetic: boolean };
 export type GatePolicy = { minTrials?: number; expectedTaskHash?: string };
@@ -90,7 +91,7 @@ export function loadReport(path: string): LoadedReport {
     }
     const taskHash = scenario ? digest(definitions.map(({ id, messages, goal }) => ({ id, messages, goal }))) : digest(suite);
     const rubricHash = scenario ? digest(definitions.map(({ id, criteria }) => ({ id, criteria }))) : digest(definitions.map(item => ({ id: item.id, turns: list(item.turns).map(turn => turn.rubric) })));
-    const fixtureHash = scenario ? digest(definitions.map(({ criteria: _criteria, messages: _messages, goal: _goal, ...fixture }) => fixture)) : digest(definitions.map(item => ({ id: item.id, sources: item.sources, fixture: item.fixture, boundaries: list(item.turns).map(turn => turn.boundaries) })));
+    const fixtureHash = scenario ? digest(definitions.map(({ criteria: _criteria, messages: _messages, goal: _goal, ...fixture }) => fixture)) : digest(definitions.map(item => ({ id: item.id, ...(item.referenceTime ? { referenceTime: item.referenceTime } : {}), sources: item.sources, fixture: item.fixture, boundaries: list(item.turns).map(turn => turn.boundaries) })));
     const evaluationHash = digest(Object.fromEntries(Object.entries(manifest.sourceBefore.hashes).filter(([path]) => path.startsWith('eval/') || path.startsWith('scenario-pilot/'))));
     if (manifest.taskHash !== taskHash || manifest.rubricHash !== rubricHash || manifest.fixtureHash !== fixtureHash || manifest.evaluationHash !== evaluationHash) throw new Error('INCONSISTENT_INPUT_IDENTITY');
   }
@@ -210,17 +211,58 @@ function recordedCalibrationValid(report: LoadedReport): boolean {
   if (!Array.isArray(calibration.requiredScope) || !calibration.requiredScope.length || !calibration.requiredScope.every((scope: unknown) => Array.isArray(identity.scope) && identity.scope.includes(scope) && Array.isArray(policy.scope) && policy.scope.includes(scope))) return false;
   return list(report.raw.definitions).every(def => obj(identity.applicableRubrics)[def.id] === digest(def.criteria));
 }
-export function summarize(report: LoadedReport, review?: Review, gatePolicy?: GatePolicy) {
-  const judgments = new Map(review?.judgments.map(item => [key(item), item]) ?? []);
+export function summarize(report: LoadedReport, review?: Review, gatePolicy?: GatePolicy, overlayReview?: Review) {
+  const reviewIsLlmJudge = Boolean(review && (review.provenance?.kind === 'llm-judge' || review.judgments.some(item => isLlmJudgeReviewer(item.reviewer))));
+  const overlayIsLlmJudge = Boolean(overlayReview && (overlayReview.provenance?.kind === 'llm-judge' || overlayReview.judgments.some(item => isLlmJudgeReviewer(item.reviewer))));
+  if (overlayReview) {
+    if (!review) throw new Error('INVALID_REVIEW_OVERLAY');
+    if (overlayReview.reportHash !== report.reportHash || overlayReview.taskHash !== report.taskHash || overlayReview.rubricHash !== report.rubricHash) throw new Error('STALE_REVIEW');
+    if (!reviewIsLlmJudge && overlayIsLlmJudge) throw new Error('INVALID_REVIEW_OVERLAY');
+  }
+  const baseJudgments = new Map(review?.judgments.map(item => [key(item), item]) ?? []);
+  const overlayJudgments = new Map(overlayReview?.judgments.map(item => [key(item), item]) ?? []);
   const trustedJudge = recordedCalibrationValid(report);
-  const reviewIsLlmJudge = review?.provenance?.kind === 'llm-judge';
+  const overlaidDisagreements: {
+    caseId: string; trial: number; turn: number | null; criterionId: string;
+    base: { verdict: Verdict; judgmentSource: 'llm-judge' | 'manual'; reviewer: string; reason: string };
+    effective: { verdict: Verdict; judgmentSource: 'llm-judge' | 'manual'; reviewer: string; reason: string };
+  }[] = [];
+  let overlaidCount = 0;
+  let overlaidAgreed = 0;
+  let overlaidDisagreed = 0;
+  let overlaidHumanUnjudgeable = 0;
   const targets = report.targets.map(target => {
-    const entry = judgments.get(key(target));
-    const entrySource = entry ? (reviewIsLlmJudge || isLlmJudgeReviewer(entry.reviewer) ? 'llm-judge' : 'manual') : null;
+    const id = key(target);
+    const baseEntry = baseJudgments.get(id);
+    const overlayEntry = overlayJudgments.get(id);
+    const baseSource = baseEntry ? (reviewIsLlmJudge || isLlmJudgeReviewer(baseEntry.reviewer) ? 'llm-judge' as const : 'manual' as const) : null;
+    const overlaySource = overlayEntry ? (overlayIsLlmJudge || isLlmJudgeReviewer(overlayEntry.reviewer) ? 'llm-judge' as const : 'manual' as const) : null;
+    const entry = overlayEntry ?? baseEntry;
+    const entrySource = overlayEntry ? overlaySource : baseSource;
+    const reviews: { verdict: Verdict; judgmentSource: 'llm-judge' | 'manual'; reviewer: string; reason: string; evidence: string[] }[] = [];
+    if (baseEntry && baseSource) reviews.push({ verdict: verdict(baseEntry.verdict)!, judgmentSource: baseSource, reviewer: baseEntry.reviewer, reason: baseEntry.reason, evidence: baseEntry.evidence });
+    if (overlayEntry && overlaySource) reviews.push({ verdict: verdict(overlayEntry.verdict)!, judgmentSource: overlaySource, reviewer: overlayEntry.reviewer, reason: overlayEntry.reason, evidence: overlayEntry.evidence });
+    if (baseEntry && overlayEntry && baseSource && overlaySource) {
+      overlaidCount++;
+      const baseVerdict = verdict(baseEntry.verdict)!;
+      const overlayVerdict = verdict(overlayEntry.verdict)!;
+      if (overlaySource === 'manual' && overlayVerdict === 'unjudgeable') overlaidHumanUnjudgeable++;
+      if (baseVerdict === overlayVerdict) {
+        overlaidAgreed++;
+      } else {
+        overlaidDisagreed++;
+        overlaidDisagreements.push({
+          caseId: target.caseId, trial: target.trial, turn: target.turn, criterionId: target.criterionId,
+          base: { verdict: baseVerdict, judgmentSource: baseSource, reviewer: baseEntry.reviewer, reason: baseEntry.reason },
+          effective: { verdict: overlayVerdict, judgmentSource: overlaySource, reviewer: overlayEntry.reviewer, reason: overlayEntry.reason },
+        });
+      }
+    }
     return { ...target, evidence: entry?.evidence ?? target.evidence,
       verdict: entry ? verdict(entry.verdict)! : trustedJudge && !report.synthetic ? target.proposal ?? 'pending' : 'pending',
       judgmentSource: entrySource ?? (trustedJudge && target.proposal && !report.synthetic ? 'calibrated-judge' : 'none'),
-      ...(entry ? { reason: entry.reason, reviewer: entry.reviewer } : {}) };
+      ...(entry ? { reason: entry.reason, reviewer: entry.reviewer } : {}),
+      ...(overlayReview && reviews.length ? { reviews } : {}) };
   });
   const attempts = report.attempts.map(attempt => {
     const grades = targets.filter(target => target.caseId === attempt.caseId && target.trial === attempt.trial);
@@ -298,8 +340,23 @@ export function summarize(report: LoadedReport, review?: Review, gatePolicy?: Ga
     attempts.some(item => item.execution === 'error' || item.execution === 'missing') ? 'execution-error-or-missing' : null,
     !total ? 'no-attempts' : null,
   ].filter(value => value !== null);
+  const reviewView = {
+    mode: overlayReview ? 'combined' as const : review ? (reviewIsLlmJudge ? 'llm-judge-only' as const : 'manual-only' as const) : 'unreviewed' as const,
+    sources: {
+      manual: targets.filter(item => item.judgmentSource === 'manual').length,
+      llmJudge: targets.filter(item => item.judgmentSource === 'llm-judge').length,
+      calibratedJudge: targets.filter(item => item.judgmentSource === 'calibrated-judge').length,
+      none: targets.filter(item => item.judgmentSource === 'none').length,
+    },
+    overlaidCount,
+    overlaidAgreed,
+    overlaidDisagreed,
+    overlaidHumanUnjudgeable,
+    overlaidDisagreements,
+  };
   return { schemaVersion: 1, reportHash: report.reportHash, taskHash: report.taskHash, rubricHash: report.rubricHash, mode: report.raw.mode, identity, synthetic: report.synthetic,
     gatePolicy: normalizedPolicy,
+    reviewView,
     coverage: { selectedCases: report.selectedCaseIds.length, definedCases: report.definedCaseIds.length, completeSuite, trials: report.selectedTrials, missingTrials },
     gate: gateReasons.length ? 'blocked' : 'pass', gateReasons,
     gates: { mechanical: mechanicalReasons.length ? 'blocked' : 'pass', mechanicalReasons, semantic: gateReasons.length ? 'blocked' : 'pass', semanticReasons: gateReasons },

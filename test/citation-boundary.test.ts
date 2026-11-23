@@ -88,3 +88,28 @@ test('history recall shares the same provider syntax rejection and can repair', 
     assert.doesNotMatch(f.sent[0]!, /[\uE200-\uE202]|0123456789abcdef/u);
   } finally { f.store.close(); }
 });
+
+test('answer evidence permits URLs grounded in cited evidence while blocking ungrounded and uncited URLs', () => {
+  const cited = {
+    id: 'web:issue-72',
+    title: '求一个 linux.do 注册邀请码 · Issue #72',
+    locator: '公开网页',
+    text: '官方自助申请入口：https://invite.linuxdo.org/ ，通过该链接提交申请即可。',
+    kind: 'web' as const,
+    url: 'https://github.com/linux-do/override/issues/72',
+  };
+  const uncited = {
+    id: 'web:other',
+    title: '其他页面',
+    locator: '公开网页',
+    text: '另有入口 https://other.example/hidden',
+    kind: 'web' as const,
+    url: 'https://other.example/page',
+  };
+  assert.equal(hasValidAnswerEvidence('官方自助申请入口：https://invite.linuxdo.org/ 。', ['web:issue-72'], [cited, uncited]), true);
+  assert.equal(hasValidAnswerEvidence('已读取 https://github.com/linux-do/override/issues/72 正文。', ['web:issue-72'], [cited, uncited]), true);
+  assert.equal(hasValidAnswerEvidence('详见 https://ungrounded.example/fake 。', ['web:issue-72'], [cited, uncited]), false);
+  assert.equal(hasValidAnswerEvidence('详见 https://other.example/hidden 。', ['web:issue-72'], [cited, uncited]), false);
+  assert.equal(hasValidAnswerEvidence('详见 file:///etc/passwd 。', ['web:issue-72'], [cited, uncited]), false);
+  assert.equal(hasValidAnswerEvidence('详见 C:\\private\\note.txt 。', ['web:issue-72'], [cited, uncited]), false);
+});

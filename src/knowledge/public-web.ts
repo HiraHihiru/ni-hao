@@ -63,6 +63,37 @@ export function hasPrivateCredential(value: string): boolean {
   return /[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|\b(?:tvly|sk|key)[-_][A-Za-z0-9_-]{8,}\b|\b(?:api[_ -]?key|access[_ -]?token|token|password|secret|credential)\s*(?:is\s+|[:=]\s*)\S+|\b(?:token|password|secret|credential)\s+(?=[A-Za-z0-9_-]{8,}\b)(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]+|\bbearer\s+(?!token\b)[A-Za-z0-9._~+/-]{8,}|(?:密码|验证码|密钥|口令|令牌)(?:\s*(?:是|为|[:：=])\s*|\s+)\S+/iu.test(value);
 }
 
+const OVERLAP_STOPWORDS = new Set(["the", "and", "for", "with", "how", "what", "why", "who", "when", "where", "are", "is"]);
+const CJK_STOP_PHRASES = /(?:是什么|为什么|怎么|怎样|如何|是否|可以|能否|多少|哪里|哪些|哪个|一下|请问|这个|那个|知道|最近|现在|目前|关于|问题|进展|回答|这样|那样|找不到|没有|不是|还是|或者|以及|一个|一些|什么|的|了|吗|呢|啊|呀|吧)/gu;
+
+function proposalTokens(value: string): string[] {
+  return value
+    .toLocaleLowerCase()
+    .split(/[\s./\-_,，。！？；：、()（）[\]【】「」《》"'`]+/u)
+    .filter(Boolean);
+}
+
+function hasGroundedOverlap(tokens: readonly string[], normalizedQuestion: string, canonicalTerms: readonly string[]): boolean {
+  for (const token of tokens) {
+    if (token.length < 2) continue;
+    if (/^[a-z0-9]+$/u.test(token)) {
+      if (!OVERLAP_STOPWORDS.has(token) && (normalizedQuestion.includes(token) || canonicalTerms.includes(token))) return true;
+      continue;
+    }
+    const stripped = token.replace(CJK_STOP_PHRASES, " ");
+    for (const run of stripped.match(/\p{Script=Han}{2,}/gu) ?? []) {
+      if (normalizedQuestion.includes(run)) return true;
+      for (let i = 0; i <= run.length - 2; i++) {
+        if (normalizedQuestion.includes(run.slice(i, i + 2))) return true;
+      }
+    }
+    for (const ascii of stripped.match(/[a-z0-9]{2,}/gu) ?? []) {
+      if (!OVERLAP_STOPWORDS.has(ascii) && (normalizedQuestion.includes(ascii) || canonicalTerms.includes(ascii))) return true;
+    }
+  }
+  return false;
+}
+
 export class SafePublicQuery {
   value(): string { return queryValues.get(this)!; }
 
@@ -84,9 +115,12 @@ export class SafePublicQuery {
     if (!isSafeQuery(query) || hasPrivateCredential(question) || /\b\d{5,}\b/u.test(question)) return undefined;
     const normalizedQuestion = question.toLocaleLowerCase();
     const canonicalTerms = VOCABULARY.filter(([, pattern]) => pattern.test(question)).flatMap(([term]) => term.toLocaleLowerCase().split(" "));
-    const words = query.split(" ").map(term => term.toLocaleLowerCase());
-    if (!normalizedQuestion.includes(query.toLocaleLowerCase()) && words.some(term => !normalizedQuestion.includes(term) && !canonicalTerms.includes(term))) {
-      if (!words.some(term => term.length > 1 && (normalizedQuestion.includes(term) || canonicalTerms.includes(term)))) return undefined;
+    const tokens = proposalTokens(query);
+    if (!tokens.length) return undefined;
+    const allGrounded = normalizedQuestion.includes(query.toLocaleLowerCase())
+      || tokens.every(term => normalizedQuestion.includes(term) || canonicalTerms.includes(term));
+    if (!allGrounded) {
+      if (!hasGroundedOverlap(tokens, normalizedQuestion, canonicalTerms)) return undefined;
       return this.fromProposal(question, question);
     }
     return new SafePublicQuery(query, queryGuard);
@@ -145,6 +179,8 @@ export class PublicHttpFetcher {
   static forTesting(resolver: DnsResolver, dial: HttpDial, options: FetcherOptions = {}): PublicHttpFetcher {
     return new PublicHttpFetcher(options, { token: testHookToken, resolver, dial });
   }
+
+  get timeoutMs(): number { return this.#timeoutMs; }
 
   async fetch(url: string): Promise<PageData> {
     return this.fetchByDeadline(url, Date.now() + this.#timeoutMs);
@@ -508,12 +544,27 @@ export type SupplementResult = (
   | Readonly<{ status: "temporary-failure"; phase: "search" | "page"; reason: PublicWebErrorCode; httpStatus?: number }>
 ) & Readonly<{ pageFailures?: readonly PageReadFailure[] }>;
 
+const BLOCKING_PAGE = /\b(?:access denied|attention required|checking your browser|verify (?:that )?you are human|just a moment|enable javascript and cookies|403 forbidden|request (?:was )?blocked|cloudflare ray id|sorry, you have been blocked|complete the captcha)\b|访问被拒绝|请完成人机验证/iu;
+const UNSUPPORTED_BROWSER_PAGE = /\b(?:update your browser|unsupported browser|browser that isn['’]t supported)\b|请升级浏览器|不支持当前浏览器/iu;
+const LOADING_STUB_PAGE = /^(?:please wait|loading|redirecting|just a second|请稍候|正在跳转|加载中)[\s.。…!！]*$/iu;
+
+export function isUnusableWebPage(title: string, text: string, url?: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || !/\p{L}/u.test(trimmed)) return true;
+  const combined = `${title}\n${trimmed}`;
+  if (BLOCKING_PAGE.test(combined)) return true;
+  if (url && /\/unsupportedbrowser(?:[/?#]|$)/iu.test(url)) return true;
+  if (trimmed.length <= 600 && UNSUPPORTED_BROWSER_PAGE.test(combined)) return true;
+  if (trimmed.length <= 80 && LOADING_STUB_PAGE.test(trimmed)) return true;
+  if (/^-\s*YouTube$/iu.test(title.trim()) && trimmed.length < 300 && /About\s*Press\s*Copyright/iu.test(trimmed)) return true;
+  return false;
+}
+
 function searchExcerpt(candidate: SearchCandidate, error?: PublicWebError): SearchPage | undefined {
   if (!candidate.content || (error && !["challenge", "http-status", "too-large", "unsupported-content-type", "invalid-response"].includes(error.code))) return undefined;
   const { title, url } = candidate;
   const text = readableText(candidate.content);
-  const blockingPage = /\b(?:access denied|attention required|checking your browser|verify (?:that )?you are human|just a moment|enable javascript and cookies|403 forbidden|request (?:was )?blocked|cloudflare ray id|sorry, you have been blocked|complete the captcha)\b|访问被拒绝|请完成人机验证/iu;
-  if (!/\p{L}/u.test(text) || blockingPage.test(`${title ?? ""}\n${text}`) ||
+  if (isUnusableWebPage(title ?? "", text, url) ||
       hasPrivateCredential(text) || hasPrivateCredential(title ?? "")) return undefined;
   const source = new URL(url);
   if ([...source.searchParams].some(([name, value]) => hasPrivateCredential(`${name}=${value}`))) return undefined;
@@ -583,13 +634,15 @@ export class TavilySearch {
       seenCandidates.add(canonical.href);
       return [{ ...result, url, candidate: index + 1 }];
     });
-    const settled = await Promise.allSettled(attempted.map(result => this.#fetcher.fetchByDeadline(result.url, deadline, signal)));
+    const pageBudgetMs = Math.min(this.#fetcher.timeoutMs, SEARCH_BUDGET.supplementPageTimeoutMs, this.#timeoutMs);
+    const pageDeadline = Math.min(deadline, Date.now() + pageBudgetMs);
+    const settled = await Promise.allSettled(attempted.map(result => this.#fetcher.fetchByDeadline(result.url, pageDeadline, signal)));
     const pages: SearchPage[] = [];
     const excerpts: SearchPage[] = [];
     const pageFailures: PageReadFailure[] = [];
     for (const [index, result] of settled.entries()) {
       const candidate = attempted[index]!;
-      if (result.status === "fulfilled" && result.value.text) {
+      if (result.status === "fulfilled" && !isUnusableWebPage(result.value.title, result.value.text, result.value.url)) {
         pages.push(result.value);
         continue;
       }

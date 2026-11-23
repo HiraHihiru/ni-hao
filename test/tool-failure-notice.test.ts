@@ -297,3 +297,30 @@ test('a later model request failure retains its established notice over an earli
     assertNotice(f);
   } finally { f.store.close(); }
 });
+
+test('option clarification after partial sibling page failure omits the insufficient-evidence banner', async () => {
+  const f = fixture((_evidence, step) => step === 1 ? { kind: 'local-search', query: '今年10月新番' }
+    : step === 2 ? { kind: 'search', query: '今年10月新番' }
+    : { kind: 'clarify', task: 'current', text: '请选择年份', options: ['2026年10月新番', '2025年10月新番'] }, {
+    kind: 'evidence',
+    evidence: [{ id: 'web:1', kind: 'web', title: '2026年10月新番', locator: '公开网页', text: '2026年10月新番列表。', url: 'https://example.org/2026' }],
+    pageFailures: [{ candidate: 2, code: 'http-status', httpStatus: 403 }],
+  });
+  try {
+    await f.app.handle(event(1, '今年10月新番，热度比较高的有哪些'));
+    assert.equal(f.sent[0], '请确认你指的是以下哪个对象或条件。\n1. 2026年10月新番\n2. 2025年10月新番');
+  } finally { f.store.close(); }
+});
+
+test('punctuation-equivalent public queries are deduplicated within one turn', async () => {
+  const f = fixture((_evidence, step) => step === 1 ? { kind: 'search', query: '今年10月新番 热度比较高的有哪些' }
+    : step === 2 ? { kind: 'search', query: '今年10月新番，热度比较高的有哪些' }
+    : { kind: 'unknown' }, {
+    kind: 'evidence',
+    evidence: [{ id: 'web:1', kind: 'web', title: '2026年10月新番', locator: '公开网页', text: '片单信息。', url: 'https://example.org/2026' }],
+  });
+  try {
+    await f.app.handle(event(1, '请搜索今年10月新番，热度比较高的有哪些'));
+    assert.equal(f.searches.length, 1);
+  } finally { f.store.close(); }
+});

@@ -344,3 +344,58 @@ test('without main every top-level article is kept once', async () => {
   assert.match(text, /SECOND_ARTICLE_GUIDANCE/);
   assert.equal(text.match(/NESTED_ONCE/g)?.length, 1);
 });
+
+test('SafePublicQuery accepts grounded punctuation/CJK rewrites without leaking extra terms or stopwords', () => {
+  const linuxFallback = SafePublicQuery.fromProposal('你知道linux do吗，我想注册一个账号', 'linux.do 论坛 注册账号');
+  assert.equal(linuxFallback?.value(), '你知道linux do吗，我想注册一个账号');
+
+  const linuxDirect = SafePublicQuery.fromProposal('你知道linux do吗，我想注册一个账号', 'linux.do 注册 账号');
+  assert.equal(linuxDirect?.value(), 'linux.do 注册 账号');
+
+  const animeFallback = SafePublicQuery.fromProposal('今年10月新番，热度比较高的有哪些', '2025年10月新番 热度最高 排行');
+  assert.equal(animeFallback?.value(), '今年10月新番，热度比较高的有哪些');
+
+  const riemannFallback = SafePublicQuery.fromProposal('黎曼猜想，最近进展怎么样', '黎曼猜想最近的进展');
+  assert.equal(riemannFallback?.value(), '黎曼猜想，最近进展怎么样');
+
+  assert.equal(SafePublicQuery.fromProposal('为什么这样回答，你找不到吗', 'P vs NP 问题 最新进展 2025'), undefined);
+  assert.equal(SafePublicQuery.fromProposal('项目状态是什么', '商业机密是什么'), undefined);
+});
+
+test('supplement rejects browser-gate and JS-shell pages so real sibling excerpts survive', async () => {
+  const results = [
+    { url: 'https://www.youtube.com/watch?v=dqdYDKs1rA0', title: '黎曼猜想视频', content: '视频简介' },
+    { url: 'https://www.facebook.com/unsupportedbrowser', title: 'Update Your Browser', content: 'Update Your Browser' },
+    { url: 'https://juejin.cn/post/7550510338112356361', title: 'juejin.cn', content: '掘金正文摘录：需要邀请码注册。' },
+    { url: 'https://example.org/riemann-progress', title: '黎曼猜想最新下界进展', content: '研究团队将临界线上零点比例下界提高到 67.2%。' },
+  ];
+  const { fetcher } = harness([
+    { headers: { 'content-type': 'application/json' }, chunks: [JSON.stringify({ results })] },
+    { chunks: ['<title>- YouTube</title><body>AboutPressCopyrightContact usCreatorsAdvertiseDevelopersTermsPrivacyPolicy & SafetyHow YouTube worksTest new featuresNFL Sunday Ticket© 2026 Google LLC</body>'] },
+    { chunks: ['<title>Update Your Browser</title><body>Update Your Browser You’re using a web browser that isn’t supported by Facebook.</body>'] },
+    { chunks: ['<title>juejin.cn</title><body>Please wait...</body>'] },
+    { status: 403, headers: { 'content-type': 'text/html', 'cf-mitigated': 'challenge' }, chunks: ['blocked'] },
+  ]);
+  const res = await new TavilySearch({ apiKey: 'synthetic' }, fetcher).supplement('黎曼猜想，最近进展怎么样');
+  assert.equal(res.status, 'evidence');
+  if (res.status !== 'evidence') return;
+  assert.ok(res.pages.some(page => page.url === 'https://example.org/riemann-progress' && page.source === 'search-excerpt'));
+  assert.ok(res.pages.every(page => page.title !== 'Update Your Browser' && page.title !== '- YouTube' && page.text !== 'Please wait...'));
+});
+
+test('supplement enforces per-page fetcher timeout without blocking for the full supplement window', async () => {
+  const results = [
+    { url: 'https://fast.example/article' },
+    { url: 'https://hung.example/article' },
+  ];
+  const { fetcher } = harness([
+    { headers: { 'content-type': 'application/json' }, chunks: [JSON.stringify({ results })] },
+    { headers: { 'content-type': 'text/plain' }, chunks: ['Fast readable article content.'] },
+    { headers: { 'content-type': 'text/plain' }, wait: 400, chunks: ['Too slow'] },
+  ], publicDns, { timeoutMs: 40 });
+  const started = Date.now();
+  const res = await new TavilySearch({ apiKey: 'synthetic', timeoutMs: 2000 }, fetcher).supplement('Fast readable');
+  const elapsed = Date.now() - started;
+  assert.equal(res.status, 'evidence');
+  assert.ok(elapsed < 350, `expected per-page cap < 350ms, got ${elapsed}ms`);
+});

@@ -432,7 +432,7 @@ export class Assistant {
                 }
                 action = { ...action, text: '请确认你指的是以下哪个对象或条件。', options };
               }
-              if (action.kind === 'clarify' && (publicSearchFailed || publicPageIncomplete)) action = { ...action, text: `${publicFailureNotice()}\n\n${action.options.length ? action.text : '请补充需要查证的具体对象名称或官网链接。'}` };
+              if (action.kind === 'clarify' && (publicSearchFailed || (publicPageIncomplete && !action.options.length))) action = { ...action, text: `${publicFailureNotice()}\n\n${action.options.length ? action.text : '请补充需要查证的具体对象名称或官网链接。'}` };
               text = formatReplyText(action.text, question.text);
               outcome({ semantic: action.kind, delivery: 'not-attempted', reason: action.kind === 'clarify' && publicSearchFailed ? 'supplement-error' : 'complete' });
               if (action.kind === 'clarify') {
@@ -460,7 +460,7 @@ export class Assistant {
                 finished = true; return { done: true };
               }
               const valid = hasValidAnswerEvidence(action.text, action.evidenceIds, evidence);
-              if (!valid && repair('invalid-citation', '答案引用不合法。只通过evidenceIds引用本轮来源，正文不要写cite标记或内部handle；讨论先前回复用contextual conversation及当前replyId。外部事实仍须检索。')) return { done: false };
+              if (!valid && repair('invalid-citation', '答案引用不合法。只通过evidenceIds引用本轮来源，正文不要写未在已引用来源中出现的链接、cite标记或内部handle；讨论先前回复用contextual conversation及当前replyId。外部事实仍须检索。')) return { done: false };
               if (valid && evidence.length) {
                 if (step + bootstrapSteps >= SEARCH_BUDGET.steps) {
                   text = '本次处理步数已用尽，尚未完成问题确认，请重新提问。';
@@ -674,7 +674,7 @@ export class Assistant {
               semantic = false; finished = true; return { done: true };
             }
             const query = plannedQuery.value();
-            const queryKey = query.toLocaleLowerCase();
+            const queryKey = query.toLocaleLowerCase().replace(/[\s，。！？；：、,!?]+/gu, ' ').trim();
             if (publicQueries.has(queryKey)) { lastToolResult = 'denied'; feedback = { code: 'tool-result', message: '该公开查询已执行，不能重复同一请求。请换合法查询、使用已有资料或说明限制。' }; return { done: false }; }
             publicQueries.add(queryKey);
             started = performance.now();

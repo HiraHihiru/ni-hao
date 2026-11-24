@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { OpenAIModel, groundedMessages } from '../src/model/model.ts';
-import { PromptTurn, PROMPT_REQUEST_BYTES, promptHandle } from '../src/agent/prompt-context.ts';
+import { PromptTurn, PROMPT_REQUEST_BYTES, formatExecutionTime, promptHandle } from '../src/agent/prompt-context.ts';
 import { confirmedConversation, conversationSchema } from '../src/memory/conversation.ts';
 import type { ConversationState } from '../src/memory/conversation.ts';
 import type { AgentContext, Evidence } from '../src/agent/domain.ts';
@@ -184,4 +184,77 @@ test('compatible endpoint can omit provider schema while retaining local validat
   assert.equal(wires.length, 2, 'invalid output must not cause an automatic retry');
   const schemaModel = new OpenAIModel({ apiKey: 'synthetic', model: 'gpt-6-luna', baseUrl: 'https://example.invalid' });
   assert.notEqual(model.promptIdentity, schemaModel.promptIdentity);
+});
+
+test('formatExecutionTime renders exact local date, time, and offset without throwing on invalid timezone', () => {
+  assert.deepEqual(
+    formatExecutionTime(Date.parse('2026-07-02T10:00:00+08:00'), 'Asia/Shanghai'),
+    { currentDate: '2026-07-02', currentTime: '2026-07-02T10:00:00+08:00', timeZone: 'Asia/Shanghai' },
+  );
+  assert.deepEqual(
+    formatExecutionTime(Date.parse('2026-06-30T23:30:00+08:00'), 'Asia/Shanghai'),
+    { currentDate: '2026-06-30', currentTime: '2026-06-30T23:30:00+08:00', timeZone: 'Asia/Shanghai' },
+  );
+  const utcDayBoundary = Date.parse('2026-07-01T00:30:00+08:00');
+  assert.deepEqual(
+    formatExecutionTime(utcDayBoundary, 'Asia/Shanghai'),
+    { currentDate: '2026-07-01', currentTime: '2026-07-01T00:30:00+08:00', timeZone: 'Asia/Shanghai' },
+  );
+  assert.deepEqual(
+    formatExecutionTime(utcDayBoundary, 'UTC'),
+    { currentDate: '2026-06-30', currentTime: '2026-06-30T16:30:00Z', timeZone: 'UTC' },
+  );
+  assert.deepEqual(
+    formatExecutionTime(Date.parse('2026-07-01T02:30:00Z'), 'America/Los_Angeles'),
+    { currentDate: '2026-06-30', currentTime: '2026-06-30T19:30:00-07:00', timeZone: 'America/Los_Angeles' },
+  );
+  assert.deepEqual(
+    formatExecutionTime(Date.parse('2026-07-02T00:00:00.789+08:00'), 'Asia/Shanghai'),
+    { currentDate: '2026-07-02', currentTime: '2026-07-02T00:00:00+08:00', timeZone: 'Asia/Shanghai' },
+  );
+  const fallback = formatExecutionTime(Date.parse('2026-07-02T10:00:00+08:00'), 'Invalid/TimeZone');
+  assert.match(fallback.currentDate, /^\d{4}-\d{2}-\d{2}$/);
+  assert.match(fallback.currentTime, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/);
+  assert.notEqual(fallback.timeZone, 'Invalid/TimeZone');
+});
+
+test('PromptTurn and groundedMessages emit readable execution time only when now is finite and keep checkpointed prefix clean', () => {
+  const now = Date.parse('2026-07-02T10:00:00+08:00');
+  const conversation: ConversationState = { history: [] };
+  const turn = new PromptTurn({ format: 'test', revision: 0, key: 'clock', question: '新规是否已生效？', preferences: [], conversation });
+  const timed = turn.request([], [], { toolPolicy: { publicWeb: 'allowed' }, toolsUsed: [], step: 1, now, timeZone: 'Asia/Shanghai' });
+  const control = JSON.parse(timed.blocks.at(-1)!.json);
+  assert.equal(timed.blocks.at(-1)!.checkpoint, false);
+  assert.equal(control.execution.now, now);
+  assert.equal(control.execution.currentDate, '2026-07-02');
+  assert.equal(control.execution.currentTime, '2026-07-02T10:00:00+08:00');
+  assert.equal(control.execution.timeZone, 'Asia/Shanghai');
+
+  const checkpointed = timed.blocks.filter(block => block.checkpoint);
+  assert.deepEqual(checkpointed.map(block => JSON.parse(block.json).kind), ['base', 'round']);
+  for (const block of checkpointed) assert.doesNotMatch(block.json, /currentDate|currentTime|1782957600000/);
+
+  const confirmed = confirmedConversation(conversation, '新规是否已生效？', '已生效。');
+  const epoch = turn.confirmed('已生效。', confirmed);
+  assert(epoch);
+  assert.doesNotMatch(JSON.stringify(epoch), /currentDate|currentTime|1782957600000/);
+
+  const groundedWithNow = JSON.parse(groundedMessages('新规是否已生效？', [], { toolPolicy: { publicWeb: 'allowed' }, toolsUsed: [], step: 1, now, timeZone: 'Asia/Shanghai' })[1].content);
+  assert.equal(groundedWithNow.execution.now, now);
+  assert.equal(groundedWithNow.execution.currentDate, '2026-07-02');
+  assert.equal(groundedWithNow.execution.currentTime, '2026-07-02T10:00:00+08:00');
+  assert.equal(groundedWithNow.execution.timeZone, 'Asia/Shanghai');
+
+  const untimedTurn = new PromptTurn({ format: 'test', revision: 0, key: 'untimed', question: '合成问题', preferences: [], conversation });
+  const untimedControl = JSON.parse(untimedTurn.request([], [], { toolPolicy: { publicWeb: 'allowed' }, toolsUsed: [], step: 1, timeZone: 'Asia/Shanghai' }).blocks.at(-1)!.json);
+  assert.equal('now' in untimedControl.execution, false);
+  assert.equal('currentDate' in untimedControl.execution, false);
+  assert.equal('currentTime' in untimedControl.execution, false);
+  assert.equal(untimedControl.execution.timeZone, 'Asia/Shanghai');
+
+  const groundedWithoutNow = JSON.parse(groundedMessages('合成问题', [], { toolPolicy: { publicWeb: 'allowed' }, toolsUsed: [], step: 1 })[1].content);
+  assert.equal('now' in groundedWithoutNow.execution, false);
+  assert.equal('currentDate' in groundedWithoutNow.execution, false);
+  assert.equal('currentTime' in groundedWithoutNow.execution, false);
+  assert.equal('timeZone' in groundedWithoutNow.execution, false);
 });

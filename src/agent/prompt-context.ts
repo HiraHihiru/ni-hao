@@ -22,6 +22,50 @@ const digest = (value: string) => createHash('sha256').update(value).digest('hex
 const historyDigest = (conversation: ConversationState) => digest(JSON.stringify({ history: conversation.history, ...(conversation.pending ? { pending: conversation.pending } : {}) }));
 export const promptHandle = (turn: string, id: string) => `${turn}/${id}`;
 
+export interface ExecutionTime {
+  currentDate: string;
+  currentTime: string;
+  timeZone: string;
+}
+
+function resolveExecutionTimeFormatter(timeZone?: string): { formatter: Intl.DateTimeFormat; timeZone: string } {
+  const options: Intl.DateTimeFormatOptions = {
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+    hourCycle: 'h23',
+  };
+  const fallback = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const candidate = timeZone?.trim();
+  if (candidate) {
+    try {
+      return { formatter: new Intl.DateTimeFormat('en-CA', { ...options, timeZone: candidate }), timeZone: candidate };
+    } catch {
+      // Invalid timeZone falls back to runtime default/UTC so prompt construction never throws.
+    }
+  }
+  return { formatter: new Intl.DateTimeFormat('en-CA', { ...options, timeZone: fallback }), timeZone: fallback };
+}
+
+export function formatExecutionTime(now: number, timeZone?: string): ExecutionTime {
+  const { formatter, timeZone: tz } = resolveExecutionTimeFormatter(timeZone);
+  const parts = new Map(formatter.formatToParts(now).map(part => [part.type, part.value]));
+  const part = (type: Intl.DateTimeFormatPartTypes, width = 2) => (parts.get(type) ?? '').padStart(width, '0');
+  const year = part('year', 4);
+  const month = part('month');
+  const day = part('day');
+  const hour = part('hour');
+  const minute = part('minute');
+  const second = part('second');
+  const offsetMinutes = Math.round((Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute), Number(second)) - Math.floor(now / 1000) * 1000) / 60000);
+  const sign = offsetMinutes < 0 ? '-' : '+';
+  const absMinutes = Math.abs(offsetMinutes);
+  const offset = offsetMinutes === 0
+    ? 'Z'
+    : `${sign}${String(Math.floor(absMinutes / 60)).padStart(2, '0')}:${String(absMinutes % 60).padStart(2, '0')}`;
+  const currentDate = `${year}-${month}-${day}`;
+  return { currentDate, currentTime: `${currentDate}T${hour}:${minute}:${second}${offset}`, timeZone: tz };
+}
+
 export class PromptTurn {
   private blocks: PromptBlock[];
   private seen = new Set<string>();
@@ -72,7 +116,10 @@ export class PromptTurn {
       if (added.length) this.append({ kind, turn: this.turn, items: added.map(item => ({ ...item, id: promptHandle(this.turn, item.id) })) }, true);
     }
     if (execution.feedback || execution.replies?.length) this.append({ kind: 'context', turn: this.turn, feedback: execution.feedback, replies: execution.replies }, false);
-    const status = { toolPolicy: execution.toolPolicy, step: execution.step, now: execution.now, ...(execution.timeZone ? { timeZone: execution.timeZone } : {}), toolsUsed: [...execution.toolsUsed], lastToolResult: execution.lastToolResult, lastActionInvalid: execution.lastActionInvalid };
+    const timing = typeof execution.now === 'number' && Number.isFinite(execution.now)
+      ? { now: execution.now, ...formatExecutionTime(execution.now, execution.timeZone) }
+      : { ...(execution.timeZone ? { timeZone: execution.timeZone } : {}) };
+    const status = { toolPolicy: execution.toolPolicy, step: execution.step, ...timing, toolsUsed: [...execution.toolsUsed], lastToolResult: execution.lastToolResult, lastActionInvalid: execution.lastActionInvalid };
     this.append({ kind: 'control', turn: this.turn, execution: status, evidenceIds: evidence.map(item => promptHandle(this.turn, item.id)), historyIds: recalled.map(item => promptHandle(this.turn, item.id)) }, false);
   }
 

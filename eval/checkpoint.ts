@@ -2,10 +2,21 @@ import { closeSync, fsyncSync, mkdirSync, openSync, renameSync, unlinkSync, writ
 import { dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-export function reserveReport(filename: string) {
+export interface ReserveReportOptions {
+  allowExisting?: boolean;
+}
+
+export interface ReportWriter {
+  write(value: unknown): void;
+  close(): void;
+}
+
+export function reserveReport(filename: string, options?: ReserveReportOptions): ReportWriter {
   const target = resolve(filename);
   mkdirSync(dirname(target), { recursive: true });
-  closeSync(openSync(target, 'wx'));
+  if (!options?.allowExisting) {
+    closeSync(openSync(target, 'wx'));
+  }
   let closed = false;
   return {
     write(value: unknown) {
@@ -19,4 +30,8 @@ export function reserveReport(filename: string) {
     },
     close() { closed = true; },
   };
+}
+
+export function openReportForResume(filename: string): ReportWriter {
+  return reserveReport(filename, { allowExisting: true });
 }

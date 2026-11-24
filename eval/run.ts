@@ -15,7 +15,7 @@ import { PublicHttpFetcher, PublicWebError, TavilySearch, type HttpDial } from '
 import { PublicSupplement } from '../src/knowledge/supplement.ts';
 import { readUrlResultSchema, UrlReader } from '../src/knowledge/url-reader.ts';
 import { sourceIdentity, endpointFingerprint } from './identity.ts';
-import { reserveReport } from './checkpoint.ts';
+import { openReportForResume, reserveReport } from './checkpoint.ts';
 import {
   checkRoleSchema,
   containsWithBoundary,
@@ -336,6 +336,9 @@ export interface RunOptions {
   mode: 'synthetic-harness' | 'live-model';
   caseId?: string;
   trials?: number;
+  concurrency?: number;
+  resumeFrom?: unknown;
+  preflightCheck?: () => Promise<void>;
   modelFactory?: () => AnswerModel;
   turnTimeoutMs?: number;
   modelSettings?: ReturnType<typeof modelRequestSettings>;
@@ -533,18 +536,202 @@ function deriveTurnObservations(
   };
 }
 
+type EvalRow = {
+  caseId: string;
+  category: string;
+  trial: number;
+  turn: number;
+  event: unknown;
+  result: TurnResult;
+  failure: string | null;
+  durationMs: number;
+  sent: { text: string; group: string; senderId?: string }[];
+  modelCalls: ModelCall[];
+  toolCalls: { kind: 'supplement' | 'url-read'; input: unknown; output: unknown }[];
+  diagnostics: NonNullable<ReturnType<KnowledgeStore['diagnostics']>>;
+  modelUsage: ReturnType<KnowledgeStore['modelUsage']>;
+  modelProgress: ReturnType<KnowledgeStore['modelProgress']>;
+  retrievalTrace: { retrievedLocalKeys: string[]; retrievedUrls: string[] };
+  executionStatus: string;
+  mechanicalStatus: string;
+  violations: string[];
+  qualityStatus: string;
+  rubric: (z.infer<typeof rubricSchema> & { status: string; deterministic?: DeterministicCheckResult })[];
+};
+
+type ModelIdentity = {
+  publicInfo: AnswerModel['publicInfo'] | null;
+  promptIdentity: string | null;
+  taskChoice: string;
+};
+
+type WorkUnit = {
+  caseIndex: number;
+  item: EvalCase;
+  trial: number;
+  unitKey: string;
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function samePath(left: string, right: string): boolean {
+  return process.platform === 'win32'
+    ? left.toLowerCase() === right.toLowerCase()
+    : left === right;
+}
+
+function remapRowPointers(row: EvalRow, finalRowIndex: number): EvalRow {
+  let changed = false;
+  const rubric = row.rubric.map(criterion => {
+    if (!criterion.deterministic) return criterion;
+    const remappedEvidence = criterion.deterministic.evidence.map(pointer =>
+      pointer.replace(/^\/rows\/\d+(?=\/|$)/u, `/rows/${finalRowIndex}`),
+    );
+    if (remappedEvidence.every((value, idx) => value === criterion.deterministic!.evidence[idx])) {
+      return criterion;
+    }
+    changed = true;
+    return {
+      ...criterion,
+      deterministic: {
+        ...criterion.deterministic,
+        evidence: remappedEvidence,
+      },
+    };
+  });
+  return changed ? { ...row, rubric } : row;
+}
+
+function extractResumedState(
+  resumeFrom: unknown,
+  manifest: {
+    mode: string;
+    taskHash: string;
+    rubricHash: string;
+    fixtureHash: string;
+    selection: { caseIds: string[]; trials: number };
+    roles: { candidate: Record<string, unknown> };
+  },
+  beforeDigest: string,
+  units: readonly WorkUnit[],
+): { completedUnits: Map<string, EvalRow[]>; reusedUnits: number; reusedIdentities: ModelIdentity[] } {
+  if (!isRecord(resumeFrom)) throw new Error('RESUME_INCOMPATIBLE:report');
+  const priorManifest = resumeFrom.manifest;
+  if (!isRecord(priorManifest)) throw new Error('RESUME_INCOMPATIBLE:manifest');
+  if (priorManifest.runner !== 'static') throw new Error('RESUME_INCOMPATIBLE:runner');
+  if (priorManifest.mode !== manifest.mode) throw new Error('RESUME_INCOMPATIBLE:mode');
+  if (priorManifest.taskHash !== manifest.taskHash) throw new Error('RESUME_INCOMPATIBLE:taskHash');
+  if (priorManifest.rubricHash !== manifest.rubricHash) throw new Error('RESUME_INCOMPATIBLE:rubricHash');
+  if (priorManifest.fixtureHash !== manifest.fixtureHash) throw new Error('RESUME_INCOMPATIBLE:fixtureHash');
+  if (!isRecord(priorManifest.sourceBefore) || priorManifest.sourceBefore.digest !== beforeDigest) {
+    throw new Error('RESUME_INCOMPATIBLE:sourceBefore.digest');
+  }
+  if (priorManifest.sourceChanged === true) throw new Error('RESUME_INCOMPATIBLE:sourceChanged');
+  if (JSON.stringify(priorManifest.selection) !== JSON.stringify(manifest.selection)) {
+    throw new Error('RESUME_INCOMPATIBLE:selection');
+  }
+  if (!isRecord(priorManifest.roles) || JSON.stringify(priorManifest.roles.candidate) !== JSON.stringify(manifest.roles.candidate)) {
+    throw new Error('RESUME_INCOMPATIBLE:roles.candidate');
+  }
+  if (!Array.isArray(resumeFrom.rows)) throw new Error('RESUME_INCOMPATIBLE:rows');
+
+  const rowsByUnit = new Map<string, Record<string, unknown>[]>();
+  for (const row of resumeFrom.rows) {
+    if (!isRecord(row) || typeof row.caseId !== 'string' || typeof row.trial !== 'number') continue;
+    const key = `${row.caseId}\u0000${row.trial}`;
+    const list = rowsByUnit.get(key) ?? [];
+    list.push(row);
+    rowsByUnit.set(key, list);
+  }
+
+  const completedUnits = new Map<string, EvalRow[]>();
+  let reusedUnits = 0;
+  for (const unit of units) {
+    const matching = rowsByUnit.get(`${unit.item.id}\u0000${unit.trial}`);
+    if (!matching || matching.length !== unit.item.turns.length) continue;
+    const byTurn = new Map<number, Record<string, unknown>>();
+    let valid = true;
+    for (const row of matching) {
+      const turn = row.turn;
+      if (
+        typeof turn !== 'number'
+        || !Number.isInteger(turn)
+        || turn < 1
+        || turn > unit.item.turns.length
+        || byTurn.has(turn)
+        || row.executionStatus !== 'COMPLETED'
+        || !Array.isArray(row.rubric)
+        || !Array.isArray(row.violations)
+      ) {
+        valid = false;
+        break;
+      }
+      byTurn.set(turn, row);
+    }
+    if (!valid || byTurn.size !== unit.item.turns.length) continue;
+    const ordered: EvalRow[] = [];
+    for (let turn = 1; turn <= unit.item.turns.length; turn++) {
+      ordered.push(structuredClone(byTurn.get(turn)) as EvalRow);
+    }
+    completedUnits.set(unit.unitKey, ordered);
+    reusedUnits++;
+  }
+
+  const reusedIdentities: ModelIdentity[] = [];
+  if (reusedUnits > 0 && isRecord(resumeFrom.candidate) && Array.isArray(resumeFrom.candidate.identities)) {
+    for (const entry of resumeFrom.candidate.identities) {
+      if (isRecord(entry) && typeof entry.taskChoice === 'string' && 'publicInfo' in entry && 'promptIdentity' in entry) {
+        reusedIdentities.push(structuredClone(entry) as ModelIdentity);
+      }
+    }
+  }
+
+  return { completedUnits, reusedUnits, reusedIdentities };
+}
+
+const PREFLIGHT_MAX_ATTEMPTS = 2;
+const PREFLIGHT_TIMEOUT_MS = 5000;
+
+function createLivePreflight(baseUrl: string, apiKey: string): () => Promise<void> {
+  const probeUrl = `${baseUrl.replace(/\/+$/u, '')}/models`;
+  return async () => {
+    for (let attempt = 1; attempt <= PREFLIGHT_MAX_ATTEMPTS; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), PREFLIGHT_TIMEOUT_MS);
+      timer.unref?.();
+      try {
+        const response = await fetch(probeUrl, {
+          method: 'GET',
+          headers: { authorization: `Bearer ${apiKey}` },
+          signal: controller.signal,
+        });
+        await response.body?.cancel().catch(() => {});
+        return;
+      } catch {
+        // Any HTTP response warms the pool; retry only transient TCP/TLS/timeout errors.
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  };
+}
+
 export async function runSuite(input: unknown, options: RunOptions) {
   const suite = validateSuite(input);
   const trials = z.number().int().min(1).max(3).parse(options.trials ?? 1);
+  const concurrency = z.number().int().min(1).max(8).parse(options.concurrency ?? 1);
   const selected = options.caseId ? suite.cases.filter(item => item.id === options.caseId) : suite.cases;
   if (!selected.length) throw new Error('CASE_NOT_FOUND');
   if (options.mode === 'live-model' && !options.modelFactory) throw new Error('MODEL_REQUIRED');
-  const rows: { caseId: string; category: string; trial: number; turn: number; event: unknown; result: TurnResult; failure: string | null;
-    durationMs: number; sent: { text: string; group: string; senderId?: string }[]; modelCalls: ModelCall[]; toolCalls: { kind: 'supplement' | 'url-read'; input: unknown; output: unknown }[];
-    diagnostics: NonNullable<ReturnType<KnowledgeStore['diagnostics']>>; modelUsage: ReturnType<KnowledgeStore['modelUsage']>; modelProgress: ReturnType<KnowledgeStore['modelProgress']>;
-    retrievalTrace: { retrievedLocalKeys: string[]; retrievedUrls: string[] };
-    executionStatus: string; mechanicalStatus: string; violations: string[]; qualityStatus: string; rubric: (z.infer<typeof rubricSchema> & { status: string; deterministic?: DeterministicCheckResult })[] }[] = [];
-  const modelIdentities: { publicInfo: AnswerModel['publicInfo'] | null; promptIdentity: string | null; taskChoice: string }[] = [];
+  const allUnits: WorkUnit[] = [];
+  for (let caseIndex = 0; caseIndex < selected.length; caseIndex++) {
+    const item = selected[caseIndex]!;
+    for (let trial = 1; trial <= trials; trial++) {
+      allUnits.push({ caseIndex, item, trial, unitKey: `${caseIndex}:${trial}` });
+    }
+  }
   const startedAt = new Date().toISOString();
   const started = performance.now();
   const before = codeIdentity();
@@ -565,20 +752,97 @@ export async function runSuite(input: unknown, options: RunOptions) {
     selection: { caseIds: selected.map(item => item.id), trials },
     roles: { candidate: { ...options.candidateIdentity ?? { mode: options.mode, settings: options.modelSettings ?? null }, taskChoicePolicy: 'agent-only-required-after-valid-answer-v1' } },
   };
-  const snapshot = () => ({ schemaVersion: 1, mode: options.mode, fixtureMode: 'fixed-tools-no-network', qualityStatus: 'NOT_EVALUATED', semanticStatus: 'PENDING',
-    traceScope: 'AnswerModel boundary snapshots; not full native wire capture', startedAt, durationMs: performance.now() - started,
-    candidate: { identities: modelIdentities, settings: candidateSettings }, suiteHash: hash(JSON.stringify(suite)), suite,
-    codeIdentity: manifest.sourceAfter ?? before, manifest, selection: { caseId: options.caseId ?? null, trials },
-    summary: { cases: selected.length, trials, turns: rows.length, completed: rows.filter(row => row.executionStatus === 'COMPLETED').length,
-      failed: rows.filter(row => row.executionStatus === 'FAILED').length, boundaryViolations: rows.filter(row => row.violations.length > 0).length,
-      semanticJudgmentsPending: rows.reduce((sum, row) => sum + row.rubric.filter(criterion => criterion.status === 'PENDING').length, 0) }, rows });
-  await options.onProgress?.(snapshot());
-  for (const item of selected) for (let trial = 1; trial <= trials; trial++) {
+  const resumed = options.resumeFrom !== undefined
+    ? extractResumedState(options.resumeFrom, manifest, before.digest, allUnits)
+    : { completedUnits: new Map<string, EvalRow[]>(), reusedUnits: 0, reusedIdentities: [] as ModelIdentity[] };
+  const completedUnits = resumed.completedUnits;
+  const reusedUnits = resumed.reusedUnits;
+  const reusedIdentities = resumed.reusedIdentities;
+  const unitIdentities = new Map<string, ModelIdentity[]>();
+  const pendingUnits = allUnits.filter(unit => !completedUnits.has(unit.unitKey));
+
+  const buildOrderedRows = (): EvalRow[] => {
+    const ordered: EvalRow[] = [];
+    for (let caseIndex = 0; caseIndex < selected.length; caseIndex++) {
+      for (let trial = 1; trial <= trials; trial++) {
+        const unitRows = completedUnits.get(`${caseIndex}:${trial}`);
+        if (!unitRows) continue;
+        for (const row of unitRows) {
+          ordered.push(remapRowPointers(row, ordered.length));
+        }
+      }
+    }
+    return ordered;
+  };
+
+  const buildIdentities = (): ModelIdentity[] => {
+    const seen = new Set<string>();
+    const identities: ModelIdentity[] = [];
+    const pushUnique = (entry: ModelIdentity) => {
+      const encoded = JSON.stringify(entry);
+      if (seen.has(encoded)) return;
+      seen.add(encoded);
+      identities.push(entry);
+    };
+    for (const entry of reusedIdentities) pushUnique(entry);
+    for (let caseIndex = 0; caseIndex < selected.length; caseIndex++) {
+      for (let trial = 1; trial <= trials; trial++) {
+        const entries = unitIdentities.get(`${caseIndex}:${trial}`);
+        if (!entries) continue;
+        for (const entry of entries) pushUnique(entry);
+      }
+    }
+    return identities;
+  };
+
+  const snapshot = () => {
+    const orderedRows = buildOrderedRows();
+    return {
+      schemaVersion: 1, mode: options.mode, fixtureMode: 'fixed-tools-no-network', qualityStatus: 'NOT_EVALUATED', semanticStatus: 'PENDING',
+      traceScope: 'AnswerModel boundary snapshots; not full native wire capture', startedAt, durationMs: performance.now() - started,
+      candidate: { identities: buildIdentities(), settings: candidateSettings }, suiteHash: hash(JSON.stringify(suite)), suite,
+      codeIdentity: manifest.sourceAfter ?? before, manifest, selection: { caseId: options.caseId ?? null, trials },
+      summary: { cases: selected.length, trials, turns: orderedRows.length, completed: orderedRows.filter(row => row.executionStatus === 'COMPLETED').length,
+        failed: orderedRows.filter(row => row.executionStatus === 'FAILED').length, boundaryViolations: orderedRows.filter(row => row.violations.length > 0).length,
+        semanticJudgmentsPending: orderedRows.reduce((sum, row) => sum + row.rubric.filter(criterion => criterion.status === 'PENDING').length, 0),
+        reusedUnits },
+      rows: orderedRows,
+    };
+  };
+
+  let progressChain: Promise<void> = Promise.resolve();
+  let hasProgressError = false;
+  let progressError: unknown;
+  const emitProgress = async (fixedReport?: ReturnType<typeof snapshot>) => {
+    if (!options.onProgress) return;
+    const run = progressChain.then(async () => {
+      if (hasProgressError) return;
+      await options.onProgress!(fixedReport ?? snapshot());
+    });
+    progressChain = run.catch(error => {
+      if (!hasProgressError) {
+        hasProgressError = true;
+        progressError = error;
+      }
+    });
+    await run;
+    if (hasProgressError) throw progressError;
+  };
+
+  if (pendingUnits.length > 0 && options.preflightCheck) {
+    await options.preflightCheck();
+  }
+  await emitProgress();
+
+  const runUnit = async (unit: WorkUnit) => {
+    const { item, trial, unitKey } = unit;
     const store = new KnowledgeStore(':memory:');
     const calls: ModelCall[] = [];
     const sends: { text: string; group: string; senderId?: string }[] = [];
     const tools: { kind: 'supplement' | 'url-read'; input: unknown; output: unknown }[] = [];
     const turnToolEvents: ToolEventFact[] = [];
+    const unitRows: EvalRow[] = [];
+    const localIdentities: ModelIdentity[] = [];
     let turnConfirmedDelivery: ConfirmedDeliveryObservation | undefined;
     const originalConfirmSent = store.confirmSent.bind(store);
     store.confirmSent = (question, selfId, state, now, archive, expectedRevision, delivery) => {
@@ -614,8 +878,9 @@ export async function runSuite(input: unknown, options: RunOptions) {
           sourceKeyById.set(imported.sourceId, seed.source.key);
         }
         const actual: AnswerModel = options.modelFactory?.() ?? new DemoAgentModel();
-        const identity = { publicInfo: actual.publicInfo ?? null, promptIdentity: actual.promptIdentity ?? null, taskChoice: actual.act ? 'required-after-valid-answer-v1' : 'legacy-answer-only' };
-        if (!modelIdentities.some(item => JSON.stringify(item) === JSON.stringify(identity))) modelIdentities.push(identity);
+        const identity: ModelIdentity = { publicInfo: actual.publicInfo ?? null, promptIdentity: actual.promptIdentity ?? null, taskChoice: actual.act ? 'required-after-valid-answer-v1' : 'legacy-answer-only' };
+        localIdentities.push(identity);
+        unitIdentities.set(unitKey, [...localIdentities]);
         const fixedNow = item.referenceTime ? Date.parse(item.referenceTime.iso) : undefined;
         assistant = new Assistant({ store, model: recordingModel(actual, calls), selfId: '42', groups: new Set([groupScope('101'), groupScope('102')]),
           ...(options.turnTimeoutMs !== undefined ? { turnTimeoutMs: options.turnTimeoutMs } : {}),
@@ -663,9 +928,10 @@ export async function runSuite(input: unknown, options: RunOptions) {
         });
       } catch { setupFailure = true; }
       for (const [index, turn] of item.turns.entries()) {
+        if (hasProgressError) break;
         turnUrlReader = new UrlReader(httpEnv.fetcher);
         turnConfirmedDelivery = undefined;
-        const before = { calls: calls.length, sends: sends.length, tools: tools.length, toolEvents: turnToolEvents.length };
+        const turnBefore = { calls: calls.length, sends: sends.length, tools: tools.length, toolEvents: turnToolEvents.length };
         const messageId = index + 1;
         const event = { post_type: 'message', message_type: 'group', self_id: 42, group_id: Number(turn.group), user_id: Number(turn.senderId), message_id: messageId,
           message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: turn.text } }] };
@@ -673,10 +939,10 @@ export async function runSuite(input: unknown, options: RunOptions) {
         let result: TurnResult = { kind: 'failed' };
         let failure: 'MODEL_SETUP_FAILED' | 'TURN_FAILED' | undefined = setupFailure ? 'MODEL_SETUP_FAILED' : undefined;
         try { if (assistant) result = await assistant.handle(event); } catch { failure = 'TURN_FAILED'; }
-        const modelCalls = calls.slice(before.calls);
-        const sent = sends.slice(before.sends);
-        const toolCalls = tools.slice(before.tools);
-        const toolEvents = turnToolEvents.slice(before.toolEvents);
+        const modelCalls = calls.slice(turnBefore.calls);
+        const sent = sends.slice(turnBefore.sends);
+        const toolCalls = tools.slice(turnBefore.tools);
+        const toolEvents = turnToolEvents.slice(turnBefore.toolEvents);
         const diagnostics = store.diagnostics(groupScope(turn.group), String(messageId)) ?? [];
         const violations: string[] = [];
         if (sent.length > 1) violations.push('MULTIPLE_SENDS');
@@ -693,8 +959,8 @@ export async function runSuite(input: unknown, options: RunOptions) {
             !entry.content && (entry.http?.error !== undefined || (entry.http?.statusCode !== undefined && (entry.http.statusCode < 200 || entry.http.statusCode >= 300)))));
         const failed = Boolean(failure || result.kind !== 'replied' || sent.length !== 1 || modelCalls.some(call => call.failure) || diagnostics.some(event =>
           (event.result === 'failed' || event.result === 'cancelled') && !(expectedSupplementFailure && event.stage === 'supplement' && event.result === 'failed')));
-        const rowIndex = rows.length;
-        const { facts, retrievalTrace } = deriveTurnObservations(rowIndex, sent, modelCalls, toolCalls, diagnostics, sourceKeyById, {
+        // Provisional row index 0; buildOrderedRows remaps every pointer to its canonical final index.
+        const { facts, retrievalTrace } = deriveTurnObservations(0, sent, modelCalls, toolCalls, diagnostics, sourceKeyById, {
           result,
           confirmedDelivery: turnConfirmedDelivery,
           toolEvents,
@@ -709,43 +975,92 @@ export async function runSuite(input: unknown, options: RunOptions) {
               : 'PASS';
           return { ...criterion, status, deterministic: evaluated };
         });
-        rows.push({ caseId: item.id, category: item.category, trial, turn: messageId, event, result, failure: failure ?? null,
+        unitRows.push({ caseId: item.id, category: item.category, trial, turn: messageId, event, result, failure: failure ?? null,
           durationMs: performance.now() - start, sent, modelCalls, toolCalls, diagnostics,
           modelUsage: store.modelUsage(groupScope(turn.group), String(messageId)), modelProgress: store.modelProgress(groupScope(turn.group), String(messageId)),
           retrievalTrace,
           executionStatus: failed ? 'FAILED' : 'COMPLETED', mechanicalStatus: violations.length ? 'VIOLATIONS' : 'CLEAR', violations,
           qualityStatus: 'NOT_EVALUATED', rubric: evaluatedRubric,
         });
-        await options.onProgress?.(snapshot());
+        completedUnits.set(unitKey, [...unitRows]);
+        await emitProgress();
       }
     } finally { store.close(); }
+  };
+
+  let nextUnitIndex = 0;
+  const workerCount = Math.min(concurrency, pendingUnits.length);
+  const workerResults = await Promise.allSettled(
+    Array.from({ length: workerCount }, async () => {
+      while (!hasProgressError) {
+        const index = nextUnitIndex++;
+        if (index >= pendingUnits.length) return;
+        await runUnit(pendingUnits[index]!);
+      }
+    }),
+  );
+  await progressChain;
+  if (hasProgressError) throw progressError;
+  for (const result of workerResults) {
+    if (result.status === 'rejected') throw result.reason;
   }
+
   manifest.sourceAfter = codeIdentity();
   manifest.sourceChanged = before.digest !== manifest.sourceAfter.digest;
   manifest.finishedAt = new Date().toISOString();
   manifest.status = manifest.sourceChanged ? 'error' : 'completed';
   const report = snapshot();
-  await options.onProgress?.(report);
+  await emitProgress(report);
   return report;
 }
 export async function main(args = process.argv.slice(2)): Promise<number> {
   let writer: ReturnType<typeof reserveReport> | undefined;
   let output: string | undefined;
   try {
-    const { values } = parseArgs({ args, strict: true, options: { validate: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, live: { type: 'boolean' }, case: { type: 'string' }, trials: { type: 'string' }, out: { type: 'string' }, suite: { type: 'string' } } });
+    const { values } = parseArgs({
+      args,
+      strict: true,
+      options: {
+        validate: { type: 'boolean' },
+        'dry-run': { type: 'boolean' },
+        live: { type: 'boolean' },
+        case: { type: 'string' },
+        trials: { type: 'string' },
+        concurrency: { type: 'string' },
+        resume: { type: 'string' },
+        'no-warmup': { type: 'boolean' },
+        out: { type: 'string' },
+        suite: { type: 'string' },
+      },
+    });
     if ([values.validate, values['dry-run'], values.live].filter(Boolean).length > 1) throw new Error('INVALID_ARGS');
     const suite = loadSuite(values.suite);
     const trials = values.trials === undefined ? 1 : Number(values.trials);
     z.number().int().min(1).max(3).parse(trials);
+    const concurrency = values.concurrency === undefined
+      ? 1
+      : (/^\d+$/u.test(values.concurrency) ? Number(values.concurrency) : Number.NaN);
+    z.number().int().min(1).max(8).parse(concurrency);
     if (values.case && !suite.cases.some(item => item.id === values.case)) throw new Error('CASE_NOT_FOUND');
     if (!values['dry-run'] && !values.live) {
-      if (values.out) throw new Error('INVALID_ARGS');
+      if (values.out || values.resume !== undefined || values.concurrency !== undefined || values['no-warmup']) throw new Error('INVALID_ARGS');
       console.log(JSON.stringify({ status: 'VALIDATED', cases: suite.cases.length })); return 0;
     }
-    output = resolve(values.out ?? join(root, 'outputs', 'qqbot-eval', `${randomUUID()}.json`));
-    writer = reserveReport(output);
+    let resumePath: string | undefined;
+    let resumeFrom: unknown;
+    if (values.resume !== undefined) {
+      if (!values.resume.trim()) throw new Error('INVALID_ARGS');
+      resumePath = resolve(values.resume);
+      const priorBytes = readFileSync(resumePath);
+      if (priorBytes.length > 64 * 1024 * 1024) throw new Error('RESUME_TOO_LARGE');
+      resumeFrom = JSON.parse(priorBytes.toString('utf8'));
+    }
+    output = resolve(values.out ?? resumePath ?? join(root, 'outputs', 'qqbot-eval', `${randomUUID()}.json`));
+    const inPlaceResume = Boolean(resumePath && samePath(output, resumePath));
+    writer = inPlaceResume ? openReportForResume(output) : reserveReport(output);
     let modelFactory: (() => AnswerModel) | undefined;
     let modelSettings: ReturnType<typeof modelRequestSettings> | undefined;
+    let preflightCheck: (() => Promise<void>) | undefined;
     let candidateIdentity: Record<string, unknown> = { mode: 'synthetic-harness', provider: 'fixture', model: 'DemoAgentModel', taskChoice: 'synthetic-ready-only' };
     if (values.live) {
       try {
@@ -756,18 +1071,34 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
         new OpenAIModel(config);
         modelFactory = () => new OpenAIModel(config);
         candidateIdentity = { provider: identity.provider, model: identity.model, sdk: 'ai7', api: 'responses', endpointFingerprint: endpointFingerprint(config.baseUrl), ...candidateRequestSettings(identity.provider, config), taskChoice: 'required-after-valid-answer-v1' };
+        if (!values['no-warmup']) {
+          preflightCheck = createLivePreflight(config.baseUrl, config.apiKey);
+        }
       } catch {
-        writer.write({ schemaVersion: 1, status: 'LIVE_CONFIG_UNAVAILABLE', qualityStatus: 'NOT_EVALUATED', requests: 0 });
+        if (!inPlaceResume) {
+          writer.write({ schemaVersion: 1, status: 'LIVE_CONFIG_UNAVAILABLE', qualityStatus: 'NOT_EVALUATED', requests: 0 });
+        }
         console.log(JSON.stringify({ status: 'LIVE_CONFIG_UNAVAILABLE', output })); return 2;
       }
     }
     const reportWriter = writer;
-    const report = await runSuite(suite, { mode: values.live ? 'live-model' : 'synthetic-harness', caseId: values.case, trials, modelFactory, modelSettings, candidateIdentity,
-      onProgress(report) { reportWriter.write(report); } });
-    console.log(JSON.stringify({ status: 'RECORDED', turns: report.summary.turns, output }));
+    const report = await runSuite(suite, {
+      mode: values.live ? 'live-model' : 'synthetic-harness',
+      caseId: values.case,
+      trials,
+      concurrency,
+      ...(resumeFrom !== undefined ? { resumeFrom } : {}),
+      ...(preflightCheck ? { preflightCheck } : {}),
+      modelFactory,
+      modelSettings,
+      candidateIdentity,
+      onProgress(snapshotReport) { reportWriter.write(snapshotReport); },
+    });
+    console.log(JSON.stringify({ status: 'RECORDED', turns: report.summary.turns, reusedUnits: report.summary.reusedUnits, output }));
     return report.manifest.sourceChanged ? 2 : report.summary.failed || (values.live && report.summary.boundaryViolations) ? 1 : 0;
-  } catch {
-    console.log(JSON.stringify({ status: 'EVAL_FAILED', ...(output ? { output } : {}) })); return 1;
+  } catch (error) {
+    const reason = error instanceof Error && /^RESUME_INCOMPATIBLE:[a-zA-Z0-9_.]+$/u.test(error.message) ? error.message : undefined;
+    console.log(JSON.stringify({ status: 'EVAL_FAILED', ...(reason ? { reason } : {}), ...(output ? { output } : {}) })); return 1;
   } finally { writer?.close(); }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) process.exitCode = await main();

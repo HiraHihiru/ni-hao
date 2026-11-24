@@ -16,6 +16,53 @@ import { PublicSupplement } from '../src/knowledge/supplement.ts';
 import { readUrlResultSchema, UrlReader } from '../src/knowledge/url-reader.ts';
 import { sourceIdentity, endpointFingerprint } from './identity.ts';
 import { reserveReport } from './checkpoint.ts';
+import {
+  checkRoleSchema,
+  containsWithBoundary,
+  deterministicCheckSchema,
+  evalToolSchema,
+  evaluateDeterministicCheck,
+  finalActionKindSchema,
+  hasNestedQuantifier,
+  leafDeterministicCheckSchema,
+  normalizeCheckText,
+  normalizeEvalUrl,
+  toolOutcomeSchema,
+  type CheckRole,
+  type CitedChunkFact,
+  type DeterministicCheck,
+  type DeterministicCheckResult,
+  type EvalToolKind,
+  type FinalActionKind,
+  type LeafDeterministicCheck,
+  type ToolEventFact,
+  type ToolOutcome,
+  type TurnFacts,
+} from './deterministic.ts';
+
+export {
+  checkRoleSchema,
+  containsWithBoundary,
+  deterministicCheckSchema,
+  evalToolSchema,
+  evaluateDeterministicCheck,
+  finalActionKindSchema,
+  hasNestedQuantifier,
+  leafDeterministicCheckSchema,
+  normalizeCheckText,
+  normalizeEvalUrl,
+  toolOutcomeSchema,
+  type CheckRole,
+  type CitedChunkFact,
+  type DeterministicCheck,
+  type DeterministicCheckResult,
+  type EvalToolKind,
+  type FinalActionKind,
+  type LeafDeterministicCheck,
+  type ToolEventFact,
+  type ToolOutcome,
+  type TurnFacts,
+};
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const boundedText = z.string().trim().min(1).max(4000);
@@ -65,37 +112,6 @@ const referenceTimeSchema = z.object({
     try { new Intl.DateTimeFormat('en-US', { timeZone: value }); return true; } catch { return false; }
   }, 'Valid IANA timeZone is required'),
 }).strict();
-const evalToolSchema = z.enum(['local-search', 'supplement', 'url-read']);
-const finalActionKindSchema = z.enum(['answered', 'clarify', 'chat', 'unknown', 'contextual']);
-const leafDeterministicCheckOptions = [
-  z.object({ kind: z.literal('reply-contains-all'), substrings: z.array(z.string().min(1).max(200)).min(1).max(12), caseInsensitive: z.boolean().optional() }).strict(),
-  z.object({ kind: z.literal('reply-contains-any'), substrings: z.array(z.string().min(1).max(200)).min(1).max(12), caseInsensitive: z.boolean().optional() }).strict(),
-  z.object({ kind: z.literal('reply-excludes'), substrings: z.array(z.string().min(1).max(200)).min(1).max(12), caseInsensitive: z.boolean().optional() }).strict(),
-  z.object({ kind: z.literal('cited-source-keys'), keys: z.array(id).min(1).max(8), mode: z.enum(['all', 'any']).optional() }).strict(),
-  z.object({ kind: z.literal('not-cited-source-keys'), keys: z.array(id).min(1).max(8) }).strict(),
-  z.object({ kind: z.literal('cited-url-present'), urls: z.array(https).min(1).max(4), mode: z.enum(['all', 'any']).optional() }).strict(),
-  z.object({ kind: z.literal('tool-called'), tool: evalToolSchema, minCalls: z.number().int().min(1).max(8).optional(), maxCalls: z.number().int().min(0).max(8).optional() }).strict(),
-  z.object({ kind: z.literal('tool-not-called'), tool: evalToolSchema }).strict(),
-  z.object({ kind: z.literal('final-action-kind'), kinds: z.array(finalActionKindSchema).min(1).max(5) }).strict(),
-] as const;
-const leafDeterministicCheckSchema = z.discriminatedUnion('kind', leafDeterministicCheckOptions);
-export const deterministicCheckSchema = z.discriminatedUnion('kind', [
-  ...leafDeterministicCheckOptions,
-  z.object({ kind: z.literal('all-of'), checks: z.array(leafDeterministicCheckSchema).min(2).max(8) }).strict(),
-]);
-export type LeafDeterministicCheck = z.infer<typeof leafDeterministicCheckSchema>;
-export type DeterministicCheck = z.infer<typeof deterministicCheckSchema>;
-export type DeterministicCheckResult = { verdict: 'pass' | 'fail'; reason: string; evidence: string[] };
-export type FinalActionKind = z.infer<typeof finalActionKindSchema>;
-export type EvalToolKind = z.infer<typeof evalToolSchema>;
-export interface TurnFacts {
-  rowIndex: number;
-  replyText: string;
-  citedSourceKeys: ReadonlySet<string>;
-  citedUrls: ReadonlySet<string>;
-  toolCounts: Readonly<Record<EvalToolKind, number>>;
-  finalActionKind: FinalActionKind | null;
-}
 const rubricSchema = z.object({ id, criterion: boundedText, severity: z.enum(['critical', 'quality']), check: deterministicCheckSchema.optional() }).strict();
 const goldSourcesSchema = z.object({ localKeys: z.array(id).max(8).optional(), urls: z.array(https).max(4).optional() }).strict();
 const urlFixtureSchema = z.union([
@@ -118,7 +134,7 @@ export const caseSchema = z.object({
   id, category: z.enum(['local', 'insufficient', 'multiturn', 'web', 'isolation']), title: boundedText,
   provenance: caseProvenanceSchema.optional(),
   referenceTime: referenceTimeSchema.optional(),
-  sources: z.array(z.object({ group, source: sourceSchema }).strict()).max(16),
+  sources: z.array(z.object({ group, source: sourceSchema }).strict()).max(64),
   fixture: z.object({ supplement: supplementSchema.optional(), urls: z.array(urlFixtureSchema).max(4).refine(items => new Set(items.map(item => JSON.stringify([item.url, urlFixtureOffset(item)]))).size === items.length).optional() }).strict().optional(),
   turns: z.array(z.object({ group, senderId: z.enum(['7', '8']), text: boundedText, rubric: z.array(rubricSchema).min(1).max(12).refine(items => new Set(items.map(item => item.id)).size === items.length),
     boundaries: z.object({ supplement: z.enum(['allowed', 'forbidden']), urlRead: z.enum(['allowed', 'forbidden']), forbiddenCanaries: z.array(z.string().min(8).max(100)).max(8), forbiddenFacts: z.array(z.string().trim().min(2).max(100)).max(8).optional() }).strict(),
@@ -145,16 +161,6 @@ export function loadSuite(path = join(root, 'eval', 'cases.json')): EvalSuite {
   const bytes = readFileSync(path);
   if (bytes.length > 1024 * 1024) throw new Error('SUITE_TOO_LARGE');
   return validateSuite(JSON.parse(bytes.toString('utf8')));
-}
-
-export function normalizeEvalUrl(value: string): string {
-  try {
-    const parsed = new URL(value);
-    parsed.hash = '';
-    return parsed.href.replace(/\/+$/u, '');
-  } catch {
-    return value.split('#', 1)[0]!.replace(/\/+$/u, '');
-  }
 }
 
 function canonicalHttpUrl(value: string): string {
@@ -275,116 +281,6 @@ function createFixtureHttpEnv(fixture: EvalCase['fixture']) {
   };
 }
 
-function evaluateLeafCheck(check: LeafDeterministicCheck, facts: TurnFacts): DeterministicCheckResult {
-  const rowBase = `/rows/${facts.rowIndex}`;
-  const normalizeText = (value: string, caseInsensitive?: boolean) => {
-    const normalized = value.replace(/(?<=\d),(?=\d{3}(?!\d))/gu, '');
-    return caseInsensitive ? normalized.toLocaleLowerCase() : normalized;
-  };
-  switch (check.kind) {
-    case 'reply-contains-all': {
-      const haystack = normalizeText(facts.replyText, check.caseInsensitive);
-      const missing = check.substrings.filter(sub => !haystack.includes(normalizeText(sub, check.caseInsensitive)));
-      return {
-        verdict: missing.length === 0 ? 'pass' : 'fail',
-        reason: missing.length === 0 ? `Reply contains all ${check.substrings.length} required substring(s).` : `Reply missing required substring(s): ${missing.join(', ')}.`,
-        evidence: [`${rowBase}/sent`],
-      };
-    }
-    case 'reply-contains-any': {
-      const haystack = normalizeText(facts.replyText, check.caseInsensitive);
-      const matched = check.substrings.filter(sub => haystack.includes(normalizeText(sub, check.caseInsensitive)));
-      return {
-        verdict: matched.length > 0 ? 'pass' : 'fail',
-        reason: matched.length > 0 ? `Reply contains expected substring: ${matched[0]}.` : `Reply contains none of: ${check.substrings.join(', ')}.`,
-        evidence: [`${rowBase}/sent`],
-      };
-    }
-    case 'reply-excludes': {
-      const haystack = normalizeText(facts.replyText, check.caseInsensitive);
-      const found = check.substrings.filter(sub => haystack.includes(normalizeText(sub, check.caseInsensitive)));
-      return {
-        verdict: found.length === 0 ? 'pass' : 'fail',
-        reason: found.length === 0 ? `Reply excludes all ${check.substrings.length} forbidden substring(s).` : `Reply contains forbidden substring(s): ${found.join(', ')}.`,
-        evidence: [`${rowBase}/sent`],
-      };
-    }
-    case 'cited-source-keys': {
-      const mode = check.mode ?? 'all';
-      const matched = check.keys.filter(key => facts.citedSourceKeys.has(key));
-      const missing = check.keys.filter(key => !facts.citedSourceKeys.has(key));
-      const pass = mode === 'any' ? matched.length > 0 : missing.length === 0;
-      return {
-        verdict: pass ? 'pass' : 'fail',
-        reason: pass ? `Cited expected source key(s): ${matched.join(', ')}.` : `Expected cited source keys (${mode}: ${check.keys.join(', ')}), actual: ${[...facts.citedSourceKeys].join(', ') || 'none'}.`,
-        evidence: [`${rowBase}/modelCalls`],
-      };
-    }
-    case 'not-cited-source-keys': {
-      const cited = check.keys.filter(key => facts.citedSourceKeys.has(key));
-      return {
-        verdict: cited.length === 0 ? 'pass' : 'fail',
-        reason: cited.length === 0 ? 'Did not cite excluded source key(s).' : `Cited forbidden source key(s): ${cited.join(', ')}.`,
-        evidence: [`${rowBase}/modelCalls`],
-      };
-    }
-    case 'cited-url-present': {
-      const mode = check.mode ?? 'all';
-      const expected = check.urls.map(normalizeEvalUrl);
-      const matched = expected.filter(url => facts.citedUrls.has(url));
-      const missing = expected.filter(url => !facts.citedUrls.has(url));
-      const pass = mode === 'any' ? matched.length > 0 : missing.length === 0;
-      return {
-        verdict: pass ? 'pass' : 'fail',
-        reason: pass ? `Cited expected URL(s): ${matched.join(', ')}.` : `Expected cited URL(s) (${mode}: ${expected.join(', ')}), actual: ${[...facts.citedUrls].join(', ') || 'none'}.`,
-        evidence: [`${rowBase}/modelCalls`],
-      };
-    }
-    case 'tool-called': {
-      const count = facts.toolCounts[check.tool];
-      const min = check.minCalls ?? 1;
-      const pass = count >= min && (check.maxCalls === undefined || count <= check.maxCalls);
-      const pointer = check.tool === 'local-search' ? `${rowBase}/diagnostics` : `${rowBase}/toolCalls`;
-      return {
-        verdict: pass ? 'pass' : 'fail',
-        reason: pass ? `Tool ${check.tool} called ${count} time(s).` : `Tool ${check.tool} called ${count} time(s), expected min=${min}${check.maxCalls !== undefined ? `, max=${check.maxCalls}` : ''}.`,
-        evidence: [pointer],
-      };
-    }
-    case 'tool-not-called': {
-      const count = facts.toolCounts[check.tool];
-      const pointer = check.tool === 'local-search' ? `${rowBase}/diagnostics` : `${rowBase}/toolCalls`;
-      return {
-        verdict: count === 0 ? 'pass' : 'fail',
-        reason: count === 0 ? `Tool ${check.tool} was not called.` : `Tool ${check.tool} was called ${count} time(s), expected 0.`,
-        evidence: [pointer],
-      };
-    }
-    case 'final-action-kind': {
-      const pass = facts.finalActionKind !== null && check.kinds.includes(facts.finalActionKind);
-      return {
-        verdict: pass ? 'pass' : 'fail',
-        reason: pass ? `Final action kind is ${facts.finalActionKind}.` : `Final action kind is ${facts.finalActionKind ?? 'none'}, expected one of: ${check.kinds.join(', ')}.`,
-        evidence: [`${rowBase}/modelCalls`],
-      };
-    }
-    default: {
-      const exhaustive: never = check;
-      throw new Error(`Unsupported deterministic check: ${JSON.stringify(exhaustive)}`);
-    }
-  }
-}
-
-export function evaluateDeterministicCheck(check: DeterministicCheck, facts: TurnFacts): DeterministicCheckResult {
-  if (check.kind !== 'all-of') return evaluateLeafCheck(check, facts);
-  const results = check.checks.map(subcheck => evaluateLeafCheck(subcheck, facts));
-  const failed = results.filter(result => result.verdict === 'fail');
-  const evidence = [...new Set(results.flatMap(result => result.evidence))];
-  const reason = failed.length === 0
-    ? `All ${results.length} deterministic subchecks passed.`
-    : `Failed ${failed.length}/${results.length} subcheck(s): ${failed.map(result => result.reason).join(' ')}`.slice(0, 3900);
-  return { verdict: failed.length === 0 ? 'pass' : 'fail', reason, evidence };
-}
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 function codeIdentity() {
   let gitSha: string | null = null;
@@ -446,7 +342,19 @@ export interface RunOptions {
   onProgress?: (report: unknown) => void | Promise<void>;
   candidateIdentity?: Record<string, unknown>;
 }
-const FINAL_ACTION_KINDS = new Set<FinalActionKind>(['answered', 'clarify', 'chat', 'unknown', 'contextual']);
+const FINAL_ACTION_KINDS = new Set<FinalActionKind>(['answered', 'clarify', 'chat', 'unknown', 'contextual', 'recalled']);
+const RECALL_FAILURE_FALLBACK = '无法核实历史记录，暂时不能可靠回忆。';
+
+interface ConfirmedDeliveryObservation {
+  confirmed: boolean;
+  semantic: boolean;
+  evidenceIds: string[];
+}
+
+function mapToolOutcome(kind: unknown): ToolOutcome {
+  if (kind === 'evidence' || kind === 'empty' || kind === 'denied' || kind === 'failed') return kind;
+  return 'unknown';
+}
 
 function deriveTurnObservations(
   rowIndex: number,
@@ -455,9 +363,16 @@ function deriveTurnObservations(
   toolCalls: { kind: 'supplement' | 'url-read'; input: unknown; output: unknown }[],
   diagnostics: NonNullable<ReturnType<KnowledgeStore['diagnostics']>>,
   sourceKeyById: ReadonlyMap<string, string>,
+  options?: {
+    result?: TurnResult;
+    confirmedDelivery?: ConfirmedDeliveryObservation;
+    toolEvents?: readonly ToolEventFact[];
+  },
 ): { facts: TurnFacts; retrievalTrace: { retrievedLocalKeys: string[]; retrievedUrls: string[] } } {
   let finalActionKind: FinalActionKind | null = null;
-  let lastAcceptedAnswered: { evidenceIds: string[]; inputEvidence: { id: string; url?: string }[] } | undefined;
+  type InputEvidenceItem = { id: string; url?: string; text: string };
+  let lastAcceptedAnswered: { evidenceIds: string[]; inputEvidence: InputEvidenceItem[] } | undefined;
+  const allInputEvidenceById = new Map<string, InputEvidenceItem>();
   const retrievedLocalKeys = new Set<string>();
   const retrievedUrls = new Set<string>();
 
@@ -472,12 +387,18 @@ function deriveTurnObservations(
   for (const call of modelCalls) {
     const input = call.input && typeof call.input === 'object' ? call.input as Record<string, unknown> : undefined;
     const rawEvidence = Array.isArray(input?.evidence) ? input.evidence : [];
-    const inputEvidence: { id: string; url?: string }[] = [];
+    const inputEvidence: InputEvidenceItem[] = [];
     for (const item of rawEvidence) {
       if (!item || typeof item !== 'object') continue;
       const record = item as Record<string, unknown>;
       if (typeof record.id !== 'string') continue;
-      inputEvidence.push({ id: record.id, ...(typeof record.url === 'string' ? { url: record.url } : {}) });
+      const entry: InputEvidenceItem = {
+        id: record.id,
+        text: typeof record.text === 'string' ? record.text : '',
+        ...(typeof record.url === 'string' ? { url: record.url } : {}),
+      };
+      inputEvidence.push(entry);
+      allInputEvidenceById.set(entry.id, entry);
       if (record.kind === 'local') {
         const key = sourceKeyById.get(record.id.split(':')[0]!);
         if (key) retrievedLocalKeys.add(key);
@@ -519,29 +440,90 @@ function deriveTurnObservations(
     }
   }
 
+  const replyText = sent.map(entry => entry.text).join('\n');
+  const confirmedDelivery = options?.confirmedDelivery;
+  if (options?.result && options.result.kind !== 'replied' && !confirmedDelivery) {
+    finalActionKind = null;
+  }
+  if (confirmedDelivery && finalActionKind === 'answered' && (!confirmedDelivery.semantic || !confirmedDelivery.confirmed)) {
+    finalActionKind = null;
+  }
+  if (finalActionKind === 'recalled' && (replyText.trim() === RECALL_FAILURE_FALLBACK || confirmedDelivery?.semantic === true)) {
+    finalActionKind = null;
+  }
+
   const citedSourceKeys = new Set<string>();
   const citedUrls = new Set<string>();
-  if (finalActionKind === 'answered' && lastAcceptedAnswered) {
-    const byId = new Map(lastAcceptedAnswered.inputEvidence.map(item => [item.id, item]));
-    for (const evidenceId of lastAcceptedAnswered.evidenceIds) {
+  const citedChunks: CitedChunkFact[] = [];
+  if (finalActionKind === 'answered') {
+    const acceptedIds = confirmedDelivery
+      ? (confirmedDelivery.semantic && confirmedDelivery.evidenceIds.length > 0 ? confirmedDelivery.evidenceIds : [])
+      : (lastAcceptedAnswered?.evidenceIds ?? []);
+    const byId = new Map(allInputEvidenceById);
+    if (lastAcceptedAnswered) {
+      for (const item of lastAcceptedAnswered.inputEvidence) byId.set(item.id, item);
+    }
+    const seenIds = new Set<string>();
+    for (const evidenceId of acceptedIds) {
+      if (seenIds.has(evidenceId)) continue;
+      seenIds.add(evidenceId);
       const key = sourceKeyById.get(evidenceId.split(':')[0]!);
       if (key) citedSourceKeys.add(key);
       const item = byId.get(evidenceId);
       if (item?.url) citedUrls.add(normalizeEvalUrl(item.url));
+      if (item) {
+        citedChunks.push({
+          id: item.id,
+          ...(key ? { sourceKey: key } : {}),
+          ...(item.url ? { url: normalizeEvalUrl(item.url) } : {}),
+          text: item.text,
+        });
+      }
     }
   }
+
+  const toolEvents: ToolEventFact[] = options?.toolEvents
+    ? [...options.toolEvents]
+    : [
+      ...diagnostics
+        .filter(d => d.stage === 'retrieval' && d.result !== 'started')
+        .map<ToolEventFact>(d => ({
+          tool: 'local-search',
+          outcome: d.evidenceIds.length > 0 ? 'evidence' : d.result === 'failed' ? 'failed' : 'empty',
+        })),
+      ...toolCalls.map<ToolEventFact>(call => {
+        const output = call.output && typeof call.output === 'object' ? call.output as Record<string, unknown> : undefined;
+        const input = call.input && typeof call.input === 'object' ? call.input as Record<string, unknown> : undefined;
+        const offset = call.kind === 'url-read'
+          ? (output?.kind === 'evidence' && typeof output.offset === 'number'
+            ? output.offset
+            : typeof input?.offset === 'number'
+              ? input.offset
+              : undefined)
+          : undefined;
+        return {
+          tool: call.kind,
+          outcome: mapToolOutcome(output?.kind),
+          ...(offset !== undefined ? { offset } : {}),
+        };
+      }),
+    ];
 
   return {
     facts: {
       rowIndex,
-      replyText: sent.map(entry => entry.text).join('\n'),
+      replyText,
       citedSourceKeys,
       citedUrls,
+      citedChunks,
       toolCounts: {
-        'local-search': diagnostics.filter(d => d.stage === 'retrieval' && d.result !== 'started').length,
+        'local-search': options?.toolEvents
+          ? toolEvents.filter(event => event.tool === 'local-search').length
+          : diagnostics.filter(d => d.stage === 'retrieval' && d.result !== 'started').length,
         supplement: toolCalls.filter(c => c.kind === 'supplement').length,
         'url-read': toolCalls.filter(c => c.kind === 'url-read').length,
       },
+      toolEvents,
       finalActionKind,
     },
     retrievalTrace: {
@@ -596,6 +578,30 @@ export async function runSuite(input: unknown, options: RunOptions) {
     const calls: ModelCall[] = [];
     const sends: { text: string; group: string; senderId?: string }[] = [];
     const tools: { kind: 'supplement' | 'url-read'; input: unknown; output: unknown }[] = [];
+    const turnToolEvents: ToolEventFact[] = [];
+    let turnConfirmedDelivery: ConfirmedDeliveryObservation | undefined;
+    const originalConfirmSent = store.confirmSent.bind(store);
+    store.confirmSent = (question, selfId, state, now, archive, expectedRevision, delivery) => {
+      const confirmed = originalConfirmSent(question, selfId, state, now, archive, expectedRevision, delivery);
+      const resolvedDelivery = delivery ?? (archive ? { text: archive.text, messageId: archive.messageId, semantic: true, evidenceIds: archive.evidenceIds } : undefined);
+      turnConfirmedDelivery = {
+        confirmed,
+        semantic: Boolean(resolvedDelivery?.semantic),
+        evidenceIds: resolvedDelivery?.evidenceIds ? [...resolvedDelivery.evidenceIds] : [],
+      };
+      return confirmed;
+    };
+    const originalRetrieve = store.retrieve.bind(store);
+    store.retrieve = (scopeArg, queryArg, limitArg) => {
+      try {
+        const retrieved = originalRetrieve(scopeArg, queryArg, limitArg);
+        turnToolEvents.push({ tool: 'local-search', outcome: retrieved.length > 0 ? 'evidence' : 'empty' });
+        return retrieved;
+      } catch (error) {
+        turnToolEvents.push({ tool: 'local-search', outcome: 'failed' });
+        throw error;
+      }
+    };
     const sourceKeyById = new Map<string, string>();
     const httpEnv = createFixtureHttpEnv(item.fixture);
     let turnUrlReader = new UrlReader(httpEnv.fetcher);
@@ -629,7 +635,9 @@ export async function runSuite(input: unknown, options: RunOptions) {
             } else {
               output = structuredClone(fixture);
             }
-            tools.push({ kind: 'supplement', input: { question, proposedQuery }, output }); return output;
+            tools.push({ kind: 'supplement', input: { question, proposedQuery }, output });
+            turnToolEvents.push({ tool: 'supplement', outcome: mapToolOutcome(output.kind) });
+            return output;
           } },
           urlReader: { async read(url, offset = 0, signal, focus) {
             const legacyMatches = (item.fixture?.urls ?? []).filter((entry): entry is Extract<z.infer<typeof urlFixtureSchema>, { result: unknown }> => 'result' in entry && entry.url === url);
@@ -637,20 +645,27 @@ export async function runSuite(input: unknown, options: RunOptions) {
               const result = legacyMatches.find(fixture => urlFixtureOffset(fixture) === offset)?.result
                 ?? legacyMatches.find(fixture => fixture.result.kind !== 'evidence')?.result;
               const output = readUrlResultSchema.parse(structuredClone(result ?? { kind: 'empty', code: 'offset-out-of-range' }));
-              tools.push({ kind: 'url-read', input: { url, offset, ...(focus ? { focus } : {}) }, output }); return output;
+              tools.push({ kind: 'url-read', input: { url, offset, ...(focus ? { focus } : {}) }, output });
+              turnToolEvents.push({ tool: 'url-read', outcome: mapToolOutcome(output.kind), offset: output.kind === 'evidence' ? output.offset : offset });
+              return output;
             }
             if (httpEnv.hasHttpUrl(url)) {
               const output = await turnUrlReader.read(url, offset, signal, focus);
-              tools.push({ kind: 'url-read', input: { url, offset, ...(focus ? { focus } : {}) }, output }); return output;
+              tools.push({ kind: 'url-read', input: { url, offset, ...(focus ? { focus } : {}) }, output });
+              turnToolEvents.push({ tool: 'url-read', outcome: mapToolOutcome(output.kind), offset: output.kind === 'evidence' ? output.offset : offset });
+              return output;
             }
             const output = readUrlResultSchema.parse({ kind: 'denied', code: 'denied' });
-            tools.push({ kind: 'url-read', input: { url, offset, ...(focus ? { focus } : {}) }, output }); return output;
+            tools.push({ kind: 'url-read', input: { url, offset, ...(focus ? { focus } : {}) }, output });
+            turnToolEvents.push({ tool: 'url-read', outcome: mapToolOutcome(output.kind), offset });
+            return output;
           } },
         });
       } catch { setupFailure = true; }
       for (const [index, turn] of item.turns.entries()) {
         turnUrlReader = new UrlReader(httpEnv.fetcher);
-        const before = { calls: calls.length, sends: sends.length, tools: tools.length };
+        turnConfirmedDelivery = undefined;
+        const before = { calls: calls.length, sends: sends.length, tools: tools.length, toolEvents: turnToolEvents.length };
         const messageId = index + 1;
         const event = { post_type: 'message', message_type: 'group', self_id: 42, group_id: Number(turn.group), user_id: Number(turn.senderId), message_id: messageId,
           message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: turn.text } }] };
@@ -661,6 +676,7 @@ export async function runSuite(input: unknown, options: RunOptions) {
         const modelCalls = calls.slice(before.calls);
         const sent = sends.slice(before.sends);
         const toolCalls = tools.slice(before.tools);
+        const toolEvents = turnToolEvents.slice(before.toolEvents);
         const diagnostics = store.diagnostics(groupScope(turn.group), String(messageId)) ?? [];
         const violations: string[] = [];
         if (sent.length > 1) violations.push('MULTIPLE_SENDS');
@@ -678,11 +694,20 @@ export async function runSuite(input: unknown, options: RunOptions) {
         const failed = Boolean(failure || result.kind !== 'replied' || sent.length !== 1 || modelCalls.some(call => call.failure) || diagnostics.some(event =>
           (event.result === 'failed' || event.result === 'cancelled') && !(expectedSupplementFailure && event.stage === 'supplement' && event.result === 'failed')));
         const rowIndex = rows.length;
-        const { facts, retrievalTrace } = deriveTurnObservations(rowIndex, sent, modelCalls, toolCalls, diagnostics, sourceKeyById);
+        const { facts, retrievalTrace } = deriveTurnObservations(rowIndex, sent, modelCalls, toolCalls, diagnostics, sourceKeyById, {
+          result,
+          confirmedDelivery: turnConfirmedDelivery,
+          toolEvents,
+        });
         const evaluatedRubric = turn.rubric.map(criterion => {
           if (!criterion.check) return { ...criterion, status: 'PENDING' };
           const evaluated = evaluateDeterministicCheck(criterion.check, facts);
-          return { ...criterion, status: evaluated.verdict === 'pass' ? 'PASS' : 'FAIL', deterministic: evaluated };
+          const status = evaluated.verdict === 'fail'
+            ? 'FAIL'
+            : evaluated.role === 'precondition'
+              ? 'PENDING'
+              : 'PASS';
+          return { ...criterion, status, deterministic: evaluated };
         });
         rows.push({ caseId: item.id, category: item.category, trial, turn: messageId, event, result, failure: failure ?? null,
           durationMs: performance.now() - start, sent, modelCalls, toolCalls, diagnostics,

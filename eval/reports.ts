@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
+import { checkRoleSchema, normalizeEvalUrl } from './deterministic.ts';
 import { digest } from './identity.ts';
 import { roleMetrics } from './metrics.ts';
 
@@ -16,10 +17,17 @@ const manifestSchema = z.object({
 }).strict();
 const deterministicResultSchema = z.object({
   verdict: z.enum(['pass', 'fail']),
+  role: checkRoleSchema.optional(),
   reason: text,
   evidence: z.array(text).min(1).max(32),
 }).strict();
 type DeterministicResult = z.infer<typeof deterministicResultSchema>;
+export function isSufficientDeterministic(d?: DeterministicResult): boolean {
+  return Boolean(d && (d.role ?? 'sufficient') === 'sufficient');
+}
+export function isResolvedByDeterministic(d?: DeterministicResult): boolean {
+  return Boolean(d && (isSufficientDeterministic(d) || d.verdict === 'fail'));
+}
 const criterionSchema = z.object({
   id: text,
   criterion: text,
@@ -46,16 +54,6 @@ const list = (value: unknown): ObjectValue[] => Array.isArray(value) ? value : [
 const obj = (value: unknown): ObjectValue => value && typeof value === 'object' && !Array.isArray(value) ? value as ObjectValue : {};
 const key = (value: Pick<Target, 'caseId' | 'trial' | 'turn' | 'criterionId'>) => JSON.stringify([value.caseId, value.trial, value.turn, value.criterionId]);
 const verdict = (value: unknown): 'pass' | 'fail' | 'unjudgeable' | null => ({ pass: 'pass', passed: 'pass', fail: 'fail', failed: 'fail', unjudgeable: 'unjudgeable', inconclusive: 'unjudgeable' } as const)[String(value).toLowerCase() as 'pass'] ?? null;
-
-function normalizeEvalUrl(value: string): string {
-  try {
-    const parsed = new URL(value);
-    parsed.hash = '';
-    return parsed.href.replace(/\/+$/u, '');
-  } catch {
-    return value.split('#', 1)[0]!.replace(/\/+$/u, '');
-  }
-}
 
 function wilsonInterval(numerator: number, denominator: number): { lower: number; upper: number } | null {
   if (denominator <= 0) return null;
@@ -277,7 +275,9 @@ export function isLlmJudgeReviewer(reviewer: string): boolean {
   return /^llm-judge:/iu.test(reviewer.trim());
 }
 export function reviewTemplate(report: LoadedReport, options?: { includeDeterministic?: boolean }) {
-  const selected = options?.includeDeterministic ? report.targets : report.targets.filter(target => !target.deterministic);
+  const selected = options?.includeDeterministic
+    ? report.targets
+    : report.targets.filter(target => !isResolvedByDeterministic(target.deterministic));
   return { schemaVersion: 1, reportHash: report.reportHash, taskHash: report.taskHash, rubricHash: report.rubricHash, judgments: selected.map(({ caseId, trial, turn, criterionId, criterionHash, evidence }) => ({ caseId, trial, turn, criterionId, criterionHash, verdict: 'unjudgeable', reason: '', reviewer: '', evidence })) };
 }
 function pointerExists(raw: unknown, pointer: string): boolean {
@@ -316,7 +316,95 @@ function recordedCalibrationValid(report: LoadedReport): boolean {
   if (!Array.isArray(calibration.requiredScope) || !calibration.requiredScope.length || !calibration.requiredScope.every((scope: unknown) => Array.isArray(identity.scope) && identity.scope.includes(scope) && Array.isArray(policy.scope) && policy.scope.includes(scope))) return false;
   return list(report.raw.definitions).every(def => obj(identity.applicableRubrics)[def.id] === digest(def.criteria));
 }
-export function summarize(report: LoadedReport, review?: Review, gatePolicy?: GatePolicy, overlayReview?: Review) {
+const staticCalibrationInputSchema = z.object({
+  schemaVersion: z.literal(1).optional(),
+  status: z.enum(['complete', 'incomplete']).optional(),
+  complete: z.boolean().optional(),
+  judgeModel: text.optional(),
+  judgeConfigFingerprint: hash.optional(),
+  compared: z.number().int().nonnegative().optional(),
+  sampleCount: z.number().int().nonnegative().optional(),
+  decidablePairs: z.number().int().nonnegative().optional(),
+  agreement: z.number().min(0).max(1).nullable().optional(),
+  agreementRate: z.number().min(0).max(1).nullable().optional(),
+  decidableAgreement: z.number().min(0).max(1).nullable().optional(),
+  decidableAgreementRate: z.number().min(0).max(1).nullable().optional(),
+  failPrecision: z.number().min(0).max(1).nullable().optional(),
+  failRecall: z.number().min(0).max(1).nullable().optional(),
+  f1: z.number().min(0).max(1).nullable().optional(),
+  failF1: z.number().min(0).max(1).nullable().optional(),
+  lowSampleSize: z.boolean().optional(),
+  sampleSizeAssessment: z.object({
+    decidableCompared: z.number().int().nonnegative(),
+    lowSampleSize: z.boolean(),
+  }).passthrough().optional(),
+  counts: z.object({
+    decidableCompared: z.number().int().nonnegative().optional(),
+  }).passthrough().optional(),
+}).passthrough();
+
+export interface StaticCalibrationSummary {
+  valid: boolean;
+  reasons: string[];
+  sampleCount: number;
+  agreement: number | null;
+  f1: number | null;
+  judgeModel: string | null;
+}
+
+function validateStaticCalibration(input: unknown, activeJudgeReview?: Review): StaticCalibrationSummary {
+  const parsedResult = staticCalibrationInputSchema.safeParse(input);
+  if (!parsedResult.success) throw new Error('INVALID_CALIBRATION');
+  const parsed = parsedResult.data;
+  const sampleCount = parsed.sampleSizeAssessment?.decidableCompared
+    ?? parsed.decidablePairs
+    ?? parsed.counts?.decidableCompared
+    ?? parsed.sampleCount
+    ?? parsed.compared
+    ?? 0;
+  const lowSampleSize = parsed.sampleSizeAssessment?.lowSampleSize
+    ?? parsed.lowSampleSize
+    ?? sampleCount < 30;
+  const agreement = parsed.decidableAgreementRate
+    ?? parsed.decidableAgreement
+    ?? parsed.agreementRate
+    ?? parsed.agreement
+    ?? null;
+  let f1 = parsed.f1 ?? parsed.failF1 ?? null;
+  if (f1 === null && parsed.failPrecision !== undefined && parsed.failPrecision !== null && parsed.failRecall !== undefined && parsed.failRecall !== null) {
+    f1 = parsed.failPrecision + parsed.failRecall > 0
+      ? Number(((2 * parsed.failPrecision * parsed.failRecall) / (parsed.failPrecision + parsed.failRecall)).toFixed(4))
+      : 0;
+  }
+  const judgeModel = parsed.judgeModel ?? null;
+  const judgeConfigFingerprint = parsed.judgeConfigFingerprint ?? null;
+  const reasons: string[] = [];
+  if (parsed.complete === false || parsed.status === 'incomplete') reasons.push('incomplete-calibration');
+  if (lowSampleSize) reasons.push('low-sample-size');
+  if (agreement === null || agreement < 0.85) reasons.push('low-agreement');
+  if (f1 === null || f1 < 0.80) reasons.push('low-f1');
+  if (!activeJudgeReview) {
+    reasons.push('no-active-llm-judge-review');
+  } else {
+    const activeModel = activeJudgeReview.provenance?.kind === 'llm-judge' ? activeJudgeReview.provenance.judgeModel : null;
+    const activeFingerprint = activeJudgeReview.provenance?.kind === 'llm-judge' ? (activeJudgeReview.provenance.judgeConfigFingerprint ?? null) : null;
+    if (!judgeModel) reasons.push('missing-judge-model');
+    else if (activeModel && judgeModel.trim().toLowerCase() !== activeModel.trim().toLowerCase()) reasons.push('judge-model-mismatch');
+    if (activeFingerprint && !judgeConfigFingerprint) reasons.push('missing-judge-config-fingerprint');
+    else if (!activeFingerprint && judgeConfigFingerprint) reasons.push('missing-active-judge-config-fingerprint');
+    else if (activeFingerprint && judgeConfigFingerprint && activeFingerprint !== judgeConfigFingerprint) reasons.push('judge-config-fingerprint-mismatch');
+  }
+  return {
+    valid: reasons.length === 0,
+    reasons,
+    sampleCount,
+    agreement,
+    f1,
+    judgeModel,
+  };
+}
+
+export function summarize(report: LoadedReport, review?: Review, gatePolicy?: GatePolicy, overlayReview?: Review, staticCalibration?: unknown) {
   const reviewIsLlmJudge = Boolean(review && (review.provenance?.kind === 'llm-judge' || review.judgments.some(item => isLlmJudgeReviewer(item.reviewer))));
   const overlayIsLlmJudge = Boolean(overlayReview && (overlayReview.provenance?.kind === 'llm-judge' || overlayReview.judgments.some(item => isLlmJudgeReviewer(item.reviewer))));
   if (overlayReview) {
@@ -324,6 +412,10 @@ export function summarize(report: LoadedReport, review?: Review, gatePolicy?: Ga
     if (overlayReview.reportHash !== report.reportHash || overlayReview.taskHash !== report.taskHash || overlayReview.rubricHash !== report.rubricHash) throw new Error('STALE_REVIEW');
     if (!reviewIsLlmJudge && overlayIsLlmJudge) throw new Error('INVALID_REVIEW_OVERLAY');
   }
+  const activeJudgeReview = reviewIsLlmJudge ? review : overlayIsLlmJudge ? overlayReview : undefined;
+  const staticCalibrationSummary = staticCalibration !== undefined
+    ? validateStaticCalibration(staticCalibration, activeJudgeReview)
+    : undefined;
   const baseJudgments = new Map(review?.judgments.map(item => [key(item), item]) ?? []);
   const overlayJudgments = new Map(overlayReview?.judgments.map(item => [key(item), item]) ?? []);
   const trustedJudge = recordedCalibrationValid(report);
@@ -363,10 +455,11 @@ export function summarize(report: LoadedReport, review?: Review, gatePolicy?: Ga
         });
       }
     }
-    return { ...target, evidence: entry?.evidence ?? target.deterministic?.evidence ?? target.evidence,
-      verdict: entry ? verdict(entry.verdict)! : target.deterministic ? target.deterministic.verdict : trustedJudge && !report.synthetic ? target.proposal ?? 'pending' : 'pending',
-      judgmentSource: entrySource ?? (target.deterministic ? 'deterministic' as const : trustedJudge && target.proposal && !report.synthetic ? 'calibrated-judge' as const : 'none' as const),
-      ...(entry ? { reason: entry.reason, reviewer: entry.reviewer } : target.deterministic ? { reason: target.deterministic.reason, reviewer: 'deterministic' } : {}),
+    const resolvedDeterministic = isResolvedByDeterministic(target.deterministic);
+    return { ...target, evidence: entry?.evidence ?? (resolvedDeterministic ? target.deterministic!.evidence : undefined) ?? target.evidence,
+      verdict: entry ? verdict(entry.verdict)! : resolvedDeterministic ? target.deterministic!.verdict : trustedJudge && !report.synthetic ? target.proposal ?? 'pending' : 'pending',
+      judgmentSource: entrySource ?? (resolvedDeterministic ? 'deterministic' as const : trustedJudge && target.proposal && !report.synthetic ? 'calibrated-judge' as const : 'none' as const),
+      ...(entry ? { reason: entry.reason, reviewer: entry.reviewer } : resolvedDeterministic ? { reason: target.deterministic!.reason, reviewer: 'deterministic' } : {}),
       ...(overlayReview && reviews.length ? { reviews } : {}) };
   });
   const attempts = report.attempts.map(attempt => {
@@ -503,16 +596,41 @@ export function summarize(report: LoadedReport, review?: Review, gatePolicy?: Ga
     passAtK: wilsonInterval(passAtKRate.numerator, passAtKRate.denominator),
   };
   const latencyMetrics = computeLatencyMetrics(attempts.flatMap(item => item.process.flatMap(turn => turn.durationMs !== null ? [turn.durationMs] : [])));
+  const preconditionTargets = report.targets.filter(target => target.deterministic?.role === 'precondition');
+  const preconditionMetrics = {
+    total: preconditionTargets.length,
+    passed: preconditionTargets.filter(target => target.deterministic?.verdict === 'pass').length,
+    failed: preconditionTargets.filter(target => target.deterministic?.verdict === 'fail').length,
+  };
+  const allProcessTurns = attempts.flatMap(item => item.process);
+  const stepTurnCount = allProcessTurns.length;
+  const totalModelCalls = allProcessTurns.reduce((sum, turn) => sum + turn.modelCalls, 0);
+  const stepMetrics = {
+    turnCount: stepTurnCount,
+    totalModelCalls,
+    meanModelCalls: stepTurnCount ? Number((totalModelCalls / stepTurnCount).toFixed(4)) : null,
+    maxModelCalls: stepTurnCount ? Math.max(...allProcessTurns.map(turn => turn.modelCalls)) : null,
+    multiStepTurns: allProcessTurns.filter(turn => turn.modelCalls > 2).length,
+    duplicateLocalSearchTurns: allProcessTurns.filter(turn => turn.localRetrievals > 1).length,
+    repairTurns: allProcessTurns.filter(turn =>
+      turn.proposedActions.includes('invalid')
+      || turn.proposedActions.filter(action => action === 'answered').length > 1
+      || turn.diagnosticStages.some(stage => stage.result === 'invalid' || stage.result === 'rejected'),
+    ).length,
+  };
   const reviewsForMetrics = [review, overlayReview].filter((item): item is Review => item !== undefined);
   return { schemaVersion: 1, reportHash: report.reportHash, taskHash: report.taskHash, rubricHash: report.rubricHash, mode: report.raw.mode, identity, synthetic: report.synthetic,
     gatePolicy: normalizedPolicy,
     reviewView,
+    ...(staticCalibrationSummary ? { staticCalibration: staticCalibrationSummary } : {}),
     coverage: { selectedCases: report.selectedCaseIds.length, definedCases: report.definedCaseIds.length, completeSuite, trials: report.selectedTrials, missingTrials },
     gate: gateReasons.length ? 'blocked' : 'pass', gateReasons,
     gates: { mechanical: mechanicalReasons.length ? 'blocked' : 'pass', mechanicalReasons, semantic: gateReasons.length ? 'blocked' : 'pass', semanticReasons: gateReasons },
     roleMetrics: roleMetrics(report.raw, reviewsForMetrics),
     retrievalMetrics,
     latencyMetrics,
+    preconditionMetrics,
+    stepMetrics,
     byCategory, byTool,
     counts: { plannedAttempts: total, observedTurns: attempts.reduce((sum, item) => sum + item.observedTurns, 0), expectedTurns: attempts.reduce((sum, item) => sum + item.expectedTurns, 0), validJudgments: valid, qualityPassed: count(item => item.quality === 'pass'), qualityFailed: count(item => item.quality === 'fail'), pending: count(item => item.quality === 'pending'), unjudgeable: count(item => item.quality === 'unjudgeable'), notEvaluated: count(item => item.quality === 'not-evaluated'), candidateErrors: count(item => item.execution === 'error'), unknownExecution: count(item => item.execution === 'unknown'), missingAttempts: count(item => item.execution === 'missing'), judgeErrors: attempts.reduce((sum, item) => sum + item.judgeErrors, 0), criticalFailures: attempts.reduce((sum, item) => sum + item.criticalFailures, 0), successfulAttempts: success, unstableCases: cases.filter(item => item.unstable).length },
     rates: { taskSuccessAllAttempts: taskSuccessRate, passAllTrials: passAllTrialsRate, passAtK: passAtKRate, qualityPassValidJudgments: { numerator: count(item => item.quality === 'pass'), denominator: valid } },
@@ -527,10 +645,10 @@ const runnerEvaluationDigest = (manifest: Manifest) => {
   const relevant = Object.entries(hashes).filter(([path]) =>
     manifest.runner === 'static'
       ? path.startsWith('eval/') && !path.endsWith('.json')
-      : path.startsWith('scenario-pilot/') || path === 'eval/reports.ts' || path === 'eval/identity.ts' || path === 'eval/metrics.ts');
+      : path.startsWith('scenario-pilot/') || path === 'eval/reports.ts' || path === 'eval/identity.ts' || path === 'eval/metrics.ts' || path === 'eval/deterministic.ts');
   return digest(Object.fromEntries(relevant));
 };
-const reviewSourceIdentity = (review?: Review): string => {
+const singleReviewSourceIdentity = (review?: Review): string => {
   if (!review) return 'none';
   if (review.provenance?.kind === 'llm-judge') {
     return `llm-judge:${review.provenance.judgeModel}@${review.provenance.judgeConfigFingerprint ?? 'unfingerprinted'}`;
@@ -541,13 +659,26 @@ const reviewSourceIdentity = (review?: Review): string => {
   }
   return `manual:${reviewers}`;
 };
-export function compareReports(baseline: LoadedReport, candidate: LoadedReport, treatment: 'code' | 'prompt' | 'model' | 'none', baselineReview?: Review, candidateReview?: Review, gatePolicy?: GatePolicy) {
-  const before = summarize(baseline, baselineReview, gatePolicy), after = summarize(candidate, candidateReview, gatePolicy), reasons: string[] = [];
+const reviewSourceIdentity = (review?: Review, overlayReview?: Review): string => {
+  const base = singleReviewSourceIdentity(review);
+  return overlayReview ? `${base}+${singleReviewSourceIdentity(overlayReview)}` : base;
+};
+export function compareReports(
+  baseline: LoadedReport,
+  candidate: LoadedReport,
+  treatment: 'code' | 'prompt' | 'model' | 'none',
+  baselineReview?: Review,
+  candidateReview?: Review,
+  gatePolicy?: GatePolicy,
+  baselineOverlayReview?: Review,
+  candidateOverlayReview?: Review,
+) {
+  const before = summarize(baseline, baselineReview, gatePolicy, baselineOverlayReview), after = summarize(candidate, candidateReview, gatePolicy, candidateOverlayReview), reasons: string[] = [];
   const a = baseline.manifest, b = candidate.manifest;
   if (!a || !b) reasons.push('missing-manifest');
   if (before.identity !== 'stable' || after.identity !== 'stable') reasons.push('unstable-or-unknown-source');
   if (baseline.synthetic || candidate.synthetic) reasons.push('synthetic-harness');
-  const reviewSourceChanged = reviewSourceIdentity(baselineReview) !== reviewSourceIdentity(candidateReview);
+  const reviewSourceChanged = reviewSourceIdentity(baselineReview, baselineOverlayReview) !== reviewSourceIdentity(candidateReview, candidateOverlayReview);
   if (reviewSourceChanged) reasons.push('different-review-source');
   if (a && b) {
     for (const field of ['runner', 'mode', 'taskHash', 'rubricHash', 'fixtureHash', 'selection'] as const) if (JSON.stringify(a[field]) !== JSON.stringify(b[field])) reasons.push(`different-${field}`);

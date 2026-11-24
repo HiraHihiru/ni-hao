@@ -146,7 +146,9 @@ test('URL fixture preserves offsets and the application denies unrequested URLs'
 test('a URL fixture can provide multiple offsets for the same short page', async () => {
   const suite = loadSuite();
   const item = suite.cases.find(value => value.id === 'web-url')!;
-  const first = item.fixture?.urls?.[0]?.result;
+  const urlEntry = item.fixture?.urls?.[0];
+  assert.ok(urlEntry && 'result' in urlEntry);
+  const first = urlEntry.result;
   assert.equal(first?.kind, 'evidence');
   const offset = first.evidence.text.length;
   const tail = '文章结尾要求每周做一次恢复验证。';

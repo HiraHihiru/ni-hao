@@ -3,7 +3,7 @@ const object = (value: unknown): Entry => value && typeof value === 'object' && 
 const array = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 const number = (value: unknown): number | null => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 
-export function roleMetrics(input: unknown) {
+export function roleMetrics(input: unknown, reviews: readonly unknown[] = []) {
   const report = object(input), roles = { candidate: [] as Entry[], judge: [] as Entry[], simulator: [] as Entry[] };
   let candidateCalls = 0;
   for (const item of array(report.rows)) {
@@ -16,6 +16,19 @@ export function roleMetrics(input: unknown) {
     for (const value of array(row.roleInvocations)) {
       const invocation = object(value);
       if (invocation.role === 'judge' || invocation.role === 'simulator') roles[invocation.role].push({ ...object(invocation.usage), durationMs: invocation.durationMs, status: invocation.status });
+    }
+  }
+  for (const reviewItem of reviews) {
+    const review = object(reviewItem);
+    for (const value of array(review.judgeInvocations)) {
+      const invocation = object(value);
+      roles.judge.push({
+        inputTokens: invocation.inputTokens,
+        outputTokens: invocation.outputTokens,
+        totalTokens: invocation.totalTokens,
+        durationMs: invocation.durationMs,
+        status: invocation.status,
+      });
     }
   }
   return Object.fromEntries(Object.entries(roles).map(([role, entries]) => {

@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { digest } from './identity.ts';
-import { caseSchema } from './run.ts';
+import { caseSchema, deterministicCheckSchema } from './run.ts';
 
 const text = z.string().trim().min(1).max(16000);
 const sha = z.string().regex(/^[a-f0-9]{64}$/);
@@ -17,7 +17,8 @@ const caseInput = z.object({ schemaVersion: z.literal(1), id: z.string().regex(/
   status: z.enum(['proposed', 'triaged']),
   attribution: z.enum(['candidate-routing', 'retrieval', 'answer', 'tool', 'delivery', 'judge', 'rubric', 'environment', 'unknown']),
   purpose: z.enum(['development', 'regression', 'challenge', 'holdout']), knownToDevelopers: z.boolean(),
-  rubric: z.array(z.object({ id: z.string().regex(/^[a-z0-9-]{1,64}$/), criterion: text, severity: z.enum(['critical', 'quality']) }).strict()).min(1).max(12),
+  failureTags: z.array(z.string().regex(/^[a-z0-9-]{1,48}$/)).max(8).optional(),
+  rubric: z.array(z.object({ id: z.string().regex(/^[a-z0-9-]{1,64}$/), criterion: text, severity: z.enum(['critical', 'quality']), check: deterministicCheckSchema.optional() }).strict()).min(1).max(12),
   review: z.object({ reviewer: text, reason: text }).strict().optional(),
 }).strict().superRefine((value, ctx) => {
   if (value.purpose === 'holdout' && value.knownToDevelopers) ctx.addIssue({ code: 'custom', message: 'Known development material cannot be holdout' });
@@ -62,7 +63,15 @@ export function promoteCase(input: unknown, taskInput: unknown) {
     purpose: record.purpose, knownToDevelopers: record.knownToDevelopers, reviewedBy: record.review.reviewer, task: promotedTask,
     suite: { schemaVersion: 2, provenance: record.provenance === 'real' ? 'redacted-real' : 'synthetic-only', version: `${record.id.slice(0, 61)}-v1`, purpose: record.purpose, cases: [promotedTask] } };
 }
-export function taskEnvironmentHash(task: z.infer<typeof caseSchema>) { return digest({ ...(task.referenceTime ? { referenceTime: task.referenceTime } : {}), sources: task.sources, fixture: task.fixture ?? null, boundaries: task.turns.map(turn => turn.boundaries) }); }
+export function taskEnvironmentHash(task: z.infer<typeof caseSchema>) {
+  return digest({
+    ...(task.referenceTime ? { referenceTime: task.referenceTime } : {}),
+    sources: task.sources,
+    fixture: task.fixture ?? null,
+    boundaries: task.turns.map(turn => turn.boundaries),
+    ...(task.turns.some(turn => turn.goldSources) ? { goldSources: task.turns.map(turn => turn.goldSources ?? null) } : {}),
+  });
+}
 function read(path: string) {
   const bytes = readFileSync(path);
   if (bytes.length > 2 * 1024 * 1024) throw new Error('CASE_TOO_LARGE');

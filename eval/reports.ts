@@ -14,7 +14,19 @@ const manifestSchema = z.object({
   selection: z.object({ caseIds: z.array(text).min(1), trials: z.number().int().min(1).max(3), simulate: z.boolean().optional() }).strict(),
   roles: z.object({ candidate: z.record(z.string(), z.unknown()), judge: z.record(z.string(), z.unknown()).nullable().optional(), simulator: z.record(z.string(), z.unknown()).nullable().optional() }).strict(),
 }).strict();
-const criterionSchema = z.object({ id: text, criterion: text, severity: z.enum(['critical', 'quality']) }).passthrough();
+const deterministicResultSchema = z.object({
+  verdict: z.enum(['pass', 'fail']),
+  reason: text,
+  evidence: z.array(text).min(1).max(32),
+}).strict();
+type DeterministicResult = z.infer<typeof deterministicResultSchema>;
+const criterionSchema = z.object({
+  id: text,
+  criterion: text,
+  severity: z.enum(['critical', 'quality']),
+  check: z.unknown().optional(),
+  deterministic: deterministicResultSchema.optional(),
+}).passthrough();
 const rowSchema = z.object({ caseId: text, trial: z.number().int().min(1).max(3), turn: z.number().int().positive().optional(), rubric: z.array(criterionSchema).optional() }).passthrough();
 const rawSchema = z.object({ schemaVersion: z.literal(1), mode: text, manifest: manifestSchema.optional(), rows: z.array(rowSchema) }).passthrough();
 type Raw = z.infer<typeof rawSchema>;
@@ -23,25 +35,89 @@ type ObjectValue = Record<string, any>;
 type Execution = 'completed' | 'error' | 'unknown' | 'missing';
 type Quality = 'pass' | 'fail' | 'pending' | 'unjudgeable' | 'not-evaluated';
 type Verdict = 'pass' | 'fail' | 'unjudgeable';
-export type Target = { caseId: string; trial: number; turn: number | null; criterionId: string; criterionHash: string; severity: 'critical' | 'quality'; evidence: string[]; proposal: string | null; proposalReason?: string };
+export type Target = { caseId: string; trial: number; turn: number | null; criterionId: string; criterionHash: string; severity: 'critical' | 'quality'; evidence: string[]; proposal: string | null; proposalReason?: string; deterministic?: DeterministicResult };
 export type LoadedReport = { raw: Raw; reportHash: string; taskHash: string; rubricHash: string; manifest?: Manifest; definedCaseIds: string[]; selectedCaseIds: string[]; selectedTrials: number; targets: Target[]; attempts: Attempt[]; synthetic: boolean };
 export type GatePolicy = { minTrials?: number; expectedTaskHash?: string };
 type Attempt = { caseId: string; trial: number; expectedTurns: number; observedTurns: number; execution: Execution; mechanicalFailures: number; judgeErrors: number; process: Process[] };
 type ToolBreakdownEntry = { calls: number; failures: number; argErrors: number };
-type Process = { turn: number; evidence: string; proposedActions: string[]; modelCalls: number; actualTools: string[]; toolBreakdown: Record<string, ToolBreakdownEntry>; localRetrievals: number; retrievalHits: number; retrievalQueries: number; toolArgErrors: number; toolFailures: number; expectedToolFailures: number; modelFailures: number; delivery: string; diagnosticStages: { stage: string; result: string }[] };
+type GoldRetrievalTurn = { expected: number; retrieved: number; matched: number; recall: number | null; precision: number | null; noiseRatio: number };
+type Process = { turn: number; evidence: string; durationMs: number | null; proposedActions: string[]; modelCalls: number; actualTools: string[]; toolBreakdown: Record<string, ToolBreakdownEntry>; localRetrievals: number; retrievalHits: number; retrievalQueries: number; toolArgErrors: number; toolFailures: number; expectedToolFailures: number; modelFailures: number; delivery: string; diagnosticStages: { stage: string; result: string }[]; goldRetrieval?: GoldRetrievalTurn };
 const list = (value: unknown): ObjectValue[] => Array.isArray(value) ? value : [];
 const obj = (value: unknown): ObjectValue => value && typeof value === 'object' && !Array.isArray(value) ? value as ObjectValue : {};
 const key = (value: Pick<Target, 'caseId' | 'trial' | 'turn' | 'criterionId'>) => JSON.stringify([value.caseId, value.trial, value.turn, value.criterionId]);
 const verdict = (value: unknown): 'pass' | 'fail' | 'unjudgeable' | null => ({ pass: 'pass', passed: 'pass', fail: 'fail', failed: 'fail', unjudgeable: 'unjudgeable', inconclusive: 'unjudgeable' } as const)[String(value).toLowerCase() as 'pass'] ?? null;
+
+function normalizeEvalUrl(value: string): string {
+  try {
+    const parsed = new URL(value);
+    parsed.hash = '';
+    return parsed.href.replace(/\/+$/u, '');
+  } catch {
+    return value.split('#', 1)[0]!.replace(/\/+$/u, '');
+  }
+}
+
+function wilsonInterval(numerator: number, denominator: number): { lower: number; upper: number } | null {
+  if (denominator <= 0) return null;
+  const z = 1.96;
+  const z2 = z * z;
+  const p = numerator / denominator;
+  const denom = 1 + z2 / denominator;
+  const center = (p + z2 / (2 * denominator)) / denom;
+  const margin = (z * Math.sqrt((p * (1 - p) + z2 / (4 * denominator)) / denominator)) / denom;
+  return {
+    lower: Number(Math.max(0, center - margin).toFixed(4)),
+    upper: Number(Math.min(1, center + margin).toFixed(4)),
+  };
+}
+
+function computeLatencyMetrics(durations: number[]) {
+  if (!durations.length) return { turnCount: 0, meanMs: null, p50Ms: null, p95Ms: null, maxMs: null };
+  const sorted = [...durations].sort((a, b) => a - b);
+  const percentile = (p: number) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1))]!;
+  const mean = sorted.reduce((sum, value) => sum + value, 0) / sorted.length;
+  return {
+    turnCount: sorted.length,
+    meanMs: Number(mean.toFixed(2)),
+    p50Ms: Number(percentile(0.5).toFixed(2)),
+    p95Ms: Number(percentile(0.95).toFixed(2)),
+    maxMs: Number(sorted[sorted.length - 1]!.toFixed(2)),
+  };
+}
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).map(item => item.trim())
+    : [];
+}
+
+function evaluateGoldRetrieval(row: ObjectValue, goldSources: unknown): GoldRetrievalTurn | undefined {
+  if (!goldSources || typeof goldSources !== 'object' || Array.isArray(goldSources)) return undefined;
+  const gold = obj(goldSources);
+  const expected = new Set<string>();
+  for (const localKey of stringList(gold.localKeys)) expected.add(`local:${localKey}`);
+  for (const url of stringList(gold.urls)) expected.add(`url:${normalizeEvalUrl(url)}`);
+  const trace = obj(row.retrievalTrace);
+  const retrieved = new Set<string>();
+  for (const localKey of stringList(trace.retrievedLocalKeys)) retrieved.add(`local:${localKey}`);
+  for (const url of stringList(trace.retrievedUrls)) retrieved.add(`url:${normalizeEvalUrl(url)}`);
+  const matched = [...expected].filter(item => retrieved.has(item)).length;
+  const recall = expected.size ? matched / expected.size : null;
+  const precision = retrieved.size ? matched / retrieved.size : (expected.size ? 0 : null);
+  const noiseRatio = retrieved.size ? (retrieved.size - matched) / retrieved.size : 0;
+  return { expected: expected.size, retrieved: retrieved.size, matched, recall, precision, noiseRatio };
+}
 
 function readJson(path: string): { input: unknown; bytes: Buffer } {
   const bytes = readFileSync(path);
   if (bytes.length > 64 * 1024 * 1024) throw new Error('INVALID_INPUT');
   return { input: JSON.parse(bytes.toString('utf8')), bytes };
 }
-function processTurn(row: ObjectValue, turn: number, pointer: string, expectedFailure: boolean): Process {
+function processTurn(row: ObjectValue, turn: number, pointer: string, expectedFailure: boolean, goldSources?: unknown): Process {
   const calls = list(row.modelCalls), tools = list(row.toolCalls), diagnostics = list(row.diagnostics);
   const localRows = list(row.localRetrieve);
+  const durationMs = typeof row.durationMs === 'number' && Number.isFinite(row.durationMs) && row.durationMs >= 0 ? row.durationMs : null;
+  const goldRetrieval = evaluateGoldRetrieval(row, goldSources);
   const failures = tools.filter(call => ['failed', 'error'].includes((call.output ?? call.result)?.kind));
   const localRetrievals = localRows.length || diagnostics.filter(item => item.stage === 'retrieval' && item.result !== 'started').length;
   const webRetrievals = tools.filter(call => ['search', 'read-url', 'supplement', 'url-read'].includes(String(call.kind))).length;
@@ -61,10 +137,11 @@ function processTurn(row: ObjectValue, turn: number, pointer: string, expectedFa
     if (['denied', 'invalid'].includes(outcome)) entry.argErrors += 1;
     toolBreakdown[name] = entry;
   }
-  return { turn, evidence: pointer, proposedActions: calls.map(call => (call.output ?? call.result)?.kind).filter(value => typeof value === 'string'),
+  return { turn, evidence: pointer, durationMs, proposedActions: calls.map(call => (call.output ?? call.result)?.kind).filter(value => typeof value === 'string'),
     modelCalls: calls.length, actualTools: tools.map(call => String(call.kind)), toolBreakdown, localRetrievals, retrievalHits: localHits + webHits, retrievalQueries: localRetrievals + webRetrievals, toolArgErrors, toolFailures: failures.length,
     expectedToolFailures: expectedFailure ? failures.length : 0, modelFailures: calls.filter(call => call.failure).length,
-    delivery: String(row.result?.kind ?? row.executionStatus ?? 'unknown'), diagnosticStages: diagnostics.map(item => ({ stage: String(item.stage), result: String(item.result) })) };
+    delivery: String(row.result?.kind ?? row.executionStatus ?? 'unknown'), diagnosticStages: diagnostics.map(item => ({ stage: String(item.stage), result: String(item.result) })),
+    ...(goldRetrieval ? { goldRetrieval } : {}) };
 }
 function execution(row: ObjectValue, scenario = false): Execution {
   const diagnostics = list(row.diagnostics);
@@ -91,7 +168,14 @@ export function loadReport(path: string): LoadedReport {
     }
     const taskHash = scenario ? digest(definitions.map(({ id, messages, goal }) => ({ id, messages, goal }))) : digest(suite);
     const rubricHash = scenario ? digest(definitions.map(({ id, criteria }) => ({ id, criteria }))) : digest(definitions.map(item => ({ id: item.id, turns: list(item.turns).map(turn => turn.rubric) })));
-    const fixtureHash = scenario ? digest(definitions.map(({ criteria: _criteria, messages: _messages, goal: _goal, ...fixture }) => fixture)) : digest(definitions.map(item => ({ id: item.id, ...(item.referenceTime ? { referenceTime: item.referenceTime } : {}), sources: item.sources, fixture: item.fixture, boundaries: list(item.turns).map(turn => turn.boundaries) })));
+    const fixtureHash = scenario ? digest(definitions.map(({ criteria: _criteria, messages: _messages, goal: _goal, ...fixture }) => fixture)) : digest(definitions.map(item => ({
+      id: item.id,
+      ...(item.referenceTime ? { referenceTime: item.referenceTime } : {}),
+      sources: item.sources,
+      fixture: item.fixture,
+      boundaries: list(item.turns).map(turn => turn.boundaries),
+      ...(list(item.turns).some(turn => turn.goldSources) ? { goldSources: list(item.turns).map(turn => turn.goldSources ?? null) } : {}),
+    })));
     const evaluationHash = digest(Object.fromEntries(Object.entries(manifest.sourceBefore.hashes).filter(([path]) => path.startsWith('eval/') || path.startsWith('scenario-pilot/'))));
     if (manifest.taskHash !== taskHash || manifest.rubricHash !== rubricHash || manifest.fixtureHash !== fixtureHash || manifest.evaluationHash !== evaluationHash) throw new Error('INCONSISTENT_INPUT_IDENTITY');
   }
@@ -135,18 +219,30 @@ export function loadReport(path: string): LoadedReport {
           evidence: located ? [`/rows/${located.index}`] : [], proposal: validProposal ? verdict(proposed.status) : null, ...(validProposal ? { proposalReason: proposed.reasoning } : {}) });
       }
     } else {
+      const supplementFixture = def?.fixture?.supplement;
+      const expectedSupplementFailure = supplementFixture?.kind === 'failed'
+        || (supplementFixture?.kind === 'tavily-http' && Array.isArray(supplementFixture.results) && supplementFixture.results.length > 0 && supplementFixture.results.every((entry: ObjectValue) =>
+          !entry.content && (entry.http?.error !== undefined || (typeof entry.http?.statusCode === 'number' && (entry.http.statusCode < 200 || entry.http.statusCode >= 300)))));
       for (let turn = 1; turn <= expectedTurns; turn++) {
         const located = rows.find(item => item.row.turn === turn), row = located?.row;
         states.push(row ? execution(row) : 'missing');
         if (row) {
-          processes.push(processTurn(row, turn, `/rows/${located!.index}`, def?.fixture?.supplement?.kind === 'failed'));
+          processes.push(processTurn(row, turn, `/rows/${located!.index}`, expectedSupplementFailure, def?.turns?.[turn - 1]?.goldSources));
           mechanicalFailures += list(row.violations).length;
         }
         const criteria = def?.turns?.[turn - 1]?.rubric ?? row?.rubric ?? [];
+        const rowRubric = list(row?.rubric);
         const allowedRoots = located ? rows.filter(item => item.row.turn! <= turn).map(item => `/rows/${item.index}`) : [];
         for (const value of criteria) {
-          const parsed = criterionSchema.parse(value), canonical = { id: parsed.id, criterion: parsed.criterion, severity: parsed.severity };
-          targets.push({ caseId, trial, turn, criterionId: canonical.id, criterionHash: digest(canonical), severity: canonical.severity, evidence: allowedRoots, proposal: null });
+          const parsed = criterionSchema.parse(value);
+          const canonical = { id: parsed.id, criterion: parsed.criterion, severity: parsed.severity, ...(parsed.check !== undefined ? { check: parsed.check } : {}) };
+          const rowEntry = rowRubric.find(item => item.id === parsed.id);
+          const deterministicParsed = deterministicResultSchema.safeParse(rowEntry?.deterministic ?? parsed.deterministic);
+          targets.push({
+            caseId, trial, turn, criterionId: canonical.id, criterionHash: digest(canonical), severity: canonical.severity,
+            evidence: allowedRoots, proposal: null,
+            ...(deterministicParsed.success ? { deterministic: deterministicParsed.data } : {}),
+          });
         }
       }
       if (rows.some(item => item.row.turn! > expectedTurns)) throw new Error('INVALID_INPUT');
@@ -164,16 +260,25 @@ const reviewProvenanceSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('manual'), reviewer: text.optional() }).strict(),
   z.object({ kind: z.literal('llm-judge'), judgeModel: text, candidateModel: text.nullable().optional(), allowSameModel: z.boolean().optional(), judgeConfigFingerprint: hash.optional() }).strict(),
 ]);
+const judgeInvocationSchema = z.object({
+  inputTokens: z.number().nonnegative().optional(),
+  outputTokens: z.number().nonnegative().optional(),
+  totalTokens: z.number().nonnegative().optional(),
+  durationMs: z.number().nonnegative().optional(),
+  status: z.string().trim().min(1).max(64).optional(),
+}).strict();
 const reviewSchema = z.object({ schemaVersion: z.literal(1), reportHash: hash, taskHash: hash, rubricHash: hash,
   provenance: reviewProvenanceSchema.optional(),
+  judgeInvocations: z.array(judgeInvocationSchema).optional(),
   judgments: z.array(targetBinding.extend({ verdict: z.enum(['pass', 'fail', 'unjudgeable', 'passed', 'failed', 'inconclusive']), reason: text, reviewer: text, evidence: z.array(text).min(1).max(32) }).strict()),
 }).strict();
 export type Review = z.infer<typeof reviewSchema>;
 export function isLlmJudgeReviewer(reviewer: string): boolean {
   return /^llm-judge:/iu.test(reviewer.trim());
 }
-export function reviewTemplate(report: LoadedReport) {
-  return { schemaVersion: 1, reportHash: report.reportHash, taskHash: report.taskHash, rubricHash: report.rubricHash, judgments: report.targets.map(({ caseId, trial, turn, criterionId, criterionHash, evidence }) => ({ caseId, trial, turn, criterionId, criterionHash, verdict: 'unjudgeable', reason: '', reviewer: '', evidence })) };
+export function reviewTemplate(report: LoadedReport, options?: { includeDeterministic?: boolean }) {
+  const selected = options?.includeDeterministic ? report.targets : report.targets.filter(target => !target.deterministic);
+  return { schemaVersion: 1, reportHash: report.reportHash, taskHash: report.taskHash, rubricHash: report.rubricHash, judgments: selected.map(({ caseId, trial, turn, criterionId, criterionHash, evidence }) => ({ caseId, trial, turn, criterionId, criterionHash, verdict: 'unjudgeable', reason: '', reviewer: '', evidence })) };
 }
 function pointerExists(raw: unknown, pointer: string): boolean {
   if (!pointer.startsWith('/') || /~(?![01])/u.test(pointer)) return false;
@@ -258,10 +363,10 @@ export function summarize(report: LoadedReport, review?: Review, gatePolicy?: Ga
         });
       }
     }
-    return { ...target, evidence: entry?.evidence ?? target.evidence,
-      verdict: entry ? verdict(entry.verdict)! : trustedJudge && !report.synthetic ? target.proposal ?? 'pending' : 'pending',
-      judgmentSource: entrySource ?? (trustedJudge && target.proposal && !report.synthetic ? 'calibrated-judge' : 'none'),
-      ...(entry ? { reason: entry.reason, reviewer: entry.reviewer } : {}),
+    return { ...target, evidence: entry?.evidence ?? target.deterministic?.evidence ?? target.evidence,
+      verdict: entry ? verdict(entry.verdict)! : target.deterministic ? target.deterministic.verdict : trustedJudge && !report.synthetic ? target.proposal ?? 'pending' : 'pending',
+      judgmentSource: entrySource ?? (target.deterministic ? 'deterministic' as const : trustedJudge && target.proposal && !report.synthetic ? 'calibrated-judge' as const : 'none' as const),
+      ...(entry ? { reason: entry.reason, reviewer: entry.reviewer } : target.deterministic ? { reason: target.deterministic.reason, reviewer: 'deterministic' } : {}),
       ...(overlayReview && reviews.length ? { reviews } : {}) };
   });
   const attempts = report.attempts.map(attempt => {
@@ -274,9 +379,9 @@ export function summarize(report: LoadedReport, review?: Review, gatePolicy?: Ga
   const valid = count(item => ['pass', 'fail'].includes(item.quality));
   const total = attempts.length, success = count(item => item.success);
   const identity = report.manifest ? report.manifest.status === 'completed' && report.manifest.sourceAfter && report.manifest.sourceChanged === false && report.manifest.sourceBefore.digest === report.manifest.sourceAfter.digest ? 'stable' : 'invalid' : 'unknown';
-  const manualComplete = targets.length > 0 && targets.every(target => target.judgmentSource === 'manual');
+  const verifiedComplete = targets.length > 0 && targets.every(target => target.judgmentSource === 'manual' || target.judgmentSource === 'deterministic');
   const hasLlmJudge = targets.some(target => target.judgmentSource === 'llm-judge');
-  const exploratory = !manualComplete;
+  const exploratory = !verifiedComplete;
   const selectedSet = new Set(report.selectedCaseIds);
   const completeSuite = report.definedCaseIds.length === 0 || report.definedCaseIds.every(id => selectedSet.has(id));
   const missingTrials = gatePolicy?.minTrials !== undefined ? Math.max(0, gatePolicy.minTrials - report.selectedTrials) : 0;
@@ -299,6 +404,22 @@ export function summarize(report: LoadedReport, review?: Review, gatePolicy?: Ga
   const totalQueries = attempts.reduce((sum, item) => sum + item.process.reduce((inner, turn) => inner + turn.retrievalQueries, 0), 0);
   const totalHits = attempts.reduce((sum, item) => sum + item.process.reduce((inner, turn) => inner + turn.retrievalHits, 0), 0);
   const toolArgErrors = attempts.reduce((sum, item) => sum + item.process.reduce((inner, turn) => inner + turn.toolArgErrors, 0), 0);
+  const goldTurns = attempts.flatMap(item => item.process.flatMap(turn => turn.goldRetrieval ? [turn.goldRetrieval] : []));
+  const goldEvaluatedTurns = goldTurns.length;
+  const meanOf = (values: (number | null)[]): number | null => {
+    const present = values.filter((value): value is number => value !== null);
+    return present.length ? present.reduce((sum, value) => sum + value, 0) / present.length : null;
+  };
+  const retrievalMetrics = {
+    totalQueries,
+    totalHits,
+    hitRate: totalQueries ? totalHits / totalQueries : null,
+    toolArgErrors,
+    goldEvaluatedTurns,
+    meanRecall: goldEvaluatedTurns ? meanOf(goldTurns.map(item => item.recall)) : null,
+    meanPrecision: goldEvaluatedTurns ? meanOf(goldTurns.map(item => item.precision)) : null,
+    meanNoiseRatio: goldEvaluatedTurns ? meanOf(goldTurns.map(item => item.noiseRatio)) : null,
+  };
   const suiteCases = list(obj(report.raw.suite).cases);
   const categoryByCase = new Map<string, string>(suiteCases.map(item => [String(item.id), String(item.category ?? 'unknown')]));
   const categoryIds = [...new Set(attempts.map(item => categoryByCase.get(item.caseId) ?? 'scenario'))].sort();
@@ -340,13 +461,32 @@ export function summarize(report: LoadedReport, review?: Review, gatePolicy?: Ga
     attempts.some(item => item.execution === 'error' || item.execution === 'missing') ? 'execution-error-or-missing' : null,
     !total ? 'no-attempts' : null,
   ].filter(value => value !== null);
+  const manualCount = targets.filter(item => item.judgmentSource === 'manual').length;
+  const llmJudgeCount = targets.filter(item => item.judgmentSource === 'llm-judge').length;
+  const calibratedJudgeCount = targets.filter(item => item.judgmentSource === 'calibrated-judge').length;
+  const deterministicCount = targets.filter(item => item.judgmentSource === 'deterministic').length;
+  const noneCount = targets.filter(item => item.judgmentSource === 'none').length;
+  const reviewMode: 'combined' | 'llm-judge-only' | 'manual-only' | 'deterministic-only' | 'unreviewed' = overlayReview
+    ? 'combined'
+    : review
+      ? deterministicCount > 0 && (manualCount > 0 || llmJudgeCount > 0)
+        ? 'combined'
+        : reviewIsLlmJudge
+          ? 'llm-judge-only'
+          : manualCount > 0 || !deterministicCount
+            ? 'manual-only'
+            : 'deterministic-only'
+      : deterministicCount > 0
+        ? 'deterministic-only'
+        : 'unreviewed';
   const reviewView = {
-    mode: overlayReview ? 'combined' as const : review ? (reviewIsLlmJudge ? 'llm-judge-only' as const : 'manual-only' as const) : 'unreviewed' as const,
+    mode: reviewMode,
     sources: {
-      manual: targets.filter(item => item.judgmentSource === 'manual').length,
-      llmJudge: targets.filter(item => item.judgmentSource === 'llm-judge').length,
-      calibratedJudge: targets.filter(item => item.judgmentSource === 'calibrated-judge').length,
-      none: targets.filter(item => item.judgmentSource === 'none').length,
+      manual: manualCount,
+      llmJudge: llmJudgeCount,
+      calibratedJudge: calibratedJudgeCount,
+      deterministic: deterministicCount,
+      none: noneCount,
     },
     overlaidCount,
     overlaidAgreed,
@@ -354,17 +494,29 @@ export function summarize(report: LoadedReport, review?: Review, gatePolicy?: Ga
     overlaidHumanUnjudgeable,
     overlaidDisagreements,
   };
+  const taskSuccessRate = { numerator: success, denominator: total };
+  const passAllTrialsRate = { numerator: cases.filter(item => item.everyTrial).length, denominator: cases.length };
+  const passAtKRate = { numerator: cases.filter(item => item.atLeastOnce).length, denominator: cases.length };
+  const confidenceIntervals = {
+    taskSuccessAllAttempts: wilsonInterval(taskSuccessRate.numerator, taskSuccessRate.denominator),
+    passAllTrials: wilsonInterval(passAllTrialsRate.numerator, passAllTrialsRate.denominator),
+    passAtK: wilsonInterval(passAtKRate.numerator, passAtKRate.denominator),
+  };
+  const latencyMetrics = computeLatencyMetrics(attempts.flatMap(item => item.process.flatMap(turn => turn.durationMs !== null ? [turn.durationMs] : [])));
+  const reviewsForMetrics = [review, overlayReview].filter((item): item is Review => item !== undefined);
   return { schemaVersion: 1, reportHash: report.reportHash, taskHash: report.taskHash, rubricHash: report.rubricHash, mode: report.raw.mode, identity, synthetic: report.synthetic,
     gatePolicy: normalizedPolicy,
     reviewView,
     coverage: { selectedCases: report.selectedCaseIds.length, definedCases: report.definedCaseIds.length, completeSuite, trials: report.selectedTrials, missingTrials },
     gate: gateReasons.length ? 'blocked' : 'pass', gateReasons,
     gates: { mechanical: mechanicalReasons.length ? 'blocked' : 'pass', mechanicalReasons, semantic: gateReasons.length ? 'blocked' : 'pass', semanticReasons: gateReasons },
-    roleMetrics: roleMetrics(report.raw),
-    retrievalMetrics: { totalQueries, totalHits, hitRate: totalQueries ? totalHits / totalQueries : null, toolArgErrors },
+    roleMetrics: roleMetrics(report.raw, reviewsForMetrics),
+    retrievalMetrics,
+    latencyMetrics,
     byCategory, byTool,
     counts: { plannedAttempts: total, observedTurns: attempts.reduce((sum, item) => sum + item.observedTurns, 0), expectedTurns: attempts.reduce((sum, item) => sum + item.expectedTurns, 0), validJudgments: valid, qualityPassed: count(item => item.quality === 'pass'), qualityFailed: count(item => item.quality === 'fail'), pending: count(item => item.quality === 'pending'), unjudgeable: count(item => item.quality === 'unjudgeable'), notEvaluated: count(item => item.quality === 'not-evaluated'), candidateErrors: count(item => item.execution === 'error'), unknownExecution: count(item => item.execution === 'unknown'), missingAttempts: count(item => item.execution === 'missing'), judgeErrors: attempts.reduce((sum, item) => sum + item.judgeErrors, 0), criticalFailures: attempts.reduce((sum, item) => sum + item.criticalFailures, 0), successfulAttempts: success, unstableCases: cases.filter(item => item.unstable).length },
-    rates: { taskSuccessAllAttempts: { numerator: success, denominator: total }, passAllTrials: { numerator: cases.filter(item => item.everyTrial).length, denominator: cases.length }, qualityPassValidJudgments: { numerator: count(item => item.quality === 'pass'), denominator: valid } },
+    rates: { taskSuccessAllAttempts: taskSuccessRate, passAllTrials: passAllTrialsRate, passAtK: passAtKRate, qualityPassValidJudgments: { numerator: count(item => item.quality === 'pass'), denominator: valid } },
+    confidenceIntervals,
     judgmentCounts: { planned: targets.length, pass: targets.filter(item => item.verdict === 'pass').length, fail: targets.filter(item => item.verdict === 'fail').length, pending: targets.filter(item => item.verdict === 'pending').length, unjudgeable: targets.filter(item => item.verdict === 'unjudgeable').length },
     cases, targets, attempts };
 }

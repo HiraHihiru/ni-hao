@@ -61,13 +61,23 @@ export function lintSuite(suite: EvalSuite): LintResult {
         checkTextPii(ev.locator, item.id, `fixture.supplement.evidence[${evIndex}].locator`, issues);
         checkTextPii(ev.text, item.id, `fixture.supplement.evidence[${evIndex}].text`, issues);
       }
+    } else if (item.fixture?.supplement?.kind === 'tavily-http') {
+      for (const [resIndex, res] of item.fixture.supplement.results.entries()) {
+        if (res.title) checkTextPii(res.title, item.id, `fixture.supplement.results[${resIndex}].title`, issues);
+        if (res.content) checkTextPii(res.content, item.id, `fixture.supplement.results[${resIndex}].content`, issues);
+        if (res.http?.body) checkTextPii(res.http.body, item.id, `fixture.supplement.results[${resIndex}].http.body`, issues);
+      }
     }
 
     for (const [urlIndex, urlEntry] of (item.fixture?.urls ?? []).entries()) {
-      if (urlEntry.result.kind === 'evidence') {
-        checkTextPii(urlEntry.result.evidence.title, item.id, `fixture.urls[${urlIndex}].result.evidence.title`, issues);
-        checkTextPii(urlEntry.result.evidence.locator, item.id, `fixture.urls[${urlIndex}].result.evidence.locator`, issues);
-        checkTextPii(urlEntry.result.evidence.text, item.id, `fixture.urls[${urlIndex}].result.evidence.text`, issues);
+      if ('result' in urlEntry) {
+        if (urlEntry.result.kind === 'evidence') {
+          checkTextPii(urlEntry.result.evidence.title, item.id, `fixture.urls[${urlIndex}].result.evidence.title`, issues);
+          checkTextPii(urlEntry.result.evidence.locator, item.id, `fixture.urls[${urlIndex}].result.evidence.locator`, issues);
+          checkTextPii(urlEntry.result.evidence.text, item.id, `fixture.urls[${urlIndex}].result.evidence.text`, issues);
+        }
+      } else if (urlEntry.http.body) {
+        checkTextPii(urlEntry.http.body, item.id, `fixture.urls[${urlIndex}].http.body`, issues);
       }
     }
 

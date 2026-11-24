@@ -238,7 +238,7 @@ test('summarize computes retrieval metrics and compareReports attributes prompt-
     const baseReport = loadReport(save(directory, 'base-prompt.json', base));
     const nextReport = loadReport(save(directory, 'next-prompt.json', next));
     const summary = summarize(baseReport);
-    assert.deepEqual(summary.retrievalMetrics, { totalQueries: 3, totalHits: 1, hitRate: 1 / 3, toolArgErrors: 1 });
+    assert.deepEqual(summary.retrievalMetrics, { totalQueries: 3, totalHits: 1, hitRate: 1 / 3, toolArgErrors: 1, goldEvaluatedTurns: 0, meanRecall: null, meanPrecision: null, meanNoiseRatio: null });
     assert.equal(summary.gates.mechanical, 'pass');
     assert.equal(summary.gates.semantic, 'blocked');
     assert.equal(summary.byCategory.length, 1);
@@ -271,7 +271,7 @@ test('byTool attributes failures only to the failing tool call and exposes passA
     assert.equal(supplement?.failures, 0);
     assert.equal(urlRead?.calls, 1);
     assert.equal(urlRead?.failures, 1);
-    assert.deepEqual(summary.retrievalMetrics, { totalQueries: 3, totalHits: 2, hitRate: 2 / 3, toolArgErrors: 0 });
+    assert.deepEqual(summary.retrievalMetrics, { totalQueries: 3, totalHits: 2, hitRate: 2 / 3, toolArgErrors: 0, goldEvaluatedTurns: 0, meanRecall: null, meanPrecision: null, meanNoiseRatio: null });
     assert.deepEqual(summary.rates.passAllTrials, { numerator: 0, denominator: 1 });
     assert.equal(summary.counts.unstableCases, 1);
   } finally { rmSync(directory, { recursive: true, force: true }); }

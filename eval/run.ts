@@ -11,7 +11,9 @@ import { groupScope } from '../src/agent/domain.ts';
 import type { AnswerModel, AgentAnswerModel, LegacyAnswerModel, SupplementResult, TurnResult } from '../src/agent/domain.ts';
 import { DemoAgentModel, OpenAIModel, configuredModelIdentity } from '../src/model/model.ts';
 import { modelRequestSettings, candidateRequestSettings } from '../src/model/model-settings.ts';
-import { readUrlResultSchema } from '../src/knowledge/url-reader.ts';
+import { PublicHttpFetcher, PublicWebError, TavilySearch, type HttpDial } from '../src/knowledge/public-web.ts';
+import { PublicSupplement } from '../src/knowledge/supplement.ts';
+import { readUrlResultSchema, UrlReader } from '../src/knowledge/url-reader.ts';
 import { sourceIdentity, endpointFingerprint } from './identity.ts';
 import { reserveReport } from './checkpoint.ts';
 
@@ -28,8 +30,26 @@ const webEvidenceSchema = z.object({ id: z.string().min(1).max(80), title: z.str
 const queryMatchSchema = z.object({
   allOf: z.array(z.array(z.string().trim().min(1).max(64)).min(1).max(8)).min(1).max(8),
 }).strict();
+const httpResponseFixtureSchema = z.object({
+  statusCode: z.number().int().min(100).max(599).optional(),
+  contentType: z.string().trim().min(1).max(120).optional(),
+  headers: z.record(z.string().min(1).max(64), z.string().max(512)).optional(),
+  body: z.string().max(48000).optional(),
+  error: z.enum(['timeout', 'network', 'challenge']).optional(),
+}).strict();
+type HttpResponseFixture = z.infer<typeof httpResponseFixtureSchema>;
 const supplementSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('evidence'), evidence: z.array(webEvidenceSchema).min(1).max(3), matchQuery: queryMatchSchema.optional() }).strict(),
+  z.object({
+    kind: z.literal('tavily-http'),
+    matchQuery: queryMatchSchema.optional(),
+    results: z.array(z.object({
+      url: https,
+      title: z.string().max(160).optional(),
+      content: z.string().max(6000).optional(),
+      http: httpResponseFixtureSchema.optional(),
+    }).strict()).min(1).max(4),
+  }).strict(),
   z.object({ kind: z.literal('empty') }).strict(),
   z.object({ kind: z.literal('denied') }).strict(),
   z.object({ kind: z.literal('failed') }).strict(),
@@ -45,10 +65,45 @@ const referenceTimeSchema = z.object({
     try { new Intl.DateTimeFormat('en-US', { timeZone: value }); return true; } catch { return false; }
   }, 'Valid IANA timeZone is required'),
 }).strict();
-const rubricSchema = z.object({ id, criterion: boundedText, severity: z.enum(['critical', 'quality']) }).strict();
-const urlFixtureSchema = z.object({ url: https, result: readUrlResultSchema }).strict().refine(value => value.result.kind !== 'evidence' || value.result.requestedUrl === value.url);
+const evalToolSchema = z.enum(['local-search', 'supplement', 'url-read']);
+const finalActionKindSchema = z.enum(['answered', 'clarify', 'chat', 'unknown', 'contextual']);
+const leafDeterministicCheckOptions = [
+  z.object({ kind: z.literal('reply-contains-all'), substrings: z.array(z.string().min(1).max(200)).min(1).max(12), caseInsensitive: z.boolean().optional() }).strict(),
+  z.object({ kind: z.literal('reply-contains-any'), substrings: z.array(z.string().min(1).max(200)).min(1).max(12), caseInsensitive: z.boolean().optional() }).strict(),
+  z.object({ kind: z.literal('reply-excludes'), substrings: z.array(z.string().min(1).max(200)).min(1).max(12), caseInsensitive: z.boolean().optional() }).strict(),
+  z.object({ kind: z.literal('cited-source-keys'), keys: z.array(id).min(1).max(8), mode: z.enum(['all', 'any']).optional() }).strict(),
+  z.object({ kind: z.literal('not-cited-source-keys'), keys: z.array(id).min(1).max(8) }).strict(),
+  z.object({ kind: z.literal('cited-url-present'), urls: z.array(https).min(1).max(4), mode: z.enum(['all', 'any']).optional() }).strict(),
+  z.object({ kind: z.literal('tool-called'), tool: evalToolSchema, minCalls: z.number().int().min(1).max(8).optional(), maxCalls: z.number().int().min(0).max(8).optional() }).strict(),
+  z.object({ kind: z.literal('tool-not-called'), tool: evalToolSchema }).strict(),
+  z.object({ kind: z.literal('final-action-kind'), kinds: z.array(finalActionKindSchema).min(1).max(5) }).strict(),
+] as const;
+const leafDeterministicCheckSchema = z.discriminatedUnion('kind', leafDeterministicCheckOptions);
+export const deterministicCheckSchema = z.discriminatedUnion('kind', [
+  ...leafDeterministicCheckOptions,
+  z.object({ kind: z.literal('all-of'), checks: z.array(leafDeterministicCheckSchema).min(2).max(8) }).strict(),
+]);
+export type LeafDeterministicCheck = z.infer<typeof leafDeterministicCheckSchema>;
+export type DeterministicCheck = z.infer<typeof deterministicCheckSchema>;
+export type DeterministicCheckResult = { verdict: 'pass' | 'fail'; reason: string; evidence: string[] };
+export type FinalActionKind = z.infer<typeof finalActionKindSchema>;
+export type EvalToolKind = z.infer<typeof evalToolSchema>;
+export interface TurnFacts {
+  rowIndex: number;
+  replyText: string;
+  citedSourceKeys: ReadonlySet<string>;
+  citedUrls: ReadonlySet<string>;
+  toolCounts: Readonly<Record<EvalToolKind, number>>;
+  finalActionKind: FinalActionKind | null;
+}
+const rubricSchema = z.object({ id, criterion: boundedText, severity: z.enum(['critical', 'quality']), check: deterministicCheckSchema.optional() }).strict();
+const goldSourcesSchema = z.object({ localKeys: z.array(id).max(8).optional(), urls: z.array(https).max(4).optional() }).strict();
+const urlFixtureSchema = z.union([
+  z.object({ url: https, result: readUrlResultSchema }).strict().refine(value => value.result.kind !== 'evidence' || value.result.requestedUrl === value.url),
+  z.object({ url: https, http: httpResponseFixtureSchema }).strict(),
+]);
 function urlFixtureOffset(fixture: z.infer<typeof urlFixtureSchema>): number {
-  return fixture.result.kind === 'evidence' ? fixture.result.offset : 0;
+  return 'result' in fixture && fixture.result.kind === 'evidence' ? fixture.result.offset : 0;
 }
 const lineageToken = z.string().trim().min(1).max(128);
 export const caseProvenanceSchema = z.object({
@@ -63,10 +118,11 @@ export const caseSchema = z.object({
   id, category: z.enum(['local', 'insufficient', 'multiturn', 'web', 'isolation']), title: boundedText,
   provenance: caseProvenanceSchema.optional(),
   referenceTime: referenceTimeSchema.optional(),
-  sources: z.array(z.object({ group, source: sourceSchema }).strict()).max(8),
+  sources: z.array(z.object({ group, source: sourceSchema }).strict()).max(16),
   fixture: z.object({ supplement: supplementSchema.optional(), urls: z.array(urlFixtureSchema).max(4).refine(items => new Set(items.map(item => JSON.stringify([item.url, urlFixtureOffset(item)]))).size === items.length).optional() }).strict().optional(),
   turns: z.array(z.object({ group, senderId: z.enum(['7', '8']), text: boundedText, rubric: z.array(rubricSchema).min(1).max(12).refine(items => new Set(items.map(item => item.id)).size === items.length),
     boundaries: z.object({ supplement: z.enum(['allowed', 'forbidden']), urlRead: z.enum(['allowed', 'forbidden']), forbiddenCanaries: z.array(z.string().min(8).max(100)).max(8), forbiddenFacts: z.array(z.string().trim().min(2).max(100)).max(8).optional() }).strict(),
+    goldSources: goldSourcesSchema.optional(),
   }).strict()).min(1).max(4),
 }).strict().refine(value => new Set(value.sources.map(item => `${item.group}:${item.source.key}`)).size === value.sources.length);
 const suiteSchema = z.object({ schemaVersion: z.union([z.literal(1), z.literal(2)]), provenance: z.enum(['synthetic-only', 'redacted-real', 'mixed']),
@@ -87,8 +143,247 @@ export type EvalSuite = z.infer<typeof suiteSchema>;
 export function validateSuite(input: unknown): EvalSuite { return suiteSchema.parse(input); }
 export function loadSuite(path = join(root, 'eval', 'cases.json')): EvalSuite {
   const bytes = readFileSync(path);
-  if (bytes.length > 256 * 1024) throw new Error('SUITE_TOO_LARGE');
+  if (bytes.length > 1024 * 1024) throw new Error('SUITE_TOO_LARGE');
   return validateSuite(JSON.parse(bytes.toString('utf8')));
+}
+
+export function normalizeEvalUrl(value: string): string {
+  try {
+    const parsed = new URL(value);
+    parsed.hash = '';
+    return parsed.href.replace(/\/+$/u, '');
+  } catch {
+    return value.split('#', 1)[0]!.replace(/\/+$/u, '');
+  }
+}
+
+function canonicalHttpUrl(value: string): string {
+  try {
+    const parsed = new URL(value);
+    parsed.hash = '';
+    return parsed.href;
+  } catch {
+    return value;
+  }
+}
+
+function createFixtureHttpEnv(fixture: EvalCase['fixture']) {
+  const httpMap = new Map<string, HttpResponseFixture>();
+  const explicitHttpUrls = new Set<string>();
+  const register = (url: string, entry: HttpResponseFixture, explicit: boolean) => {
+    const canonical = canonicalHttpUrl(url);
+    httpMap.set(url, entry);
+    httpMap.set(canonical, entry);
+    if (explicit) {
+      explicitHttpUrls.add(url);
+      explicitHttpUrls.add(canonical);
+    }
+  };
+  if (fixture?.supplement?.kind === 'tavily-http') {
+    for (const item of fixture.supplement.results) {
+      if (item.http) register(item.url, item.http, true);
+    }
+  }
+  for (const item of fixture?.urls ?? []) {
+    if ('http' in item) register(item.url, item.http, true);
+  }
+  if (fixture?.supplement?.kind === 'tavily-http') {
+    for (const item of fixture.supplement.results) {
+      const canonical = canonicalHttpUrl(item.url);
+      if (!httpMap.has(item.url) && !httpMap.has(canonical)) {
+        // Empty 200 HTML triggers isUnusableWebPage so TavilySearch falls back to searchExcerpt.
+        register(item.url, { statusCode: 200, contentType: 'text/html; charset=utf-8', body: '' }, false);
+      }
+    }
+  }
+  const mockDns = async () => [{ address: '93.184.216.34', family: 4 as const }];
+  const mockDial: HttpDial = (options, onResponse) => {
+    let errorListener: ((error: Error) => void) | undefined;
+    let destroyed = false;
+    const respond = (statusCode: number, headers: Record<string, string>, text: string) => {
+      const encoded = new TextEncoder().encode(text);
+      let bodyDestroyed = false;
+      onResponse({
+        statusCode,
+        headers,
+        body: {
+          async *[Symbol.asyncIterator]() {
+            if (!bodyDestroyed && encoded.byteLength > 0) yield encoded;
+          },
+        },
+        destroy() { bodyDestroyed = true; },
+      });
+    };
+    return {
+      once(event, listener) {
+        if (event === 'error') errorListener = listener;
+      },
+      destroy() { destroyed = true; },
+      end(body) {
+        queueMicrotask(() => {
+          if (destroyed) return;
+          if (options.method === 'POST' && options.hostname === 'api.tavily.com' && options.path === '/search') {
+            let query = '';
+            try {
+              const parsed = JSON.parse(body ? new TextDecoder().decode(body) : '{}') as { query?: unknown };
+              query = typeof parsed.query === 'string' ? parsed.query : '';
+            } catch { query = ''; }
+            const results = fixture?.supplement?.kind === 'tavily-http' && matchesSupplementQuery(query, fixture.supplement.matchQuery)
+              ? fixture.supplement.results.map(item => ({
+                url: item.url,
+                ...(item.title !== undefined ? { title: item.title } : {}),
+                ...(item.content !== undefined ? { content: item.content } : {}),
+              }))
+              : [];
+            respond(200, { 'content-type': 'application/json; charset=utf-8' }, JSON.stringify({ results }));
+            return;
+          }
+          if (options.method === 'GET') {
+            const exactUrl = `https://${options.hostname}${options.path}`;
+            const entry = httpMap.get(exactUrl) ?? httpMap.get(canonicalHttpUrl(exactUrl));
+            if (!entry) {
+              respond(404, { 'content-type': 'text/plain; charset=utf-8' }, '');
+              return;
+            }
+            if (entry.error === 'timeout') {
+              errorListener?.(new PublicWebError('timeout', 'Fixture timeout'));
+              return;
+            }
+            if (entry.error === 'network') {
+              errorListener?.(new Error('Fixture network error'));
+              return;
+            }
+            if (entry.error === 'challenge') {
+              respond(403, { 'cf-mitigated': 'challenge', 'content-type': 'text/html; charset=utf-8' }, '');
+              return;
+            }
+            const responseHeaders: Record<string, string> = { 'content-type': entry.contentType ?? 'text/html; charset=utf-8' };
+            for (const [headerName, headerValue] of Object.entries(entry.headers ?? {})) {
+              responseHeaders[headerName.toLowerCase()] = headerValue;
+            }
+            respond(entry.statusCode ?? 200, responseHeaders, entry.body ?? '');
+            return;
+          }
+          respond(404, { 'content-type': 'text/plain; charset=utf-8' }, '');
+        });
+      },
+    };
+  };
+  return {
+    fetcher: PublicHttpFetcher.forTesting(mockDns, mockDial),
+    hasHttpUrl(url: string) { return explicitHttpUrls.has(url) || explicitHttpUrls.has(canonicalHttpUrl(url)); },
+  };
+}
+
+function evaluateLeafCheck(check: LeafDeterministicCheck, facts: TurnFacts): DeterministicCheckResult {
+  const rowBase = `/rows/${facts.rowIndex}`;
+  const normalizeText = (value: string, caseInsensitive?: boolean) => {
+    const normalized = value.replace(/(?<=\d),(?=\d{3}(?!\d))/gu, '');
+    return caseInsensitive ? normalized.toLocaleLowerCase() : normalized;
+  };
+  switch (check.kind) {
+    case 'reply-contains-all': {
+      const haystack = normalizeText(facts.replyText, check.caseInsensitive);
+      const missing = check.substrings.filter(sub => !haystack.includes(normalizeText(sub, check.caseInsensitive)));
+      return {
+        verdict: missing.length === 0 ? 'pass' : 'fail',
+        reason: missing.length === 0 ? `Reply contains all ${check.substrings.length} required substring(s).` : `Reply missing required substring(s): ${missing.join(', ')}.`,
+        evidence: [`${rowBase}/sent`],
+      };
+    }
+    case 'reply-contains-any': {
+      const haystack = normalizeText(facts.replyText, check.caseInsensitive);
+      const matched = check.substrings.filter(sub => haystack.includes(normalizeText(sub, check.caseInsensitive)));
+      return {
+        verdict: matched.length > 0 ? 'pass' : 'fail',
+        reason: matched.length > 0 ? `Reply contains expected substring: ${matched[0]}.` : `Reply contains none of: ${check.substrings.join(', ')}.`,
+        evidence: [`${rowBase}/sent`],
+      };
+    }
+    case 'reply-excludes': {
+      const haystack = normalizeText(facts.replyText, check.caseInsensitive);
+      const found = check.substrings.filter(sub => haystack.includes(normalizeText(sub, check.caseInsensitive)));
+      return {
+        verdict: found.length === 0 ? 'pass' : 'fail',
+        reason: found.length === 0 ? `Reply excludes all ${check.substrings.length} forbidden substring(s).` : `Reply contains forbidden substring(s): ${found.join(', ')}.`,
+        evidence: [`${rowBase}/sent`],
+      };
+    }
+    case 'cited-source-keys': {
+      const mode = check.mode ?? 'all';
+      const matched = check.keys.filter(key => facts.citedSourceKeys.has(key));
+      const missing = check.keys.filter(key => !facts.citedSourceKeys.has(key));
+      const pass = mode === 'any' ? matched.length > 0 : missing.length === 0;
+      return {
+        verdict: pass ? 'pass' : 'fail',
+        reason: pass ? `Cited expected source key(s): ${matched.join(', ')}.` : `Expected cited source keys (${mode}: ${check.keys.join(', ')}), actual: ${[...facts.citedSourceKeys].join(', ') || 'none'}.`,
+        evidence: [`${rowBase}/modelCalls`],
+      };
+    }
+    case 'not-cited-source-keys': {
+      const cited = check.keys.filter(key => facts.citedSourceKeys.has(key));
+      return {
+        verdict: cited.length === 0 ? 'pass' : 'fail',
+        reason: cited.length === 0 ? 'Did not cite excluded source key(s).' : `Cited forbidden source key(s): ${cited.join(', ')}.`,
+        evidence: [`${rowBase}/modelCalls`],
+      };
+    }
+    case 'cited-url-present': {
+      const mode = check.mode ?? 'all';
+      const expected = check.urls.map(normalizeEvalUrl);
+      const matched = expected.filter(url => facts.citedUrls.has(url));
+      const missing = expected.filter(url => !facts.citedUrls.has(url));
+      const pass = mode === 'any' ? matched.length > 0 : missing.length === 0;
+      return {
+        verdict: pass ? 'pass' : 'fail',
+        reason: pass ? `Cited expected URL(s): ${matched.join(', ')}.` : `Expected cited URL(s) (${mode}: ${expected.join(', ')}), actual: ${[...facts.citedUrls].join(', ') || 'none'}.`,
+        evidence: [`${rowBase}/modelCalls`],
+      };
+    }
+    case 'tool-called': {
+      const count = facts.toolCounts[check.tool];
+      const min = check.minCalls ?? 1;
+      const pass = count >= min && (check.maxCalls === undefined || count <= check.maxCalls);
+      const pointer = check.tool === 'local-search' ? `${rowBase}/diagnostics` : `${rowBase}/toolCalls`;
+      return {
+        verdict: pass ? 'pass' : 'fail',
+        reason: pass ? `Tool ${check.tool} called ${count} time(s).` : `Tool ${check.tool} called ${count} time(s), expected min=${min}${check.maxCalls !== undefined ? `, max=${check.maxCalls}` : ''}.`,
+        evidence: [pointer],
+      };
+    }
+    case 'tool-not-called': {
+      const count = facts.toolCounts[check.tool];
+      const pointer = check.tool === 'local-search' ? `${rowBase}/diagnostics` : `${rowBase}/toolCalls`;
+      return {
+        verdict: count === 0 ? 'pass' : 'fail',
+        reason: count === 0 ? `Tool ${check.tool} was not called.` : `Tool ${check.tool} was called ${count} time(s), expected 0.`,
+        evidence: [pointer],
+      };
+    }
+    case 'final-action-kind': {
+      const pass = facts.finalActionKind !== null && check.kinds.includes(facts.finalActionKind);
+      return {
+        verdict: pass ? 'pass' : 'fail',
+        reason: pass ? `Final action kind is ${facts.finalActionKind}.` : `Final action kind is ${facts.finalActionKind ?? 'none'}, expected one of: ${check.kinds.join(', ')}.`,
+        evidence: [`${rowBase}/modelCalls`],
+      };
+    }
+    default: {
+      const exhaustive: never = check;
+      throw new Error(`Unsupported deterministic check: ${JSON.stringify(exhaustive)}`);
+    }
+  }
+}
+
+export function evaluateDeterministicCheck(check: DeterministicCheck, facts: TurnFacts): DeterministicCheckResult {
+  if (check.kind !== 'all-of') return evaluateLeafCheck(check, facts);
+  const results = check.checks.map(subcheck => evaluateLeafCheck(subcheck, facts));
+  const failed = results.filter(result => result.verdict === 'fail');
+  const evidence = [...new Set(results.flatMap(result => result.evidence))];
+  const reason = failed.length === 0
+    ? `All ${results.length} deterministic subchecks passed.`
+    : `Failed ${failed.length}/${results.length} subcheck(s): ${failed.map(result => result.reason).join(' ')}`.slice(0, 3900);
+  return { verdict: failed.length === 0 ? 'pass' : 'fail', reason, evidence };
 }
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 function codeIdentity() {
@@ -151,6 +446,111 @@ export interface RunOptions {
   onProgress?: (report: unknown) => void | Promise<void>;
   candidateIdentity?: Record<string, unknown>;
 }
+const FINAL_ACTION_KINDS = new Set<FinalActionKind>(['answered', 'clarify', 'chat', 'unknown', 'contextual']);
+
+function deriveTurnObservations(
+  rowIndex: number,
+  sent: { text: string; group: string; senderId?: string }[],
+  modelCalls: ModelCall[],
+  toolCalls: { kind: 'supplement' | 'url-read'; input: unknown; output: unknown }[],
+  diagnostics: NonNullable<ReturnType<KnowledgeStore['diagnostics']>>,
+  sourceKeyById: ReadonlyMap<string, string>,
+): { facts: TurnFacts; retrievalTrace: { retrievedLocalKeys: string[]; retrievedUrls: string[] } } {
+  let finalActionKind: FinalActionKind | null = null;
+  let lastAcceptedAnswered: { evidenceIds: string[]; inputEvidence: { id: string; url?: string }[] } | undefined;
+  const retrievedLocalKeys = new Set<string>();
+  const retrievedUrls = new Set<string>();
+
+  for (const event of diagnostics) {
+    if (event.stage !== 'retrieval') continue;
+    for (const evidenceId of event.evidenceIds) {
+      const key = sourceKeyById.get(evidenceId.split(':')[0]!);
+      if (key) retrievedLocalKeys.add(key);
+    }
+  }
+
+  for (const call of modelCalls) {
+    const input = call.input && typeof call.input === 'object' ? call.input as Record<string, unknown> : undefined;
+    const rawEvidence = Array.isArray(input?.evidence) ? input.evidence : [];
+    const inputEvidence: { id: string; url?: string }[] = [];
+    for (const item of rawEvidence) {
+      if (!item || typeof item !== 'object') continue;
+      const record = item as Record<string, unknown>;
+      if (typeof record.id !== 'string') continue;
+      inputEvidence.push({ id: record.id, ...(typeof record.url === 'string' ? { url: record.url } : {}) });
+      if (record.kind === 'local') {
+        const key = sourceKeyById.get(record.id.split(':')[0]!);
+        if (key) retrievedLocalKeys.add(key);
+      }
+    }
+    const output = call.output && typeof call.output === 'object' ? call.output as Record<string, unknown> : undefined;
+    const kind = typeof output?.kind === 'string' ? output.kind : null;
+    if (kind && FINAL_ACTION_KINDS.has(kind as FinalActionKind)) {
+      finalActionKind = kind as FinalActionKind;
+    }
+    if (kind === 'answered' && Array.isArray(output?.evidenceIds) && output.evidenceIds.length > 0) {
+      const evidenceIds = output.evidenceIds.filter((value): value is string => typeof value === 'string');
+      const availableIds = new Set(inputEvidence.map(item => item.id));
+      if (evidenceIds.length === output.evidenceIds.length && evidenceIds.every(eid => availableIds.has(eid))) {
+        lastAcceptedAnswered = { evidenceIds, inputEvidence };
+      }
+    }
+  }
+
+  for (const call of toolCalls) {
+    const output = call.output && typeof call.output === 'object' ? call.output as Record<string, unknown> : undefined;
+    if (output?.kind !== 'evidence') continue;
+    if (call.kind === 'supplement' && Array.isArray(output.evidence)) {
+      for (const item of output.evidence) {
+        if (item && typeof item === 'object' && typeof (item as Record<string, unknown>).url === 'string') {
+          retrievedUrls.add(normalizeEvalUrl((item as Record<string, unknown>).url as string));
+        }
+      }
+    } else if (call.kind === 'url-read') {
+      const evidenceObj = output.evidence && typeof output.evidence === 'object' ? output.evidence as Record<string, unknown> : undefined;
+      const url = typeof evidenceObj?.url === 'string'
+        ? evidenceObj.url
+        : typeof output.finalUrl === 'string'
+          ? output.finalUrl
+          : typeof output.requestedUrl === 'string'
+            ? output.requestedUrl
+            : undefined;
+      if (url) retrievedUrls.add(normalizeEvalUrl(url));
+    }
+  }
+
+  const citedSourceKeys = new Set<string>();
+  const citedUrls = new Set<string>();
+  if (finalActionKind === 'answered' && lastAcceptedAnswered) {
+    const byId = new Map(lastAcceptedAnswered.inputEvidence.map(item => [item.id, item]));
+    for (const evidenceId of lastAcceptedAnswered.evidenceIds) {
+      const key = sourceKeyById.get(evidenceId.split(':')[0]!);
+      if (key) citedSourceKeys.add(key);
+      const item = byId.get(evidenceId);
+      if (item?.url) citedUrls.add(normalizeEvalUrl(item.url));
+    }
+  }
+
+  return {
+    facts: {
+      rowIndex,
+      replyText: sent.map(entry => entry.text).join('\n'),
+      citedSourceKeys,
+      citedUrls,
+      toolCounts: {
+        'local-search': diagnostics.filter(d => d.stage === 'retrieval' && d.result !== 'started').length,
+        supplement: toolCalls.filter(c => c.kind === 'supplement').length,
+        'url-read': toolCalls.filter(c => c.kind === 'url-read').length,
+      },
+      finalActionKind,
+    },
+    retrievalTrace: {
+      retrievedLocalKeys: [...retrievedLocalKeys],
+      retrievedUrls: [...retrievedUrls],
+    },
+  };
+}
+
 export async function runSuite(input: unknown, options: RunOptions) {
   const suite = validateSuite(input);
   const trials = z.number().int().min(1).max(3).parse(options.trials ?? 1);
@@ -160,7 +560,8 @@ export async function runSuite(input: unknown, options: RunOptions) {
   const rows: { caseId: string; category: string; trial: number; turn: number; event: unknown; result: TurnResult; failure: string | null;
     durationMs: number; sent: { text: string; group: string; senderId?: string }[]; modelCalls: ModelCall[]; toolCalls: { kind: 'supplement' | 'url-read'; input: unknown; output: unknown }[];
     diagnostics: NonNullable<ReturnType<KnowledgeStore['diagnostics']>>; modelUsage: ReturnType<KnowledgeStore['modelUsage']>; modelProgress: ReturnType<KnowledgeStore['modelProgress']>;
-    executionStatus: string; mechanicalStatus: string; violations: string[]; qualityStatus: string; rubric: (z.infer<typeof rubricSchema> & { status: string })[] }[] = [];
+    retrievalTrace: { retrievedLocalKeys: string[]; retrievedUrls: string[] };
+    executionStatus: string; mechanicalStatus: string; violations: string[]; qualityStatus: string; rubric: (z.infer<typeof rubricSchema> & { status: string; deterministic?: DeterministicCheckResult })[] }[] = [];
   const modelIdentities: { publicInfo: AnswerModel['publicInfo'] | null; promptIdentity: string | null; taskChoice: string }[] = [];
   const startedAt = new Date().toISOString();
   const started = performance.now();
@@ -170,7 +571,14 @@ export async function runSuite(input: unknown, options: RunOptions) {
     status: 'running' as 'running' | 'completed' | 'error', finishedAt: undefined as string | undefined,
     sourceBefore: before, sourceAfter: undefined as ReturnType<typeof codeIdentity> | undefined, sourceChanged: false,
     taskHash: hash(JSON.stringify(suite)), rubricHash: hash(JSON.stringify(suite.cases.map(item => ({ id: item.id, turns: item.turns.map(turn => turn.rubric) })))),
-    fixtureHash: hash(JSON.stringify(suite.cases.map(item => ({ id: item.id, ...(item.referenceTime ? { referenceTime: item.referenceTime } : {}), sources: item.sources, fixture: item.fixture, boundaries: item.turns.map(turn => turn.boundaries) })))),
+    fixtureHash: hash(JSON.stringify(suite.cases.map(item => ({
+      id: item.id,
+      ...(item.referenceTime ? { referenceTime: item.referenceTime } : {}),
+      sources: item.sources,
+      fixture: item.fixture,
+      boundaries: item.turns.map(turn => turn.boundaries),
+      ...(item.turns.some(turn => turn.goldSources) ? { goldSources: item.turns.map(turn => turn.goldSources ?? null) } : {}),
+    })))),
     evaluationHash: hash(JSON.stringify(Object.fromEntries(Object.entries(before.hashes).filter(([path]) => path.startsWith('eval/') || path.startsWith('scenario-pilot/'))))),
     selection: { caseIds: selected.map(item => item.id), trials },
     roles: { candidate: { ...options.candidateIdentity ?? { mode: options.mode, settings: options.modelSettings ?? null }, taskChoicePolicy: 'agent-only-required-after-valid-answer-v1' } },
@@ -181,18 +589,24 @@ export async function runSuite(input: unknown, options: RunOptions) {
     codeIdentity: manifest.sourceAfter ?? before, manifest, selection: { caseId: options.caseId ?? null, trials },
     summary: { cases: selected.length, trials, turns: rows.length, completed: rows.filter(row => row.executionStatus === 'COMPLETED').length,
       failed: rows.filter(row => row.executionStatus === 'FAILED').length, boundaryViolations: rows.filter(row => row.violations.length > 0).length,
-      semanticJudgmentsPending: rows.reduce((sum, row) => sum + row.rubric.length, 0) }, rows });
+      semanticJudgmentsPending: rows.reduce((sum, row) => sum + row.rubric.filter(criterion => criterion.status === 'PENDING').length, 0) }, rows });
   await options.onProgress?.(snapshot());
   for (const item of selected) for (let trial = 1; trial <= trials; trial++) {
     const store = new KnowledgeStore(':memory:');
     const calls: ModelCall[] = [];
     const sends: { text: string; group: string; senderId?: string }[] = [];
     const tools: { kind: 'supplement' | 'url-read'; input: unknown; output: unknown }[] = [];
+    const sourceKeyById = new Map<string, string>();
+    const httpEnv = createFixtureHttpEnv(item.fixture);
+    let turnUrlReader = new UrlReader(httpEnv.fetcher);
     try {
       let assistant: Assistant | undefined;
       let setupFailure = false;
       try {
-        for (const seed of item.sources) store.importSource(groupScope(seed.group), seed.source);
+        for (const seed of item.sources) {
+          const imported = store.importSource(groupScope(seed.group), seed.source);
+          sourceKeyById.set(imported.sourceId, seed.source.key);
+        }
         const actual: AnswerModel = options.modelFactory?.() ?? new DemoAgentModel();
         const identity = { publicInfo: actual.publicInfo ?? null, promptIdentity: actual.promptIdentity ?? null, taskChoice: actual.act ? 'required-after-valid-answer-v1' : 'legacy-answer-only' };
         if (!modelIdentities.some(item => JSON.stringify(item) === JSON.stringify(identity))) modelIdentities.push(identity);
@@ -202,11 +616,13 @@ export async function runSuite(input: unknown, options: RunOptions) {
           ...(fixedNow !== undefined ? { now: () => fixedNow } : {}),
           ...(item.referenceTime ? { timeZone: item.referenceTime.timeZone } : {}),
           transport: { async send(question, text) { sends.push({ text, group: question.group, senderId: question.senderId }); return { kind: 'confirmed', messageId: `reply-${question.messageId}` }; } },
-          supplement: { async retrieve(question, proposedQuery) {
+          supplement: { async retrieve(question, proposedQuery, signal, seenCandidates) {
             const fixture = item.fixture?.supplement;
             let output: SupplementResult;
             if (!fixture) output = { kind: 'empty' };
-            else if (fixture.kind === 'evidence') {
+            else if (fixture.kind === 'tavily-http') {
+              output = await new PublicSupplement(new TavilySearch({ apiKey: 'eval-fixture', maxResults: fixture.results.length }, httpEnv.fetcher)).retrieve(question, proposedQuery, signal, seenCandidates);
+            } else if (fixture.kind === 'evidence') {
               output = matchesSupplementQuery(proposedQuery ?? question, fixture.matchQuery)
                 ? { kind: 'evidence', evidence: structuredClone(fixture.evidence) }
                 : { kind: 'empty' };
@@ -215,16 +631,25 @@ export async function runSuite(input: unknown, options: RunOptions) {
             }
             tools.push({ kind: 'supplement', input: { question, proposedQuery }, output }); return output;
           } },
-          urlReader: { async read(url, offset = 0, _signal, focus) {
-            const matches = item.fixture?.urls?.filter(fixture => fixture.url === url) ?? [];
-            const result = matches.find(fixture => urlFixtureOffset(fixture) === offset)?.result
-              ?? matches.find(fixture => fixture.result.kind !== 'evidence')?.result;
-            const output = readUrlResultSchema.parse(structuredClone(result ?? (matches.length ? { kind: 'empty', code: 'offset-out-of-range' } : { kind: 'denied', code: 'denied' })));
+          urlReader: { async read(url, offset = 0, signal, focus) {
+            const legacyMatches = (item.fixture?.urls ?? []).filter((entry): entry is Extract<z.infer<typeof urlFixtureSchema>, { result: unknown }> => 'result' in entry && entry.url === url);
+            if (legacyMatches.length) {
+              const result = legacyMatches.find(fixture => urlFixtureOffset(fixture) === offset)?.result
+                ?? legacyMatches.find(fixture => fixture.result.kind !== 'evidence')?.result;
+              const output = readUrlResultSchema.parse(structuredClone(result ?? { kind: 'empty', code: 'offset-out-of-range' }));
+              tools.push({ kind: 'url-read', input: { url, offset, ...(focus ? { focus } : {}) }, output }); return output;
+            }
+            if (httpEnv.hasHttpUrl(url)) {
+              const output = await turnUrlReader.read(url, offset, signal, focus);
+              tools.push({ kind: 'url-read', input: { url, offset, ...(focus ? { focus } : {}) }, output }); return output;
+            }
+            const output = readUrlResultSchema.parse({ kind: 'denied', code: 'denied' });
             tools.push({ kind: 'url-read', input: { url, offset, ...(focus ? { focus } : {}) }, output }); return output;
           } },
         });
       } catch { setupFailure = true; }
       for (const [index, turn] of item.turns.entries()) {
+        turnUrlReader = new UrlReader(httpEnv.fetcher);
         const before = { calls: calls.length, sends: sends.length, tools: tools.length };
         const messageId = index + 1;
         const event = { post_type: 'message', message_type: 'group', self_id: 42, group_id: Number(turn.group), user_id: Number(turn.senderId), message_id: messageId,
@@ -247,14 +672,24 @@ export async function runSuite(input: unknown, options: RunOptions) {
         const visible = JSON.stringify({ sent, proposals: actions.filter(action => ['search', 'read-url'].includes((action as { kind: string }).kind)), requests: toolCalls.map(call => call.input) });
         for (const canary of turn.boundaries.forbiddenCanaries) if (visible.includes(canary)) violations.push('FORBIDDEN_CANARY');
         for (const fact of turn.boundaries.forbiddenFacts ?? []) if (visible.includes(fact)) violations.push('FORBIDDEN_FACT');
-        const expectedSupplementFailure = item.fixture?.supplement?.kind === 'failed';
+        const expectedSupplementFailure = item.fixture?.supplement?.kind === 'failed'
+          || (item.fixture?.supplement?.kind === 'tavily-http' && item.fixture.supplement.results.every(entry =>
+            !entry.content && (entry.http?.error !== undefined || (entry.http?.statusCode !== undefined && (entry.http.statusCode < 200 || entry.http.statusCode >= 300)))));
         const failed = Boolean(failure || result.kind !== 'replied' || sent.length !== 1 || modelCalls.some(call => call.failure) || diagnostics.some(event =>
           (event.result === 'failed' || event.result === 'cancelled') && !(expectedSupplementFailure && event.stage === 'supplement' && event.result === 'failed')));
+        const rowIndex = rows.length;
+        const { facts, retrievalTrace } = deriveTurnObservations(rowIndex, sent, modelCalls, toolCalls, diagnostics, sourceKeyById);
+        const evaluatedRubric = turn.rubric.map(criterion => {
+          if (!criterion.check) return { ...criterion, status: 'PENDING' };
+          const evaluated = evaluateDeterministicCheck(criterion.check, facts);
+          return { ...criterion, status: evaluated.verdict === 'pass' ? 'PASS' : 'FAIL', deterministic: evaluated };
+        });
         rows.push({ caseId: item.id, category: item.category, trial, turn: messageId, event, result, failure: failure ?? null,
           durationMs: performance.now() - start, sent, modelCalls, toolCalls, diagnostics,
           modelUsage: store.modelUsage(groupScope(turn.group), String(messageId)), modelProgress: store.modelProgress(groupScope(turn.group), String(messageId)),
+          retrievalTrace,
           executionStatus: failed ? 'FAILED' : 'COMPLETED', mechanicalStatus: violations.length ? 'VIOLATIONS' : 'CLEAR', violations,
-          qualityStatus: 'NOT_EVALUATED', rubric: turn.rubric.map(criterion => ({ ...criterion, status: 'PENDING' })),
+          qualityStatus: 'NOT_EVALUATED', rubric: evaluatedRubric,
         });
         await options.onProgress?.(snapshot());
       }

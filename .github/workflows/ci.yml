@@ -31,6 +31,9 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run verify
       - run: npm run eval:check
+      - run: node --import ./.agents/skills/verify-qqbot/scripts/network-guard.mjs eval/run.ts --dry-run --suite eval/real-regression-v1.json --out outputs/qqbot-verification/ci-real-regression-dry.json
+        env:
+          QQBOT_VERIFY_NETWORK: strict
       - run: npm run demo
       - name: Preserve verification evidence
         if: always()

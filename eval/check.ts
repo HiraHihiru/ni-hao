@@ -12,13 +12,25 @@ const SUITES = [
   'eval/dev-v1.json',
   'eval/holdout-v1.json',
   'eval/final-test-v1.json',
+  'eval/real-regression-v1.json',
 ] as const;
 
 const SPLIT_SUITES = [
   'eval/dev-v1.json',
   'eval/holdout-v1.json',
   'eval/final-test-v1.json',
+  'eval/real-regression-v1.json',
 ] as const;
+
+const COVERAGE_FIELDS = [
+  'static',
+  'devV1',
+  'holdoutV1',
+  'finalTestV1',
+  'realRegressionV1',
+] as const;
+
+export type CoverageSuiteField = (typeof COVERAGE_FIELDS)[number];
 
 function lineageTokens(item: EvalCase): string[] {
   const prov = item.provenance;
@@ -93,13 +105,15 @@ export function checkCrossSplitLeakage(
 
 export function checkCoverageMap(
   coverage: { capabilities?: Record<string, unknown>[] },
-  suitesByField: Record<'static' | 'devV1' | 'holdoutV1', EvalCase[]>,
+  suitesByField: Partial<Record<CoverageSuiteField, EvalCase[]>>,
 ) {
   const capabilities = Array.isArray(coverage.capabilities) ? coverage.capabilities : [];
   const missing: string[] = [];
   const dangling: string[] = [];
-  for (const field of ['static', 'devV1', 'holdoutV1'] as const) {
-    const actual = new Set(suitesByField[field].map(item => item.id));
+  for (const field of COVERAGE_FIELDS) {
+    const suiteCases = suitesByField[field];
+    if (!suiteCases) continue;
+    const actual = new Set(suiteCases.map(item => item.id));
     const mapped = new Set<string>();
     for (const cap of capabilities) {
       const ids = Array.isArray(cap[field]) ? cap[field] as unknown[] : [];
@@ -130,6 +144,8 @@ export function checkAllSuites() {
     static: loaded.get('eval/cases.json')!.cases,
     devV1: loaded.get('eval/dev-v1.json')!.cases,
     holdoutV1: loaded.get('eval/holdout-v1.json')!.cases,
+    finalTestV1: loaded.get('eval/final-test-v1.json')!.cases,
+    realRegressionV1: loaded.get('eval/real-regression-v1.json')!.cases,
   });
   const ok = results.every(r => r.ok) && overlap.length === 0 && lineageOverlap.length === 0 && nearDuplicates.length === 0 && coverage.ok;
   return { ok, overlap, lineageOverlap, nearDuplicates, coverage, suites: results };

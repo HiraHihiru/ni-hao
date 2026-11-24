@@ -2,6 +2,22 @@
 
 本文件记录 `apps/qqbot/eval/` 下各版本评测集的构建来源、结构调整和校准决策。冻结的 v0 合成基线 [cases.json](cases.json) 保持原样，不在此修改。
 
+## v1.6.0（2026-11-24）
+
+### 真实线上回归集、原生 HTML 夹具、v3 自动裁判与发版前 Live Smoke 门禁
+
+- 新增脱敏真实线上回归集 `eval/real-regression-v1.json`（`schemaVersion: 2`，`purpose: regression`，`provenance: redacted-real`，首批 4 题）：
+  - 覆盖已引用 URL 放行、空壳 HTML 页过滤回退、中文加标点查询重写、选项澄清不误附失败横幅四类真实线上回归场景，并配备代码级确定性 `check`。
+- 升级 `eval/dev-v1.json` 为 `dev-v1-6`（33 题扩至 39 题）：
+  - 新增 4 道长文档与干扰文档 RAG 挑战题、2 道原生 HTML 与长网页分页题，并为关键回合补全金标检索来源 `goldSources` 和代码级确定性 `check`。
+- 评测基础设施与门禁升级：
+  - `eval/run.ts` 新增离线原生 HTTP 与 HTML 夹具（`tavily-http` 与 `urls[].http`，经真实 `PublicHttpFetcher`、`TavilySearch`、`parseHtml`、`isUnusableWebPage`、`UrlReader` 链路且零真实网络）以及 `rubric[].check` 运行期确定性裁定。
+  - `eval/auto-judge.ts` 升级至 v3（`v3-cot-first-fewshot-usage`），支持 CoT 先理由后结论、3 条边界校准 few-shot、`Output.object` 结构化输出与纯文本回退、受控并发 `--concurrency`、指数退避重试 `--max-retries`、`judgeInvocations` 用量记录、重复裁判稳定性检查 `stability`，以及校准输出 `judgeFailBreakdown` 与 `< 30` 低样本 `lowSampleSize` 警告。
+  - `eval/capture-to-case.ts` 支持 1 至 4 轮 `--capture` 输入、`--emit-task` 生成可执行脱敏 `EvalCase` 草稿、`--failure-tag` 记录 Open 和 Axial 失败标签，以及 `triage-summary --dir` 聚合统计。
+  - `eval/reports.ts` 与 `eval/facilities.ts` 新增 `--overlay-review` 人工叠加复核、保留双方原始判分、输出 `pass@k`（`passAtK`）与 `pass^k`（`passAllTrials`）对照、95% Wilson 置信区间、单轮 `p50` 与 `p95` 延迟分位、`goldSources` 检索召回率与精确率及噪声占比、以及 `roleMetrics.judge` 用量汇总。全确定性题集可直接通过 `gates.semantic` 门禁。
+  - `eval/check.ts` 纳入 `final-test-v1.json` 与 `real-regression-v1.json` 全量校验，并强化全量 `eval/coverage.json` 映射一致性检查。
+  - `.github/workflows/ci.yml` 新增受 `network-guard.mjs` 保护的 `real-regression-v1.json` 离线干跑步骤，新增发版前手工触发工作流 `.github/workflows/eval-live-smoke.yml`，并在 `eval/README.md` 明确冻结 `scenario-pilot/` 为仅限动态模拟用户多轮试点。
+
 ## v1.5.0（2026-11-23）
 
 ### 补齐搜索查询夹具匹配条件与时效题固定参考日期

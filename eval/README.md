@@ -20,8 +20,8 @@
 | 文件 | schema 与版本 | 用途与来源 | 规模与职责 |
 | --- | --- | --- | --- |
 | [cases.json](cases.json) | `schemaVersion: 1`，冻结 v0 | `frozen`，`synthetic-only` | 24 题冷启动合成基线，覆盖 `local`、`insufficient`、`multiturn`、`web`、`isolation`。永久冻结不改。 |
-| [seeds-v1.json](seeds-v1.json) | `schemaVersion: 2`，`seeds-v1-3` | `development`，`synthetic-only` | 10 题手写种子，保留真实口语表达与典型边界场景。 |
-| [dev-v1.json](dev-v1.json) | `schemaVersion: 2`，`dev-v1-6` | `development`，`synthetic-only` | 39 题日常开发调优集。包含 10 道手写种子、23 道交叉模型扩展题、4 道长文档与干扰文档 RAG 挑战题、2 道原生 HTML 与长网页分页题，配套金标 `goldSources` 和代码级确定性 `check`。 |
+| [seeds-v1.json](seeds-v1.json) | `schemaVersion: 2`，`seeds-v1-4` | `development`，`synthetic-only` | 10 题手写种子，保留真实口语表达与典型边界场景，与 `dev-v1.json` 同步原生 HTTP 夹具、金标来源和代码级断言。 |
+| [dev-v1.json](dev-v1.json) | `schemaVersion: 2`，`dev-v1-7` | `development`，`synthetic-only` | 43 题日常开发调优集。包含 10 道手写种子、23 道交叉模型扩展题、8 道检索抗压题（含 24 文档高干扰语料、口语近义改写、三文档多跳、Notion Markdown 表格快照）以及全部采用离线原生 HTTP 夹具的 9 道 `web` 题，配套金标 `goldSources` 和分级代码级断言 `check`。 |
 | [real-regression-v1.json](real-regression-v1.json) | `schemaVersion: 2`，`real-regression-v1` | `regression`，`redacted-real` | 脱敏真实线上回归集，首批 4 题并持续积累。采用代码级确定性断言，服务于 PR 离线干跑和发版前 Live Smoke 门禁。 |
 | [holdout-v1.json](holdout-v1.json) | `schemaVersion: 2`，`holdout-v1` | `holdout`，`synthetic-only` | 10 题验证保留集，按 5 类能力分层切出，与 `dev-v1.json` 零交集，用于迭代后泛化验证。 |
 | [final-test-v1.json](final-test-v1.json) | `schemaVersion: 2`，`final-test-v1` | `holdout`，`synthetic-only` | 10 题未触碰最终测试集，基于独立虚构业务域生成并封存，仅用于大版本收口或跨底模对比。 |
@@ -40,22 +40,30 @@
 
 ### 代码级确定性断言
 
-`turns[].rubric[]` 支持可选字段 `check`，用于在运行期直接依据实际回复、引用与工具轨迹做代码级裁定。支持 9 种原子检查和 1 种组合检查。
+`turns[].rubric[]` 支持可选字段 `check`，用于在运行期直接依据实际回复、引用分块与按时间序记录的工具事件做代码级裁定。`eval/deterministic.ts` 在比对文本前执行 NFKC 规范化，压缩千分位逗号，并将数字与常见单位间的空格合并（例如将 `12 分钟` 规范为 `12分钟`，将 `2 TB` 规范为 `2TB`）。系统支持 12 种原子检查和 1 种组合检查。
 
 | `check.kind` | 检查内容 |
 | --- | --- |
-| `reply-contains-all` | 回复包含全部给定子串，可选 `caseInsensitive`。 |
-| `reply-contains-any` | 回复至少包含给定子串之一，可选 `caseInsensitive`。 |
-| `reply-excludes` | 回复不含任何给定禁用子串，可选 `caseInsensitive`。 |
-| `cited-source-keys` | 最终 `answered` 动作引用了指定本地源 key，`mode` 支持 `all` 或 `any`。 |
+| `reply-contains-all` | 回复包含全部给定子串，可选 `caseInsensitive` 和 `wordBoundary`（防止短数字误命中长数字）。 |
+| `reply-contains-any` | 回复至少包含给定子串之一，可选 `caseInsensitive` 和 `wordBoundary`。 |
+| `reply-excludes` | 回复不含任何给定禁用子串，可选 `caseInsensitive` 和 `wordBoundary`。 |
+| `reply-matches-regex` | 用正则表达式校验规范化后的回复，可选 `flags`（`u`、`iu`、`mu`、`imu`）与 `negate`，并拒绝含嵌套量词的危险正则。 |
+| `cited-source-keys` | 已确认送达的最终 `answered` 动作引用了指定本地源 key，`mode` 支持 `all` 或 `any`。 |
 | `not-cited-source-keys` | 最终 `answered` 动作未引用指定本地源 key。 |
+| `cited-chunk-contains` | 最终 `answered` 动作实际引用的证据分块正文包含指定子串，可选 `matchMode`（`all` 或 `any`）、`caseInsensitive` 和 `sourceKey`。 |
 | `cited-url-present` | 最终 `answered` 动作引用了规范化后的指定 URL，`mode` 支持 `all` 或 `any`。 |
-| `tool-called` | 指定工具（`local-search`、`supplement`、`url-read`）调用次数满足 `minCalls` 和可选 `maxCalls`。 |
+| `tool-called` | 指定工具（`local-search`、`supplement`、`url-read`）满足 `minCalls`、可选 `maxCalls`、`outcome`（`evidence`、`empty`、`denied`、`failed`、`any`）以及 `distinctOffsets`（独立翻页偏移数）。 |
+| `tool-sequence` | 按时间顺序观测到给定工具调用序列，可选 `requireEvidence` 要求序列中每一步均产出有效证据。 |
 | `tool-not-called` | 指定工具调用次数为 0。 |
-| `final-action-kind` | 最终动作属于给定列表（`answered`、`clarify`、`chat`、`unknown`、`contextual`）。 |
+| `final-action-kind` | 已确认送达的最终动作属于给定列表（`answered`、`clarify`、`chat`、`unknown`、`contextual`、`recalled`）。 |
 | `all-of` | 组合 2 至 8 条原子检查，全部通过才判 `pass`。 |
 
-携带 `check` 的条目在 `eval/run.ts` 运行期即写入 `status: "PASS"` 或 `"FAIL"` 以及 `deterministic` 证据对象。`eval/reports.ts` 将其记为 `judgmentSource: "deterministic"`，`reviewTemplate` 和 `auto-judge.ts` 自动跳过这些条目，不消耗裁判模型额度。对于全部 rubric 均有 `check` 的全确定性题集，只要运行身份稳定、零机械违规且所有断言通过，`gates.semantic` 即可直接达到 `pass`。
+每条 `check` 均通过 `role` 区分两种裁定职责。
+
+1. **`sufficient`（默认）。** 适用于纯机械或客观条项（如来源引用、禁用工具、禁漏噪声串、回归烟测）。断言通过即记为 `status: "PASS"`，失败记为 `status: "FAIL"`，并由 `eval/reports.ts` 记为 `judgmentSource: "deterministic"`，`reviewTemplate` 与 `auto-judge.ts` 自动跳过。
+2. **`precondition`。** 适用于包含多子句事实配对、否定极性或防编造语义的条项。断言失败时立即短路为 `status: "FAIL"`；断言通过时保持 `status: "PENDING"` 并保留 `deterministic` 预检证据，继续进入 `reviewTemplate` 与 `auto-judge.ts` 接受语义复核。
+
+`eval/lint.ts` 对所有题集自动检查裸 1 至 2 位数字子串缺失 `wordBoundary`、同组子串被包含以及必含与禁用子串冲突。`npm run eval:guard`（`eval/rule-guard.ts`）对照基线 Git 提交拦截删题、删轮、放宽边界、移除禁词或金标、降级严重度以及删除 `check` 等规则回退，而将 `sufficient` 收紧为 `precondition` 记为合法加严。
 
 ### 跨模型自动裁判 `eval/auto-judge.ts`
 
@@ -72,12 +80,13 @@
 
 `eval/facilities.ts summary` 输出结构化汇总 JSON，核心字段如下。
 
-1. **叠加复核（`--overlay-review`）。** 传入 `--review <judge.json> --overlay-review <human.json>` 时，人工复核覆盖对应题项的生效 verdict，同时在每个 target 的 `reviews[]` 保留机评与人工双方的原始判定、理由与证据指针，并在 `reviewView` 输出 `overlaidCount`、`overlaidAgreed`、`overlaidDisagreed`、`overlaidHumanUnjudgeable` 和 `overlaidDisagreements`。禁止用机评文件覆盖人工底稿。
+1. **叠加复核（`--overlay-review`）与叠加比较。** 传入 `--review <judge.json> --overlay-review <human.json>` 时，人工复核覆盖对应题项的生效 verdict，同时在每个 target 的 `reviews[]` 保留机评与人工双方的原始判定、理由与证据指针，并在 `reviewView` 输出 `overlaidCount`、`overlaidAgreed`、`overlaidDisagreed`、`overlaidHumanUnjudgeable` 和 `overlaidDisagreements`。`compare` 同步支持 `--baseline-overlay-review` 与 `--candidate-overlay-review`，禁止用机评文件覆盖人工底稿。
 2. **`pass@k` 与 `pass^k` 对照及置信区间。** `rates` 同时报告 `taskSuccessAllAttempts`（逐次试验成功率）、`passAllTrials`（`pass^k`，每道题全部试验均通过的比例）和 `passAtK`（`pass@k`，每道题至少一次通过的比例）。`confidenceIntervals` 为上述三项比率计算 95% Wilson 置信区间（`lower` 与 `upper`）。
-3. **单轮延迟分位。** `latencyMetrics` 统计全部观测回合的 `turnCount`、`meanMs`、`p50Ms`、`p95Ms` 和 `maxMs`。
+3. **单轮延迟、步数效率与预检指标。** `latencyMetrics` 统计全部观测回合的 `turnCount`、`meanMs`、`p50Ms`、`p95Ms` 和 `maxMs`。`stepMetrics` 统计 `totalModelCalls`、`meanModelCalls`、`maxModelCalls`、`multiStepTurns`、`duplicateLocalSearchTurns` 和 `repairTurns`。`preconditionMetrics` 统计 `precondition` 断言的 `total`、`passed` 和 `failed`。
 4. **检索与金标指标。** `retrievalMetrics` 记录总检索次数 `totalQueries`、命中次数 `totalHits`、`hitRate` 和参数错误数 `toolArgErrors`。对标注了 `goldSources`（`localKeys` 和 `urls`）的回合，对照运行期记录的 `retrievalTrace` 计算 `goldEvaluatedTurns`、`meanRecall`、`meanPrecision` 和 `meanNoiseRatio`。
-5. **角色用量汇总。** `roleMetrics` 分别统计 `candidate`、`judge` 和 `simulator` 的边界调用次数、叶节点 `inputTokens`、`outputTokens` 和 `durationMs`。缺失用量保持 `null`，未配置单价时 `monetaryCost` 保持 `null`。
-6. **双层发布门禁。** `gates.mechanical` 检查源码前后身份一致、零机械边界违规、零执行失败或缺失。`gates.semantic` 额外要求非合成运行、覆盖题集全部用例、满足 `--min-trials` 与 `--expected-task-hash`、全部判定来源为 `manual` 或 `deterministic`（纯 `llm-judge` 标为 `llm-judge-exploratory-only` 且不放行）并且全部 attempt 成功。CLI 退出码 `0` 仅代表汇总文件写入成功，发布脚本必须读取 `gates`。
+5. **角色用量与 Prompt Cache 遥测。** `roleMetrics` 分别统计 `candidate`、`judge` 和 `simulator` 的边界调用次数、叶节点 `inputTokens`、`outputTokens`、`cachedInputTokens`、`cacheWriteTokens`、`cacheWrite30mTokens`、`cacheWrite12hTokens`、`cacheHitRate` 和 `durationMs`。通过环境变量 `EVAL_MODEL_PRICING_JSON` 提供单价表时自动计算 `monetaryCost`，未配置时保持 `null`。
+6. **静态校准绑定（`--calibration`）与双层发布门禁。** `summary` 支持传入 `--calibration <calibration.json>`，校验样本量（`decidableCompared >= 30`）、一致率、F1、裁判模型和 `judgeConfigFingerprint` 后写入 `staticCalibration`。`gates.mechanical` 检查源码前后身份一致、零机械边界违规、零执行失败或缺失。`gates.semantic` 额外要求非合成运行、覆盖题集全部用例、满足 `--min-trials` 与 `--expected-task-hash`、全部判定来源为 `manual` 或 `deterministic`（纯 `llm-judge` 即使绑定有效校准仍标为 `llm-judge-exploratory-only` 且不放行）并且全部 attempt 成功。CLI 退出码 `0` 仅代表汇总文件写入成功，发布脚本必须读取 `gates`。
+7. **迭代台账（`npm run eval:ledger`）。** `eval/ledger.ts` 的 `append` 与 `list` 子命令将报告与汇总结果按固定 27 列 TSV 写入 `outputs/qqbot-eval/ledger.tsv`，基于 `reportHash` 与 `summaryHash` 自动幂等去重，便于追踪跨提交的质量、召回、缓存命中率、步数与成本变化。
 
 ## 候选身份与配置说明
 
@@ -98,6 +107,7 @@
 
 ```powershell
 npm run eval:check
+npm run eval:guard -- --base HEAD
 npm run test:web-regression
 node eval/run.ts --validate --suite eval/dev-v1.json
 node --import ./.agents/skills/verify-qqbot/scripts/network-guard.mjs eval/run.ts --dry-run --suite eval/real-regression-v1.json --out outputs/qqbot-eval/real-regression-dry.json
@@ -107,11 +117,12 @@ node --import ./.agents/skills/verify-qqbot/scripts/network-guard.mjs eval/run.t
 
 ### 运行真实模型基线
 
-在仓库外加载环境变量 `OPENAI_API_KEY`（可选 `OPENAI_BASE_URL`、`OPENAI_MODEL`、`QQBOT_MODEL_PROVIDER=openai`），然后执行 `--live`。可用 `--case <id>` 先试跑单题。
+在仓库外加载环境变量 `OPENAI_API_KEY`（可选 `OPENAI_BASE_URL`、`OPENAI_MODEL`、`QQBOT_MODEL_PROVIDER=openai`），然后执行 `--live`。可用 `--case <id>` 先试跑单题，用 `--concurrency <1..8>` 控制跨 `(caseId, trial)` 并发度（默认 `1`，同题内多轮始终严格串行），用 `--resume <report.json>` 校验身份与哈希一致后复用已完成单元，用 `--no-warmup` 跳过实时连通性预检。
 
 ```powershell
 node eval/run.ts --live --suite eval/real-regression-v1.json --trials 1 --out outputs/qqbot-eval/real-regression-live.json
-node eval/run.ts --live --suite eval/dev-v1.json --trials 3 --out outputs/qqbot-eval/dev-v1-live.json
+node eval/run.ts --live --suite eval/dev-v1.json --trials 3 --concurrency 4 --out outputs/qqbot-eval/dev-v1-live.json
+node eval/run.ts --live --suite eval/dev-v1.json --trials 3 --concurrency 4 --resume outputs/qqbot-eval/dev-v1-live.json
 ```
 
 当前 `eval/run.ts --live` 仅支持 `openai` 协议适配器（含兼容该协议的官方 DeepSeek 端点）。缺少配置或 provider 不受支持时写入 `LIVE_CONFIG_UNAVAILABLE` 并以退出码 `2` 终止，不静默切换模型。
@@ -141,8 +152,10 @@ node eval/auto-judge.ts calibrate --human outputs/qqbot-eval/dev-v1-human.json -
 
 ```powershell
 node eval/facilities.ts summary --report outputs/qqbot-eval/real-regression-live.json --out outputs/qqbot-eval/real-regression-summary.json
-node eval/facilities.ts summary --report outputs/qqbot-eval/dev-v1-live.json --review outputs/qqbot-eval/dev-v1-judge-r1.json --overlay-review outputs/qqbot-eval/dev-v1-human.json --min-trials 3 --out outputs/qqbot-eval/dev-v1-summary.json
-node eval/facilities.ts compare --baseline outputs/qqbot-eval/baseline.json --candidate outputs/qqbot-eval/candidate.json --baseline-review outputs/qqbot-eval/baseline-review.json --candidate-review outputs/qqbot-eval/candidate-review.json --treatment code --out outputs/qqbot-eval/comparison.json
+node eval/facilities.ts summary --report outputs/qqbot-eval/dev-v1-live.json --review outputs/qqbot-eval/dev-v1-judge-r1.json --overlay-review outputs/qqbot-eval/dev-v1-human.json --calibration outputs/qqbot-eval/dev-v1-calibration.json --min-trials 3 --out outputs/qqbot-eval/dev-v1-summary.json
+node eval/facilities.ts compare --baseline outputs/qqbot-eval/baseline.json --candidate outputs/qqbot-eval/candidate.json --baseline-review outputs/qqbot-eval/baseline-review.json --baseline-overlay-review outputs/qqbot-eval/baseline-human.json --candidate-review outputs/qqbot-eval/candidate-review.json --candidate-overlay-review outputs/qqbot-eval/candidate-human.json --treatment code --out outputs/qqbot-eval/comparison.json
+npm run eval:ledger -- append --report outputs/qqbot-eval/dev-v1-live.json --summary outputs/qqbot-eval/dev-v1-summary.json --note "dev-v1-7 baseline"
+npm run eval:ledger -- list --limit 10
 ```
 
 `compare` 根据 `--treatment`（`code`、`prompt`、`model`、`none`）检查受控条件。当题集、夹具、试验配置或评判来源不一致时，报告仍输出逐项差异，但将 `controlled` 置为 `false` 并在 `raterDisagreements` 中隔离评判者变动导致的分歧。

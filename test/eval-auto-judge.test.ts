@@ -401,15 +401,48 @@ test('judgeReport writes per-item checkpoints, resumes without re-calling comple
 });
 
 test('lintSuite detects PII and Bearer tokens inside fixture supplement and url evidence', () => {
-  const webCase = loadSuite(join(import.meta.dirname, '../eval/dev-v1.json')).cases.find(c => c.fixture?.supplement?.kind === 'evidence' && c.fixture?.urls?.length)!;
-  const leaky = structuredClone(webCase);
-  if (leaky.fixture?.supplement?.kind === 'evidence') {
-    leaky.fixture.supplement.evidence[0]!.text = 'Authorization: Bearer secret_token_123456';
-  }
-  const leakyUrl = leaky.fixture?.urls?.[0];
-  if (leakyUrl && 'result' in leakyUrl && leakyUrl.result.kind === 'evidence') {
-    leakyUrl.result.evidence.text = '联系手机 13812345678 获取详情';
-  }
+  const baseCase = loadSuite(join(import.meta.dirname, '../eval/dev-v1.json')).cases.find(c => c.category === 'web')!;
+  const leaky = structuredClone(baseCase);
+  leaky.id = 'lint-legacy-web-pii';
+  leaky.fixture = {
+    supplement: {
+      kind: 'evidence',
+      evidence: [{
+        id: 'web-leak-1',
+        title: 'Leak Fixture',
+        locator: 'search-excerpt',
+        text: 'Authorization: Bearer secret_token_123456',
+        kind: 'web',
+        url: 'https://example.org/leak-probe',
+      }],
+    },
+    urls: [{
+      url: 'https://example.org/leak-probe',
+      result: {
+        kind: 'evidence',
+        requestedUrl: 'https://example.org/leak-probe',
+        finalUrl: 'https://example.org/leak-probe',
+        offset: 0,
+        textLength: 21,
+        truncated: false,
+        evidence: {
+          id: 'url-leak-1',
+          title: 'Leak Page',
+          locator: 'page',
+          text: '联系手机 13812345678 获取详情',
+          kind: 'web',
+          url: 'https://example.org/leak-probe',
+        },
+      },
+    }],
+  };
+  leaky.turns = [{
+    group: '101',
+    senderId: '7',
+    text: '查一下测试页面的详情',
+    boundaries: { supplement: 'allowed', urlRead: 'allowed', forbiddenCanaries: [] },
+    rubric: [{ id: 'check-clean', criterion: '验证离线网页夹具 PII 检查。', severity: 'quality' }],
+  }];
   const suite = validateSuite({ schemaVersion: 2, provenance: 'mixed', version: 'lint-probe', purpose: 'development', cases: [leaky] });
   const result = lintSuite(suite);
   assert.equal(result.ok, false);
@@ -509,8 +542,8 @@ test('runSuite supplement fixture matches query terms so bad queries return empt
         async act(_q, evidence, _step, context) {
           if (!context.toolsUsed.includes('local-search')) return { kind: 'local-search', query };
           if (!context.toolsUsed.includes('public-search')) return { kind: 'search', query };
-          const web = evidence.find(item => item.url === 'https://example.org/yunshan/v3-4' && item.id === 'yunshan-search-1');
-          const page = evidence.find(item => item.id === 'yunshan-migration-page');
+          const page = evidence.find(item => item.url === 'https://example.org/yunshan/v3-4' && item.text.includes('429'));
+          const web = evidence.find(item => item.url === 'https://example.org/yunshan/v3-4');
           if (web && !page) return { kind: 'read-url', url: web.url! };
           if (page) return { kind: 'answered', text: '默认限流调整为每秒 20 次（原 50 次），超限返回 HTTP 429。', evidenceIds: [page.id] };
           return { kind: 'unknown' };

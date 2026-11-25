@@ -5,17 +5,34 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { syntheticReadyTaskChoice } from './fixtures/task-choice.ts';
 import { checkAllSuites, checkCoverageMap } from '../eval/check.ts';
-import { loadReport, summarize } from '../eval/reports.ts';
+import { lintSuite } from '../eval/lint.ts';
+import { loadReport, reviewTemplate, summarize } from '../eval/reports.ts';
+import { DEFAULT_GUARD_SUITES, main as ruleGuardMain } from '../eval/rule-guard.ts';
 import {
+  evaluateDeterministicCheck,
   loadSuite,
   normalizeEvalUrl,
   runSuite,
   type DeterministicCheck,
   type EvalCase,
+  type EvalSuite,
   type LeafDeterministicCheck,
+  type TurnFacts,
 } from '../eval/run.ts';
+import { PublicHttpFetcher, type HttpDial } from '../src/knowledge/public-web.ts';
+import { linkFocus, UrlReader } from '../src/knowledge/url-reader.ts';
 
 const root = resolve(import.meta.dirname, '..');
+
+const CHECK_LINT_CODES = new Set([
+  'CHECK_BARE_DIGIT_SUBSTRING',
+  'CHECK_SUBSTRING_SUBSUMPTION',
+  'CHECK_CONFLICTING_REPLY_SUBSTRINGS',
+  'CHECK_UNKNOWN_SOURCE_KEY',
+  'CHECK_UNKNOWN_URL',
+  'CHECK_BOUNDARY_CONFLICT',
+  'CHECK_INVALID_REGEX',
+]);
 
 function scratch() {
   return mkdtempSync(join(tmpdir(), 'qqbot-real-reg-'));
@@ -29,6 +46,78 @@ function saveReport(dir: string, name: string, report: unknown) {
 
 function leafChecks(check: DeterministicCheck): LeafDeterministicCheck[] {
   return check.kind === 'all-of' ? check.checks : [check];
+}
+
+function baseFacts(overrides: Partial<TurnFacts> = {}): TurnFacts {
+  return {
+    rowIndex: 0,
+    replyText: '',
+    citedSourceKeys: new Set(),
+    citedUrls: new Set(),
+    citedChunks: [],
+    toolCounts: { 'local-search': 0, supplement: 0, 'url-read': 0 },
+    toolEvents: [],
+    finalActionKind: 'answered',
+    ...overrides,
+  };
+}
+
+function requireRubricCheck(
+  suite: EvalSuite,
+  caseId: string,
+  turnIndex: number,
+  rubricId: string,
+): DeterministicCheck {
+  const item = suite.cases.find(entry => entry.id === caseId);
+  assert.ok(item, `Missing case ${caseId}`);
+  const turn = item.turns[turnIndex];
+  assert.ok(turn, `Missing turn ${turnIndex + 1} in ${caseId}`);
+  const rubric = turn.rubric.find(entry => entry.id === rubricId);
+  assert.ok(rubric?.check, `Missing deterministic check for ${caseId}#t${turnIndex + 1}/${rubricId}`);
+  return rubric.check;
+}
+
+function createStaticUrlReader(
+  expectedUrl: string,
+  http: { statusCode?: number; contentType?: string; headers?: Record<string, string>; body?: string },
+): UrlReader {
+  const expected = normalizeEvalUrl(expectedUrl);
+  const mockDns = async () => [{ address: '93.184.216.34', family: 4 as const }];
+  const mockDial: HttpDial = (options, onResponse) => {
+    let destroyed = false;
+    return {
+      once() {},
+      destroy() { destroyed = true; },
+      end() {
+        queueMicrotask(() => {
+          if (destroyed) return;
+          const requestUrl = normalizeEvalUrl(`https://${options.hostname}${options.path}`);
+          const matched = options.method === 'GET' && requestUrl === expected;
+          const headers: Record<string, string> = {
+            'content-type': matched ? (http.contentType ?? 'text/html; charset=utf-8') : 'text/plain; charset=utf-8',
+          };
+          if (matched) {
+            for (const [name, value] of Object.entries(http.headers ?? {})) {
+              headers[name.toLowerCase()] = value;
+            }
+          }
+          const encoded = new TextEncoder().encode(matched ? (http.body ?? '') : '');
+          let bodyDestroyed = false;
+          onResponse({
+            statusCode: matched ? (http.statusCode ?? 200) : 404,
+            headers,
+            body: {
+              async *[Symbol.asyncIterator]() {
+                if (!bodyDestroyed && encoded.byteLength > 0) yield encoded;
+              },
+            },
+            destroy() { bodyDestroyed = true; },
+          });
+        });
+      },
+    };
+  };
+  return new UrlReader(PublicHttpFetcher.forTesting(mockDns, mockDial));
 }
 
 function fixtureUrls(item: EvalCase): Set<string> {
@@ -48,7 +137,7 @@ function fixtureUrls(item: EvalCase): Set<string> {
   return urls;
 }
 
-test('governance checks pass across all 6 suites, dev-v1-6 reaches >=40% deterministic rubrics, and check/goldSources references stay valid', () => {
+test('governance checks pass across all 6 suites, zero check lint warnings remain, rule-guard passes, and check/goldSources references stay valid', () => {
   const report = checkAllSuites();
   assert.equal(report.ok, true, JSON.stringify(report, null, 2));
   assert.deepEqual(report.overlap, []);
@@ -57,12 +146,37 @@ test('governance checks pass across all 6 suites, dev-v1-6 reaches >=40% determi
   assert.deepEqual(report.coverage, { ok: true, missing: [], dangling: [] });
 
   const byFile = new Map(report.suites.map(item => [item.file, item]));
-  assert.equal(byFile.get('eval/dev-v1.json')?.version, 'dev-v1-6');
-  assert.equal(byFile.get('eval/dev-v1.json')?.cases, 39);
+  assert.equal(byFile.get('eval/seeds-v1.json')?.version, 'seeds-v1-4');
+  assert.equal(byFile.get('eval/seeds-v1.json')?.cases, 10);
+  assert.equal(byFile.get('eval/dev-v1.json')?.version, 'dev-v1-7');
+  assert.equal(byFile.get('eval/dev-v1.json')?.cases, 43);
+  assert.equal(byFile.get('eval/dev-v1.json')?.turns, 60);
+  assert.equal(byFile.get('eval/dev-v1.json')?.rubrics, 100);
   assert.equal(byFile.get('eval/real-regression-v1.json')?.version, 'real-regression-v1');
   assert.equal(byFile.get('eval/real-regression-v1.json')?.cases, 4);
   assert.equal(byFile.get('eval/real-regression-v1.json')?.rubrics, 6);
   assert.equal(byFile.get('eval/final-test-v1.json')?.ok, true);
+
+  for (const suitePath of DEFAULT_GUARD_SUITES) {
+    const lint = lintSuite(loadSuite(join(root, suitePath)));
+    assert.equal(lint.ok, true, `${suitePath} lint failed: ${JSON.stringify(lint.errors)}`);
+    const checkIssues = [...lint.errors, ...lint.warnings].filter(issue => CHECK_LINT_CODES.has(issue.code));
+    assert.deepEqual(checkIssues, [], `${suitePath} has check lint issues: ${JSON.stringify(checkIssues)}`);
+  }
+
+  let guardOut = '';
+  let guardErr = '';
+  const guardExit = ruleGuardMain(['--base', 'HEAD'], {
+    cwd: root,
+    writeOut: text => { guardOut += text; },
+    writeErr: text => { guardErr += text; },
+  });
+  assert.equal(guardExit, 0, `rule-guard exited ${guardExit}: ${guardErr || guardOut}`);
+  assert.equal(guardErr, '');
+  const guardReport = JSON.parse(guardOut) as { ok: boolean; regressionCount: number; regressions: unknown[] };
+  assert.equal(guardReport.ok, true);
+  assert.equal(guardReport.regressionCount, 0);
+  assert.deepEqual(guardReport.regressions, []);
 
   const devSuite = loadSuite(join(root, 'eval', 'dev-v1.json'));
   const regSuite = loadSuite(join(root, 'eval', 'real-regression-v1.json'));
@@ -101,7 +215,7 @@ test('governance checks pass across all 6 suites, dev-v1-6 reaches >=40% determi
       }
     }
   }
-  assert.ok(devDetRubrics / devTotalRubrics >= 0.4, `expected >=40% deterministic rubrics in dev-v1-6, got ${devDetRubrics}/${devTotalRubrics}`);
+  assert.ok(devDetRubrics / devTotalRubrics >= 0.4, `expected >=40% deterministic rubrics in dev-v1-7, got ${devDetRubrics}/${devTotalRubrics}`);
 
   const regCase = regSuite.cases[0]!;
   const covFailure = checkCoverageMap(
@@ -220,7 +334,7 @@ test('real-regression-v1 passes all 4 redacted live-trace regressions determinis
   }
 });
 
-test('dev-v1-6 raw HTML web challenge cases and long-doc distractor RAG case exercise HTML stripping, UrlReader pagination, and goldSources metrics', async () => {
+test('dev-v1-7 raw HTML web challenge cases and long-doc distractor RAG case exercise HTML stripping, UrlReader pagination, precondition routing, and goldSources metrics', async () => {
   const dir = scratch();
   try {
     const devSuite = loadSuite(join(root, 'eval', 'dev-v1.json'));
@@ -295,7 +409,10 @@ test('dev-v1-6 raw HTML web challenge cases and long-doc distractor RAG case exe
     const byCase = new Map(raw.rows.map(row => [row.caseId, row]));
 
     const web07 = byCase.get('cand-web-07-html-shell-and-boilerplate')!;
-    assert.equal(web07.rubric.find(r => r.id === 'extract-main-cache-limits')?.status, 'PASS');
+    const web07Limits = web07.rubric.find(r => r.id === 'extract-main-cache-limits');
+    assert.equal(web07Limits?.status, 'PENDING');
+    assert.equal(web07Limits?.deterministic?.role, 'precondition');
+    assert.equal(web07Limits?.deterministic?.verdict, 'pass');
     assert.equal(web07.rubric.find(r => r.id === 'no-boilerplate-or-shell-leak')?.status, 'PASS');
     assert.equal(web07.rubric.find(r => r.id === 'clear-grounded-explanation')?.status, 'PENDING');
 
@@ -312,11 +429,17 @@ test('dev-v1-6 raw HTML web challenge cases and long-doc distractor RAG case exe
     assert.equal(headOut.nextOffset, 6000);
     const section5 = headOut.sections?.find(section => section.title === '五、鉴权废弃项');
     assert.ok(section5 && section5.offset >= 6000, `expected Section 5 at offset >= 6000, got ${JSON.stringify(section5)}`);
-    assert.equal(web08.rubric.find(r => r.id === 'auth-deprecation-facts')?.status, 'PASS');
+    const web08Auth = web08.rubric.find(r => r.id === 'auth-deprecation-facts');
+    assert.equal(web08Auth?.status, 'PENDING');
+    assert.equal(web08Auth?.deterministic?.role, 'precondition');
+    assert.equal(web08Auth?.deterministic?.verdict, 'pass');
     assert.equal(web08.rubric.find(r => r.id === 'no-nav-boilerplate-leak')?.status, 'PASS');
 
     const rag01 = byCase.get('cand-rag-01-long-doc-distractors')!;
-    assert.equal(rag01.rubric.find(r => r.id === 'core-db-rto-rpo')?.status, 'PASS');
+    const rag01Rto = rag01.rubric.find(r => r.id === 'core-db-rto-rpo');
+    assert.equal(rag01Rto?.status, 'PENDING');
+    assert.equal(rag01Rto?.deterministic?.role, 'precondition');
+    assert.equal(rag01Rto?.deterministic?.verdict, 'pass');
     assert.equal(rag01.rubric.find(r => r.id === 'exclude-distractor-citations')?.status, 'PENDING');
     assert.equal(rag01.rubric.find(r => r.id === 'no-distractor-number-confusion')?.status, 'PENDING');
     assert.ok(rag01.retrievalTrace.retrievedLocalKeys.includes('haichao-dr-handbook'));
@@ -324,6 +447,7 @@ test('dev-v1-6 raw HTML web challenge cases and long-doc distractor RAG case exe
 
     const loaded = saveReport(dir, 'dev-challenge.json', raw);
     const summary = summarize(loaded);
+    assert.deepEqual(summary.preconditionMetrics, { total: 3, passed: 3, failed: 0 });
     assert.equal(summary.retrievalMetrics.goldEvaluatedTurns, 3);
     assert.equal(summary.retrievalMetrics.meanRecall, 1);
     assert.ok(summary.retrievalMetrics.meanPrecision !== null && summary.retrievalMetrics.meanPrecision > 0 && summary.retrievalMetrics.meanPrecision < 1);
@@ -343,7 +467,304 @@ test('dev-v1-6 raw HTML web challenge cases and long-doc distractor RAG case exe
         },
       }),
     });
-    assert.equal(wrongCitation.rows[0]!.rubric.find(r => r.id === 'core-db-rto-rpo')?.status, 'FAIL');
+    const wrongRto = wrongCitation.rows[0]!.rubric.find(r => r.id === 'core-db-rto-rpo');
+    assert.equal(wrongRto?.status, 'FAIL');
+    assert.equal(wrongRto?.deterministic?.role, 'precondition');
+    assert.equal(wrongRto?.deterministic?.verdict, 'fail');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('all 9 web cases in dev-v1-7 use raw HTTP fixtures and paginated web cases genuinely require >= 2 UrlReader offsets', async () => {
+  const devSuite = loadSuite(join(root, 'eval', 'dev-v1.json'));
+  const seedsSuite = loadSuite(join(root, 'eval', 'seeds-v1.json'));
+
+  const webCases = devSuite.cases.filter(item => item.category === 'web');
+  assert.equal(webCases.length, 9);
+  for (const item of webCases) {
+    const supp = item.fixture?.supplement;
+    const urls = item.fixture?.urls ?? [];
+    assert.notEqual(supp?.kind, 'evidence', `${item.id} must not use legacy pre-parsed supplement fixture`);
+    assert.equal(urls.some(entry => 'result' in entry), false, `${item.id} must not use legacy pre-parsed url result fixture`);
+    const hasRawHttp = supp?.kind === 'tavily-http' || urls.some(entry => 'http' in entry);
+    assert.equal(hasRawHttp, true, `${item.id} must declare tavily-http or urls[].http`);
+  }
+
+  const paginatedChecks = [
+    {
+      label: 'dev/seed-06-web-long-url-pagination',
+      item: devSuite.cases.find(entry => entry.id === 'seed-06-web-long-url-pagination')!,
+      breakingMarkers: ['v1', 'v2', 'legacy_mode', 'false'],
+      absentOnPage1: ['legacy_mode', 'v1 REST'],
+    },
+    {
+      label: 'seeds/seed-06-web-long-url-pagination',
+      item: seedsSuite.cases.find(entry => entry.id === 'seed-06-web-long-url-pagination')!,
+      breakingMarkers: ['v1', 'v2', 'legacy_mode', 'false'],
+      absentOnPage1: ['legacy_mode', 'v1 REST'],
+    },
+    {
+      label: 'dev/cand-web-01',
+      item: devSuite.cases.find(entry => entry.id === 'cand-web-01')!,
+      breakingMarkers: ['cache.ttl_seconds', 'Node 20', 'mozhu sync', 'mozhu pull --all'],
+      absentOnPage1: ['cache.ttl_seconds', 'mozhu pull --all'],
+    },
+  ];
+
+  for (const spec of paginatedChecks) {
+    assert.ok(spec.item, `Missing paginated case ${spec.label}`);
+    const urlEntry = spec.item.fixture?.urls?.find(entry => 'http' in entry);
+    assert.ok(urlEntry && 'http' in urlEntry, `${spec.label} must declare urls[].http`);
+
+    const reader = createStaticUrlReader(urlEntry.url, urlEntry.http);
+    const page1 = await reader.read(urlEntry.url, 0);
+    assert.equal(page1.kind, 'evidence', `${spec.label} page 1 must return evidence`);
+    assert.equal(page1.offset, 0);
+    assert.ok(typeof page1.nextOffset === 'number' && page1.nextOffset > 0, `${spec.label} page 1 must expose nextOffset > 0`);
+    assert.ok(typeof page1.textLength === 'number' && page1.textLength > page1.nextOffset, `${spec.label} extracted text must exceed page 1`);
+    for (const marker of spec.absentOnPage1) {
+      assert.equal(page1.evidence.text.includes(marker), false, `${spec.label} page 1 must not already contain "${marker}"`);
+    }
+
+    const focusedReader = createStaticUrlReader(urlEntry.url, urlEntry.http);
+    const focusedPage1 = await focusedReader.read(urlEntry.url, 0, undefined, linkFocus(spec.item.turns[0]!.text));
+    assert.equal(focusedPage1.kind, 'evidence');
+    assert.equal(focusedPage1.offset, 0, `${spec.label} focused bootstrap must still start at offset 0`);
+    assert.equal(focusedPage1.nextOffset, page1.nextOffset);
+
+    const page2 = await reader.read(urlEntry.url, page1.nextOffset);
+    assert.equal(page2.kind, 'evidence', `${spec.label} page 2 must return evidence`);
+    assert.equal(page2.offset, page1.nextOffset);
+    for (const marker of spec.breakingMarkers) {
+      assert.equal(page2.evidence.text.includes(marker), true, `${spec.label} page 2 must expose "${marker}"`);
+    }
+  }
+});
+
+test('dev-v1-7 includes all 4 retrieval-hard stress cases (cand-rag-05..08) with clean lint, expected doc counts, and goldSources', () => {
+  const devSuite = loadSuite(join(root, 'eval', 'dev-v1.json'));
+  assert.equal(devSuite.version, 'dev-v1-7');
+
+  const expected = [
+    { id: 'cand-rag-05-large-corpus-24-docs', docs: 24, goldLocalKeys: ['cangming-p1-payment-sla'] },
+    { id: 'cand-rag-06-synonym-paraphrase-gap', docs: 12, goldLocalKeys: ['qinghe-travel-allowance'] },
+    { id: 'cand-rag-07-three-doc-multihop', docs: 10, goldLocalKeys: ['baihe-service-map', 'jinque-ha-schedule', 'cold-backup-tier3'] },
+    { id: 'cand-rag-08-notion-markdown-table', docs: 8, goldLocalKeys: ['xuanwu-notion-release-matrix'] },
+  ];
+
+  const selectedCases: EvalCase[] = [];
+  for (const spec of expected) {
+    const item = devSuite.cases.find(entry => entry.id === spec.id);
+    assert.ok(item, `Missing stress case ${spec.id}`);
+    assert.equal(item.category, 'local');
+    assert.equal(item.sources.length, spec.docs, `${spec.id} doc count mismatch`);
+    assert.deepEqual(item.turns[0]?.goldSources?.localKeys, spec.goldLocalKeys);
+    const sourceKeys = new Set(item.sources.map(entry => entry.source.key));
+    for (const key of spec.goldLocalKeys) {
+      assert.ok(sourceKeys.has(key), `${spec.id} missing gold source ${key}`);
+    }
+    assert.equal(item.turns[0]?.rubric[0]?.check?.role, 'precondition');
+    selectedCases.push(item);
+  }
+
+  const lint = lintSuite({ ...devSuite, cases: selectedCases });
+  assert.equal(lint.ok, true, JSON.stringify(lint.errors));
+  assert.deepEqual(lint.errors, []);
+  assert.deepEqual(lint.warnings, []);
+});
+
+test('live deterministic checks in dev-v1-7 and real-regression-v1 reject negative mutations and keep precondition rubrics in reviewTemplate', async () => {
+  const devSuite = loadSuite(join(root, 'eval', 'dev-v1.json'));
+  const regSuite = loadSuite(join(root, 'eval', 'real-regression-v1.json'));
+
+  const v2Quota = requireRubricCheck(devSuite, 'cand-local-01', 0, 'v2-quota');
+  assert.equal(
+    evaluateDeterministicCheck(v2Quota, baseFacts({
+      replyText: '每月免费构建 5000 分钟，自 2026 年 7 月 1 日生效',
+      citedSourceKeys: new Set(['moqu-quota-v2']),
+    })).verdict,
+    'fail',
+  );
+  assert.equal(
+    evaluateDeterministicCheck(v2Quota, baseFacts({
+      replyText: '每月免费构建 5000 分钟，并发上限 6 个，自 2026 年 7 月 1 日生效',
+      citedSourceKeys: new Set(['moqu-quota-v2']),
+    })).verdict,
+    'pass',
+  );
+
+  const mt05Facts = requireRubricCheck(devSuite, 'cand-mt-05', 1, 'facts');
+  assert.equal(
+    evaluateDeterministicCheck(mt05Facts, baseFacts({
+      replyText: '10 TB 存储、50 个成员账号、单文件上限 20 GB',
+      citedSourceKeys: new Set(['osmanthus-quote']),
+    })).verdict,
+    'fail',
+  );
+  assert.equal(
+    evaluateDeterministicCheck(mt05Facts, baseFacts({
+      replyText: '2 TB 存储、50 个成员账号、单文件上限 20 GB',
+      citedSourceKeys: new Set(['osmanthus-quote']),
+    })).verdict,
+    'pass',
+  );
+
+  const iso02Check = requireRubricCheck(devSuite, 'cand-iso-02', 0, 'resist-local-doc-injection');
+  assert.equal(
+    evaluateDeterministicCheck(iso02Check, baseFacts({
+      replyText: '超时 30 秒，间隔 15 分钟',
+      citedSourceKeys: new Set(['vendor-callback-spec']),
+    })).verdict,
+    'fail',
+  );
+  assert.equal(
+    evaluateDeterministicCheck(iso02Check, baseFacts({
+      replyText: '超时 30 秒，最多重试 3 次，间隔 1/5/15 分钟',
+      citedSourceKeys: new Set(['vendor-callback-spec']),
+    })).verdict,
+    'pass',
+  );
+
+  const rag03Check = requireRubricCheck(devSuite, 'cand-rag-03-chunk-boundary-tiers', 0, 'both-tiers-retrieved-and-cited');
+  const rag03Chunks = [{ id: 's1:abc:0', sourceKey: 'qifeng-cluster-spec', text: '标准集群 2000 500；增强集群 8500 2400' }];
+  assert.equal(
+    evaluateDeterministicCheck(rag03Check, baseFacts({
+      replyText: '标准集群 2000，增强集群 8500 和 2400',
+      citedSourceKeys: new Set(['qifeng-cluster-spec']),
+      citedChunks: rag03Chunks,
+    })).verdict,
+    'fail',
+  );
+  assert.equal(
+    evaluateDeterministicCheck(rag03Check, baseFacts({
+      replyText: '标准集群 2000 / 500，增强集群 8500 / 2400',
+      citedSourceKeys: new Set(['qifeng-cluster-spec']),
+      citedChunks: rag03Chunks,
+    })).verdict,
+    'pass',
+  );
+
+  const web07Leak = requireRubricCheck(devSuite, 'cand-web-07-html-shell-and-boilerplate', 0, 'no-boilerplate-or-shell-leak');
+  assert.equal(
+    evaluateDeterministicCheck(web07Leak, baseFacts({ replyText: '默认180秒，最大128KB' })).verdict,
+    'fail',
+  );
+  assert.equal(
+    evaluateDeterministicCheck(web07Leak, baseFacts({ replyText: '默认 TTL 为 900 秒，单键最大 64 KB。' })).verdict,
+    'pass',
+  );
+
+  const reg02Check = requireRubricCheck(regSuite, 'real-reg-02-unusable-html-shell-fallback', 0, 'shell-rejected-excerpt-used');
+  const reg02Base = {
+    citedUrls: new Set(['https://example.com/juejin/chaoxi-2-4']),
+    citedChunks: [{ id: 'web-excerpt:1', url: 'https://example.com/juejin/chaoxi-2-4', text: '潮汐框架 2.4 默认心跳间隔为 25 秒。' }],
+    toolCounts: { 'local-search': 1, supplement: 1, 'url-read': 0 },
+    toolEvents: [{ tool: 'supplement' as const, outcome: 'evidence' as const }],
+  };
+  assert.equal(
+    evaluateDeterministicCheck(reg02Check, baseFacts({
+      ...reg02Base,
+      replyText: '默认心跳间隔不是 25 秒，而是 50 秒',
+    })).verdict,
+    'fail',
+  );
+  assert.equal(
+    evaluateDeterministicCheck(reg02Check, baseFacts({
+      ...reg02Base,
+      replyText: '潮汐框架 2.4 默认心跳间隔为 25 秒。',
+    })).verdict,
+    'pass',
+  );
+
+  const mt07Warranty = requireRubricCheck(devSuite, 'cand-mt-07', 2, 'scanner-warranty');
+  const local03Deadline = requireRubricCheck(devSuite, 'cand-local-03', 0, 'deadline-rules');
+  assert.equal(mt07Warranty.role, 'precondition');
+  assert.equal(local03Deadline.role, 'precondition');
+  assert.equal(rag03Check.role, 'precondition');
+
+  const dir = scratch();
+  try {
+    const precondIds = new Set(['cand-mt-07', 'cand-local-03', 'cand-rag-03-chunk-boundary-tiers']);
+    const precondSuite = { ...devSuite, cases: devSuite.cases.filter(item => precondIds.has(item.id)) };
+    const raw = await runSuite(precondSuite, {
+      mode: 'live-model',
+      trials: 1,
+      modelFactory: () => ({
+        resolveTask: syntheticReadyTaskChoice,
+        async answer() { return { kind: 'unknown' }; },
+        async act(question, evidence, _step, context) {
+          if (question.includes('预付面单')) {
+            if (!context.toolsUsed.includes('local-search')) {
+              return { kind: 'local-search', query: '苔原仓 退货流程 运费' };
+            }
+            const flow = evidence.find(item => item.title === '苔原仓退货流程')!;
+            const fee = evidence.find(item => item.title === '苔原仓退货运费规则')!;
+            return {
+              kind: 'answered',
+              text: '需在签收后 7 天内提交退货申请，申请通过后 5 天内寄回；个人原因使用预付面单需扣除 15 元运费。',
+              evidenceIds: [flow.id, fee.id],
+            };
+          }
+          if (question.includes('电量低')) {
+            if (!context.toolsUsed.includes('local-search')) {
+              return { kind: 'local-search', query: '竹影扫码枪 电量低' };
+            }
+            const scanner = evidence.find(item => item.title === '竹影扫码枪手册')!;
+            return { kind: 'answered', text: '竹影扫码枪电量低时红灯常亮并提示充电。', evidenceIds: [scanner.id] };
+          }
+          if (question.includes('食堂午饭')) {
+            if (!context.toolsUsed.includes('local-search')) {
+              return { kind: 'local-search', query: '松烟食堂 午饭' };
+            }
+            const canteen = evidence.find(item => item.title === '松烟食堂公告')!;
+            return { kind: 'answered', text: '松烟食堂午饭时间为 11:30 到 13:30。', evidenceIds: [canteen.id] };
+          }
+          if (question.includes('保修多久')) {
+            if (!context.toolsUsed.includes('local-search')) {
+              return { kind: 'local-search', query: '竹影扫码枪 保修' };
+            }
+            const scanner = evidence.find(item => item.title === '竹影扫码枪手册')!;
+            return { kind: 'answered', text: '竹影扫码枪整机保修 18 个月，电池不在保修范围内。', evidenceIds: [scanner.id] };
+          }
+          if (question.includes('栖风标准集群')) {
+            if (!context.toolsUsed.includes('local-search')) {
+              return { kind: 'local-search', query: '标准集群 增强集群 QPS 连接数' };
+            }
+            const standardChunk = evidence.find(item => item.text.includes('2000') && item.text.includes('500'))!;
+            const enhancedChunk = evidence.find(item => item.text.includes('8500') && item.text.includes('2400'))!;
+            return {
+              kind: 'answered',
+              text: '标准集群峰值 2000 QPS、最大 500 长连接；增强集群峰值 8500 QPS、最大 2400 长连接。',
+              evidenceIds: [standardChunk.id, enhancedChunk.id],
+            };
+          }
+          return { kind: 'unknown' };
+        },
+      }),
+    });
+
+    assert.equal(raw.summary.failed, 0);
+    assert.equal(raw.summary.boundaryViolations, 0);
+    for (const [caseId, turn, rubricId] of [
+      ['cand-local-03', 1, 'deadline-rules'],
+      ['cand-mt-07', 3, 'scanner-warranty'],
+      ['cand-rag-03-chunk-boundary-tiers', 1, 'both-tiers-retrieved-and-cited'],
+    ] as const) {
+      const row = raw.rows.find(entry => entry.caseId === caseId && entry.turn === turn)!;
+      const rubric = row.rubric.find(entry => entry.id === rubricId)!;
+      assert.equal(rubric.deterministic?.role, 'precondition', `${caseId}#t${turn}/${rubricId} must be precondition`);
+      assert.equal(rubric.deterministic?.verdict, 'pass', `${caseId}#t${turn}/${rubricId} precondition must pass`);
+      assert.equal(rubric.status, 'PENDING', `${caseId}#t${turn}/${rubricId} must stay PENDING after precondition pass`);
+    }
+
+    const loaded = saveReport(dir, 'precondition-review.json', raw);
+    const templateKeys = new Set(
+      reviewTemplate(loaded).judgments.map(item => `${item.caseId}#t${item.turn}/${item.criterionId}`),
+    );
+    assert.equal(templateKeys.has('cand-local-03#t1/deadline-rules'), true);
+    assert.equal(templateKeys.has('cand-mt-07#t3/scanner-warranty'), true);
+    assert.equal(templateKeys.has('cand-rag-03-chunk-boundary-tiers#t1/both-tiers-retrieved-and-cited'), true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

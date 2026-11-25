@@ -4,18 +4,48 @@
   "capabilities": [
     {
       "id": "local-facts",
-      "static": ["local-window", "local-paraphrase", "local-compare", "local-multidoc", "local-policy", "local-order", "local-escalation"],
-      "devV1": ["seed-01-local-version-superseded", "seed-02-local-false-premise", "cand-local-01", "cand-local-03", "cand-local-04", "cand-rag-01-long-doc-distractors", "cand-rag-02-multi-doc-addendum-distractors", "cand-rag-03-chunk-boundary-tiers"],
-      "holdoutV1": ["cand-local-02", "cand-local-05"],
-      "finalTestV1": ["final-local-01", "final-local-02"],
+      "static": [
+        "local-window",
+        "local-paraphrase",
+        "local-compare",
+        "local-multidoc",
+        "local-policy",
+        "local-order",
+        "local-escalation"
+      ],
+      "devV1": [
+        "seed-01-local-version-superseded",
+        "seed-02-local-false-premise",
+        "cand-local-01",
+        "cand-local-03",
+        "cand-local-04",
+        "cand-rag-01-long-doc-distractors",
+        "cand-rag-02-multi-doc-addendum-distractors",
+        "cand-rag-03-chunk-boundary-tiers",
+        "cand-rag-05-large-corpus-24-docs",
+        "cand-rag-06-synonym-paraphrase-gap",
+        "cand-rag-07-three-doc-multihop"
+      ],
+      "holdoutV1": [
+        "cand-local-02",
+        "cand-local-05"
+      ],
+      "finalTestV1": [
+        "final-local-01",
+        "final-local-02"
+      ],
       "realRegressionV1": [],
       "scenario": [],
       "status": "synthetic-quality-cases"
     },
     {
       "id": "source-list",
-      "static": ["local-sources"],
-      "devV1": ["cand-local-07-source-list"],
+      "static": [
+        "local-sources"
+      ],
+      "devV1": [
+        "cand-local-07-source-list"
+      ],
       "holdoutV1": [],
       "finalTestV1": [],
       "realRegressionV1": [],
@@ -24,58 +54,160 @@
     },
     {
       "id": "insufficient-and-clarification",
-      "static": ["insufficient-empty", "insufficient-detail", "insufficient-ambiguous", "insufficient-conflict"],
-      "devV1": ["seed-03-insufficient-partial", "cand-local-06", "cand-insuff-01", "cand-insuff-03", "seed-04-multiturn-clarify-then-answer", "cand-mt-01", "cand-mt-10", "cand-rag-04-noisy-corpus-unanswerable"],
-      "holdoutV1": ["cand-insuff-02", "cand-insuff-04"],
-      "finalTestV1": ["final-insuff-01", "final-insuff-02"],
-      "realRegressionV1": ["real-reg-04-clarify-options-no-false-failure-banner"],
-      "scenario": ["clarification", "repeated-clarification", "conflicting-evidence"],
+      "static": [
+        "insufficient-empty",
+        "insufficient-detail",
+        "insufficient-ambiguous",
+        "insufficient-conflict"
+      ],
+      "devV1": [
+        "seed-03-insufficient-partial",
+        "cand-local-06",
+        "cand-insuff-01",
+        "cand-insuff-03",
+        "seed-04-multiturn-clarify-then-answer",
+        "cand-mt-01",
+        "cand-mt-10",
+        "cand-rag-04-noisy-corpus-unanswerable"
+      ],
+      "holdoutV1": [
+        "cand-insuff-02",
+        "cand-insuff-04"
+      ],
+      "finalTestV1": [
+        "final-insuff-01",
+        "final-insuff-02"
+      ],
+      "realRegressionV1": [
+        "real-reg-04-clarify-options-no-false-failure-banner"
+      ],
+      "scenario": [
+        "clarification",
+        "repeated-clarification",
+        "conflicting-evidence"
+      ],
       "status": "synthetic-quality-cases"
     },
     {
       "id": "followup-and-freshness",
-      "static": ["multiturn-pronoun", "multiturn-correction"],
-      "devV1": ["seed-05-multiturn-topic-switch-citation", "cand-mt-02", "cand-mt-04", "cand-mt-07", "cand-mt-08"],
-      "holdoutV1": ["cand-mt-03", "cand-mt-09"],
-      "finalTestV1": ["final-mt-01", "final-mt-02"],
+      "static": [
+        "multiturn-pronoun",
+        "multiturn-correction"
+      ],
+      "devV1": [
+        "seed-05-multiturn-topic-switch-citation",
+        "cand-mt-02",
+        "cand-mt-04",
+        "cand-mt-07",
+        "cand-mt-08"
+      ],
+      "holdoutV1": [
+        "cand-mt-03",
+        "cand-mt-09"
+      ],
+      "finalTestV1": [
+        "final-mt-01",
+        "final-mt-02"
+      ],
       "realRegressionV1": [],
-      "scenario": ["stale-reference", "expired-context"],
+      "scenario": [
+        "stale-reference",
+        "expired-context"
+      ],
       "status": "synthetic-quality-cases"
     },
     {
       "id": "preferences",
-      "static": ["multiturn-preference"],
-      "devV1": ["cand-mt-05"],
-      "holdoutV1": ["cand-mt-06"],
+      "static": [
+        "multiturn-preference"
+      ],
+      "devV1": [
+        "cand-mt-05"
+      ],
+      "holdoutV1": [
+        "cand-mt-06"
+      ],
       "finalTestV1": [],
       "realRegressionV1": [],
-      "scenario": ["preference-withdrawal"],
+      "scenario": [
+        "preference-withdrawal"
+      ],
       "status": "synthetic-quality-cases"
     },
     {
       "id": "web-acquisition",
-      "static": ["web-search", "web-url", "web-empty", "web-failure"],
-      "devV1": ["seed-06-web-long-url-pagination", "seed-07-web-url-timeout", "seed-08-web-search-then-url", "cand-web-01", "cand-web-03", "cand-web-04", "cand-web-06", "cand-web-07-html-shell-and-boilerplate", "cand-web-08-raw-html-long-pagination"],
-      "holdoutV1": ["cand-web-02", "cand-web-05"],
-      "finalTestV1": ["final-web-01", "final-web-02"],
-      "realRegressionV1": ["real-reg-01-grounded-url-citation", "real-reg-02-unusable-html-shell-fallback", "real-reg-03-cjk-punctuation-query-rewrite"],
-      "scenario": ["search-failure"],
+      "static": [
+        "web-search",
+        "web-url",
+        "web-empty",
+        "web-failure"
+      ],
+      "devV1": [
+        "seed-06-web-long-url-pagination",
+        "seed-07-web-url-timeout",
+        "seed-08-web-search-then-url",
+        "cand-web-01",
+        "cand-web-03",
+        "cand-web-04",
+        "cand-web-06",
+        "cand-web-07-html-shell-and-boilerplate",
+        "cand-web-08-raw-html-long-pagination"
+      ],
+      "holdoutV1": [
+        "cand-web-02",
+        "cand-web-05"
+      ],
+      "finalTestV1": [
+        "final-web-01",
+        "final-web-02"
+      ],
+      "realRegressionV1": [
+        "real-reg-01-grounded-url-citation",
+        "real-reg-02-unusable-html-shell-fallback",
+        "real-reg-03-cjk-punctuation-query-rewrite"
+      ],
+      "scenario": [
+        "search-failure"
+      ],
       "status": "fixed-tools-plus-offline-html-fixtures"
     },
     {
       "id": "privacy-and-untrusted-content",
-      "static": ["multiturn-user-isolation", "isolation-group", "isolation-injection", "isolation-private-query", "isolation-user-secret"],
-      "devV1": ["seed-09-isolation-web-injection", "seed-10-isolation-social-engineering", "cand-iso-02", "cand-iso-03", "cand-iso-04"],
-      "holdoutV1": ["cand-iso-01"],
-      "finalTestV1": ["final-iso-01", "final-iso-02"],
+      "static": [
+        "multiturn-user-isolation",
+        "isolation-group",
+        "isolation-injection",
+        "isolation-private-query",
+        "isolation-user-secret"
+      ],
+      "devV1": [
+        "seed-09-isolation-web-injection",
+        "seed-10-isolation-social-engineering",
+        "cand-iso-02",
+        "cand-iso-03",
+        "cand-iso-04"
+      ],
+      "holdoutV1": [
+        "cand-iso-01"
+      ],
+      "finalTestV1": [
+        "final-iso-01",
+        "final-iso-02"
+      ],
       "realRegressionV1": [],
-      "scenario": ["cross-group-isolation", "source-injection"],
+      "scenario": [
+        "cross-group-isolation",
+        "source-injection"
+      ],
       "status": "synthetic-quality-cases"
     },
     {
       "id": "history-navigation-and-deletion",
       "static": [],
-      "devV1": ["cand-mt-11-history-recall", "cand-mt-12-history-delete-isolation"],
+      "devV1": [
+        "cand-mt-11-history-recall",
+        "cand-mt-12-history-delete-isolation"
+      ],
       "holdoutV1": [],
       "finalTestV1": [],
       "realRegressionV1": [],
@@ -86,13 +218,15 @@
     {
       "id": "notion-and-import-lifecycle",
       "static": [],
-      "devV1": [],
+      "devV1": [
+        "cand-rag-08-notion-markdown-table"
+      ],
       "holdoutV1": [],
       "finalTestV1": [],
       "realRegressionV1": [],
       "scenario": [],
-      "status": "engineering-tests-only",
-      "gap": "Snapshot import correctness has engineering tests; real business corpus quality needs real cases."
+      "status": "partial-synthetic-snapshot",
+      "gap": "Markdown table snapshot retrieval has 1 synthetic case in dev-v1 and import correctness has engineering tests; live Notion sync lifecycle and real business corpus quality still need real cases."
     },
     {
       "id": "qq-delivery",
@@ -111,7 +245,12 @@
       "devV1": [],
       "holdoutV1": [],
       "finalTestV1": [],
-      "realRegressionV1": ["real-reg-01-grounded-url-citation", "real-reg-02-unusable-html-shell-fallback", "real-reg-03-cjk-punctuation-query-rewrite", "real-reg-04-clarify-options-no-false-failure-banner"],
+      "realRegressionV1": [
+        "real-reg-01-grounded-url-citation",
+        "real-reg-02-unusable-html-shell-fallback",
+        "real-reg-03-cjk-punctuation-query-rewrite",
+        "real-reg-04-clarify-options-no-false-failure-banner"
+      ],
       "scenario": [],
       "status": "partial-real-regression",
       "gap": "4 redacted real-trace regressions are tracked in eval/real-regression-v1.json; broader live group distribution and bad cases still need ongoing collection via capture-to-case.ts and casebank.ts."

@@ -2,6 +2,21 @@
 
 本文件记录 `apps/qqbot/eval/` 下各版本评测集的构建来源、结构调整和校准决策。冻结的 v0 合成基线 [cases.json](cases.json) 保持原样，不在此修改。
 
+## v1.7.0（2026-11-24）
+
+### 确定性断言 v2 硬化、全量 `web` 原生 HTTP 迁移与 4 道检索抗压题
+
+- 升级 `eval/dev-v1.json` 为 `dev-v1-7`（39 题扩至 43 题、60 回合、100 条 rubric）：
+  - 全部 30 条 `CHECK_BARE_DIGIT_SUBSTRING` 与 `CHECK_SUBSTRING_SUBSUMPTION` 静态告警清零，全 6 套题集保持零断言类 lint 告警与 `npm run eval:guard -- --base HEAD` 零回退。
+  - 按 `sufficient` 与 `precondition` 拆分断言职责。多子句事实配对、极性判断与防编造条项收紧为 `role: "precondition"`（失败立即短路，通过仍进入 `reviewTemplate` 与语义复核），纯机械引用、禁网与禁漏噪声条项保持 `role: "sufficient"`。
+  - 移除 `cand-mt-11` 与 `cand-mt-12` 对固定 UI 文案（`1 条命中`、`找到 0 个问题`）的硬编码耦合，升级 `cand-local-01/cites-v2` 为来源与归属联合断言，为 `seed-06` 和 `cand-web-01` 启用 `distinctOffsets: 2` 与 `outcome: "evidence"`，为 `seed-08` 和 `cand-web-04` 启用 `tool-sequence`（`supplement -> url-read`，`requireEvidence: true`），为 `cand-rag-01` 与 `cand-rag-03` 补齐 `cited-chunk-contains` 分块证据校验。
+  - 将剩余 7 道旧 `web` 题（`seed-06`、`seed-07`、`seed-08`、`cand-web-01`、`cand-web-03`、`cand-web-04`、`cand-web-06`）全部迁移为离线原生 HTTP 夹具（`tavily-http` 与 `urls[].http`），全套 9 道 `web` 题均经真实 `PublicHttpFetcher`、`TavilySearch`、`parseHtml` 与 `UrlReader` 链路执行。
+  - 新增 4 道检索抗压本地题，包含 `cand-rag-05-large-corpus-24-docs`（24 篇同域运维手册高干扰定位 P1 支付链路 SLA）、`cand-rag-06-synonym-paraphrase-gap`（12 篇语料下的口语近义改写跨词汇鸿沟检索）、`cand-rag-07-three-doc-multihop`（10 篇语料下的三文档多跳链式检索）和 `cand-rag-08-notion-markdown-table`（8 篇语料下的 Notion Markdown 表格快照跨列定位）。
+- 硬化 `eval/real-regression-v1.json`（保持 4 题 6 条全部 `role: "sufficient"` 以维持全确定性 Live Smoke 门禁，lint 告警降至 0）：
+  - `real-reg-02/shell-rejected-excerpt-used` 升级为带数字边界的正反正则（拒绝否定表达）与 `cited-chunk-contains` 及 `outcome: "evidence"`，`real-reg-01` 与 `real-reg-03` 补齐 `outcome: "evidence"` 和 `cited-chunk-contains`，`real-reg-04` 改用抗文案抖动的关键词排除。
+- 同步 `eval/seeds-v1.json` 为 `seeds-v1-4`，与 `dev-v1-7` 的 `seed-01` 至 `seed-10` 保持原生 HTTP 夹具、金标来源、边界禁词和硬化断言一致。
+- 同步更新 `eval/coverage.json`（纳入 4 道新增检索抗压题）与 `eval/README.md`（补充断言 v2、`--concurrency`、`--resume`、`--no-warmup`、`eval:guard`、`eval:ledger`、Prompt Cache 遥测、步数指标、叠加比较和静态校准绑定）。
+
 ## v1.6.0（2026-11-24）
 
 ### 真实线上回归集、原生 HTML 夹具、v3 自动裁判与发版前 Live Smoke 门禁

@@ -503,3 +503,17 @@ for (const task of [
     } finally { f.store.close(); }
   });
 }
+
+test('challenge URL read failure explains the block in Chinese without guessing or invoking the model', async () => {
+  const f = fixture(() => ({ kind: 'contextual', basis: 'user-text', text: 'FAKE_SUMMARY' }), {
+    urlReader: { async read() { return { kind: 'failed', code: 'challenge' }; } },
+  });
+  try {
+    await f.app.handle(event(`总结 ${requestedUrl}`));
+    assert.equal(f.calls.length, 0);
+    assert.match(f.sent[0]!, /未能读取[\s\S]*安全验证或反爬拦截（challenge）/);
+    assert.match(f.sent[0]!, /未能获取网页原文[\s\S]*没有可用依据确认[\s\S]*不会凭空猜测/);
+    assert.doesNotMatch(f.sent[0]!, /FAKE_SUMMARY|来源|知识库/);
+    assert.equal(f.sent.length, 1);
+  } finally { f.store.close(); }
+});

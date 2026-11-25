@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { groupScope } from '../src/agent/domain.ts';
-import type { AnswerModel, Evidence, Transport } from '../src/agent/domain.ts';
+import type { AgentContext, AnswerModel, Evidence, Transport } from '../src/agent/domain.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
 import { Assistant } from '../src/agent/assistant.ts';
 import { DemoModel, CommandCodeModel } from '../src/model/model.ts';
@@ -409,5 +409,46 @@ test('a thrown SDK tool failure stops further model calls and preserves failure 
     assert.equal(replies.length, 1);
     assert.match(replies[0]!, /服务暂时不可用/);
     assert(f.store.diagnostics(group, '9')?.some(item => item.stage === 'supplement' && item.result === 'failed' && item.errorCategory === 'supplement'));
+  } finally { f.close(); }
+});
+
+test('first unknown after empty local search gets internal-policy-aware feedback and the final notice guides the user', async () => {
+  const f = fixture(); let step = 0; let searches = 0; let feedback: AgentContext['feedback']; const replies: string[] = [];
+  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
+    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, _evidence, _step, context) {
+      step++;
+      if (step === 1) return { kind: 'local-search' };
+      if (step === 3) feedback = context.feedback;
+      return { kind: 'unknown' };
+    } },
+    supplement: { async retrieve() { searches++; return { kind: 'empty' }; } },
+    transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
+  });
+  try {
+    await app.handle({ ...event(), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '我想问下年假怎么休' } }] });
+    assert.equal(searches, 0);
+    assert.match(feedback?.message ?? '', /切勿公开搜索[\s\S]*unknown/);
+    assert.match(replies[0]!, /现有证据不足以回答[\s\S]*群内知识库未查到[\s\S]*人事核实/);
+  } finally { f.close(); }
+});
+
+test('punctuation-equivalent local-search queries are deduplicated with explicit feedback', async () => {
+  const f = fixture(); let step = 0; let retrieves = 0; let feedback: AgentContext['feedback']; const replies: string[] = [];
+  const retrieve = f.store.retrieve.bind(f.store);
+  f.store.retrieve = (...args: Parameters<typeof retrieve>) => { retrieves++; return retrieve(...args); };
+  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
+    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, _evidence, _step, context) {
+      step++;
+      if (step === 1) return { kind: 'local-search', query: 'Annual Leave，请假！' };
+      if (step === 2) return { kind: 'local-search', query: 'annual leave 请假' };
+      if (step === 3) feedback = context.feedback;
+      return { kind: 'unknown' };
+    } },
+    transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
+  });
+  try {
+    await app.handle(event());
+    assert.equal(retrieves, 1);
+    assert.match(feedback?.message ?? '', /该本地查询已执行/);
   } finally { f.close(); }
 });

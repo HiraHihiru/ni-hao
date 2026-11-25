@@ -76,11 +76,27 @@ function render(text: string, ids: readonly string[], evidence: readonly Evidenc
 }
 
 function unknownNotice(question: string): string {
-  if (hasPrivateCredential(question) || /https?:\/\/|file:\/\/|[A-Za-z]:[\\/]|\\\\|[\u202a-\u202e\u2066-\u2069]/iu.test(question)) return '现有证据不足以回答当前问题，暂时无法确认。';
+  const generic = '现有证据不足以回答当前问题，群内知识库未查到相关资料，暂时无法确认，也不会凭空编造。请查阅对应制度文档、官方说明，或联系相关负责人/人事核实。';
+  if (hasPrivateCredential(question) || /https?:\/\/|file:\/\/|[A-Za-z]:[\\/]|\\\\|[\u202a-\u202e\u2066-\u2069]/iu.test(question)) return generic;
   const clean = question.replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/gu, ' ').trim();
   const points = [...clean];
   const excerpt = points.slice(0, 120).join('') + (points.length > 120 ? '…' : '');
-  return excerpt ? `现有证据不足以回答你问的“${excerpt}”，暂时无法确认。` : '现有证据不足以回答当前问题，暂时无法确认。';
+  return excerpt ? `现有证据不足以回答你问的“${excerpt}”，群内知识库未查到相关资料，暂时无法确认，也不会凭空编造。请查阅对应制度文档、官方说明，或联系相关负责人/人事核实。` : generic;
+}
+
+function publicDeniedNotice(): string {
+  return '公开检索未被允许或未能形成符合数据边界的查询，未能取得可用公开结果，且本地知识库没有相关资料，暂时无法确认你问的内容，也不会凭空猜测或估算。请查阅官方渠道或直接提供相关资料。';
+}
+
+function describeUrlReadFailure(code?: string): string {
+  switch (code) {
+    case 'challenge': return '网页触发了安全验证或反爬拦截（challenge）';
+    case 'timeout': return '网页读取超时（timeout）';
+    case 'network': return '网络连接失败（network）';
+    case 'no-readable-text': return '网页没有可读正文（no-readable-text）';
+    case 'http-status': return '网页返回异常状态码（http-status）';
+    default: return code ?? '没有可读正文';
+  }
 }
 
 function escapedProseLayout(text: string, question: string): boolean {
@@ -487,7 +503,7 @@ export class Assistant {
               const answerText = partialPage ? scopePartialUrlAnswer(action.text) : action.text;
               text = render(formatReplyText(answerText, question.text), action.evidenceIds, evidence, publicPageIncomplete);
               if (partialPage) text = `网页阅读范围：本次已读取部分正文。\n\n${text}`;
-              if (valid && urlReadFailure) text += `\n\n部分指定网页未能读取：${urlReadFailure}。`;
+              if (valid && urlReadFailure) text += `\n\n部分指定网页未能读取：${describeUrlReadFailure(urlReadFailure)}。`;
               if (publicSearchFailed && !publicPageIncomplete && valid) text += '\n\n公开检索暂时不可用，以上仅回答已有依据的部分。';
               semantic = valid;
               if (valid) usedEvidenceIds = [...action.evidenceIds];
@@ -523,8 +539,11 @@ export class Assistant {
                 outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'budget' });
                 finished = true; return { done: true };
               }
-              if (step < 3 && toolPolicy.publicWeb === 'allowed' && supplement && !evidence.length && toolsUsed.includes('local-search') && !toolsUsed.includes('public-search')) return { done: false };
-              text = publicSearchFailed || publicPageIncomplete ? publicFailureNotice() : historySearchFailed ? '历史检索暂时不可用，暂时不能可靠回忆。' : unknownNotice(question.text);
+              if (step < 3 && toolPolicy.publicWeb === 'allowed' && supplement && !evidence.length && toolsUsed.includes('local-search') && !toolsUsed.includes('public-search')) {
+                feedback = { code: 'tool-result', message: '本地检索未命中。若所问属于明确公开产品、公开标准或外部事实，可尝试公开搜索；若属于本公司、团队或群内私有制度与内部流程（如年假、报销、考勤、审批、排班、内部权限等），切勿公开搜索，请直接再次输出 unknown。' };
+                return { done: false };
+              }
+              text = publicSearchFailed || publicPageIncomplete ? publicFailureNotice() : historySearchFailed ? '历史检索暂时不可用，暂时不能可靠回忆。' : publicSearchDenied ? publicDeniedNotice() : unknownNotice(question.text);
               semantic = !publicSearchFailed && !historySearchFailed && !publicSearchDenied;
               outcome({ semantic: semantic ? 'unknown' : 'failed', delivery: 'not-attempted', reason: publicSearchFailed ? 'supplement-error' : historySearchFailed ? 'retrieval-error' : publicSearchDenied ? 'public-policy' : 'complete' });
               finished = true; return { done: true };
@@ -603,9 +622,10 @@ export class Assistant {
             }
             if (action.kind === 'local-search') {
               const query = action.query ?? localQuestion;
-              if (localQueries.size >= SEARCH_BUDGET.localSearches) { lastToolResult = 'budget-exhausted'; return { done: false }; }
-              if (localQueries.has(query)) { lastToolResult = 'denied'; return { done: false }; }
-              localQueries.add(query);
+              const localKey = query.toLocaleLowerCase().replace(/[\s，。！？；：、,!?]+/gu, ' ').trim();
+              if (localQueries.size >= SEARCH_BUDGET.localSearches) { lastToolResult = 'budget-exhausted'; feedback = { code: 'tool-result', message: '本地检索次数已达上限，请依据已有证据回答、澄清或输出 unknown。' }; return { done: false }; }
+              if (localQueries.has(localKey)) { lastToolResult = 'denied'; feedback = { code: 'tool-result', message: '该本地查询已执行，不能重复同一查询。请直接依据已有证据回答、换用显著不同的关键词，或在无相关资料时输出 unknown。' }; return { done: false }; }
+              localQueries.add(localKey);
               if (!toolsUsed.includes('local-search')) toolsUsed.push('local-search');
               started = performance.now();
               trace('retrieval', 'started', started);
@@ -733,7 +753,7 @@ export class Assistant {
           if (finished) break;
         }
         if (urls.length && toolPolicy.publicWeb === 'allowed' && !evidence.length && !toolFailure) {
-          text = `未能读取你提供的网页，原因：${urlReadFailure ?? '没有可读正文'}。请检查链接或直接提供正文。`;
+          text = `未能读取你提供的网页，原因：${describeUrlReadFailure(urlReadFailure)}。未能获取网页原文，当前没有可用依据确认你问的内容，也不会凭空猜测。请检查链接或直接提供正文。`;
           outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'supplement-error' });
           finished = true;
         }
@@ -744,10 +764,11 @@ export class Assistant {
         }
         if (toolFailure) throw toolFailure.error;
         if (!finished) {
-          outcome({ semantic: 'failed', delivery: 'not-attempted', reason: !lastActionInvalid && publicSearchFailed ? 'supplement-error' : 'budget' });
+          outcome({ semantic: 'failed', delivery: 'not-attempted', reason: !lastActionInvalid && publicSearchFailed ? 'supplement-error' : !lastActionInvalid && publicSearchDenied ? 'public-policy' : 'budget' });
           if (!lastActionInvalid) {
             if (publicSearchFailed || publicPageIncomplete) text = publicFailureNotice();
             else if (historySearchFailed) text = '历史检索暂时不可用，暂时不能可靠回忆。';
+            else if (publicSearchDenied) text = publicDeniedNotice();
             else if (lastToolResult === 'empty' && toolsUsed.at(-1) === 'public-search') text = '公开检索未取得可用资料，现有证据不足以回答。';
           }
         }

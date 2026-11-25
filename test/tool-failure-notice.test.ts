@@ -324,3 +324,28 @@ test('punctuation-equivalent public queries are deduplicated within one turn', a
     assert.equal(f.searches.length, 1);
   } finally { f.store.close(); }
 });
+
+test('denied public search followed by unknown explains the boundary without inventing a service failure', async () => {
+  const f = fixture((_evidence, step) => step === 1 ? { kind: 'search', query: '白鹭专业版' } : { kind: 'unknown' }, { kind: 'denied' });
+  try {
+    await f.app.handle(event(1));
+    assert.deepEqual(f.searches, ['白鹭专业版']);
+    assert.match(f.sent[0]!, /符合数据边界/u);
+    assert.match(f.sent[0]!, /本地知识库没有相关资料/u);
+    assert.match(f.sent[0]!, /无法确认[\s\S]*不会凭空/u);
+    assert.doesNotMatch(f.sent[0]!, /不可用|发生失败|PRIVATE_CANARY/u);
+    assertNotice(f);
+  } finally { f.store.close(); }
+});
+
+test('failed public search keeps precedence over a later denied search when the model returns unknown', async () => {
+  const f = fixture((_evidence, step) => step === 1 ? { kind: 'search', query: '白鹭专业版' } : step === 2 ? { kind: 'search', query: '白鹭专业版并发数' } : { kind: 'unknown' },
+    call => call === 1 ? failed : { kind: 'denied' });
+  try {
+    await f.app.handle(event(1));
+    assert.equal(f.searches.length, 2);
+    assert.match(f.sent[0]!, /公开检索.*(?:不可用|失败)/u);
+    assert.doesNotMatch(f.sent[0]!, /符合数据边界/u);
+    assertNotice(f);
+  } finally { f.store.close(); }
+});

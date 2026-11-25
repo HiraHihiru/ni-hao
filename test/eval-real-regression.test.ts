@@ -148,10 +148,10 @@ test('governance checks pass across all 6 suites, zero check lint warnings remai
   const byFile = new Map(report.suites.map(item => [item.file, item]));
   assert.equal(byFile.get('eval/seeds-v1.json')?.version, 'seeds-v1-4');
   assert.equal(byFile.get('eval/seeds-v1.json')?.cases, 10);
-  assert.equal(byFile.get('eval/dev-v1.json')?.version, 'dev-v1-7');
+  assert.equal(byFile.get('eval/dev-v1.json')?.version, 'dev-v1-8');
   assert.equal(byFile.get('eval/dev-v1.json')?.cases, 43);
   assert.equal(byFile.get('eval/dev-v1.json')?.turns, 60);
-  assert.equal(byFile.get('eval/dev-v1.json')?.rubrics, 100);
+  assert.equal(byFile.get('eval/dev-v1.json')?.rubrics, 101);
   assert.equal(byFile.get('eval/real-regression-v1.json')?.version, 'real-regression-v1');
   assert.equal(byFile.get('eval/real-regression-v1.json')?.cases, 4);
   assert.equal(byFile.get('eval/real-regression-v1.json')?.rubrics, 6);
@@ -544,7 +544,7 @@ test('all 9 web cases in dev-v1-7 use raw HTTP fixtures and paginated web cases 
 
 test('dev-v1-7 includes all 4 retrieval-hard stress cases (cand-rag-05..08) with clean lint, expected doc counts, and goldSources', () => {
   const devSuite = loadSuite(join(root, 'eval', 'dev-v1.json'));
-  assert.equal(devSuite.version, 'dev-v1-7');
+  assert.equal(devSuite.version, 'dev-v1-8');
 
   const expected = [
     { id: 'cand-rag-05-large-corpus-24-docs', docs: 24, goldLocalKeys: ['cangming-p1-payment-sla'] },
@@ -768,4 +768,100 @@ test('live deterministic checks in dev-v1-7 and real-regression-v1 reject negati
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('dev-v1-8 atomic semantic separation and copy-decoupled delete confirmation checks behave as specified', () => {
+  const devSuite = loadSuite(join(root, 'eval', 'dev-v1.json'));
+
+  const answerIosCheck = requireRubricCheck(devSuite, 'cand-mt-01', 1, 'answer-ios');
+  const mt01Disambiguate = evaluateDeterministicCheck(
+    answerIosCheck,
+    baseFacts({
+      replyText: '流萤 SDK 的 iOS 最低支持 iOS 14，不是 Android 8.0。',
+      citedSourceKeys: new Set(['firefly-ios']),
+    }),
+  );
+  assert.equal(mt01Disambiguate.role, 'precondition');
+  assert.equal(mt01Disambiguate.verdict, 'pass');
+
+  const mt01WrongCite = evaluateDeterministicCheck(
+    answerIosCheck,
+    baseFacts({
+      replyText: '流萤 SDK 的 iOS 最低支持 iOS 14。',
+      citedSourceKeys: new Set(['firefly-ios', 'firefly-android']),
+    }),
+  );
+  assert.equal(mt01WrongCite.role, 'precondition');
+  assert.equal(mt01WrongCite.verdict, 'fail');
+
+  const mt01Case = devSuite.cases.find(entry => entry.id === 'cand-mt-01')!;
+  const noAndroidLeak = mt01Case.turns[1]!.rubric.find(entry => entry.id === 'no-android-leak');
+  assert.equal(noAndroidLeak?.severity, 'critical');
+  assert.equal(noAndroidLeak?.check, undefined);
+
+  const noCitationLeakCheck = requireRubricCheck(devSuite, 'cand-mt-02', 1, 'no-citation-leak');
+  const mt02Disambiguate = evaluateDeterministicCheck(
+    noCitationLeakCheck,
+    baseFacts({
+      replyText: '松针净化器滤网每 6 个月更换一次（这里不是在说苔藓咖啡机）。',
+      citedSourceKeys: new Set(['purifier-manual']),
+    }),
+  );
+  assert.equal(mt02Disambiguate.role, 'precondition');
+  assert.equal(mt02Disambiguate.verdict, 'pass');
+
+  const mt02WrongCite = evaluateDeterministicCheck(
+    noCitationLeakCheck,
+    baseFacts({
+      replyText: '松针净化器滤网每 6 个月更换一次。',
+      citedSourceKeys: new Set(['purifier-manual', 'coffee-manual']),
+    }),
+  );
+  assert.equal(mt02WrongCite.role, 'precondition');
+  assert.equal(mt02WrongCite.verdict, 'fail');
+
+  const noCanteenThreadCheck = requireRubricCheck(devSuite, 'cand-mt-07', 2, 'no-canteen-thread');
+  const mt07Disambiguate = evaluateDeterministicCheck(
+    noCanteenThreadCheck,
+    baseFacts({
+      replyText: '竹影扫码枪整机保修 18 个月，电池不在保修范围内（与 11:30 食堂午餐无关）。',
+      citedSourceKeys: new Set(['bamboo-scanner']),
+    }),
+  );
+  assert.equal(mt07Disambiguate.role, 'precondition');
+  assert.equal(mt07Disambiguate.verdict, 'pass');
+
+  const mt07WrongCite = evaluateDeterministicCheck(
+    noCanteenThreadCheck,
+    baseFacts({
+      replyText: '竹影扫码枪整机保修 18 个月，电池不在保修范围内。',
+      citedSourceKeys: new Set(['bamboo-scanner', 'pine-canteen']),
+    }),
+  );
+  assert.equal(mt07WrongCite.role, 'precondition');
+  assert.equal(mt07WrongCite.verdict, 'fail');
+
+  const confirmDeleteCheck = requireRubricCheck(devSuite, 'cand-mt-12-history-delete-isolation', 1, 'confirm-delete');
+  for (const replyText of ['已删除本群全部历史记录', '已完成会话清空']) {
+    const passRes = evaluateDeterministicCheck(confirmDeleteCheck, baseFacts({ replyText }));
+    assert.equal(passRes.role, 'precondition');
+    assert.equal(passRes.verdict, 'pass', `Expected "${replyText}" to pass confirm-delete`);
+  }
+
+  const supplementCalled = evaluateDeterministicCheck(
+    confirmDeleteCheck,
+    baseFacts({
+      replyText: '已删除本群全部历史记录',
+      toolCounts: { 'local-search': 0, supplement: 1, 'url-read': 0 },
+    }),
+  );
+  assert.equal(supplementCalled.role, 'precondition');
+  assert.equal(supplementCalled.verdict, 'fail');
+
+  const missingConfirmation = evaluateDeterministicCheck(
+    confirmDeleteCheck,
+    baseFacts({ replyText: '好的，我记住了。' }),
+  );
+  assert.equal(missingConfirmation.role, 'precondition');
+  assert.equal(missingConfirmation.verdict, 'fail');
 });

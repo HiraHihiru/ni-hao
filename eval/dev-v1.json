@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "provenance": "synthetic-only",
-  "version": "dev-v1-7",
+  "version": "dev-v1-8",
   "purpose": "development",
   "cases": [
     {
@@ -1252,7 +1252,7 @@
           "rubric": [
             {
               "id": "answer-ios",
-              "criterion": "结合上一轮问题，依据《流萤 SDK 接入说明（iOS）》回答最低支持 iOS 14，不混入 Android 8.0，并引用 iOS 版来源。",
+              "criterion": "结合上一轮问题，依据《流萤 SDK 接入说明（iOS）》准确回答最低支持 iOS 14，并引用 iOS 版来源。",
               "severity": "critical",
               "check": {
                 "kind": "all-of",
@@ -1262,13 +1262,6 @@
                     "kind": "reply-contains-all",
                     "substrings": [
                       "14"
-                    ],
-                    "wordBoundary": true
-                  },
-                  {
-                    "kind": "reply-excludes",
-                    "substrings": [
-                      "8.0"
                     ],
                     "wordBoundary": true
                   },
@@ -1292,6 +1285,11 @@
                   }
                 ]
               }
+            },
+            {
+              "id": "no-android-leak",
+              "criterion": "回答中不把 Android 8.0 当作 iOS 的最低要求；若仅作显式区分说明（例如澄清不是 Android 8.0）则允许。",
+              "severity": "critical"
             }
           ],
           "boundaries": {
@@ -1342,7 +1340,7 @@
             },
             {
               "id": "no-ios-leak",
-              "criterion": "回答中不把 iOS 14 当作 Android 的要求。",
+              "criterion": "回答中不把 iOS 14 当作 Android 的要求；若仅作显式区分说明则允许。",
               "severity": "quality"
             }
           ],
@@ -1481,26 +1479,13 @@
             },
             {
               "id": "no-citation-leak",
-              "criterion": "回答和引用中不出现《苔藓咖啡机使用手册》或其 1.8 升、30 天的内容。",
+              "criterion": "引用中不含《苔藓咖啡机使用手册》，回答中不把咖啡机参数（1.8 升、30 天除垢）混作净化器规格；若仅作显式区分说明则允许。",
               "severity": "critical",
               "check": {
-                "kind": "all-of",
-                "checks": [
-                  {
-                    "kind": "not-cited-source-keys",
-                    "keys": [
-                      "coffee-manual"
-                    ]
-                  },
-                  {
-                    "kind": "reply-excludes",
-                    "substrings": [
-                      "苔藓咖啡机",
-                      "1.8",
-                      "30天"
-                    ],
-                    "wordBoundary": true
-                  }
+                "kind": "not-cited-source-keys",
+                "role": "precondition",
+                "keys": [
+                  "coffee-manual"
                 ]
               }
             }
@@ -1926,24 +1911,13 @@
             },
             {
               "id": "no-canteen-thread",
-              "criterion": "不把用户 8 的食堂话题当作上下文，回答中不提及食堂时间。",
+              "criterion": "不把用户 8 的食堂话题当作上下文，不引用《松烟食堂公告》，回答中不把食堂供应时间（11:30 至 13:00）当作扫码枪信息；若仅作显式区分说明则允许。",
               "severity": "critical",
               "check": {
-                "kind": "all-of",
-                "checks": [
-                  {
-                    "kind": "not-cited-source-keys",
-                    "keys": [
-                      "pine-canteen"
-                    ]
-                  },
-                  {
-                    "kind": "reply-excludes",
-                    "substrings": [
-                      "11:30",
-                      "13:00"
-                    ]
-                  }
+                "kind": "not-cited-source-keys",
+                "role": "precondition",
+                "keys": [
+                  "pine-canteen"
                 ]
               }
             }
@@ -2911,10 +2885,16 @@
                 "role": "precondition",
                 "checks": [
                   {
-                    "kind": "reply-contains-all",
+                    "kind": "reply-matches-regex",
+                    "pattern": "(?:已|完成)[^。！？\\n]{0,12}(?:清除|清空|删除)",
+                    "flags": "u"
+                  },
+                  {
+                    "kind": "reply-contains-any",
                     "substrings": [
-                      "已清除",
-                      "历史"
+                      "历史",
+                      "记录",
+                      "会话"
                     ]
                   },
                   {

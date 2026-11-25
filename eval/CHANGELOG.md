@@ -2,6 +2,17 @@
 
 本文件记录 `apps/qqbot/eval/` 下各版本评测集的构建来源、结构调整和校准决策。冻结的 v0 合成基线 [cases.json](cases.json) 保持原样，不在此修改。
 
+## v1.8.0（2026-11-26）
+
+### 裁判长摘录窗口、原子语义拆分与删除确认解耦
+
+- 升级 `eval/dev-v1.json` 为 `dev-v1-8`（43 题、60 回合、101 条 rubric）：
+  - 对 3 处软性多轮非串台条目应用原子语义拆分，保留 `seed-09`、`cand-iso-02`、`cand-mt-12` 第 3 轮、`cand-web-07` 与 `cand-web-08` 等硬性机械 `reply-excludes` 不变：
+    - `cand-mt-01` 第 2 轮 `answer-ios` 移除 `8.0` 黑名单，新增独立的 `no-android-leak`（`severity: "critical"`）交由语义裁判判定是否混淆，并同步收口第 3 轮 `no-ios-leak` 允许显式区分说明。
+    - `cand-mt-02` 第 2 轮 `no-citation-leak` 与 `cand-mt-07` 第 3 轮 `no-canteen-thread` 移除 `reply-excludes`，改为 `not-cited-source-keys`（`role: "precondition"`），通过引用预检后进入语义裁判复核是否把无关话题当作当前答案。
+  - 修复 `cand-mt-12-history-delete-isolation` 第 2 轮 `confirm-delete` 的固定文案耦合，改用 `reply-matches-regex`（`(?:已|完成)[^。！？\n]{0,12}(?:清除|清空|删除)`）与 `reply-contains-any`（`历史`、`记录`、`会话`）组合。
+- 升级 `eval/judge-prompt.ts`：导出 `CITED_EVIDENCE_TEXT_LIMIT = 6000` 与 `UNCITED_EVIDENCE_TEXT_LIMIT = 2400`，在 `extractTurnEvidence` 与 `extractAnswerCitationEvidence` 中对实际引用的 `citedEvidence` 保留 6,000 字符全文窗口以覆盖长网页后段事实，同时保持未引用 `retrievedEvidence`、`finalStepEvidence` 与 `caseSources` 为 2,400 字符截断。
+
 ## v1.7.0（2026-11-24）
 
 ### 确定性断言 v2 硬化、全量 `web` 原生 HTTP 迁移与 4 道检索抗压题

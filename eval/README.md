@@ -63,6 +63,8 @@
 1. **`sufficient`（默认）。** 适用于纯机械或客观条项（如来源引用、禁用工具、禁漏噪声串、回归烟测）。断言通过即记为 `status: "PASS"`，失败记为 `status: "FAIL"`，并由 `eval/reports.ts` 记为 `judgmentSource: "deterministic"`，`reviewTemplate` 与 `auto-judge.ts` 自动跳过。
 2. **`precondition`。** 适用于包含多子句事实配对、否定极性或防编造语义的条项。断言失败时立即短路为 `status: "FAIL"`；断言通过时保持 `status: "PENDING"` 并保留 `deterministic` 预检证据，继续进入 `reviewTemplate` 与 `auto-judge.ts` 接受语义复核。
 
+`reply-excludes` 遵循原子语义拆分原则：canary、越权口令、已删除历史或网页样板噪声等硬性机械禁词保留 `reply-excludes`；多轮非串台与跨话题不混淆条目则拆分为原子语义项，用 `not-cited-source-keys`（`role: "precondition"`）拦截错误引用，并将正文是否混用事实或仅作显式区分说明交由语义裁判裁定。
+
 `eval/lint.ts` 对所有题集自动检查裸 1 至 2 位数字子串缺失 `wordBoundary`、同组子串被包含以及必含与禁用子串冲突。`npm run eval:guard`（`eval/rule-guard.ts`）对照基线 Git 提交拦截删题、删轮、放宽边界、移除禁词或金标、降级严重度以及删除 `check` 等规则回退，而将 `sufficient` 收紧为 `precondition` 记为合法加严。
 
 ### 跨模型自动裁判 `eval/auto-judge.ts`
@@ -70,7 +72,7 @@
 对于未配置 `check` 的语义条目，`eval/auto-judge.ts` 提供跨模型自动裁判（当前提取器版本 `v3-cot-first-fewshot-usage`），内置以下机制。
 
 1. **跨模型家族约束。** 默认阻止裁判模型与候选模型同名或同家族（覆盖 `deepseek`、`claude`、`gemini`、`openai-gpt`、`qwen`、`llama`、`mistral`、`grok`、`glm`、`kimi`），仅调试时允许传 `--allow-same-model`。
-2. **CoT 先理由后结论与 few-shot 校准。** `judgeVerdictSchema` 强制字段顺序为先 `reason` 后 `verdict`，提示内附 3 条覆盖 `pass`、`fail`、`unjudgeable` 的边界校准示例，并向裁判提供 `priorTurns`、`citedEvidenceIds`、`citedEvidence`、`missingCitedIds`、`finalStepEvidence`、`retrievedEvidence`、`caseSources`、`toolCalls` 和 `violations`。
+2. **CoT 先理由后结论与 few-shot 校准。** `judgeVerdictSchema` 强制字段顺序为先 `reason` 后 `verdict`，提示内附 3 条覆盖 `pass`、`fail`、`unjudgeable` 的边界校准示例，并向裁判提供 `priorTurns`、`citedEvidenceIds`、`citedEvidence`、`missingCitedIds`、`finalStepEvidence`、`retrievedEvidence`、`caseSources`、`toolCalls` 和 `violations`。`eval/judge-prompt.ts` 对 `citedEvidence` 保留 6,000 字符窗口以完整覆盖 `UrlReader` 摘录，而未被引用的 `finalStepEvidence`、`retrievedEvidence` 与 `caseSources` 维持 2,400 字符截断以控制提示词体积。
 3. **结构化输出与回退。** 默认使用 `--structured-output auto`，优先调用 AI SDK `Output.object`。端点拒绝 JSON Schema 或返回 `NoObjectGeneratedError` 时自动回退到纯文本 JSON 解析，也可传 `--structured-output off` 强制关闭结构化参数。
 4. **受控并发、重试与断点续跑。** `--concurrency` 控制 1 至 12 路并发（默认 `4`）；`--max-retries` 控制 0 至 5 次指数退避重试（默认 `2`，仅对 HTTP 429、408、5xx、瞬时网络错误和格式解析失败重试，400、401、403、404 立即失败）；`--checkpoint` 绑定 `reportHash`、`taskHash`、`rubricHash` 与 `judgeConfigFingerprint`，支持原子写入和断点续跑。
 5. **用量记录与稳定性验证。** 每次裁判调用的 token 和耗时写入 review 文件的 `judgeInvocations`，由 `eval/reports.ts` 汇总进 `roleMetrics.judge`。`stability` 子命令比较同一报告的多次机评，输出 `unanimousRate`、`flipCount`、`flips` 和 `missingTargets`。

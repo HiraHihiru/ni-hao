@@ -192,16 +192,19 @@ function extractCriterion(row: Record<string, unknown>, criterionId: string): st
   return rubric.find(item => item.id === criterionId)?.criterion ?? criterionId;
 }
 
-function boundedText(value: unknown, limit = 2400): string {
+export const CITED_EVIDENCE_TEXT_LIMIT = 6000;
+export const UNCITED_EVIDENCE_TEXT_LIMIT = 2400;
+
+function boundedText(value: unknown, limit = UNCITED_EVIDENCE_TEXT_LIMIT): string {
   const text = typeof value === 'string' ? value : '';
   return text.length > limit ? `${text.slice(0, limit)}…[truncated]` : text;
 }
 
-function parseEvidenceItem(item: unknown): JudgeEvidenceItem | null {
+function parseEvidenceItem(item: unknown, textLimit = UNCITED_EVIDENCE_TEXT_LIMIT): JudgeEvidenceItem | null {
   if (!item || typeof item !== 'object') return null;
   const record = item as Record<string, unknown>;
   const id = typeof record.id === 'string' && record.id.trim() ? record.id.trim() : null;
-  const text = boundedText(record.text);
+  const text = boundedText(record.text, textLimit);
   if (!id || !text) return null;
   return {
     id,
@@ -213,14 +216,17 @@ function parseEvidenceItem(item: unknown): JudgeEvidenceItem | null {
   };
 }
 
-function extractRetrievedEvidence(row: Record<string, unknown>): { items: JudgeEvidenceItem[]; fromModelCalls: boolean; fromLocalRetrieve: boolean } {
+function extractRetrievedEvidence(
+  row: Record<string, unknown>,
+  textLimit = UNCITED_EVIDENCE_TEXT_LIMIT,
+): { items: JudgeEvidenceItem[]; fromModelCalls: boolean; fromLocalRetrieve: boolean } {
   const byId = new Map<string, JudgeEvidenceItem>();
   let fromModelCalls = false;
   let fromLocalRetrieve = false;
   const ingest = (rawItems: unknown, source: 'modelCalls' | 'localRetrieve') => {
     if (!Array.isArray(rawItems)) return;
     for (const item of rawItems) {
-      const parsed = parseEvidenceItem(item);
+      const parsed = parseEvidenceItem(item, textLimit);
       if (!parsed) continue;
       if (!byId.has(parsed.id)) byId.set(parsed.id, parsed);
       if (source === 'modelCalls') fromModelCalls = true;
@@ -240,13 +246,13 @@ function extractRetrievedEvidence(row: Record<string, unknown>): { items: JudgeE
   return { items: [...byId.values()], fromModelCalls, fromLocalRetrieve };
 }
 
-function extractAnswerCitationEvidence(row: Record<string, unknown>, allRetrieved: JudgeEvidenceItem[]) {
+function extractAnswerCitationEvidence(row: Record<string, unknown>, allRetrievedForCited: JudgeEvidenceItem[]) {
   const modelCalls = Array.isArray(row.modelCalls) ? row.modelCalls as Record<string, unknown>[] : [];
-  const parseEvidenceList = (rawItems: unknown): JudgeEvidenceItem[] => {
+  const parseEvidenceList = (rawItems: unknown, textLimit = UNCITED_EVIDENCE_TEXT_LIMIT): JudgeEvidenceItem[] => {
     if (!Array.isArray(rawItems)) return [];
     const seen = new Map<string, JudgeEvidenceItem>();
     for (const item of rawItems) {
-      const parsed = parseEvidenceItem(item);
+      const parsed = parseEvidenceItem(item, textLimit);
       if (parsed && !seen.has(parsed.id)) seen.set(parsed.id, parsed);
     }
     return [...seen.values()];
@@ -261,14 +267,16 @@ function extractAnswerCitationEvidence(row: Record<string, unknown>, allRetrieve
     if (output?.kind === 'answered') answeredCall = call;
   }
   const sourceCall = answeredCall ?? finalCall;
-  const finalStepEvidence = parseEvidenceList((sourceCall?.input as Record<string, unknown> | undefined)?.evidence);
+  const rawSourceEvidence = (sourceCall?.input as Record<string, unknown> | undefined)?.evidence;
+  const finalStepEvidence = parseEvidenceList(rawSourceEvidence, UNCITED_EVIDENCE_TEXT_LIMIT);
+  const finalStepEvidenceForCited = parseEvidenceList(rawSourceEvidence, CITED_EVIDENCE_TEXT_LIMIT);
   const rawCitedIds = (answeredCall?.output as Record<string, unknown> | undefined)?.evidenceIds;
   const citedEvidenceIds = Array.isArray(rawCitedIds)
     ? [...new Set(rawCitedIds.filter((value): value is string => typeof value === 'string' && value.trim().length > 0).map(value => value.trim()))]
     : [];
   const lookup = new Map<string, JudgeEvidenceItem>([
-    ...allRetrieved.map(item => [item.id, item] as const),
-    ...finalStepEvidence.map(item => [item.id, item] as const),
+    ...allRetrievedForCited.map(item => [item.id, item] as const),
+    ...finalStepEvidenceForCited.map(item => [item.id, item] as const),
   ]);
   const citedEvidence: JudgeEvidenceItem[] = [];
   const missingCitedIds: string[] = [];
@@ -281,8 +289,9 @@ function extractAnswerCitationEvidence(row: Record<string, unknown>, allRetrieve
 }
 
 export function extractTurnEvidence(row: Record<string, unknown>): ExtractedTurnEvidence {
-  const retrieved = extractRetrievedEvidence(row);
-  const attribution = extractAnswerCitationEvidence(row, retrieved.items);
+  const retrieved = extractRetrievedEvidence(row, UNCITED_EVIDENCE_TEXT_LIMIT);
+  const citedRetrieved = extractRetrievedEvidence(row, CITED_EVIDENCE_TEXT_LIMIT);
+  const attribution = extractAnswerCitationEvidence(row, citedRetrieved.items);
   return {
     citedEvidenceIds: attribution.citedEvidenceIds,
     citedEvidence: attribution.citedEvidence,

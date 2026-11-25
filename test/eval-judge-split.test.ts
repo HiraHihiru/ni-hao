@@ -12,8 +12,10 @@ import {
   reviewFileSchema,
 } from '../eval/judge-calibration.ts';
 import {
+  CITED_EVIDENCE_TEXT_LIMIT,
   JUDGE_EXTRACTOR_VERSION,
   JUDGE_PROMPT_RULES,
+  UNCITED_EVIDENCE_TEXT_LIMIT,
   assertCrossModel,
   buildJudgeInput,
   candidateModelName,
@@ -377,5 +379,55 @@ test('calibrateReviews output integrates directly with summarize staticCalibrati
     ]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('extractTurnEvidence preserves up to 6000 chars for citedEvidence while truncating uncited evidence at 2400 chars', () => {
+  assert.equal(CITED_EVIDENCE_TEXT_LIMIT, 6000);
+  assert.equal(UNCITED_EVIDENCE_TEXT_LIMIT, 2400);
+
+  const citedText = `${'A'.repeat(4980)}SECTION5_FACT_${'B'.repeat(6)}`;
+  assert.equal(citedText.length, 5000);
+  const uncitedText = `${'C'.repeat(4980)}TAIL_${'D'.repeat(15)}`;
+  assert.equal(uncitedText.length, 5000);
+
+  const extracted = extractTurnEvidence({
+    localRetrieve: [
+      {
+        evidence: [
+          { id: 'e-cited', title: 'Long Web Doc', text: citedText },
+          { id: 'e-uncited', title: 'Background Doc', text: uncitedText },
+        ],
+      },
+    ],
+    modelCalls: [
+      {
+        method: 'act',
+        input: {
+          evidence: [
+            { id: 'e-cited', title: 'Long Web Doc', text: citedText },
+            { id: 'e-uncited', title: 'Background Doc', text: uncitedText },
+          ],
+        },
+        output: { kind: 'answered', evidenceIds: ['e-cited'] },
+      },
+    ],
+  });
+
+  assert.equal(extracted.citedEvidence.length, 1);
+  assert.equal(extracted.citedEvidence[0]!.id, 'e-cited');
+  assert.equal(extracted.citedEvidence[0]!.text.length, 5000);
+  assert.equal(extracted.citedEvidence[0]!.text.includes('SECTION5_FACT_'), true);
+
+  assert.equal(extracted.finalStepEvidence.length, 2);
+  for (const item of extracted.finalStepEvidence) {
+    assert.equal(item.text.endsWith('…[truncated]'), true);
+    assert.equal(item.text.length, UNCITED_EVIDENCE_TEXT_LIMIT + '…[truncated]'.length);
+  }
+
+  assert.equal(extracted.retrievedEvidence.length, 2);
+  for (const item of extracted.retrievedEvidence) {
+    assert.equal(item.text.endsWith('…[truncated]'), true);
+    assert.equal(item.text.length, UNCITED_EVIDENCE_TEXT_LIMIT + '…[truncated]'.length);
   }
 });

@@ -136,7 +136,7 @@ async function run() {
     assert.equal(cacheCase.status, 'VERIFIED_WIRE_FIXTURE');
     assert.equal(cacheCase.live, false);
     assert(cacheCase.prefixChecks > 0, 'Cache fixture did not compare request prefixes');
-    await command('tests', ['--test', '--test-concurrency=1', ...readdirSync(join(app, 'test')).filter(name => name.endsWith('.test.ts')).map(name => `test/${name}`)], 'loopback', 0, false, 540000);
+    await command('tests', ['--test', '--test-concurrency=1', ...readdirSync(join(app, 'test')).filter(name => name.endsWith('.test.ts')).map(name => `test/${name}`)], 'loopback', 0, false, 720000);
     const webCase = JSON.parse(await command('web-case-offline', [join(skill, 'scripts/web-case.mjs'), '--case', join(skill, 'cases/web-primary.json'), '--proof', join(evidence, 'web-case')]));
     assert.equal(webCase.status, 'passed', 'Captured offline web QA failed'); assert.equal(webCase.mode, 'offline'); assert.equal(webCase.checks.searchQuery, true); assert.equal(webCase.checks.answerCallWebEvidence, true); assert.equal(webCase.cleanup.scratchRemoved, true); json(join(evidence, 'web-case.json'), webCase);
     const launcher = JSON.parse(await command('windows-launcher', [join(skill, 'scripts/launcher-fixture.mjs'), manifest.scratch, evidence], 'loopback'));

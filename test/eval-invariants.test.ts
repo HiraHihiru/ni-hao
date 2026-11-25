@@ -755,13 +755,15 @@ test('rule-guard: flags every regression code while allowing precondition strict
 });
 
 test('rule-guard CLI: passes on current repo HEAD and enforces flags in scratch git repo', () => {
-  const headRun = spawnSync(
-    process.execPath,
-    ['eval/rule-guard.ts', '--base', 'HEAD'],
-    { cwd: root, encoding: 'utf8', timeout: 30_000 },
-  );
-  assert.equal(headRun.status, 0, `stderr: ${headRun.stderr}`);
-  const parsedHead = JSON.parse(headRun.stdout) as { ok: boolean; checkedSuites: number; regressionCount: number };
+  let headStdout = '';
+  let headStderr = '';
+  const headStatus = ruleGuardMain(['--base', 'HEAD'], {
+    cwd: root,
+    writeOut: text => { headStdout += text; },
+    writeErr: text => { headStderr += text; },
+  });
+  assert.equal(headStatus, 0, `stderr: ${headStderr}`);
+  const parsedHead = JSON.parse(headStdout) as { ok: boolean; checkedSuites: number; regressionCount: number };
   assert.equal(parsedHead.ok, true);
   assert.equal(parsedHead.checkedSuites, 6);
   assert.equal(parsedHead.regressionCount, 0);

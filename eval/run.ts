@@ -282,14 +282,18 @@ function createFixtureHttpEnv(fixture: EvalCase['fixture']) {
 }
 
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
-function codeIdentity() {
+function codeIdentity(previous?: { gitSha: string | null; gitDirty: boolean | null; digest: string }) {
+  const source = sourceIdentity();
+  if (previous && previous.digest === source.digest) {
+    return { gitSha: previous.gitSha, gitDirty: previous.gitDirty, ...source };
+  }
   let gitSha: string | null = null;
   let gitDirty: boolean | null = null;
   try {
     gitSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
     gitDirty = Boolean(execFileSync('git', ['status', '--porcelain'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim());
   } catch {}
-  return { gitSha, gitDirty, ...sourceIdentity() };
+  return { gitSha, gitDirty, ...source };
 }
 type ModelCall = { method: 'act' | 'answer' | 'resolve-task' | 'forTurn'; input?: unknown; output?: unknown; failure?: 'MODEL_CALL_FAILED'; durationMs: number };
 function recordingModel(actual: AnswerModel, calls: ModelCall[]): AnswerModel {
@@ -1005,7 +1009,7 @@ export async function runSuite(input: unknown, options: RunOptions) {
     if (result.status === 'rejected') throw result.reason;
   }
 
-  manifest.sourceAfter = codeIdentity();
+  manifest.sourceAfter = codeIdentity(before);
   manifest.sourceChanged = before.digest !== manifest.sourceAfter.digest;
   manifest.finishedAt = new Date().toISOString();
   manifest.status = manifest.sourceChanged ? 'error' : 'completed';

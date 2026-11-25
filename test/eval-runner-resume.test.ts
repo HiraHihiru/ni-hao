@@ -492,7 +492,19 @@ test('preflightCheck runs once before workers when pending units exist and is sk
   assert.equal(second.summary.reusedUnits, 2);
 });
 
-test('CLI --concurrency and --resume work end-to-end in-place and to a new --out under strict zero-network guard', () => {
+async function runMainCaptured(args: string[]) {
+  const lines: string[] = [];
+  const originalLog = console.log;
+  console.log = (...values: unknown[]) => { lines.push(values.map(String).join(' ')); };
+  try {
+    const status = await main(args);
+    return { status, stdout: lines.join('\n') };
+  } finally {
+    console.log = originalLog;
+  }
+}
+
+test('CLI --concurrency and --resume work end-to-end in-place and to a new --out under strict zero-network guard', async () => {
   const dir = scratch();
   try {
     const suitePath = join(dir, 'mini-suite.json');
@@ -517,8 +529,8 @@ test('CLI --concurrency and --resume work end-to-end in-place and to a new --out
     trimmed.rows = trimmed.rows.filter((row: { caseId: string; trial: number }) => row.caseId === 'case-alpha' && row.trial === 1);
     writeFileSync(partialInPlace, JSON.stringify(trimmed, null, 2), 'utf8');
 
-    const resumedInPlace = cli(['--dry-run', '--suite', suitePath, '--trials', '2', '--concurrency', '2', '--resume', partialInPlace]);
-    assert.equal(resumedInPlace.status, 0, resumedInPlace.stderr + resumedInPlace.stdout);
+    const resumedInPlace = await runMainCaptured(['--dry-run', '--suite', suitePath, '--trials', '2', '--concurrency', '2', '--resume', partialInPlace]);
+    assert.equal(resumedInPlace.status, 0, resumedInPlace.stdout);
     const inPlaceStdout = JSON.parse(resumedInPlace.stdout);
     assert.equal(inPlaceStdout.status, 'RECORDED');
     assert.equal(inPlaceStdout.turns, 8);
@@ -526,36 +538,36 @@ test('CLI --concurrency and --resume work end-to-end in-place and to a new --out
     assert.equal(inPlaceStdout.output, partialInPlace);
     assert.equal(loadReport(partialInPlace).attempts.length, 6);
 
-    const samePathAgain = cli(['--dry-run', '--suite', suitePath, '--trials', '2', '--resume', partialInPlace, '--out', partialInPlace]);
-    assert.equal(samePathAgain.status, 0, samePathAgain.stderr + samePathAgain.stdout);
+    const samePathAgain = await runMainCaptured(['--dry-run', '--suite', suitePath, '--trials', '2', '--resume', partialInPlace, '--out', partialInPlace]);
+    assert.equal(samePathAgain.status, 0, samePathAgain.stdout);
     assert.equal(JSON.parse(samePathAgain.stdout).reusedUnits, 6);
 
     const sourcePartial = join(dir, 'source-partial.json');
     const sourceContent = JSON.stringify(trimmed, null, 2);
     writeFileSync(sourcePartial, sourceContent, 'utf8');
     const newOut = join(dir, 'resumed-new.json');
-    const resumedToNew = cli(['--dry-run', '--suite', suitePath, '--trials', '2', '--concurrency', '2', '--resume', sourcePartial, '--out', newOut]);
-    assert.equal(resumedToNew.status, 0, resumedToNew.stderr + resumedToNew.stdout);
+    const resumedToNew = await runMainCaptured(['--dry-run', '--suite', suitePath, '--trials', '2', '--concurrency', '2', '--resume', sourcePartial, '--out', newOut]);
+    assert.equal(resumedToNew.status, 0, resumedToNew.stdout);
     assert.equal(JSON.parse(resumedToNew.stdout).reusedUnits, 1);
     assert.equal(readFileSync(sourcePartial, 'utf8'), sourceContent, 'distinct --out must not modify --resume source');
     assert.equal(loadReport(newOut).attempts.length, 6);
 
     const unrelated = join(dir, 'unrelated.json');
     writeFileSync(unrelated, 'DO_NOT_CLOBBER', 'utf8');
-    const clobberAttempt = cli(['--dry-run', '--suite', suitePath, '--trials', '2', '--resume', sourcePartial, '--out', unrelated]);
+    const clobberAttempt = await runMainCaptured(['--dry-run', '--suite', suitePath, '--trials', '2', '--resume', sourcePartial, '--out', unrelated]);
     assert.equal(clobberAttempt.status, 1, 'distinct --out must not clobber existing file');
     assert.equal(readFileSync(unrelated, 'utf8'), 'DO_NOT_CLOBBER');
 
-    const mismatch = cli(['--dry-run', '--suite', suitePath, '--trials', '1', '--resume', sourcePartial]);
+    const mismatch = await runMainCaptured(['--dry-run', '--suite', suitePath, '--trials', '1', '--resume', sourcePartial]);
     assert.equal(mismatch.status, 1, 'incompatible in-place resume must fail');
     assert.equal(JSON.parse(mismatch.stdout).reason, 'RESUME_INCOMPATIBLE:selection');
     assert.equal(readFileSync(sourcePartial, 'utf8'), sourceContent, 'incompatible in-place resume must preserve prior file');
 
-    assert.equal(cli(['--validate', '--suite', suitePath, '--resume', sourcePartial]).status, 1);
-    assert.equal(cli(['--suite', suitePath, '--resume', sourcePartial]).status, 1);
-    assert.equal(cli(['--dry-run', '--suite', suitePath, '--concurrency', '0']).status, 1);
-    assert.equal(cli(['--dry-run', '--suite', suitePath, '--concurrency', '9']).status, 1);
-    assert.equal(cli(['--dry-run', '--suite', suitePath, '--concurrency', 'abc']).status, 1);
+    assert.equal((await runMainCaptured(['--validate', '--suite', suitePath, '--resume', sourcePartial])).status, 1);
+    assert.equal((await runMainCaptured(['--suite', suitePath, '--resume', sourcePartial])).status, 1);
+    assert.equal((await runMainCaptured(['--dry-run', '--suite', suitePath, '--concurrency', '0'])).status, 1);
+    assert.equal((await runMainCaptured(['--dry-run', '--suite', suitePath, '--concurrency', '9'])).status, 1);
+    assert.equal((await runMainCaptured(['--dry-run', '--suite', suitePath, '--concurrency', 'abc'])).status, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

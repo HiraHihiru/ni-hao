@@ -731,6 +731,9 @@ export class Assistant {
             if (result.kind !== 'evidence') return { done: false };
             evidence = addEvidence(result.evidence);
             if (step === SEARCH_BUDGET.steps) { text = publicSearchFailed || publicPageIncomplete ? publicFailureNotice() : '证据不足或已达到检索步数上限，暂时不知道。'; finished = true; return { done: true }; }
+            if (result.evidence.some(item => item.url && item.locator !== SEARCH_EXCERPT_LOCATOR)) {
+              feedback = { code: 'tool-result', message: '公开检索已返回网页节选，可能不包含目标页面全部章节。若所需章节、参数或数值未出现在当前节选中，请对该结果中的 url 调用 read-url（必要时传 offset 分页）读取完整正文后再作答。' };
+            }
             return { done: false };
           } catch (error) {
             toolFailure = { error }; finished = true;

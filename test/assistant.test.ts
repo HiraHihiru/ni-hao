@@ -452,3 +452,24 @@ test('punctuation-equivalent local-search queries are deduplicated with explicit
     assert.match(feedback?.message ?? '', /该本地查询已执行/);
   } finally { f.close(); }
 });
+
+test('public search returning a web page excerpt guides the model to follow up with read-url when sections are missing', async () => {
+  const f = fixture(); let step = 0; let feedback: AgentContext['feedback']; const replies: string[] = [];
+  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
+    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, evidence, _step, context) {
+      step++;
+      if (step === 1) return { kind: 'local-search' };
+      if (step === 2) return { kind: 'search', query: '云杉 SDK 3.4 限流' };
+      if (step === 3) feedback = context.feedback;
+      return { kind: 'answered', text: '公开网页已读。', evidenceIds: evidence.map(item => item.id) };
+    } },
+    supplement: { async retrieve() { return { kind: 'evidence', evidence: [{ id: 'web-id', title: '云杉 SDK 3.4 官方迁移说明', locator: '公开网页', text: '节选正文', kind: 'web', url: 'https://example.org/yunshan/v3-4' }] }; } },
+    transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
+  });
+  try {
+    await app.handle({ ...event(), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '云杉 SDK 3.4 限流是多少' } }] });
+    assert.equal(feedback?.code, 'tool-result');
+    assert.match(feedback?.message ?? '', /read-url[\s\S]*完整正文/);
+    assert.match(replies[0]!, /公开网页已读/);
+  } finally { f.close(); }
+});

@@ -18,11 +18,11 @@
 
 ## How to get to it (user POV)
 
-管理员运行 `node src/maintenance.ts --help` 查看维护入口。启动命令和参数见应用 `docs/operations.md`。配置、数据、日志与备份均位于仓库外。
+管理员运行 `node src/ops/maintenance.ts --help` 查看维护入口。启动命令和参数见应用 `docs/operations.md`。配置、数据、日志与备份均位于仓库外。
 
 ## Driving it with verify-qqbot
 
-运行根目录 helper 的 `run`，检查 tests 日志中的 maintenance 场景。测试使用真实 CLI 和 SQLite，覆盖活动 WAL、已有目标、并发发布、无效输入及清理错误；进度夹具仍调用原生备份，并确定性证明备份进行中有成功写入。
+运行根目录 helper 的 `run`，检查 tests 日志中的 `test/maintenance.test.ts` 维护场景。测试使用真实 CLI 和 SQLite，覆盖活动 WAL、已有目标、并发发布、无效输入及清理错误；进度夹具仍调用原生备份，并确定性证明备份进行中有成功写入。
 
 Windows 上默认 helper 自动驱动真实 PowerShell 启动器，使用独立空数据库、合成群范围和随机回环端口的 OneBot 夹具。`launcher.json` 应为 VERIFIED_LOCAL_LAUNCHER，显示一次鉴权连接、connected、ready、自有树退出及运行锁已释放；`windows-launcher.log` 在 scratch 清理后保留。配置显式使用 commandcode 模式和非空合成 key，使 with-pi 跳过 WSL 读取；不发送群消息、不调用模型、不读取个人 API 凭据。其他系统返回 VERIFIED_UNREACHABLE，前提为 Windows PowerShell 与进程树终止能力。
 
@@ -51,6 +51,6 @@ Windows 上 `test/ops.test.ts` 通过真实 PowerShell 启动器和本机 OneBot
 - 启动器有意合并子进程 stdout 和 stderr，保留退出码。它不提供服务、计划任务、自动重启或开机自启。
 - ops 的 status、ready 和配置存在不代表 QQ 在线或模型健康。check-model 调用实际配置模型并消耗一次额度，默认离线套件只使用合成模型边界。Windows stop 为受归属约束的强制终止，发送不明仍按现有账本恢复规则处理，不自动重发。
 
-停止状态由真实 PowerShell 的 start/stop/restart 检查和独立 SQLite 回归共同验证。核对停止后的 lifecycle、相同实例的身份、PID 复用后的诊断，以及租约被占用、快照被替换时不写入。配置失败与超时场景使用独立数据库，不能依赖旧 PID 尚未复用。
+停止状态由真实 PowerShell 的 start/stop/restart 检查和独立 SQLite 回归（`test/ops-runtime.test.ts`）共同验证。核对停止后的 lifecycle、相同实例的身份、PID 复用后的诊断，以及租约被占用、快照被替换时不写入。配置失败与超时场景使用独立数据库，不能依赖旧 PID 尚未复用。
 
 公开补充故障使用独立的 `failure.kind=supplement`，保留实际 `phase=search|page` 与固定错误码，不复用模型超时分类。`test/supplement-failure.test.ts` 检查错误码保留和原始异常不泄漏；`test/followup-runtime.test.ts` 与实际 CLI 回归检查持续查询拒绝记为通知而非可搜索回答。旧记录没有细分字段时不补推搜索接口、DNS、网页读取或反爬原因。

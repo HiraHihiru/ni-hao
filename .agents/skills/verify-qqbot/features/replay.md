@@ -1,8 +1,8 @@
 # 群提问回放与来源
 
-带合法引用的 Agent 事实草稿先经过一次必需的 `resolveTask`。合成夹具显式返回 ready，真实供应商执行独立请求。确认与动作共享原八步和 120 秒期限，无重试。`test/task-resolution.test.ts` 验证澄清替换草稿、预算与失败边界；静态 eval 和 Scenario 的贯穿测试验证新端口实际调用与错误记录。answer-only Legacy 路径不变。
+带合法引用的 Agent 事实草稿先经过一次必需的 `resolveTask`。合成夹具显式返回 ready，真实供应商执行独立请求。确认与动作共享原八步和 120 秒期限，无重试。`test/task-resolution.test.ts` 与 `test/model-task-resolution.test.ts` 验证澄清替换草稿、预算、适配器协议与失败边界；静态 eval 和 Scenario 的贯穿测试验证新端口实际调用与错误记录。answer-only Legacy 路径不变。
 
-事实生成共用来源冲突规则，只有明确的适用范围与生效或优先关系才支持取舍。无法判定时说明冲突，不推荐暂按一方执行。用户明确要求的条件推演不证明规则有效。任务选择确认对此返回 ready，不要求用户选择相信哪份文档。文档版本、修订号、月份或发布日期本身不是业务条件，正文明确区分产品版本、地区或套餐的适用取值时才可能需要用户选择。真实模型验收还需检查仅文档标识不同的冲突仍保留原事实回答。真实模型验收需同时检查无依据取舍、明确生效替代、实际版本选择和用户条件推演，离线协议测试不证明这些语义判断正确。
+事实生成共用来源冲突与部分事实规则，并依据 `execution.currentDate`/`currentTime`/`timeZone` 判断生效日与替代关系。只有明确的适用范围与生效或优先关系才支持取舍；无法判定时说明冲突，不推荐暂按一方执行。已检索到同一主题的部分已核实事实时，必须输出 `answered` 并引用对应证据，如实回答已有部分并说明缺失细则，不得退回裸 `unknown`。用户明确要求的条件推演不证明规则有效。任务选择确认对此返回 ready，不要求用户选择相信哪份文档。文档版本、修订号、月份或发布日期本身不是业务条件，正文明确区分产品版本、地区或套餐的适用取值时才可能需要用户选择。真实模型验收还需检查仅文档标识不同的冲突仍保留原事实回答。真实模型验收需同时检查无依据取舍、明确生效替代、实际版本选择和用户条件推演，离线协议测试不证明这些语义判断正确。
 
 群友 @ 助手后得到来自本群资料的回答和可定位来源，同一条群消息在另一个进程中回放不会再次回复。
 
@@ -65,9 +65,9 @@ helper 在独立合成知识上执行 representative-model-check 和 model-check
 
 Assistant 拥有唯一的最多八步执行循环，模型动作与指定 URL 预读取共享预算。OpenAI CLI 默认使用原生 tools，显式 JSON 协议与合成模型复用相同循环。SDK 每次只发起一个模型请求，不执行内层业务循环。`--agent-demo` 证明合成的“本地检索 → 回答”路径能经过 CLI、来源渲染和账本；离线 web-case 另证明“本地空检索 → 公开搜索 → 带网页引用回答”的完整假网络路径。两者都不验证真实模型的工具选择质量，也不覆盖所有 Agent 分支。
 
-`test/native-model.test.ts` 经真实 Assistant 和 SDK 检查每轮 `toolPolicy.publicWeb`。禁止联网时实际工具集移除 `public_search`、`read_url`，保留本地、历史、自我信息、偏好、目录和结束工具；下一轮允许联网时恢复完整工具集，JSON 协议也携带当前权限。权限与搜索服务是否配置无关。该文件还检查原生工具请求、结果与调用 ID 配对、多调用整体拒绝和回合隔离。`test/task-runtime.test.ts` 检查恶意合成模型仍无法绕过联网执行边界，以及无依据结束或非法引用的一次修正、应用生成的当前配置与偏好回复、群资料目录、URL 预读取与失败，以及文本任务的来源边界。`test/followup-runtime.test.ts` 检查当前回复引用与原文核对、跨范围拒绝、过期和未知发送、查询拒绝的一次修正与通知归档，以及同查询去重。`test/followup-cli.test.ts` 用实际原生工具 CLI 检查引用标记泄漏和拒绝归档的修复。`test/citation-boundary.test.ts` 覆盖知识、回忆与传统回答路径共用的引用语法校验。功能回归不包含质量评分或模型竞赛。
+`test/native-model.test.ts` 经真实 Assistant 和 SDK 检查每轮 `toolPolicy.publicWeb`。禁止联网时实际工具集移除 `public_search`、`read_url`，保留本地、历史、自我信息、偏好、目录和结束工具；下一轮允许联网时恢复完整工具集，JSON 协议也携带当前权限。权限与搜索服务是否配置无关。该文件还检查原生工具请求、结果与调用 ID 配对、多调用整体拒绝和回合隔离。未附带 URL 且未明确要求联网时，应用先启用本地优先门控（`localFirstPending`），首轮隐藏 `publicWeb` 并将抢先发起的 `search` 重定向为 `local-search`；群内涉及跨群资料或他人私人记录的提问立即触发隔离拒绝，禁用 `publicWeb` 与跨群 `source-list`（均由 `test/answer-delivery.test.ts` 验证）。`test/task-runtime.test.ts` 检查恶意合成模型仍无法绕过联网执行边界，以及无依据结束或非法引用的一次修正、应用生成的当前配置与偏好回复、群资料目录、URL 预读取与本地化中文失败说明（`describeUrlReadFailure` 保留错误码），以及文本任务的来源边界。`test/tool-failure-notice.test.ts` 另验证 `publicDeniedNotice` 边界拒绝兜底及服务失败优先级。`test/followup-runtime.test.ts` 检查当前回复引用与原文核对、跨范围拒绝、过期和未知发送、查询拒绝的一次修正与通知归档，以及同查询去重。`test/followup-cli.test.ts` 用实际原生工具 CLI 检查引用标记泄漏和拒绝归档的修复。`test/citation-boundary.test.ts` 覆盖知识、回忆与传统回答路径共用的引用语法校验。功能回归不包含质量评分或模型竞赛。
 
-完整 `run` 的 `test/assistant.test.ts` 另用合成模型覆盖：不同检索顺序下保留本地和网页证据、联网失败后保留有依据的本地回答并提示、空本地资料后连续 unknown 的有界联网兜底、明确只查知识库时不搜索、无效动作在预算内重新生成、最多八步，以及整轮期限取消后不再执行后续动作。`test/openai.test.ts` 覆盖流式动作、完整性与输出边界；CommandCode 测试覆盖重复动作与冲突动作拒绝。结合 tests 日志判断这些断言，不能只凭 agentActions 的 CLI 标记宣称全部通过。
+完整 `run` 的 `test/assistant.test.ts` 另用合成模型覆盖：不同检索顺序下保留本地和网页证据、联网失败后保留有依据的本地回答并提示、空本地检索后首轮 `unknown` 的中性复议反馈（允许明确公开产品/外部事实联网搜索，禁止公司/团队/群内私有制度联网并输出带核实引导的 `unknownNotice`）、标点与大小写归一化 `local-search` 去重反馈、`supplement` 返回网页节选后的 `read-url` 续读提示、明确只查知识库时不搜索、无效动作在预算内重新生成、最多八步，以及整轮期限取消后不再执行后续动作。`test/openai.test.ts` 覆盖流式动作、完整性与输出边界；CommandCode 测试覆盖重复相同动作接受与冲突动作拒绝。结合 tests 日志判断这些断言，不能只凭 agentActions 的 CLI 标记宣称全部通过。
 
 
 当前工具不读取引用群消息或邻近聊天。`history-search` 只回忆本机器人、本群、本提问者已确认送达的交互。应用短会话沿用同一隔离范围。回忆不能作为当前事实依据，详见[历史回忆与明确偏好](../../../../docs/memory.md)。真实模型的重复任务评估与 Agent 版群内验收仍须另做，见[Agent 验证说明](../../../../docs/agent-verification.md)。

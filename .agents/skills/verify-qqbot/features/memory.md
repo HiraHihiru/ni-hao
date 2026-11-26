@@ -5,7 +5,7 @@
 | 用户路径 | 检查入口与完成标准 |
 | --- | --- |
 | 收到问题与确认回复 | `test/history-store.test.ts` 核对真实 SQLite 中唯一时间线记录、处理中、发送中、失败、不确定和两类确认状态。未确认记录不得暴露候选回复。 |
-| 日期列表、继续与展开 | `test/history-browser-cli.test.ts` 跨 CLI 进程检查 Shanghai 日期边界、每页 10 条、累计编号、固定成员与用户、群、机器人隔离。浏览入口调用模型即失败。`test/history-store.test.ts` 补充同时间记录、游标重试、10 分钟期限与长正文分段。无模型入口亦支持 `/历史 搜索 <关键词>`（最多 4 条命中与展开，当前尚无独立浏览器 CLI 单测覆盖）。 |
+| 日期列表、继续与展开 | `test/history-browser-cli.test.ts` 跨 CLI 进程检查 Shanghai 日期边界、每页 10 条、累计编号、固定成员与用户、群、机器人隔离，以及无模型 `/历史 搜索 <关键词>` 的有限命中、展开、禁止翻页与范围隔离。浏览入口调用模型即失败。`test/history-store.test.ts` 补充同时间记录、游标重试、10 分钟期限与长正文分段。 |
 | 有限主题搜索与模型读取 | `test/history-read.test.ts` 核对 history-read 只读取本轮命中，和 history-search 共享两次预算。`test/context-search.test.ts`、`test/memory-assistant.test.ts` 核对查询、条数、字符预算和历史来源与事实来源的区分。搜索命中不代表完整时间线。 |
 | 近期回复解释与拒绝通知 | `test/followup-runtime.test.ts` 核对当前本人已确认回复的引用与原文、隔离和失效。持续公开查询拒绝保存为 `confirmed-notice`，不追加普通会话或可搜索回答；跨群与跨用户隐私隔离拒绝按已确认 `unknown` 归档；旧记录不自动清理。 |
 | 偏好新增、更改与遗忘 | `test/memory.test.ts`、`test/memory-assistant.test.ts`、`test/memory-cli.test.ts` 与 `test/model-memory.test.ts` 核对明确命令、自然陈述句偏好保存（`以后/之后/后续/从现在起...回答/回复...`）、无模型命令与删偏好帮助（`renderCommandHelp`）、适配器稳定系统提示词、容量、隔离和幂等。`test/history-store.test.ts` 核对历史与账本正文保留、短会话失效和晚到真实确认回复。 |

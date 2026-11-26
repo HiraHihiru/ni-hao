@@ -26,7 +26,7 @@ CLI 默认使用 `QQBOT_MODEL_TOOL_MODE=native`，通过 Responses 原生 tools 
 
 CommandCode 仍可显式选择：设置 `QQBOT_MODEL_PROVIDER=commandcode` 并提供 `COMMANDCODE_API_KEY`。可用 `COMMANDCODE_MODEL` 与 `COMMANDCODE_BASE_URL` 配置模型及兼容接口。两种供应商均不会在失败时自动回退到另一方。
 
-检索预算集中在 `src/search-budget.ts`。当前默认值如下。
+检索预算集中在 `src/knowledge/search-budget.ts`。当前默认值如下。
 
 | 边界 | 当前默认 |
 | --- | --- |
@@ -50,7 +50,7 @@ CommandCode 仍可显式选择：设置 `QQBOT_MODEL_PROVIDER=commandcode` 并�
 这些数值是本次选定的有界运行起点，尚未经过回答质量优化。
 
 
-模型请求默认绝对期限为 45000 毫秒。`QQBOT_MODEL_TIMEOUT_MS` 可覆盖该期限；`QQBOT_MODEL_FIRST_EVENT_TIMEOUT_MS` 限制从请求开始到首个完整事件的等待；`QQBOT_MODEL_PROGRESS_TIMEOUT_MS` 限制首事件后无有效进展的间隔。后三者均接受 1 至 120000 的十进制整数，首事件与进展期限默认关闭。配置解析集中在 `src/model-settings.ts`，同时用于运行、回放和模型检查。持续进展不能延长绝对期限，整轮仍受 120 秒上限约束。
+模型请求默认绝对期限为 45000 毫秒。`QQBOT_MODEL_TIMEOUT_MS` 可覆盖该期限；`QQBOT_MODEL_FIRST_EVENT_TIMEOUT_MS` 限制从请求开始到首个完整事件的等待；`QQBOT_MODEL_PROGRESS_TIMEOUT_MS` 限制首事件后无有效进展的间隔。后三者均接受 1 至 120000 的十进制整数，首事件与进展期限默认关闭。配置解析集中在 `src/model/model-settings.ts`，同时用于运行、回放和模型检查。持续进展不能延长绝对期限，整轮仍受 120 秒上限约束。
 
 SSE 心跳注释不算事件，元数据事件不重置进展期限。非空文本、推理文本和工具参数 delta 才算有效进展。非流式兼容响应记录首个正文块与正文完成时间。数值里程碑见[模型阶段诊断](operations.md)。
 

@@ -9,9 +9,9 @@
 命令都从应用目录执行。示例路径是占位符。
 
 ```powershell
-node src/maintenance.ts inspect --db C:\qqbot-ops\data\knowledge.sqlite
-node src/maintenance.ts backup --db C:\qqbot-ops\data\knowledge.sqlite --out C:\qqbot-ops\backups\knowledge-20261023.sqlite
-node src/maintenance.ts verify --db C:\qqbot-ops\backups\knowledge-20261023.sqlite
+node src/ops/maintenance.ts inspect --db C:\qqbot-ops\data\knowledge.sqlite
+node src/ops/maintenance.ts backup --db C:\qqbot-ops\data\knowledge.sqlite --out C:\qqbot-ops\backups\knowledge-20261023.sqlite
+node src/ops/maintenance.ts verify --db C:\qqbot-ops\backups\knowledge-20261023.sqlite
 ```
 
 `inspect` 和 `verify` 只以只读方式打开数据库，输出完整性结论、表行数和消息状态计数。`verify` 不执行恢复，也不修改生产数据库。
@@ -179,7 +179,7 @@ node src/cli.ts diagnose --db C:\qqbot-ops\data\knowledge.sqlite --group 101 --m
 
 格式错误与请求错误采用不同的固定回复。模型没有生成动作或返回冲突 JSON 时，程序继续使用原有的最多八步预算，拒绝执行未通过校验的动作。模型请求失败、本地资料检索失败和公开检索失败分别报告所属阶段。正常回答的事实引用仍须通过验证。
 
-公开补充失败可记录 `failure.kind=supplement`、`phase=search` 或 `phase=page`，以及固定 `code`。阶段来自实际执行位置，分别表示搜索接口和返回网页的读取。代码只允许 `denied`、`dependency-unavailable`、`invalid-response`、`network`、`timeout`、`too-large`、`unsupported-content-type`，不保存原始异常、查询、响应或凭据。搜索与页面超时不会被标成模型请求超时；旧记录没有这些字段时不能补推原因。
+公开补充失败可记录 `failure.kind=supplement`、`phase=search` 或 `phase=page`，以及固定 `code`。阶段来自实际执行位置，分别表示搜索接口和返回网页的读取。代码只允许 `denied`、`dependency-unavailable`、`challenge`、`http-status`、`invalid-response`、`network`、`timeout`、`too-large`、`unsupported-content-type`，不保存原始异常、查询、响应或凭据。搜索与页面超时不会被标成模型请求超时；旧记录没有这些字段时不能补推原因。
 
 一次搜索为空只表示本次未取得可用资料，不能证明某网站没有相应词条。相同规范化查询每轮只执行一次，失败反馈保留阶段与错误码，模型仍可换合法查询或使用已有依据。查询在外发前被拒绝时，程序先返回可修正反馈，持续拒绝后保存通知。
 

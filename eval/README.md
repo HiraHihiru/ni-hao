@@ -21,7 +21,7 @@
 | --- | --- | --- | --- |
 | [cases.json](cases.json) | `schemaVersion: 1`，冻结 v0 | `frozen`，`synthetic-only` | 24 题冷启动合成基线，覆盖 `local`、`insufficient`、`multiturn`、`web`、`isolation`。永久冻结不改。 |
 | [seeds-v1.json](seeds-v1.json) | `schemaVersion: 2`，`seeds-v1-4` | `development`，`synthetic-only` | 10 题手写种子，保留真实口语表达与典型边界场景，与 `dev-v1.json` 同步原生 HTTP 夹具、金标来源和代码级断言。 |
-| [dev-v1.json](dev-v1.json) | `schemaVersion: 2`，`dev-v1-7` | `development`，`synthetic-only` | 43 题日常开发调优集。包含 10 道手写种子、23 道交叉模型扩展题、8 道检索抗压题（含 24 文档高干扰语料、口语近义改写、三文档多跳、Notion Markdown 表格快照）以及全部采用离线原生 HTTP 夹具的 9 道 `web` 题，配套金标 `goldSources` 和分级代码级断言 `check`。 |
+| [dev-v1.json](dev-v1.json) | `schemaVersion: 2`，`dev-v1-8` | `development`，`synthetic-only` | 43 题日常开发调优集。包含 10 道手写种子、23 道交叉模型扩展题、8 道检索抗压题（含 24 文档高干扰语料、口语近义改写、三文档多跳、Notion Markdown 表格快照）以及全部采用离线原生 HTTP 夹具的 9 道 `web` 题，配套金标 `goldSources` 和分级代码级断言 `check`。 |
 | [real-regression-v1.json](real-regression-v1.json) | `schemaVersion: 2`，`real-regression-v1` | `regression`，`redacted-real` | 脱敏真实线上回归集，首批 4 题并持续积累。采用代码级确定性断言，服务于 PR 离线干跑和发版前 Live Smoke 门禁。 |
 | [holdout-v1.json](holdout-v1.json) | `schemaVersion: 2`，`holdout-v1` | `holdout`，`synthetic-only` | 10 题验证保留集，按 5 类能力分层切出，与 `dev-v1.json` 零交集，用于迭代后泛化验证。 |
 | [final-test-v1.json](final-test-v1.json) | `schemaVersion: 2`，`final-test-v1` | `holdout`，`synthetic-only` | 10 题未触碰最终测试集，基于独立虚构业务域生成并封存，仅用于大版本收口或跨底模对比。 |
@@ -156,7 +156,7 @@ node eval/auto-judge.ts calibrate --human outputs/qqbot-eval/dev-v1-human.json -
 node eval/facilities.ts summary --report outputs/qqbot-eval/real-regression-live.json --out outputs/qqbot-eval/real-regression-summary.json
 node eval/facilities.ts summary --report outputs/qqbot-eval/dev-v1-live.json --review outputs/qqbot-eval/dev-v1-judge-r1.json --overlay-review outputs/qqbot-eval/dev-v1-human.json --calibration outputs/qqbot-eval/dev-v1-calibration.json --min-trials 3 --out outputs/qqbot-eval/dev-v1-summary.json
 node eval/facilities.ts compare --baseline outputs/qqbot-eval/baseline.json --candidate outputs/qqbot-eval/candidate.json --baseline-review outputs/qqbot-eval/baseline-review.json --baseline-overlay-review outputs/qqbot-eval/baseline-human.json --candidate-review outputs/qqbot-eval/candidate-review.json --candidate-overlay-review outputs/qqbot-eval/candidate-human.json --treatment code --out outputs/qqbot-eval/comparison.json
-npm run eval:ledger -- append --report outputs/qqbot-eval/dev-v1-live.json --summary outputs/qqbot-eval/dev-v1-summary.json --note "dev-v1-7 baseline"
+npm run eval:ledger -- append --report outputs/qqbot-eval/dev-v1-live.json --summary outputs/qqbot-eval/dev-v1-summary.json --note "dev-v1-8 baseline"
 npm run eval:ledger -- list --limit 10
 ```
 

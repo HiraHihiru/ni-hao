@@ -40,7 +40,6 @@ function resolveExecutionTimeFormatter(timeZone?: string): { formatter: Intl.Dat
     try {
       return { formatter: new Intl.DateTimeFormat('en-CA', { ...options, timeZone: candidate }), timeZone: candidate };
     } catch {
-      // Invalid timeZone falls back to runtime default/UTC so prompt construction never throws.
     }
   }
   return { formatter: new Intl.DateTimeFormat('en-CA', { ...options, timeZone: fallback }), timeZone: fallback };

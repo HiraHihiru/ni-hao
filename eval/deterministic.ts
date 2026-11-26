@@ -59,7 +59,9 @@ export function normalizeEvalUrl(value: string): string {
   }
 }
 
-const COMPACT_UNIT_AFTER_DIGIT = /(?<=\d) (?=(?:(?:KB|MB|GB|TB|ms|s)(?![A-Za-z0-9_])|分钟|小时|秒|分|天|日|周|月|年|次|个|条|份|元|点|%))/giu;
+const COMPACTED_ASCII_UNITS_CI = '(?:[KkMmGgTt][Bb]|[Mm][Ss]|[Ss])';
+const COMPACT_UNIT_AFTER_DIGIT = new RegExp(`(?<=\\d) (?=(?:${COMPACTED_ASCII_UNITS_CI}(?![A-Za-z0-9_])|分钟|小时|秒|分|天|日|周|月|年|次|个|条|份|元|点|%))`, 'gu');
+const TRAILING_DIGIT_BOUNDARY = `(?:(?![A-Za-z0-9])|(?=${COMPACTED_ASCII_UNITS_CI}(?![A-Za-z0-9])))`;
 
 export function normalizeCheckText(value: string, options?: { caseInsensitive?: boolean }): string {
   const normalized = value
@@ -74,9 +76,8 @@ export function containsWithBoundary(haystack: string, needle: string): boolean 
   if (!needle.length) return false;
   const escaped = needle.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
   const prefix = /^[A-Za-z0-9]/u.test(needle) ? '(?<![A-Za-z0-9])' : '';
-  // After normalizing "2 TB" -> "2TB", a trailing digit boundary still allows compacted ASCII units.
   const suffix = /[0-9]$/u.test(needle)
-    ? '(?:(?![A-Za-z0-9])|(?=(?:[KkMmGgTt][Bb]|[Mm][Ss]|[Ss])(?![A-Za-z0-9])))'
+    ? TRAILING_DIGIT_BOUNDARY
     : /[A-Za-z]$/u.test(needle)
       ? '(?![A-Za-z0-9])'
       : '';

@@ -303,7 +303,6 @@ test('release gate blocks partial --case subsets and honors minTrials and expect
     partial.manifest.taskHash = digest(partial.suite);
     partial.manifest.rubricHash = digest(partial.suite.cases.map((item: any) => ({ id: item.id, turns: item.turns.map((turn: any) => turn.rubric) })));
     partial.manifest.fixtureHash = digest(partial.suite.cases.map((item: any) => ({ id: item.id, boundaries: item.turns.map((turn: any) => turn.boundaries) })));
-    // selection stays ['task'] only (1 of 2 cases)
     const path = save(directory, 'subset.json', partial);
     const loaded = loadReport(path);
     const review = reviewed(path);
@@ -416,7 +415,6 @@ test('compareReports flags per-item swapped human reviewers and changed judgeCon
     const path = save(directory, 'swapped-raters.json', fixture());
     const loaded = loadReport(path);
     const template = reviewTemplate(loaded);
-    // Both baseline and candidate use the same reviewer set {alice, bob}, but swap items 0 and 1
     const baseReview = importReview(loaded, {
       ...template,
       provenance: { kind: 'manual' },
@@ -446,7 +444,6 @@ test('compareReports flags per-item swapped human reviewers and changed judgeCon
     assert.equal(swapped.changeSummary.comparable.newFailures, 0);
     assert.equal(swapped.changes[0]!.change, 'rater-disagreement');
 
-    // Same judgeModel name, different judgeConfigFingerprint
     const judgeA = importReview(loaded, {
       ...template,
       provenance: { kind: 'llm-judge', judgeModel: 'claude-sonnet-5-5', judgeConfigFingerprint: digest('judge-cfg-a') },
@@ -547,7 +544,6 @@ test('summary CLI and summarize support manual overlay on top of llm-judge while
     assert.equal(combined.targets[0].reviews[1].judgmentSource, 'manual');
     assert.equal(combined.targets[0].reviews[1].verdict, 'unjudgeable');
 
-    // llm-judge must never override manual
     assert.throws(() => (summarize as any)(loaded, partialManual, undefined, judgeReview), /INVALID_REVIEW_OVERLAY/);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });

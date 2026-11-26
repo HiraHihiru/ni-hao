@@ -371,7 +371,6 @@ test('dev-v1-7 raw HTML web challenge cases and long-doc distractor RAG case exe
 
           if (question.includes('山海')) {
             const url = 'https://example.org/shanhai/v4-notes';
-            // Bootstrap read uses focus and jumps past offset 0; reading offset 0 explicitly also exercises nextOffset pagination.
             if (step === 1) {
               return { kind: 'read-url', url, offset: 0 };
             }

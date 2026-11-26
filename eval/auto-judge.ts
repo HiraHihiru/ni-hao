@@ -175,7 +175,6 @@ export async function judgeReport(report: LoadedReport, options: {
     }
   }
 
-  // Separate per-index slots let workers write without contending, then emit ordered checkpoints synchronously.
   const slots: (CompletedSlot | undefined)[] = new Array(template.judgments.length);
   const pendingIndices: number[] = [];
   for (let i = 0; i < template.judgments.length; i++) {

@@ -282,10 +282,10 @@ export function reviewTemplate(report: LoadedReport, options?: { includeDetermin
 }
 function pointerExists(raw: unknown, pointer: string): boolean {
   if (!pointer.startsWith('/') || /~(?![01])/u.test(pointer)) return false;
-  let value: any = raw;
+  let value: unknown = raw;
   for (const part of pointer.slice(1).split('/').map(part => part.replaceAll('~1', '/').replaceAll('~0', '~'))) {
     if (!value || typeof value !== 'object' || !Object.hasOwn(value, part)) return false;
-    value = value[part];
+    value = (value as Record<string, unknown>)[part];
   }
   return true;
 }

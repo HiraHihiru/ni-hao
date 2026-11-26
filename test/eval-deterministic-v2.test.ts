@@ -671,9 +671,7 @@ test('roleMetrics computes prompt-cache telemetry, cacheHitRate, and optional pr
     'deepseek-chat': { inputPerMillion: 1, cachedInputPerMillion: 0.25, outputPerMillion: 4 },
     judge: { inputPerMillion: 3, outputPerMillion: 15 },
   });
-  // Candidate: uncached 600k * $1 + cached 900k * $0.25 + output 150k * $4 = 0.60 + 0.225 + 0.60 = 1.425
   assert.equal(withPricing.candidate!.monetaryCost, 1.425);
-  // Judge (role fallback): input 200k * $3 + output 50k * $15 = 0.60 + 0.75 = 1.35
   assert.equal(withPricing.judge!.monetaryCost, 1.35);
 
   const prevEnv = process.env.EVAL_MODEL_PRICING_JSON;
@@ -682,7 +680,6 @@ test('roleMetrics computes prompt-cache telemetry, cacheHitRate, and optional pr
       'deepseek-chat': { inputPerMillion: 2, cachedInputPerMillion: 0.5, outputPerMillion: 6 },
     });
     const fromEnv = roleMetrics(report, reviews);
-    // uncached 600k * $2 + cached 900k * $0.5 + output 150k * $6 = 1.2 + 0.45 + 0.9 = 2.55
     assert.equal(fromEnv.candidate!.monetaryCost, 2.55);
     assert.equal(fromEnv.judge!.monetaryCost, null);
 
@@ -784,7 +781,6 @@ test('summarize validates staticCalibration and computes stepMetrics, while comp
     assert.ok(invalidCal.staticCalibration?.reasons.includes('judge-model-mismatch'));
     assert.ok(invalidCal.staticCalibration?.reasons.includes('judge-config-fingerprint-mismatch'));
 
-    // Real calibrateReviews output parses cleanly into summarize
     const critHash = digest('c');
     const mkJudgeRow = (i: number, verdict: 'pass' | 'fail', reviewer: string) => ({
       caseId: `c${i}`, trial: 1, turn: 1, criterionId: 'r1', criterionHash: critHash, verdict, reason: 'ok', reviewer,

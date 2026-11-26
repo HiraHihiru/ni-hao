@@ -173,6 +173,8 @@ function canonicalHttpUrl(value: string): string {
   }
 }
 
+const UNUSABLE_EMPTY_HTML_FIXTURE: HttpResponseFixture = { statusCode: 200, contentType: 'text/html; charset=utf-8', body: '' };
+
 function createFixtureHttpEnv(fixture: EvalCase['fixture']) {
   const httpMap = new Map<string, HttpResponseFixture>();
   const explicitHttpUrls = new Set<string>();
@@ -197,8 +199,7 @@ function createFixtureHttpEnv(fixture: EvalCase['fixture']) {
     for (const item of fixture.supplement.results) {
       const canonical = canonicalHttpUrl(item.url);
       if (!httpMap.has(item.url) && !httpMap.has(canonical)) {
-        // Empty 200 HTML triggers isUnusableWebPage so TavilySearch falls back to searchExcerpt.
-        register(item.url, { statusCode: 200, contentType: 'text/html; charset=utf-8', body: '' }, false);
+        register(item.url, UNUSABLE_EMPTY_HTML_FIXTURE, false);
       }
     }
   }
@@ -695,15 +696,16 @@ function extractResumedState(
   return { completedUnits, reusedUnits, reusedIdentities };
 }
 
-const PREFLIGHT_MAX_ATTEMPTS = 2;
-const PREFLIGHT_TIMEOUT_MS = 5000;
+const WARMUP_MAX_ATTEMPTS = 2;
+const WARMUP_TIMEOUT_MS = 5000;
+const PROVISIONAL_ROW_INDEX = 0;
 
-function createLivePreflight(baseUrl: string, apiKey: string): () => Promise<void> {
+function createConnectionWarmup(baseUrl: string, apiKey: string): () => Promise<void> {
   const probeUrl = `${baseUrl.replace(/\/+$/u, '')}/models`;
   return async () => {
-    for (let attempt = 1; attempt <= PREFLIGHT_MAX_ATTEMPTS; attempt++) {
+    for (let attempt = 1; attempt <= WARMUP_MAX_ATTEMPTS; attempt++) {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), PREFLIGHT_TIMEOUT_MS);
+      const timer = setTimeout(() => controller.abort(), WARMUP_TIMEOUT_MS);
       timer.unref?.();
       try {
         const response = await fetch(probeUrl, {
@@ -714,7 +716,6 @@ function createLivePreflight(baseUrl: string, apiKey: string): () => Promise<voi
         await response.body?.cancel().catch(() => {});
         return;
       } catch {
-        // Any HTTP response warms the pool; retry only transient TCP/TLS/timeout errors.
       } finally {
         clearTimeout(timer);
       }
@@ -963,8 +964,7 @@ export async function runSuite(input: unknown, options: RunOptions) {
             !entry.content && (entry.http?.error !== undefined || (entry.http?.statusCode !== undefined && (entry.http.statusCode < 200 || entry.http.statusCode >= 300)))));
         const failed = Boolean(failure || result.kind !== 'replied' || sent.length !== 1 || modelCalls.some(call => call.failure) || diagnostics.some(event =>
           (event.result === 'failed' || event.result === 'cancelled') && !(expectedSupplementFailure && event.stage === 'supplement' && event.result === 'failed')));
-        // Provisional row index 0; buildOrderedRows remaps every pointer to its canonical final index.
-        const { facts, retrievalTrace } = deriveTurnObservations(0, sent, modelCalls, toolCalls, diagnostics, sourceKeyById, {
+        const { facts, retrievalTrace } = deriveTurnObservations(PROVISIONAL_ROW_INDEX, sent, modelCalls, toolCalls, diagnostics, sourceKeyById, {
           result,
           confirmedDelivery: turnConfirmedDelivery,
           toolEvents,
@@ -1076,7 +1076,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
         modelFactory = () => new OpenAIModel(config);
         candidateIdentity = { provider: identity.provider, model: identity.model, sdk: 'ai7', api: 'responses', endpointFingerprint: endpointFingerprint(config.baseUrl), ...candidateRequestSettings(identity.provider, config), taskChoice: 'required-after-valid-answer-v1' };
         if (!values['no-warmup']) {
-          preflightCheck = createLivePreflight(config.baseUrl, config.apiKey);
+          preflightCheck = createConnectionWarmup(config.baseUrl, config.apiKey);
         }
       } catch {
         if (!inPlaceResume) {

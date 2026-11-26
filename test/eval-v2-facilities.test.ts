@@ -551,7 +551,6 @@ test('goldSources computes exact meanRecall, meanPrecision, and meanNoiseRatio a
 
     const reportPath = saveJson(dir, 'gold-report.json', report);
     const summary = summarize(loadReport(reportPath));
-    // Turn 1: recall=1, precision=0.5, noise=0.5. Turn 2: recall=0, precision=0, noise=1.
     assert.equal(summary.retrievalMetrics.goldEvaluatedTurns, 2);
     assert.equal(summary.retrievalMetrics.meanRecall, 0.5);
     assert.equal(summary.retrievalMetrics.meanPrecision, 0.25);

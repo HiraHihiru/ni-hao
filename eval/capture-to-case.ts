@@ -405,7 +405,6 @@ function sanitizeUrlReadResult(rawResult: unknown, expectedUrl: string, ids: Cap
   if (!redactedText.length) return undefined;
 
   const end = offset + redactedText.length;
-  // Reconcile nextOffset and textLength after redaction may change excerpt length.
   const hasNextOffset = rawResult.nextOffset !== undefined && end < MAX_PAGE_END;
   const nextOffset = hasNextOffset ? end : undefined;
   let textLength: number | undefined;

@@ -350,7 +350,7 @@ export interface RunOptions {
   onProgress?: (report: unknown) => void | Promise<void>;
   candidateIdentity?: Record<string, unknown>;
 }
-const FINAL_ACTION_KINDS = new Set<FinalActionKind>(['answered', 'clarify', 'chat', 'unknown', 'contextual', 'recalled']);
+const FINAL_ACTION_KINDS = new Set<FinalActionKind>(['answered', 'clarify', 'chat', 'unknown', 'contextual', 'recalled', 'self-info']);
 const RECALL_FAILURE_FALLBACK = '无法核实历史记录，暂时不能可靠回忆。';
 
 interface ConfirmedDeliveryObservation {

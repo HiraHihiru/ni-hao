@@ -3,7 +3,6 @@ import { z } from 'zod';
 import type { AgentAction, AgentContext, AgentToolPolicy, Evidence } from '../agent/domain.ts';
 import { agentActionSchema, agentTerminalSchema } from './model-schema.ts';
 import { promptHandle } from '../agent/prompt-context.ts';
-import { allowSelfInformation } from '../agent/task-context.ts';
 
 export const nativeTools = {
   local_search: tool({ description: 'Search local knowledge.', inputSchema: z.object({ query: z.string().trim().min(1).max(500).optional() }).strict(), strict: false }),
@@ -18,11 +17,9 @@ export const nativeTools = {
 
 export const nativeToolIdentity = Object.entries(nativeTools).map(([name, definition]) => ({ name, description: definition.description, strict: definition.strict, schema: z.toJSONSchema(definition.inputSchema as z.ZodType) }));
 
-export function nativeToolsFor(policy: AgentToolPolicy, question: string) {
-  const selfInformation = allowSelfInformation(question);
+export function nativeToolsFor(policy: AgentToolPolicy) {
   return Object.fromEntries(Object.entries(nativeTools).filter(([name]) =>
-    (policy.publicWeb === 'allowed' || (name !== 'public_search' && name !== 'read_url'))
-    && (selfInformation || name !== 'self_info')));
+    policy.publicWeb === 'allowed' || (name !== 'public_search' && name !== 'read_url')));
 }
 
 const kinds = { local_search: 'local-search', public_search: 'search', history_search: 'history-search', history_read: 'history-read', read_url: 'read-url', self_info: 'self-info', source_list: 'source-list' } as const;

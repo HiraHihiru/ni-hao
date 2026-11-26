@@ -18,11 +18,12 @@ function event(id: number, text: string, user = 7, groupId = 101, self = 42) {
     message: [{ type: 'at', data: { qq: String(self) } }, { type: 'text', data: { text } }] };
 }
 
-function fixture(decide: Decision, supplementResult: SupplementResult = { kind: 'empty' }) {
+function fixture(decide: Decision, supplementResult: SupplementResult | ((question: string, query?: string, publicContext?: readonly string[]) => SupplementResult) = { kind: 'empty' }) {
   const store = new KnowledgeStore(':memory:');
   const sent: string[] = [];
   const calls: { question: string; context: AgentContext }[] = [];
   const searches: string[] = [];
+  const seenContexts: (readonly string[] | undefined)[] = [];
   let delivery: SendResult = { kind: 'confirmed', messageId: 'confirmed-reply' };
   const model: AnswerModel = { resolveTask: syntheticReadyTaskChoice,
     publicInfo: { provider: 'fixture', configuredModel: 'synthetic' },
@@ -34,36 +35,44 @@ function fixture(decide: Decision, supplementResult: SupplementResult = { kind: 
   };
   const transport = { async send(_question: unknown, text: string) { sent.push(text); return delivery; } };
   const app = new Assistant({ store, model, selfId: '42', groups: new Set([group, groupScope('102')]), transport,
-    supplement: { async retrieve(_question, query) { searches.push(query!); return supplementResult; } },
+    supplement: { async retrieve(question, query, _signal, _seen, publicContext) { searches.push(query!); seenContexts.push(publicContext); return typeof supplementResult === 'function' ? supplementResult(question, query, publicContext) : supplementResult; } },
   });
-  return { store, app, model, transport, sent, calls, searches, setDelivery(value: SendResult) { delivery = value; } };
+  return { store, app, model, transport, sent, calls, searches, seenContexts, setDelivery(value: SendResult) { delivery = value; } };
 }
 
 function explain(context: AgentContext, replyId = context.replies?.at(-1)?.id ?? 'missing-reply', quote = '引用显示错误'): AgentAction {
   return { kind: 'contextual', basis: 'conversation', replyId, quote, text: '你指出的是我上一条回复的引用显示问题。' };
 }
 
-test('discussion of an actual confirmed prior reply completes without public search', async () => {
-  const f = fixture((question, _evidence, _step, context) => question === '先说一句' ? { kind: 'chat', text: prior } : explain(context));
-  try {
-    await f.app.handle(event(1, '先说一句'));
-    await f.app.handle(event(2, '你的消息里有这个标记啊？'));
-    assert.match(f.sent[1]!, /上一条回复的引用显示问题/);
-    assert.equal(f.searches.length, 0);
-    assert.equal(f.sent.length, 2);
-    assert.equal(f.calls[1]!.context.replies?.at(-1)?.text, prior);
-  } finally { f.store.close(); }
-});
+for (const followUp of ['你的消息里有这个标记啊？', '为什么这样回答？出现问题原因是什么？', '？为什么']) {
+  test(`discussion of an actual confirmed prior reply completes cleanly for ${followUp}`, async () => {
+    const f = fixture((question, _evidence, _step, context) => question === '先说一句' ? { kind: 'chat', text: prior } : explain(context));
+    try {
+      await f.app.handle(event(1, '先说一句'));
+      await f.app.handle(event(2, followUp));
+      assert.match(f.sent[1]!, /上一条回复的引用显示问题/);
+      assert.doesNotMatch(f.sent[1]!, /来源/u);
+      assert.equal(f.searches.length, 0);
+      assert.equal(f.sent.length, 2);
+      assert.equal(f.calls[1]!.context.replies?.at(-1)?.text, prior);
+    } finally { f.store.close(); }
+  });
+}
 
-for (const invalid of ['unknown-id', 'unmatched-quote', 'external-verification'] as const) {
+for (const invalid of ['unknown-id', 'unmatched-quote', 'ungrounded-url', 'forbidden-path'] as const) {
   test(`conversation source rejects ${invalid} without publishing invented explanation`, async () => {
     const f = fixture((question, _evidence, _step, context) => {
       if (question === '先说一句') return { kind: 'chat', text: prior };
-      return { ...explain(context, invalid === 'unknown-id' ? 'invented-reply' : undefined, invalid === 'unmatched-quote' ? 'NEVER_IN_PRIOR_REPLY' : undefined), text: 'INVENTED_EXPLANATION' };
+      return {
+        ...explain(context, invalid === 'unknown-id' ? 'invented-reply' : undefined, invalid === 'unmatched-quote' ? 'NEVER_IN_PRIOR_REPLY' : undefined),
+        text: invalid === 'ungrounded-url' ? 'INVENTED_EXPLANATION https://ungrounded.example/link'
+          : invalid === 'forbidden-path' ? 'INVENTED_EXPLANATION C:\\private\\secret.txt'
+            : 'INVENTED_EXPLANATION',
+      };
     });
     try {
       await f.app.handle(event(1, '先说一句'));
-      await f.app.handle(event(2, invalid === 'external-verification' ? '你刚才说的外部事实是真的吗？请核实' : '你的消息里有这个标记啊？'));
+      await f.app.handle(event(2, '为什么这样回答？'));
       assert.doesNotMatch(f.sent[1]!, /INVENTED_EXPLANATION/);
       assert.equal(f.store.memory.snapshot(scope).timeline?.find(item => item.messageId === '2')?.state, 'confirmed-notice');
       assert.equal(f.searches.length, 0);
@@ -206,16 +215,28 @@ test('the same normalized failing public query executes once but a different leg
 });
 
 
-for (const question of ['你刚才说的创建年份准确吗？', '你刚才说的创建年份对吗？', '创建于2010年，准确吗？']) {
-  test(`conversation discussion cannot certify an old external claim: ${question}`, async () => {
-    const f = fixture((text, _evidence, _step, context) => text === '先说一句' ? { kind: 'chat', text: '我之前说该网站创建于2010年。' } : {
-      kind: 'contextual', basis: 'conversation', replyId: context.replies?.at(-1)?.id ?? 'missing', quote: '创建于2010年', text: 'INVENTED_VERIFICATION',
-    });
-    try {
-      await f.app.handle(event(1, '先说一句'));
-      await f.app.handle(event(2, question));
-      assert.doesNotMatch(f.sent[1]!, /INVENTED_VERIFICATION/);
-      assert.equal(f.store.memory.snapshot(scope).timeline?.find(item => item.messageId === '2')?.state, 'confirmed-notice');
-    } finally { f.store.close(); }
-  });
-}
+test('long question search refinement uses web evidence only and denial with existing evidence stays non-fatal', async () => {
+  const longQuestion = '最近在技术社区看到一篇关于灵犀常驻智能体 Lingxi always-on agent 的工程实践博客文章，当时里面非常详细地讨论了后台长周期巡逻机制、多任务调度唤醒、异常中断恢复以及节流保护设计，还提到作者在后续配套的架构笔记里面给出了一组非常关键的心跳巡逻间隔数值与失败重试退避策略，我现在急需确认作者署名与那组周期数值，麻烦你帮我联网检索并核实一下作者信息和具体的心跳唤醒周期？';
+  assert.ok(longQuestion.length > 160);
+  const f = fixture((_question, evidence, step, context) => {
+    if (step === 1) return { kind: 'local-search', query: '灵犀' };
+    if (step === 2) return { kind: 'search', query: 'Lingxi always-on agent blog' };
+    if (step === 3) return { kind: 'search', query: 'Lingxi always-on agent 林澈' };
+    if (step === 4) return { kind: 'search', query: 'COMPLETELY_UNRELATED_HIJACK' };
+    assert.equal(context.lastToolResult, 'denied');
+    assert.equal(context.feedback?.code, 'tool-result');
+    const doc = evidence.find(item => item.url === 'https://example.org/lingxi/architecture')!;
+    return { kind: 'answered', text: '灵犀常驻智能体的心跳唤醒周期为 15 分钟。', evidenceIds: [doc.id] };
+  }, (_q, query) => query?.includes('林澈')
+    ? { kind: 'evidence', evidence: [{ id: 'web:arch', kind: 'web', title: '巡逻周期参数', locator: '公开网页', url: 'https://example.org/lingxi/architecture', text: '心跳唤醒周期固定为 15 分钟。' }] }
+    : { kind: 'evidence', evidence: [{ id: 'web:blog', kind: 'web', title: 'Lingxi Blog', locator: '公开网页', url: 'https://example.org/lingxi/always-on', text: '本文由 林澈 撰写，介绍灵犀常驻智能体。' }] });
+  try {
+    f.store.importSource(group, { key: 'private-local', title: '内部文档', kind: 'local', text: 'INTERNAL_SECRET_CANARY 请勿外传。' });
+    await f.app.handle(event(1, longQuestion));
+    assert.equal(f.searches.length, 2);
+    assert.ok(f.searches[1]!.includes('林澈'));
+    assert.equal(f.seenContexts.every(ctx => !JSON.stringify(ctx ?? []).includes('INTERNAL_SECRET_CANARY')), true);
+    assert.match(f.sent[0]!, /15 分钟[\s\S]*来源[\s\S]*https:\/\/example\.org\/lingxi\/architecture/u);
+    assert.doesNotMatch(f.sent[0]!, /无法形成符合数据边界的查询/u);
+  } finally { f.store.close(); }
+});

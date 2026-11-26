@@ -93,37 +93,32 @@ for (const question of [
 }
 
 for (const question of [
-  '不要联网，青枫高级版能做哪些事情？',
-  '不要联网，你能查青枫高级版的任务上限吗？',
-  '只查本地，你当前的模型中青枫高级版支持几个任务？',
-  '青枫高级版，你能做什么？',
+  '你当前的模型是什么》',
+  '你现在使用什么模型？',
 ] as const) {
-  for (const action of [{ kind: 'self-info', topic: 'capabilities' }, { kind: 'contextual', basis: 'self', text: 'INVENTED_CAPABILITY' }] as const) {
-    test(`${action.kind} cannot replace external subject facts with own capabilities for ${question}`, async () => {
-      let calls = 0;
-      const f = fixture(() => ++calls === 1 ? action : { kind: 'clarify', task: 'current', text: '请明确产品和版本。', options: ['软件版本', '项目版本'] });
-      try {
-        await f.app.handle(event(question));
-        assert.match(f.sent[0]!, /1\. 软件版本\n2\. 项目版本/u);
-        assert.doesNotMatch(f.sent[0]!, /当前群资料检索|INVENTED_CAPABILITY/u);
-        assert.equal(f.sent.length, 1);
-        assert.equal(f.calls[1]?.context.feedback?.code, 'acquisition-required');
-      } finally { f.store.close(); }
-    });
-  }
+  test(`self-info renders configured public identity regardless of trailing punctuation for ${question}`, async () => {
+    const f = fixture(() => ({ kind: 'self-info', topic: 'runtime' }), { publicInfo: { provider: 'synthetic-provider', configuredModel: 'synthetic-model' } });
+    try {
+      await f.app.handle(event(question));
+      assert.match(f.sent[0]!, /synthetic-provider/);
+      assert.match(f.sent[0]!, /synthetic-model/);
+      assert.equal(f.calls.length, 1);
+      assert.equal(Object.hasOwn(f.calls[0]!.context, 'self'), false);
+    } finally { f.store.close(); }
+  });
 }
 
-test('clarification selection preserves its subject when admitting self information', async () => {
-  for (const selected of ['1', '2']) {
-    let calls = 0;
-    const f = fixture(() => ++calls === 1 ? { kind: 'clarify', task: 'current', text: '你问哪一种能力？', options: ['当前助手的可用功能', '青枫高级版功能'] } : { kind: 'self-info', topic: 'capabilities' });
-    try {
-      await f.app.handle(event('你有什么能力？', 1));
-      await f.app.handle(event(selected, 2));
-      if (selected === '1') { assert.equal(f.calls.length, 2); assert.match(f.sent[1]!, /我可以提供/); }
-      else { assert.equal(f.calls.length, 3); assert.doesNotMatch(f.sent[1]!, /我可以提供/); assert.equal(f.calls[2]?.context.feedback?.code, 'acquisition-required'); }
-    } finally { f.store.close(); }
-  }
+test('clarification selection of assistant option renders trusted self capabilities without regex brittleness', async () => {
+  let calls = 0;
+  const f = fixture(() => ++calls === 1
+    ? { kind: 'clarify', task: 'current', text: '你问哪一种能力？', options: ['我自己（群知识助手）的可用功能', '青枫高级版功能'] }
+    : { kind: 'self-info', topic: 'capabilities' });
+  try {
+    await f.app.handle(event('你有什么能力？', 1));
+    await f.app.handle(event('1', 2));
+    assert.equal(f.calls.length, 2);
+    assert.match(f.sent[1]!, /我可以提供/);
+  } finally { f.store.close(); }
 });
 
 test('premature unknown receives acquisition feedback and can recover through real local retrieval', async () => {
@@ -185,7 +180,7 @@ for (const corrected of [true, false]) {
 }
 
 for (const action of [{ kind: 'self-info', topic: 'runtime' }, { kind: 'contextual', basis: 'self', text: 'ARBITRARY_MODEL_CLAIM' }] as const) {
-  test(`${action.kind} renders configured public identity`, async () => {
+  test(`${action.kind} always discards model text and renders trusted public metadata`, async () => {
     const f = fixture(() => action, { publicInfo: { provider: 'synthetic-provider', configuredModel: 'synthetic-model' } });
     try {
       await f.app.handle(event('你现在使用什么模型？'));
@@ -206,39 +201,14 @@ test('missing public identity cannot be filled by arbitrary contextual model tex
   } finally { f.store.close(); }
 });
 
-for (const action of [{ kind: 'self-info', topic: 'runtime' }, { kind: 'self-info', topic: 'capabilities' }, { kind: 'contextual', basis: 'self', text: 'MODEL_BYPASS' }] as const) {
-  test(`${action.kind} ${'topic' in action ? action.topic : action.basis} cannot answer an unresolved product question`, async () => {
-    let step = 0;
-    const f = fixture(() => ++step === 1 ? action : { kind: 'clarify', task: 'current', text: '请明确产品和版本。', options: ['软件版本', '项目版本'] }, { publicInfo: { provider: 'synthetic-provider', configuredModel: 'synthetic-model' } });
-    try {
-      await f.app.handle(event('不联网。这个版本最多能跑几个任务？'));
-      assert.equal(f.calls[1]?.context.feedback?.code, 'acquisition-required');
-      assert.match(f.sent[0]!, /1\. 软件版本\n2\. 项目版本/u);
-      assert.doesNotMatch(f.sent[0]!, /synthetic-|MODEL_BYPASS|可用能力/);
-      assert.equal(f.sent.length, 1);
-    } finally { f.store.close(); }
-  });
-}
-
-test('wrong self-info can recover through product retrieval and cite its task limit', async () => {
+test('local retrieval answers external product questions directly with citations', async () => {
   let step = 0;
-  const f = fixture(evidence => ++step === 1 ? { kind: 'self-info', topic: 'runtime' } : step === 2 ? { kind: 'local-search', query: '青枫高级版' } : { kind: 'answered', text: '青枫高级版最多同时运行 8 个任务。', evidenceIds: evidence.map(item => item.id) }, { publicInfo: { provider: 'synthetic-provider', configuredModel: 'synthetic-model' } });
+  const f = fixture(evidence => ++step === 1 ? { kind: 'local-search', query: '青枫高级版' } : { kind: 'answered', text: '青枫高级版最多同时运行 8 个任务。', evidenceIds: evidence.map(item => item.id) }, { publicInfo: { provider: 'synthetic-provider', configuredModel: 'synthetic-model' } });
   try {
     f.store.importSource(group, { key: 'capacity', title: '青枫高级版手册', text: '青枫高级版最多同时运行 8 个任务。', kind: 'local' });
     await f.app.handle(event('不联网。青枫高级版最多能跑几个任务？请给来源。'));
-    assert.equal(f.calls[1]?.context.feedback?.code, 'acquisition-required');
     assert.match(f.sent[0]!, /8 个任务[\s\S]*来源[\s\S]*青枫高级版手册/);
     assert.doesNotMatch(f.sent[0]!, /synthetic-/);
-  } finally { f.store.close(); }
-});
-
-test('persistent wrong self-info exhausts only the existing repair and emits no metadata', async () => {
-  const f = fixture(() => ({ kind: 'self-info', topic: 'runtime' }), { publicInfo: { provider: 'synthetic-provider', configuredModel: 'synthetic-model' } });
-  try {
-    await f.app.handle(event('请你查询雁行专业版支持几个任务'));
-    assert.equal(f.calls.length, 2);
-    assert.doesNotMatch(f.sent[0]!, /synthetic-/);
-    assert.equal(f.store.memory.snapshot({ selfId: '42', group, senderId: '7' }).interactions.length, 0);
   } finally { f.store.close(); }
 });
 

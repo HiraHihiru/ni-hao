@@ -94,6 +94,25 @@ function hasGroundedOverlap(tokens: readonly string[], normalizedQuestion: strin
   return false;
 }
 
+function boundQuestionPrefix(value: string, max = 160): string {
+  if (value.length <= max) return value;
+  const slice = value.slice(0, max);
+  const half = Math.floor(max / 2);
+  let cut = -1;
+  for (let i = slice.length - 1; i >= half; i--) {
+    if (/[\s，。！？；：、,.;!?]/u.test(slice[i]!)) {
+      cut = i;
+      break;
+    }
+  }
+  if (cut >= half) return slice.slice(0, cut).trim();
+  if (/[A-Za-z0-9]/u.test(value[max] ?? "") && /[A-Za-z0-9]$/u.test(slice)) {
+    const trimmed = slice.replace(/[A-Za-z0-9]+$/u, "").trim();
+    if (trimmed.length >= half) return trimmed;
+  }
+  return slice.trim();
+}
+
 export class SafePublicQuery {
   value(): string { return queryValues.get(this)!; }
 
@@ -109,21 +128,33 @@ export class SafePublicQuery {
     return this.fromProposal(question, question);
   }
 
-  static fromProposal(question: string, proposal: string): SafePublicQuery | undefined {
+  static fromProposal(question: string, proposal: string, publicContext?: readonly string[]): SafePublicQuery | undefined {
     if (typeof question !== "string" || typeof proposal !== "string") return undefined;
+    if (hasPrivateCredential(question) || /\b\d{5,}\b/u.test(question)) return undefined;
     const query = proposal.replace(/\s+/gu, " ").trim();
-    if (!isSafeQuery(query) || hasPrivateCredential(question) || /\b\d{5,}\b/u.test(question)) return undefined;
-    const normalizedQuestion = question.toLocaleLowerCase();
+    if (!query.length || hasPrivateCredential(query) || /https?:\/\/|[A-Za-z]:[\\/]|\\\\|(?:\b\d{5,}\b)/iu.test(query)) return undefined;
+    const normalizedQuestionText = question.replace(/\s+/gu, " ").trim();
+    const normalizedQuestion = normalizedQuestionText.toLocaleLowerCase();
     const canonicalTerms = VOCABULARY.filter(([, pattern]) => pattern.test(question)).flatMap(([term]) => term.toLocaleLowerCase().split(" "));
+    const normalizedContext = (publicContext ?? []).map(item => item.toLocaleLowerCase());
     const tokens = proposalTokens(query);
     if (!tokens.length) return undefined;
-    const allGrounded = normalizedQuestion.includes(query.toLocaleLowerCase())
-      || tokens.every(term => normalizedQuestion.includes(term) || canonicalTerms.includes(term));
-    if (!allGrounded) {
-      if (!hasGroundedOverlap(tokens, normalizedQuestion, canonicalTerms)) return undefined;
-      return this.fromProposal(question, question);
+    const isQuestionGrounded = (term: string) =>
+      normalizedQuestion.includes(term) || canonicalTerms.includes(term);
+    if (isSafeQuery(query) && (normalizedQuestion.includes(query.toLocaleLowerCase()) || tokens.every(isQuestionGrounded))) {
+      return new SafePublicQuery(query, queryGuard);
     }
-    return new SafePublicQuery(query, queryGuard);
+    if (!hasGroundedOverlap(tokens, normalizedQuestion, canonicalTerms)) return undefined;
+    const isTokenGrounded = (term: string) =>
+      isQuestionGrounded(term) || normalizedContext.some(ctx => ctx.includes(term));
+    if (isSafeQuery(query) && tokens.every(isTokenGrounded)) return new SafePublicQuery(query, queryGuard);
+    if (isSafeQuery(normalizedQuestionText)) return new SafePublicQuery(normalizedQuestionText, queryGuard);
+    const bounded = boundQuestionPrefix(normalizedQuestionText);
+    if (bounded && isSafeQuery(bounded)) return new SafePublicQuery(bounded, queryGuard);
+    const groundedTokens = tokens.filter(isTokenGrounded);
+    if (!groundedTokens.length || !hasGroundedOverlap(groundedTokens, normalizedQuestion, canonicalTerms)) return undefined;
+    const filtered = boundQuestionPrefix(groundedTokens.join(" "));
+    return filtered && isSafeQuery(filtered) ? new SafePublicQuery(filtered, queryGuard) : undefined;
   }
 }
 
@@ -615,8 +646,8 @@ export class TavilySearch {
     return candidates;
   }
 
-  async supplement(question: string, proposedQuery = question, signal?: AbortSignal, seenCandidates = new Set<string>()): Promise<SupplementResult> {
-    const query = SafePublicQuery.fromProposal(question, proposedQuery);
+  async supplement(question: string, proposedQuery = question, signal?: AbortSignal, seenCandidates = new Set<string>(), publicContext?: readonly string[]): Promise<SupplementResult> {
+    const query = SafePublicQuery.fromProposal(question, proposedQuery, publicContext);
     if (!query) return { status: "denied" };
     const deadline = Date.now() + this.#timeoutMs;
     let candidates: readonly SearchCandidate[];

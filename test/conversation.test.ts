@@ -103,7 +103,7 @@ test('same sender waits for confirmed clarification while other sender, group an
     assert(seen.slice(1).every(item => !item.context.conversation?.pending));
     release(); await first; await second;
     assert.match(seen.at(-1)!.text, /长期记忆/);
-    assert.deepEqual(seen.at(-1)!.context.conversation?.pending, { ...pending, prompt: '请确认你指的是以下哪个对象或条件。' });
+    assert.deepEqual(seen.at(-1)!.context.conversation?.pending, pending);
     assert.equal((await app.handle(event(2, '第二个'))).kind, 'duplicate');
   } finally { release(); f.close(); }
 });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { allowContextual, ambiguousUrlInstruction, publicCapabilities, renderPreferences, renderPublicInfo, requestedUrls } from '../src/agent/task-context.ts';
+import { allowContextual, ambiguousUrlInstruction, canDiscussReply, publicCapabilities, renderPreferences, renderPublicInfo, requestedUrls } from '../src/agent/task-context.ts';
 import { Assistant } from '../src/agent/assistant.ts';
 import { groupScope } from '../src/agent/domain.ts';
 import type { AgentContext } from '../src/agent/domain.ts';
@@ -98,11 +98,14 @@ test('provided text admission separates the operation preamble from the current 
   ]) assert.equal(allowContextual(question, 'user-text'), false, question);
 });
 
-test('self contextual admission requires an explicit own-information query', () => {
-  for (const question of ['你现在用什么模型？', '你现在使用什么模型？', '你是什么模型？', '当前配置的模型是什么？', '你能帮我做什么？', '你能干什么？', '你能登录网站帮我填表吗？', 'What model are you?', '介绍一下你自己', '你是谁？', '你有什么能力？\n用户选择：当前助手的可用功能', '你有哪些功能？', '你能在它的网站里搜索东西吗']) {
-    assert.equal(allowContextual(question, 'self'), true, question);
-  }
-  for (const question of ['不联网。这个版本最多能跑几个任务？', '青枫高级版最多能跑几个任务？', '请你查询雁行专业版支持几个任务', '你能查青枫高级版的任务上限吗？', '你当前的模型中青枫高级版支持几个任务？', '你有什么能力？\n用户选择：青枫高级版功能']) {
-    assert.equal(allowContextual(question, 'self'), false, question);
-  }
+test('canDiscussReply enforces reply, quote, and safe-text invariants without question regexes', () => {
+  const reply = { id: 'reply-1', text: '参考公开说明 https://example.org/docs ，暂时没有更多内容。' };
+  assert.equal(canDiscussReply('暂时没有更多内容', reply, '我上一条说暂时没有更多内容，是因为未命中资料。'), true);
+  assert.equal(canDiscussReply('暂时没有更多内容', reply, '链接见 https://example.org/docs 。'), true);
+  assert.equal(canDiscussReply('   ', reply, '任意正文'), false);
+  assert.equal(canDiscussReply('不在原回复中的文本', reply, '任意正文'), false);
+  assert.equal(canDiscussReply('暂时没有更多内容', undefined, '任意正文'), false);
+  assert.equal(canDiscussReply('暂时没有更多内容', reply, '本地路径 C:\\secret\\file.txt'), false);
+  assert.equal(canDiscussReply('暂时没有更多内容', reply, '未出现链接 https://ungrounded.example/other'), false);
+  assert.equal(canDiscussReply('暂时没有更多内容', reply, '内部引用 abcd1234abcd1234/local-1'), false);
 });

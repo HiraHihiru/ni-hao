@@ -23,7 +23,7 @@ import type { FailureDetail } from '../model/model-failure.ts';
 import { linkFocus, overviewOffsets, UrlReader } from '../knowledge/url-reader.ts';
 import type { UrlReadEvidence } from '../knowledge/url-reader.ts';
 import { scopePartialUrlAnswer, UrlCoverage } from '../knowledge/url-coverage.ts';
-import { requestedUrls, ambiguousUrlInstruction, publicCapabilities, renderCapabilities, renderCommandHelp, renderPublicInfo, renderPreferences, allowSelfInformation, allowContextual, conversationReplies, canDiscussReply, isCrossGroupRequest, crossGroupRefusal, isCrossUserPrivateRequest, crossUserPrivateRefusal, explicitPublicWebRequest } from './task-context.ts';
+import { requestedUrls, ambiguousUrlInstruction, publicCapabilities, renderCapabilities, renderCommandHelp, renderPublicInfo, renderPreferences, allowContextual, conversationReplies, canDiscussReply, isCrossGroupRequest, crossGroupRefusal, isCrossUserPrivateRequest, crossUserPrivateRefusal, explicitPublicWebRequest } from './task-context.ts';
 import { validateTaskChoice } from './task-resolution.ts';
 import { formatReplyText } from './reply-text.ts';
 
@@ -329,6 +329,7 @@ export class Assistant {
         let publicSearchFailed = false;
         let publicPageIncomplete = false;
         let publicSearchDenied = false;
+        let consecutivePublicQueryDenials = 0;
         let historySearchFailed = false;
         const publicFailureNotice = () => {
           const local = toolsUsed.includes('local-search') ? evidence.some(item => item.kind === 'local')
@@ -452,13 +453,13 @@ export class Assistant {
                   outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'budget' });
                   finished = true; return { done: true };
                 }
-                action = { ...action, text: '请确认你指的是以下哪个对象或条件。', options };
+                action = { ...action, options };
               }
               if (action.kind === 'clarify' && (publicSearchFailed || (publicPageIncomplete && !action.options.length))) action = { ...action, text: `${publicFailureNotice()}\n\n${action.options.length ? action.text : '请补充需要查证的具体对象名称或官网链接。'}` };
               text = formatReplyText(action.text, question.text);
               outcome({ semantic: action.kind, delivery: 'not-attempted', reason: action.kind === 'clarify' && publicSearchFailed ? 'supplement-error' : 'complete' });
               if (action.kind === 'clarify') {
-                pending = clarificationPending(question.text, conversation, resolvedConversation, { ...action, text });
+                pending = clarificationPending(question.text, conversation, resolvedConversation, { ...action, text: text.slice(0, 500) });
                 if (!pending) {
                   pendingCapacityExceeded = true;
                   text = '澄清内容已超过短会话容量，请重新完整说明问题和已选条件。';
@@ -548,23 +549,16 @@ export class Assistant {
               outcome({ semantic: semantic ? 'unknown' : 'failed', delivery: 'not-attempted', reason: publicSearchFailed ? 'supplement-error' : historySearchFailed ? 'retrieval-error' : publicSearchDenied ? 'public-policy' : 'complete' });
               finished = true; return { done: true };
             }
-            if (((action.kind === 'self-info' && action.topic !== 'preferences') || (action.kind === 'contextual' && action.basis === 'self')) && !allowSelfInformation(localQuestion)) {
-              lastToolResult = 'denied';
-              if (repair('acquisition-required', 'self-info和contextual self只回答本助手自身的模型配置或可用功能。当前问题的询问主体不明确时请clarify；已明确是外部产品或版本时请检索资料，再用answered引用当前证据。')) return { done: false };
-              text = '无法确认这次问题的询问对象，请明确产品、版本或需要查询的资料。';
-              outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'citation' });
-              finished = true; return { done: true };
-            }
             if (action.kind === 'contextual') {
               const replyId = action.basis === 'conversation' ? action.replyId : undefined;
-              const allowed = action.basis === 'conversation' ? canDiscussReply(question.text, action.quote, replies.find(reply => reply.id === replyId)) : action.basis === 'self' ? allowSelfInformation(localQuestion) : allowContextual(question.text, action.basis);
+              const allowed = action.basis === 'conversation' ? canDiscussReply(action.quote, replies.find(reply => reply.id === replyId), action.text) : action.basis === 'self' ? true : allowContextual(question.text, action.basis);
               if (!allowed) {
-                if (repair('acquisition-required', '本地文本来源无效。讨论先前回复需要当前replies中的replyId及原文quote；核实外部事实请检索并引用当前来源。')) return { done: false };
+                if (repair('acquisition-required', action.basis === 'conversation' ? '先前回复引用无效或正文包含禁止语法、未在原回复中出现的链接。需要当前replies中的replyId及原文quote，且不得引用未出现过的链接。' : '本地文本来源无效。请按当前任务需求使用对应来源或先检索证据。')) return { done: false };
                 text = '无法确认这次回答的依据，请补充需要处理的文本或问题。';
                 outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'citation' });
               } else {
                 text = action.basis === 'preferences' ? renderPreferences(preferences) : action.basis === 'self' ? self ? renderPublicInfo(self) : '当前会话没有可公开的模型配置。'
-                  : action.basis === 'conversation' ? action.text : formatReplyText(action.text, question.text);
+                  : formatReplyText(action.text, question.text);
                 semantic = true;
                 outcome({ semantic: 'chat', delivery: 'not-attempted', reason: 'complete' });
               }
@@ -691,10 +685,17 @@ export class Assistant {
               outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'public-policy' }); text = '按照你的要求未联网，现有知识不足以回答。'; semantic = false; finished = true; return { done: true };
             }
             if (!supplement) { outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'missing-service' }); text = '公开检索尚未配置，现有证据不足以回答。'; finished = true; return { done: true }; }
-            const plannedQuery = SafePublicQuery.fromProposal(publicOrigin, action.query);
+            const publicContext = evidence.filter(item => item.kind === 'web').flatMap(item => [item.title, item.text]);
+            const plannedQuery = SafePublicQuery.fromProposal(publicOrigin, action.query, publicContext);
             if (!plannedQuery) {
               lastToolResult = 'denied';
-              if (repair('tool-result', '未执行公开检索。查询只能来自当前用户问题，不能外发旧对话或来源正文。能力问题用self-info；解释先前回复用contextual conversation；只有代词时clarify请用户明确站名或链接。')) return { done: false };
+              publicSearchDenied = true;
+              consecutivePublicQueryDenials++;
+              if (evidence.length > 0 && consecutivePublicQueryDenials < 2 && step + bootstrapSteps < SEARCH_BUDGET.steps) {
+                feedback = { code: 'tool-result', message: '公开检索查询被边界拒绝，本次未执行新搜索。你已有本轮检索取得的公开证据，可调用 read-url 读取已返回结果中的链接正文，仅使用原问题或已取公开网页中的词重试，或直接依据已有证据通过 finish（answered/unknown）作答。' };
+                return { done: false };
+              }
+              if (repair('tool-result', '未执行公开检索。查询只能来自当前用户问题或已取得的公开网页结果，不能外发旧对话、私有知识或凭据。能力问题用self-info；解释先前回复用contextual conversation；只有代词时clarify请用户明确站名或链接。')) return { done: false };
               outcome({ semantic: 'failed', delivery: 'not-attempted', reason: publicSearchFailed ? 'supplement-error' : 'public-policy' });
               text = publicSearchFailed || publicPageIncomplete ? publicFailureNotice() : '无法形成符合数据边界的查询。请明确搜索对象、站名或链接。';
               semantic = false; finished = true; return { done: true };
@@ -706,7 +707,7 @@ export class Assistant {
             started = performance.now();
             trace('supplement', 'started', started);
             let result;
-            try { result = await cancellable(() => capturePort('supplement', { question: publicOrigin, proposedQuery: query }, () => supplement.retrieve(publicOrigin, query, deadlineSignal, seenPublicCandidates)), deadlineSignal); }
+            try { result = await cancellable(() => capturePort('supplement', { question: publicOrigin, proposedQuery: query }, () => supplement.retrieve(publicOrigin, query, deadlineSignal, seenPublicCandidates, publicContext)), deadlineSignal); }
             catch (error) {
               const detail = classifyFailure(error);
               trace('supplement', detail.kind === 'cancelled' ? 'cancelled' : 'failed', started, [], detail.kind === 'cancelled' ? 'cancelled' : 'supplement', detail);
@@ -729,6 +730,8 @@ export class Assistant {
             if (result.kind === 'denied' || result.kind === 'empty') feedback = { code: 'tool-result', message: result.kind === 'denied' ? '公开检索边界拒绝，未执行查询。请修正、澄清或说明限制。' : '本次未取得可用网页正文，不代表目标网站没有该内容。不要重复相同查询。' };
             if (result.kind === 'empty' && step === SEARCH_BUDGET.steps && !publicSearchFailed) { text = publicPageIncomplete ? publicFailureNotice() : '公开检索未取得可用资料，现有证据不足以回答。'; finished = true; return { done: true }; }
             if (result.kind !== 'evidence') return { done: false };
+            publicSearchDenied = false;
+            consecutivePublicQueryDenials = 0;
             evidence = addEvidence(result.evidence);
             if (step === SEARCH_BUDGET.steps) { text = publicSearchFailed || publicPageIncomplete ? publicFailureNotice() : '证据不足或已达到检索步数上限，暂时不知道。'; finished = true; return { done: true }; }
             if (result.evidence.some(item => item.url && item.locator !== SEARCH_EXCERPT_LOCATOR)) {

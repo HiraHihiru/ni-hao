@@ -34,13 +34,14 @@ for (const question of ['https://example.com/SECRET', 'C:\\private\\SECRET', 'sk
   });
 }
 
-test('choice clarification displays neutral text and persists exactly the displayed prompt', async () => {
-  const f = fixture(() => ({ kind: 'clarify', task: 'current', text: '入门版4个还是专业版12个？', options: ['入门版', '专业版'] }));
+test('choice clarification preserves prompt explanation and persists bounded displayed prompt', async () => {
+  const f = fixture(() => ({ kind: 'clarify', task: 'current', text: '不同版本并发上限不同，**请确认查询哪一个版本**？', options: ['入门版', '专业版'] }));
   try {
     await f.send('这个版本最多几个任务？');
-    assert.doesNotMatch(f.sent[0]!, /4|12/u);
+    assert.equal(f.sent[0], '不同版本并发上限不同，请确认查询哪一个版本？\n1. 入门版\n2. 专业版');
     const pending = f.store.observeConversation(JSON.stringify(['42', '101', '7'])).pending!;
     assert.equal(pending.prompt, f.sent[0]!.split('\n1.')[0]);
+    assert.ok(pending.prompt.length <= 500);
     assert.deepEqual(pending.options, ['入门版', '专业版']);
   } finally { f.store.close(); }
 });

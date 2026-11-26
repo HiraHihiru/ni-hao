@@ -37,10 +37,10 @@ test('actual Assistant replaces an unchecked multi-version draft with confirmed 
   const f = fixture(async () => clarify);
   try {
     await f.app.handle(event(1));
-    assert.deepEqual(f.sent, ['请确认你指的是以下哪个对象或条件。\n1. 入门版\n2. 专业版']);
+    assert.deepEqual(f.sent, ['你指的是哪个版本？\n1. 入门版\n2. 专业版']);
     assert.equal(f.resolutions.length, 1);
     assert.equal(f.store.readConversation(session).pending?.originalQuestion, question);
-    assert.equal(f.store.readConversation(session).pending?.prompt, '请确认你指的是以下哪个对象或条件。');
+    assert.equal(f.store.readConversation(session).pending?.prompt, '你指的是哪个版本？');
     assert.deepEqual(f.store.readConversation(session).pending?.options, clarify.options);
   } finally { f.store.close(); }
 });

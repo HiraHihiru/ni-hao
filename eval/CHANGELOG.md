@@ -2,6 +2,21 @@
 
 本文件记录 `apps/qqbot/eval/` 下各版本评测集的构建来源、结构调整和校准决策。冻结的 v0 合成基线 [cases.json](cases.json) 保持原样，不在此修改。
 
+## v1.9.0（2026-11-27）
+
+### 首因架构边界收口与 6 道脱敏真实群聊回归（4 -> 10）
+
+- 升级 `eval/deterministic.ts` 与 `eval/run.ts`：
+  - `finalActionKindSchema` 与 `FINAL_ACTION_KINDS` 纳入 `'self-info'`，支持在 `final-action-kind` 确定性断言中验证原生 `self_info` 终结动作。
+- 扩展 `eval/real-regression-v1.json`（4 题扩至 10 题，8 回合扩至 12 回合，6 条 rubric 扩至 14 条全确定性 `check`）：
+  - `real-reg-05-self-info-typo-and-selection`：末尾误触符号的模型自问直达可信配置。
+  - `real-reg-06-no-self-info-on-external-product`：外部产品默认模型询问检索本地资料并引用来源，不误用 `self-info`。
+  - `real-reg-07-followup-why-prior-reply`：对前一条回复追问“为什么/原因”允许 `contextual(conversation)` 正常解释，不误拒引用。
+  - `real-reg-08-followup-fact-check-requires-retrieval`：对前一条回复“准确吗/请重新查证”追问必须重新检索并用 `answered` 引用回答。
+  - `real-reg-09-long-question-web-followup-refinement`：超 160 字联网提问与基于已取网页证据的二次细化检索正常放行并引用网页作答。
+  - `real-reg-10-clarify-preserves-explanation-no-leak`：带选项 `clarify` 保留模型说明正文而不替换样板句，同时不泄漏候选答案数值。
+- 同步更新 `eval/coverage.json` 与 `eval/README.md`。
+
 ## v1.8.0（2026-11-26）
 
 ### 裁判长摘录窗口、原子语义拆分与删除确认解耦

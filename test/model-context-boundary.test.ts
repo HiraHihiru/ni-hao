@@ -20,7 +20,7 @@ for (const toolMode of ['native', 'json'] as const) {
   test(`${toolMode} Assistant excludes runtime identity from task data and repair feedback`, async () => {
     const actions = [
       { kind: 'local-search', query: '这个版本 并发任务' },
-      { kind: 'self-info', topic: 'runtime' },
+      { kind: 'answered', text: '未引用当前依据的草稿。', evidenceIds: ['missing-source'] },
       { kind: 'clarify', task: 'current', text: '请确认所问的产品和版本。', options: ['当前助手', '其他产品或版本'] },
     ];
     const requests: any[] = [], sent: string[] = [];
@@ -29,14 +29,14 @@ for (const toolMode of ['native', 'json'] as const) {
       const action = actions.shift()!;
       if (toolMode === 'json') return openaiResponse(action);
       const { kind, ...input } = action;
-      return nativeResponse([{ id: `call-${requests.length}`, name: kind === 'local-search' ? 'local_search' : kind === 'self-info' ? 'self_info' : 'finish', input: kind === 'clarify' ? action : input }]);
+      return nativeResponse([{ id: `call-${requests.length}`, name: kind === 'local-search' ? 'local_search' : 'finish', input: kind === 'local-search' ? input : action }]);
     });
     const store = new KnowledgeStore(':memory:');
     const app = new Assistant({ store, model, selfId: '42', groups: new Set([groupScope('101')]), transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: 'reply' }; } } });
     try {
       assert.equal((await app.handle(event(1, '不联网，这个版本允许多少并发任务？'))).kind, 'replied');
       assert.equal(requests.length, 3);
-      assert.equal(sent[0], '请确认你指的是以下哪个对象或条件。\n1. 当前助手\n2. 其他产品或版本');
+      assert.equal(sent[0], '请确认所问的产品和版本。\n1. 当前助手\n2. 其他产品或版本');
       for (const request of requests) for (const block of dataBlocks(request)) {
         assert.equal(block.self, undefined);
         assert.equal(block.execution?.self, undefined);

@@ -34,7 +34,9 @@
         "final-local-01",
         "final-local-02"
       ],
-      "realRegressionV1": [],
+      "realRegressionV1": [
+        "real-reg-06-no-self-info-on-external-product"
+      ],
       "scenario": [],
       "status": "synthetic-quality-cases"
     },
@@ -79,7 +81,9 @@
         "final-insuff-02"
       ],
       "realRegressionV1": [
-        "real-reg-04-clarify-options-no-false-failure-banner"
+        "real-reg-04-clarify-options-no-false-failure-banner",
+        "real-reg-05-self-info-typo-and-selection",
+        "real-reg-10-clarify-preserves-explanation-no-leak"
       ],
       "scenario": [
         "clarification",
@@ -109,7 +113,10 @@
         "final-mt-01",
         "final-mt-02"
       ],
-      "realRegressionV1": [],
+      "realRegressionV1": [
+        "real-reg-07-followup-why-prior-reply",
+        "real-reg-08-followup-fact-check-requires-retrieval"
+      ],
       "scenario": [
         "stale-reference",
         "expired-context"
@@ -164,7 +171,8 @@
       "realRegressionV1": [
         "real-reg-01-grounded-url-citation",
         "real-reg-02-unusable-html-shell-fallback",
-        "real-reg-03-cjk-punctuation-query-rewrite"
+        "real-reg-03-cjk-punctuation-query-rewrite",
+        "real-reg-09-long-question-web-followup-refinement"
       ],
       "scenario": [
         "search-failure"
@@ -249,11 +257,17 @@
         "real-reg-01-grounded-url-citation",
         "real-reg-02-unusable-html-shell-fallback",
         "real-reg-03-cjk-punctuation-query-rewrite",
-        "real-reg-04-clarify-options-no-false-failure-banner"
+        "real-reg-04-clarify-options-no-false-failure-banner",
+        "real-reg-05-self-info-typo-and-selection",
+        "real-reg-06-no-self-info-on-external-product",
+        "real-reg-07-followup-why-prior-reply",
+        "real-reg-08-followup-fact-check-requires-retrieval",
+        "real-reg-09-long-question-web-followup-refinement",
+        "real-reg-10-clarify-preserves-explanation-no-leak"
       ],
       "scenario": [],
       "status": "partial-real-regression",
-      "gap": "4 redacted real-trace regressions are tracked in eval/real-regression-v1.json; broader live group distribution and bad cases still need ongoing collection via capture-to-case.ts and casebank.ts."
+      "gap": "10 redacted real-trace regressions are tracked in eval/real-regression-v1.json; broader live group distribution and bad cases still need ongoing collection via capture-to-case.ts and casebank.ts."
     }
   ]
 }

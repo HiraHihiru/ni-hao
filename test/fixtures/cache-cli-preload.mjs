@@ -2,12 +2,14 @@ import net from 'node:net';
 import { appendFileSync } from 'node:fs';
 import { nativeResponse } from './openai-native-response.ts';
 import { openaiResponse } from './openai-response.ts';
+import { isTaskChoiceRequest, syntheticTaskChoiceResponse } from './task-choice-wire.ts';
 
 net.Socket.prototype.connect = function () { throw new Error('CACHE_FIXTURE_NETWORK_DENIED'); };
 globalThis.fetch = async (url, init) => {
   if (String(url) !== 'https://cache-model.invalid/responses') throw new Error('Unexpected cache fixture destination');
   const wire = JSON.parse(init.body);
   appendFileSync(process.env.QQBOT_CACHE_WIRE_LOG, JSON.stringify(wire) + '\n');
+  if (isTaskChoiceRequest(wire)) return syntheticTaskChoiceResponse(wire);
   const blocks = wire.input.filter(item => item.role === 'user').flatMap(item => Array.isArray(item.content) ? item.content.map(part => JSON.parse(part.text)) : [JSON.parse(item.content)]);
   const control = blocks.findLast(item => item.kind === 'control');
   const round = blocks.findLast(item => item.kind === 'round' && item.turn === control.turn);

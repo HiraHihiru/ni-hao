@@ -38,7 +38,7 @@ cp.spawnSync = (command, args, options) => {
  return { stdout: '', stderr: 'SECRET_MARKER', signal: null, ...result, ...(result.error ? {error: Object.assign(Error('SECRET_MARKER'), result.error)} : {}) };
 };
 syncBuiltinESMExports();`);
-    const child = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, '--input-type=module', '-e', "import * as api from './src/process-identity.ts'; console.log(JSON.stringify(api.observeProcessIdentity(process.pid)))"], { encoding: 'utf8', timeout: 10000 });
+    const child = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, '--input-type=module', '-e', "import * as api from './src/ops/process-identity.ts'; console.log(JSON.stringify(api.observeProcessIdentity(process.pid)))"], { encoding: 'utf8', timeout: 10000 });
     assert.equal(child.status, 0, child.stderr);
     assert.match(child.stderr, /IDENTITY_HOOK_HIT/);
     const observed = JSON.parse(child.stdout);

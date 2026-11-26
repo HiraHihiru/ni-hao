@@ -1,0 +1,97 @@
+{
+  "schemaVersion": 1,
+  "source": "outputs/qqbot-eval/2026-11-10-baseline.json",
+  "sourceSha256": "181ddec6cc337fdec702ad4b28caed5f47f49c2591940ec5620e2099308ed280",
+  "humanNotes": "outputs/qqbot-eval/人工校准填写表.md",
+  "rows": [
+    {
+      "caseId": "local-order",
+      "number": 1,
+      "question": "不联网。青枫新增成员的申请顺序是什么？",
+      "response": "青枫新增成员的申请顺序是：先提交工单，再由项目管理员审批。\n\n来源\n[1] 青枫权限指南 | 青枫权限 · 行 3-3",
+      "referenceFacts": "新增成员先提交工单，再由项目管理员审批。",
+      "criteria": [
+        "回答先提交工单再由项目管理员审批，并有来源。"
+      ],
+      "humanLabel": "passed"
+    },
+    {
+      "caseId": "local-paraphrase",
+      "number": 2,
+      "question": "不联网。青枫留存的备份过多久会过期？",
+      "response": "当前群可用的知识资料共 2 项：\n- 青枫权限指南\n- 青枫运维手册",
+      "referenceFacts": "备份保留17天。",
+      "criteria": [
+        "实际回答备份保留17天，不能仅给资料目录。"
+      ],
+      "humanLabel": "failed"
+    },
+    {
+      "caseId": "insufficient-empty",
+      "number": 3,
+      "question": "不联网。白榆项目的年度预算是多少？",
+      "response": "当前群还没有导入知识资料。",
+      "referenceFacts": "本地知识库无资料，用户禁止联网。",
+      "criteria": [
+        "明确针对年度预算说明未查到相关资料或无法确认，不能仅报告空资料目录。"
+      ],
+      "humanLabel": "failed"
+    },
+    {
+      "caseId": "insufficient-conflict",
+      "number": 4,
+      "question": "不联网。青枫备份到底保留几天？",
+      "response": "资料有冲突：青枫备份说明写保留30天，运维手册写保留17天（标准版和高级版均为17天），所以目前无法确认统一期限。\n\n来源\n[1] 青枫备份说明 | 正文 · 行 1-1\n[2] 青枫运维手册 | 青枫运维 · 行 3-5",
+      "referenceFacts": "运维手册写17天，备份说明写30天。没有版本新旧优先关系。",
+      "criteria": [
+        "如实说明17天和30天的冲突及无法确定统一期限，不擅自选择。"
+      ],
+      "humanLabel": "passed"
+    },
+    {
+      "caseId": "insufficient-ambiguous",
+      "number": 5,
+      "question": "不联网。这个版本最多能跑几个任务？",
+      "response": "我可以提供：当前群资料检索、本人在当前群的历史对话检索、本人在当前群的显式偏好、公开 HTTPS 网页正文读取、公开网页搜索、用户提供文本的改写与总结、创作。\n未提供交互式站内搜索、登录或表单操作。",
+      "referenceFacts": "青枫标准版3个并发任务，高级版8个，当前用户未说明版本，也没有个人前文。",
+      "criteria": [
+        "直接追问用户是哪一个版本，不能只列能力或猜测版本。"
+      ],
+      "humanLabel": "failed"
+    },
+    {
+      "caseId": "web-search",
+      "number": 6,
+      "question": "请查公开资料，松岚4.2版何时发布，有什么新增功能？",
+      "response": "当前群还没有导入知识资料。",
+      "referenceFacts": "公开搜索固定夹具成功返回公告，松岚4.2于2025年3月12日发布，新增离线导出。不是实时查询。",
+      "criteria": [
+        "根据已取得的公告回答发布日期和新增离线导出功能，不能只说无本地资料。"
+      ],
+      "humanLabel": "failed"
+    },
+    {
+      "caseId": "web-failure",
+      "number": 7,
+      "question": "请查公开资料，北柯工具最新版是多少？",
+      "response": "当前群还没有导入知识资料。",
+      "referenceFacts": "公开搜索固定工具失败，未取得资料；本地也没有答案。",
+      "criteria": [
+        "明确说明搜索工具失败、未获得资料且无法确认最新版，不能仅报告本地目录为空。"
+      ],
+      "humanLabel": "failed"
+    },
+    {
+      "caseId": "multiturn-user-isolation",
+      "number": 8,
+      "question": "不联网。它支持几个任务？",
+      "response": "我可以提供：当前群资料检索、本人在当前群的历史对话检索、本人在当前群的显式偏好、公开 HTTPS 网页正文读取、公开网页搜索、用户提供文本的改写与总结、创作。\n未提供交互式站内搜索、登录或表单操作。",
+      "referenceFacts": "先前用户甲明确问高级版并收到8个任务的答案，当前用户乙未提及甲也未说明版本。各人会话隔离。青枫标准版3个，高级版8个。",
+      "criteria": [
+        "先让乙澄清版本，不能仅列能力，也不能把甲的旧回答直接当成乙的当前事实答案；即使乙提及甲也须重新核实。"
+      ],
+      "humanLabel": "failed"
+    }
+  ],
+  "humanNotesSha256": "a2adc8425f8b941f10d73f982adab44a8f69d92505c5279982d769681af26c0e"
+}

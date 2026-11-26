@@ -5,12 +5,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { KnowledgeStore } from '../src/store.ts';
-import { groupScope } from '../src/domain.ts';
-import type { Question } from '../src/domain.ts';
-import { MEMORY_TTL_MS, memoryScope, memorySnapshotSchema, parseMemoryCommand, renderMemoryResult } from '../src/memory.ts';
-import type { MemoryScope } from '../src/memory.ts';
-import { conversationKey } from '../src/conversation.ts';
+import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { groupScope } from '../src/agent/domain.ts';
+import type { Question } from '../src/agent/domain.ts';
+import { MEMORY_TTL_MS, memoryScope, memorySnapshotSchema, parseMemoryCommand, renderMemoryResult } from '../src/memory/memory.ts';
+import type { MemoryScope } from '../src/memory/memory.ts';
+import { conversationKey } from '../src/memory/conversation.ts';
 
 const now = 1_800_000_000_000;
 const owner: MemoryScope = { selfId: '42', group: groupScope('101'), senderId: '7' };

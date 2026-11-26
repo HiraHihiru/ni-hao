@@ -9,12 +9,12 @@ import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { sourceRevision, type CaptureBody } from '../src/turn-capture.ts';
-import { Assistant } from '../src/assistant.ts';
-import { KnowledgeStore } from '../src/store.ts';
-import { DemoModel } from '../src/model.ts';
-import { groupScope } from '../src/domain.ts';
-import { sendResultSchema } from '../src/send-diagnostic.ts';
+import { sourceRevision, type CaptureBody } from '../src/ops/turn-capture.ts';
+import { Assistant } from '../src/agent/assistant.ts';
+import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { DemoModel } from '../src/model/model.ts';
+import { groupScope } from '../src/agent/domain.ts';
+import { sendResultSchema } from '../src/ops/send-diagnostic.ts';
 
 const canary = 'PRIVATE_QUESTION_URL_PROMPT_HISTORY_CANARY';
 const echo = 'onebot-m012ab-1';

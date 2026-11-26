@@ -7,11 +7,11 @@ import { join } from 'node:path';
 import { syntheticEnv } from './fixtures/synthetic-env.ts';
 import { spawn } from 'node:child_process';
 import { WebSocketServer } from 'ws';
-import { KnowledgeStore } from '../src/store.ts';
-import { groupScope } from '../src/domain.ts';
-import { DemoModel } from '../src/model.ts';
-import { startRuntime } from '../src/runtime.ts';
-import type { ModelResult } from '../src/domain.ts';
+import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { groupScope } from '../src/agent/domain.ts';
+import { DemoAgentModel } from '../src/model/model.ts';
+import { startRuntime } from '../src/onebot/runtime.ts';
+import type { ModelResult } from '../src/agent/domain.ts';
 
 function mention(id: number, group = 101, text = 'Agent memory 长期记忆是什么？') {
   return { post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: id, group_id: group, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text } }] };
@@ -24,7 +24,14 @@ test('a real local OneBot socket completes scoped question, citation and duplica
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(server, 'listening');
   const address = server.address(); assert(address && typeof address !== 'string');
-  const runtime = await startRuntime({ store, model: new DemoModel(), group: groupScope('101'), selfId: '42', token: 'synthetic-token', url: `ws://127.0.0.1:${address.port}` });
+  const model = new class extends DemoAgentModel {
+    override async act(...args: Parameters<DemoAgentModel['act']>) {
+      const action = await super.act(...args);
+      if (action.kind === 'answered') action.text = '### **定位**\n长期记忆保存**跨会话信息**。MCP 和 CLI 保持原样。\n**核心主张：别把"原样"当成指令**\nMCP**支持调用**，**C++**/Python 均可。\n\n```js\nconst area = width ** 2;\n```';
+      return action;
+    }
+  }();
+  const runtime = await startRuntime({ store, model, group: groupScope('101'), selfId: '42', token: 'synthetic-token', url: `ws://127.0.0.1:${address.port}` });
   const socket = [...server.clients][0]!;
   const replies: string[] = [];
   let finish!: () => void;
@@ -42,6 +49,10 @@ test('a real local OneBot socket completes scoped question, citation and duplica
     socket.send(JSON.stringify(mention(1, 102))); socket.send(JSON.stringify(mention(9)));
     await completed;
     assert.equal(replies.length, 2); assert.match(replies[0]!, /来源/); assert.match(replies[0]!, /Agent memory/); assert.match(replies[0]!, /跨会话/);
+    assert.match(replies[0]!, /^定位\n长期记忆保存跨会话信息。MCP 和 CLI 保持原样。/u);
+    assert.match(replies[0]!, /\n核心主张：别把"原样"当成指令\n/u);
+    assert.match(replies[0]!, /\nMCP支持调用，C\+\+\/Python 均可。\n/u);
+    assert.match(replies[0]!, /const area = width \*\* 2;/u);
   } finally { await runtime.close(); for (const peer of server.clients) peer.terminate(); await new Promise<void>(resolve => server.close(() => resolve())); store.close(); rmSync(directory, { recursive: true, force: true }); }
 });
 

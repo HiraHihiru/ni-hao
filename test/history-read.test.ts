@@ -1,13 +1,14 @@
+import { syntheticReadyTaskChoice } from './fixtures/task-choice.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { KnowledgeStore } from '../src/store.ts';
-import { Assistant } from '../src/assistant.ts';
-import { groupScope } from '../src/domain.ts';
-import { memoryScope } from '../src/memory.ts';
-import { OpenAIModel } from '../src/model.ts';
-import { PromptTurn, promptHandle } from '../src/prompt-context.ts';
+import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { Assistant } from '../src/agent/assistant.ts';
+import { groupScope } from '../src/agent/domain.ts';
+import { memoryScope } from '../src/memory/memory.ts';
+import { OpenAIModel } from '../src/model/model.ts';
+import { PromptTurn, promptHandle } from '../src/agent/prompt-context.ts';
 import { openaiResponse } from './fixtures/openai-response.ts';
-import { modelRequestSettings } from '../src/model-settings.ts';
+import { modelRequestSettings } from '../src/model/model-settings.ts';
 
 test('model history read is limited to current scoped hits and supports expanded recall', async () => {
   const store = new KnowledgeStore(':memory:');
@@ -18,7 +19,7 @@ test('model history read is limited to current scoped hits and supports expanded
   store.confirmSent(q, '42', undefined, Date.now(), { text: '已确认的旧答复', messageId: 'receipt', evidenceIds: [] });
   let calls = 0;
   try {
-    const app = new Assistant({ store, selfId: '42', groups: new Set([group]), transport: { async send() { return { kind: 'confirmed', messageId: 'reply' }; } }, model: {
+    const app = new Assistant({ store, selfId: '42', groups: new Set([group]), transport: { async send() { return { kind: 'confirmed', messageId: 'reply' }; } }, model: { resolveTask: syntheticReadyTaskChoice,
       async answer() { return { kind: 'unknown' }; },
       async act(_question, _evidence, _step, context) {
         calls++;
@@ -34,10 +35,10 @@ test('model history read is limited to current scoped hits and supports expanded
     let handle = promptHandle('old', hits[0]!.id);
     const model = new OpenAIModel({ apiKey: 'synthetic', model: 'gpt-6-luna', baseUrl: 'https://example.invalid' }, async () => openaiResponse({ kind: 'history-read', id: handle }));
     const turn = new PromptTurn({ format: model.promptIdentity, revision: 0, key: 'new', question: '展开', preferences: [], conversation: { history: [] } });
-    const prompt = turn.request([], hits, { toolsUsed: [], step: 1 });
-    assert.equal((await model.act('展开', [], 1, { toolsUsed: [], recalled: hits, prompt })).kind, 'invalid');
+    const prompt = turn.request([], hits, { toolPolicy: { publicWeb: 'allowed' as const }, toolsUsed: [], step: 1 });
+    assert.equal((await model.act('展开', [], 1, { toolPolicy: { publicWeb: 'allowed' as const }, toolsUsed: [], recalled: hits, prompt })).kind, 'invalid');
     handle = promptHandle(prompt.turn, hits[0]!.id);
-    assert.deepEqual(await model.act('展开', [], 1, { toolsUsed: [], recalled: hits, prompt }), { kind: 'history-read', id: hits[0]!.id });
+    assert.deepEqual(await model.act('展开', [], 1, { toolPolicy: { publicWeb: 'allowed' as const }, toolsUsed: [], recalled: hits, prompt }), { kind: 'history-read', id: hits[0]!.id });
   } finally { store.close(); }
 });
 

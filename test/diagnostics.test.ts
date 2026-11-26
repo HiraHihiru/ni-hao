@@ -5,18 +5,18 @@ import { backup, DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { groupScope } from '../src/domain.ts';
-import type { RuntimeDiagnosticSnapshot } from '../src/domain.ts';
-import { databaseIdentity, KnowledgeStore } from '../src/store.ts';
-import { diagnose, classifyRuntime } from '../src/diagnostics.ts';
-import { modelAcceptance } from '../src/model-acceptance.ts';
-import { Assistant } from '../src/assistant.ts';
-import { DemoModel } from '../src/model.ts';
-import { startRuntime } from '../src/runtime.ts';
+import { groupScope } from '../src/agent/domain.ts';
+import type { RuntimeDiagnosticSnapshot } from '../src/agent/domain.ts';
+import { databaseIdentity, KnowledgeStore } from '../src/knowledge/store.ts';
+import { diagnose, classifyRuntime } from '../src/ops/diagnostics.ts';
+import { modelAcceptance } from '../src/model/model-acceptance.ts';
+import { Assistant } from '../src/agent/assistant.ts';
+import { DemoModel } from '../src/model/model.ts';
+import { startRuntime } from '../src/onebot/runtime.ts';
 import { WebSocketServer } from 'ws';
 import { setTimeout as delay } from 'node:timers/promises';
-import { observeProcessIdentity } from '../src/process-identity.ts';
-import { SEARCH_TRACE_LIMIT } from '../src/search-budget.ts';
+import { observeProcessIdentity } from '../src/ops/process-identity.ts';
+import { SEARCH_TRACE_LIMIT } from '../src/knowledge/search-budget.ts';
 
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), 'qqbot-diagnostics-'));
@@ -27,20 +27,22 @@ function fixture() {
   return { directory, database, store, group, close() { store.close(); rmSync(directory, { recursive: true, force: true }); } };
 }
 
-test('diagnose missing and legacy databases is read-only and reports no trace', () => {
+test('diagnose missing and legacy databases is read-only and reads available traces', () => {
   const directory = mkdtempSync(join(tmpdir(), 'qqbot-readonly-'));
   const missing = join(directory, 'missing.sqlite');
   assert.equal(diagnose(missing, '101', '9').status, 'not-recorded');
   assert.deepEqual(readdirSync(directory), []);
   const db = new DatabaseSync(join(directory, 'legacy.sqlite'));
   db.exec("CREATE TABLE messages(key TEXT PRIMARY KEY,scope TEXT,message_id TEXT,state TEXT,attempts INTEGER); INSERT INTO messages VALUES('42:101:9','101','9','sent',1)");
+  db.exec(`CREATE TABLE message_diagnostics(message_key TEXT, sequence INTEGER, stage TEXT, result TEXT, duration_ms INTEGER, evidence_ids TEXT, error_category TEXT, recorded_at INTEGER);
+    INSERT INTO message_diagnostics VALUES('42:101:9', 1, 'supplement', 'failed', 3, '[]', 'supplement', 10)`);
   db.close();
   const filesBefore = readdirSync(directory).sort();
   const bytesBefore = readFileSync(join(directory, 'legacy.sqlite'));
   const result = diagnose(join(directory, 'legacy.sqlite'), '101', '9');
   assert.equal(result.status, 'recorded');
   assert.equal(result.ledgerState, 'sent');
-  assert.deepEqual(result.stages, []);
+  assert.deepEqual(result.stages, [{ stage: 'supplement', result: 'failed', durationMs: 3, evidenceIds: [], recordedAt: 10, errorCategory: 'supplement' }]);
   assert.equal(result.process, 'unknown');
   assert.deepEqual(readFileSync(join(directory, 'legacy.sqlite')), bytesBefore);
   assert(!filesBefore.includes('legacy.sqlite.runlock.sqlite'));

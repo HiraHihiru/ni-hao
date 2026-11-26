@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
-import { observeProcessIdentity } from '../src/process-identity.ts';
+import { observeProcessIdentity } from '../src/ops/process-identity.ts';
 
 function identity(pid: number) {
   const observation = observeProcessIdentity(pid);

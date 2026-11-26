@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { KnowledgeStore } from '../src/store.ts';
-import { groupScope } from '../src/domain.ts';
-import { importQa, importLinks } from '../src/importer.ts';
-import { PublicHttpFetcher } from '../src/public-web.ts';
-import type { HttpDial } from '../src/public-web.ts';
+import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { groupScope } from '../src/agent/domain.ts';
+import { importQa, importLinks } from '../src/knowledge/importer.ts';
+import { PublicHttpFetcher } from '../src/knowledge/public-web.ts';
+import type { HttpDial } from '../src/knowledge/public-web.ts';
 
 test('curated Q&A import updates stored knowledge and preserves the original reference', () => {
   const directory = mkdtempSync(join(tmpdir(), 'qa-test-'));

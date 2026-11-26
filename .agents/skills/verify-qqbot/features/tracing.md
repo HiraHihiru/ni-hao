@@ -1,5 +1,7 @@
 # 私有轨迹与捕获回放
 
+schema 11 保留 `resolve-task` 端口，并采用仅持久化对话块的缓存生命周期，按实际顺序保存确认输入、结果或安全失败。摘要统计包含该端口，安全阶段展示包含 `task-resolution`。严格回放消费实际确认记录并比较发送与会话状态；旧 1–10 仅查看。`test/turn-capture.test.ts` 验证确认 ready、clarify、失败及顺序篡改。
+
 维护范围为 core 离线行为。运行前执行 `scripts/preflight.mjs --scope core`。默认完整验证会通过 `test/*.test.ts` 包含下列测试，不读取生产数据库或真实模型凭据。
 
 | 入口 | 证明与边界 |
@@ -15,7 +17,7 @@
 
 `test/fixtures/synthetic-env.ts` 与主验证 helper 清除继承的 `QQBOT_TRACE_*`。独立 live web-case 同样移除这些变量，避免沿用个人采集配置。
 
-严格回放要求源码摘要匹配的 schema 6。schema 1、2、3、4、5 仍可查看。回复解释的当前引用和补充服务的固定失败详情随依赖输入、输出一并捕获；回放仍比较应用行为，不重放供应商生成。新版摘要展示安全数值 `modelUsage` 和 `modelProgress`，不包含提示词、推理文本或资料正文。`test/prompt-cache-cli.test.ts` 验证带精确提示词块的跨轮捕获和严格回放；`test/turn-capture.test.ts` 覆盖时间线、游标与浏览状态的隔离恢复和比较。
+严格回放要求源码摘要匹配的 schema 11。schema 1、2、3、4、5、6、7、8、9、10 仍可查看。回复解释的当前引用和补充服务的固定失败详情随依赖输入、输出一并捕获；回放仍比较应用行为，不重放供应商生成。新版摘要展示安全数值 `modelUsage` 和 `modelProgress`，不包含提示词、推理文本或资料正文。`test/prompt-cache-cli.test.ts` 验证带精确提示词块的跨轮捕获和严格回放；`test/turn-capture.test.ts` 覆盖时间线、游标与浏览状态的隔离恢复和比较。
 
 完整 `run` 成功后，`features.json` 的 `tracing.captureAndReplay` 与 `tracing.sdkUsageAndPrivacy` 记录行为套件的合成依赖覆盖；`tracing.phoenixPlatform` 与 `tracing.liveCollection` 保留未驱动状态。前两项不能作为后两项验收通过的依据。
 

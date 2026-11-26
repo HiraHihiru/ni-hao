@@ -1,13 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { OpenAIModel } from '../src/model.ts';
-import { modelRequestSettings } from '../src/model-settings.ts';
+import { OpenAIModel } from '../src/model/model.ts';
+import { modelRequestSettings } from '../src/model/model-settings.ts';
 import { nativeResponse } from './fixtures/openai-native-response.ts';
 import { openaiResponse } from './fixtures/openai-response.ts';
-import type { AgentContext } from '../src/domain.ts';
+import type { AgentContext } from '../src/agent/domain.ts';
+import { PromptTurn } from '../src/agent/prompt-context.ts';
+import { Assistant } from '../src/agent/assistant.ts';
+import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { groupScope } from '../src/agent/domain.ts';
 
 const config = { apiKey: 'fixture-key', model: 'gpt-6-luna', baseUrl: 'https://fixture.invalid/v1', toolMode: 'native' as const };
-const context: AgentContext = { toolsUsed: [], self: { provider: 'openai', configuredModel: 'gpt-6-luna', capabilities: ['local-search'] } };
+const context: AgentContext = { toolPolicy: { publicWeb: 'allowed' as const }, toolsUsed: [] };
 function fixture(responses: Response[]) {
   const requests: Record<string, any>[] = [];
   const model = new OpenAIModel(config, async (_input, init) => {
@@ -17,6 +21,43 @@ function fixture(responses: Response[]) {
     return response;
   });
   return { model, requests };
+}
+
+test('Assistant sends per-turn public web permission to the real native SDK toolset', async () => {
+  const { model, requests } = fixture([
+    nativeResponse([{ id: 'offline', name: 'finish', input: { kind: 'chat', text: '你好。' } }]),
+    nativeResponse([{ id: 'online', name: 'finish', input: { kind: 'chat', text: '你好。' } }]),
+  ]);
+  const store = new KnowledgeStore(':memory:');
+  const app = new Assistant({ store, model, selfId: '42', groups: new Set([groupScope('101')]), transport: { async send() { return { kind: 'confirmed', messageId: 'reply' }; } } });
+  try {
+    for (const [index, text] of ['不要联网，你好', '请搜索，你好'].entries()) {
+      const result = await app.handle({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: index + 1, group_id: 101, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text } }] });
+      assert.equal(result.kind, 'replied');
+    }
+    assert.deepEqual(requests[0]!.tools.map((item: any) => item.name), ['local_search', 'history_search', 'history_read', 'source_list', 'finish']);
+    assert.deepEqual(requests[1]!.tools.map((item: any) => item.name), ['local_search', 'public_search', 'history_search', 'history_read', 'read_url', 'source_list', 'finish']);
+    for (const [index, publicWeb] of ['forbidden', 'allowed'].entries()) {
+      const blocks = requests[index]!.input.filter((item: any) => item.role === 'user').flatMap((item: any) => item.content.map((part: any) => JSON.parse(part.text)));
+      assert.deepEqual(blocks.filter((item: any) => item.kind === 'control').at(-1).execution.toolPolicy, { publicWeb });
+    }
+  } finally { store.close(); }
+});
+
+for (const withPrompt of [false, true]) {
+  test(`JSON SDK receives current policy on opposite consecutive turns with PromptTurn=${withPrompt}`, async () => {
+    const requests: any[] = [];
+    const model = new OpenAIModel({ ...config, toolMode: 'json' }, async (_input, init) => { requests.push(JSON.parse(String(init?.body))); return openaiResponse({ kind: 'unknown' }); });
+    const turn = new PromptTurn({ format: model.promptIdentity, revision: 0, key: 'first', question: 'question', preferences: [], conversation: { history: [] } });
+    for (const publicWeb of ['forbidden', 'allowed'] as const) {
+      const current = { ...context, toolPolicy: { publicWeb } };
+      await model.forTurn().act!('question', [], 1, { ...current, ...(withPrompt ? { prompt: turn.request([], [], { ...current, step: 1 }) } : {}) });
+    }
+    for (const [index, publicWeb] of ['forbidden', 'allowed'].entries()) {
+      const blocks = requests[index]!.input.filter((item: any) => item.role === 'user').flatMap((item: any) => item.content.map((part: any) => JSON.parse(part.text)));
+      assert.deepEqual(blocks.filter((item: any) => item.kind === 'control' || item.execution).at(-1).execution.toolPolicy, { publicWeb });
+    }
+  });
 }
 
 test('native SDK sends real schemas and pairs retrieval and rejected finish call IDs', async () => {
@@ -33,7 +74,7 @@ test('native SDK sends real schemas and pairs retrieval and rejected finish call
   assert.equal(requests[0]?.stream, true);
   assert.equal(requests[0]?.tool_choice, 'required');
   assert.equal(requests[0]?.parallel_tool_calls, false);
-  assert.deepEqual(requests[0]?.tools.map((tool: any) => tool.name), ['local_search', 'public_search', 'history_search', 'history_read', 'read_url', 'self_info', 'source_list', 'finish']);
+  assert.deepEqual(requests[0]?.tools.map((tool: any) => tool.name), ['local_search', 'public_search', 'history_search', 'history_read', 'read_url', 'source_list', 'finish']);
   assert.ok(requests[0]?.tools.every((tool: any) => tool.parameters && tool.strict === false));
   const second = requests[1]?.input;
   assert.ok(second.some((item: any) => item.type === 'function_call' && item.call_id === 'call_search'));
@@ -60,7 +101,7 @@ test('turn adapters never share native transcripts', async () => {
     nativeResponse([{ id: 'private_turn_b', name: 'self_info', input: { topic: 'runtime' } }]),
   ]);
   await model.forTurn().act!('first', [], 1, context);
-  await model.forTurn().act!('second', [], 1, context);
+  await model.forTurn().act!('你是什么模型？', [], 1, context);
   assert.ok(!JSON.stringify(requests[1]).includes('private_turn_a'));
   assert.ok(!JSON.stringify(requests[1]).includes('first'));
 });

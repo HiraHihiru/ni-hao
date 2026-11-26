@@ -12,7 +12,15 @@
     "start": "node src/cli.ts",
     "demo": "node scripts/demo.mjs",
     "verify": "node .agents/skills/verify-qqbot/scripts/verify.mjs run",
-    "verify:fast": "node scripts/verify-fast.mjs"
+    "verify:fast": "node scripts/verify-fast.mjs",
+    "eval": "node eval/run.ts",
+    "eval:lint": "node eval/lint.ts",
+    "eval:check": "node eval/check.ts",
+    "eval:guard": "node eval/rule-guard.ts",
+    "eval:ledger": "node eval/ledger.ts",
+    "eval:scenario": "node scenario-pilot/run.mjs",
+    "test:scenario": "node --test --test-concurrency=1 scenario-pilot/test/*.test.mjs",
+    "test:web-regression": "node --test test/public-web.test.ts test/supplement-failure.test.ts test/citation-boundary.test.ts test/tool-failure-notice.test.ts"
   },
   "devDependencies": {
     "@types/node": "24.19.2",

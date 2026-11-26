@@ -74,6 +74,6 @@ try {
   assert(!stopFailed, 'Could not terminate the owned launcher tree');
   assert(!child?.pid || exited, 'Owned launcher survived teardown');
 }
-const { RuntimeLease } = await import(pathToFileURL(join(app, 'src/runtime-lease.ts')).href);
+const { RuntimeLease } = await import(pathToFileURL(join(app, 'src/ops/runtime-lease.ts')).href);
 const lease = new RuntimeLease(database); lease.close();
 console.log(JSON.stringify({ status: 'VERIFIED_LOCAL_LAUNCHER', connected, ready, authenticatedConnections, logRetained: existsSync(join(evidence, 'windows-launcher.log')), ownedTreeExited: exited, runtimeLeaseReleased: true, modelRequests: 0, qqMessagesSent: 0, transport: 'local OneBot fixture; not NapCat' }));

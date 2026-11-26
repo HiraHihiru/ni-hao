@@ -1,10 +1,12 @@
 import net from 'node:net';
 import { nativeResponse } from './openai-native-response.ts';
+import { isTaskChoiceRequest, syntheticTaskChoiceResponse } from './task-choice-wire.ts';
 
 net.Socket.prototype.connect = function () { throw new Error('FOLLOWUP_FIXTURE_NETWORK_DENIED'); };
 globalThis.fetch = async (url, init) => {
   if (String(url) !== 'https://followup-model.invalid/responses') throw new Error('Unexpected fixture destination');
   const wire = JSON.parse(init.body);
+  if (isTaskChoiceRequest(wire)) return syntheticTaskChoiceResponse(wire);
   const blocks = wire.input.filter(item => item.role === 'user').flatMap(item => item.content.map(part => JSON.parse(part.text)));
   const control = blocks.findLast(item => item.kind === 'control');
   const round = blocks.findLast(item => item.kind === 'round' && item.turn === control.turn);

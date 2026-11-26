@@ -54,7 +54,7 @@ function Test-Ownership($Receipt, $Status) {
 function Finalize-Stop($Receipt) {
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     do {
-        $result = Invoke-Node -Arguments @((Join-Path $qqApp 'src/ops-runtime.ts'), 'finalize-stop', $qqManifest.database, ($Receipt | ConvertTo-Json -Compress))
+        $result = Invoke-Node -Arguments @((Join-Path $qqApp 'src/ops/ops-runtime.ts'), 'finalize-stop', $qqManifest.database, ($Receipt | ConvertTo-Json -Compress))
         if ($result.kind -eq 'stopped') { return }
         if ($result.kind -ne 'lease-unavailable') { $script:qqCode = 'STOP_FINALIZATION_FAILED'; throw 'stop finalization failed' }
         Start-Sleep -Milliseconds 100
@@ -250,7 +250,7 @@ namespace QqOps {
             while (-not $qqTicket.Exited -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
             if (-not $qqTicket.Exited -or -not [IO.File]::Exists($resultPath) -or (Get-Item -LiteralPath $resultPath).Length -gt 16384) { throw 'model failed' }
             $qqTicket.Dispose(); $qqTicket = $null
-            $sanitize = 'import fs from "node:fs";import {sanitizeFailure} from "./src/model-failure.ts";const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));if(r.schemaVersion!==1||!["passed","failed"].includes(r.status))process.exit(1);const report={schemaVersion:1,status:r.status,checks:{answerTerms:r.checks?.answerTerms===true,citations:r.checks?.citations===true,expectedSource:r.checks?.expectedSource===true},evidenceIds:Array.isArray(r.evidenceIds)?r.evidenceIds.filter(x=>typeof x==="string"&&/^[a-zA-Z0-9:_-]{1,100}$/.test(x)).slice(0,20):[]};const failure=sanitizeFailure(r.failure);if(failure)report.failure=failure;console.log(JSON.stringify(report));'
+            $sanitize = 'import fs from "node:fs";import {sanitizeFailure} from "./src/model/model-failure.ts";const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));if(r.schemaVersion!==1||!["passed","failed"].includes(r.status))process.exit(1);const report={schemaVersion:1,status:r.status,checks:{answerTerms:r.checks?.answerTerms===true,citations:r.checks?.citations===true,expectedSource:r.checks?.expectedSource===true},evidenceIds:Array.isArray(r.evidenceIds)?r.evidenceIds.filter(x=>typeof x==="string"&&/^[a-zA-Z0-9:_-]{1,100}$/.test(x)).slice(0,20):[]};const failure=sanitizeFailure(r.failure);if(failure)report.failure=failure;console.log(JSON.stringify(report));'
             $report = Invoke-Node -Arguments @('--input-type=module', '-e', $sanitize, $resultPath)
             if ($report.status -eq 'failed') {
                 Write-Result @{ schemaVersion = 1; ok = $false; action = $Action; code = 'MODEL_CHECK_FAILED'; report = $report }

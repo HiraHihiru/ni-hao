@@ -7,8 +7,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { WebSocketServer } from 'ws';
-import { diagnose } from '../src/diagnostics.ts';
-import { RuntimeLease } from '../src/runtime-lease.ts';
+import { diagnose } from '../src/ops/diagnostics.ts';
+import { RuntimeLease } from '../src/ops/runtime-lease.ts';
 import { syntheticEnv } from './fixtures/synthetic-env.ts';
 
 type OpsReport = {

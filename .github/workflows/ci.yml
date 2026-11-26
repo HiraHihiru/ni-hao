@@ -19,7 +19,44 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: npm run verify
+      - run: npm run eval:check
+      - name: Check eval rules against PR base
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE_REF: ${{ github.base_ref }}
+        shell: bash
+        run: node eval/rule-guard.ts --base "origin/$PR_BASE_REF" --allow-missing-base
+      - run: node --import ./.agents/skills/verify-qqbot/scripts/network-guard.mjs eval/run.ts --dry-run --suite eval/real-regression-v1.json --out outputs/qqbot-verification/ci-real-regression-dry.json
+        env:
+          QQBOT_VERIFY_NETWORK: strict
+      - run: npm run demo
+      - name: Preserve verification evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: verification-${{ matrix.os }}
+          path: outputs/qqbot-verification/
+          if-no-files-found: ignore
+
+  scenario:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -29,12 +66,15 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - run: npm ci --ignore-scripts
-      - run: npm run verify
-      - run: npm run demo
-      - name: Preserve verification evidence
+      - run: npm --prefix scenario-pilot ci --ignore-scripts --no-audit --no-fund
+      - run: npm --prefix scenario-pilot test
+      - run: node --import ./.agents/skills/verify-qqbot/scripts/network-guard.mjs scenario-pilot/run.mjs --dry-run --out outputs/qqbot-scenario/ci-dry.json
+        env:
+          QQBOT_VERIFY_NETWORK: strict
+      - name: Preserve Scenario evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: verification-${{ matrix.os }}
-          path: outputs/qqbot-verification/
+          name: scenario-${{ matrix.os }}
+          path: outputs/qqbot-scenario/
           if-no-files-found: ignore

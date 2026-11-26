@@ -5,11 +5,11 @@
 ## Sub-features
 
 - `public-link-import` import-links 获取公开页面并入库。
-- `web-supplement` 本地资料不足时使用搜索和网页证据回答。
+- `web-supplement` 未给 URL 且未明确要求联网时先执行本地优先门控（`localFirstPending`）；本公司或群内私有制度在本地空检时禁止公开搜索。明确公开问题本地资料不足时再使用搜索和网页证据回答。公开补充对单页抓取设 12 秒上限；候选页都读不到正文时，可使用 Tavily 同次搜索返回的摘录，引用标明原网页未读取。摘录必须直接支持所述事实。
 - `public-page-body` HTML 优先提取顶层 main 或 role=main 正文；没有时保留全部顶层 article，再回退到 body。移除导航等模板内容，嵌套正文不重复。
 - `web-excerpt` 联网补充从完整正文选择相关片段，并保留分散覆盖；每页最多 6000 字符，避免只取开头而漏掉后段依据。
-- `web-boundary` 查询词投影、地址检查、跳转、响应上限和错误分类。
-- `read-url` 先读取当前问题明确提供的公开 HTTPS URL，也允许模型续读本轮已返回的网页。每轮最多两个 URL、四个不同片段，每段最多 6000 字符，每页保留最多 48000 字符。读取失败或不完整时明确说明。
+- `web-boundary` 查询词投影、地址检查、跳转、响应上限和错误分类。逐候选诊断记录序号、失败码及可用的 HTTP 状态。Cloudflare 挑战响应、浏览器升级占位壳与无效空壳页（`isUnusableWebPage`）不进入正文证据。检索被边界拒绝后在 `unknown` 或步数耗尽时返回 `publicDeniedNotice`，与服务故障通知区分。
+- `read-url` 先读取当前问题明确提供的公开 HTTPS URL，也允许模型续读本轮公开搜索成功抓取（非仅搜索摘录）的网页；当 `supplement` 返回网页节选时，工具反馈会提示模型按需调用 `read-url`（可带 `offset`）续读缺失章节。概览请求会读完预算内的短页，并取长页的代表性片段。具体问题优先读取匹配的段落。每轮最多两个 URL、四个不同片段，每段最多 6000 字符，每页保留最多 48000 字符。部分覆盖在回答开头说明，同页引用合并展示；读取失败通过 `describeUrlReadFailure` 输出自然中文说明并保留括号内错误码（`challenge`、`timeout`、`network`、`no-readable-text`、`http-status`）。
 
 ## How to get to it (user POV)
 
@@ -29,11 +29,13 @@ Preconditions:
 - 在 tests 输出核对 `test/public-web.test.ts` 的五项正文回归均通过：长文章后段与纯文本尾段进入证据、main 不被前置 teaser article 遮蔽、main 内后续 article 不丢失、无 main 时保留全部顶层 article 且嵌套不重复。长页场景还须保持每条摘录不超过 6000 字符、对外查询只含允许的公共词。
 - 核对 `test/search-cli.test.ts` 的三个实际 CLI 场景：长问题向搜索入口传入短查询；四轮搜索后读取五个超过 512 KiB 的合成页面并保留每条不超过 6000 字符的证据；运行中的公开请求随关闭信号取消，且不发送群回复。模型、DNS、搜索和页面响应均为合成边界，取消用例的 OneBot 仅为本机回环夹具，不证明真实联网或 QQ 已通过。
 - 查看 `features.json`。`capturedTransportOfflineQa` 表示假网络下的真实问答链路通过；publicLinkImport 必须为 NOT_DRIVEN_REQUIRES_PUBLIC_NETWORK，liveSearch 必须为 NOT_DRIVEN_REQUIRES_TAVILY，liveReplay 必须为 NOT_DRIVEN_REQUIRES_PROVIDER_CREDENTIALS，不能据离线结果改为 VERIFIED。
-- 需要真实搜索联调时显式执行 `node .agents/skills/verify-qqbot/scripts/web-case.mjs --live`。它只跑一个用例的一次 replay，不加 `--demo`，保留 provider 环境并清除 `ONEBOT_*`；核对用例声明的必需概念词（公开代表用例为 `最小权限`）和至少一个实际引用的公开 HTTPS 来源，不要求夹具措辞或 URL，也不额外抓取引用页面。
+- 需要真实搜索联调时显式执行 `node .agents/skills/verify-qqbot/scripts/web-case.mjs --live`。它只跑一个用例的一次 replay，不加 `--demo`，保留 provider 环境并清除 `ONEBOT_*` 与 `QQBOT_TRACE_*`；核对用例声明的必需概念词（公开代表用例为 `最小权限`）和至少一个实际引用的公开 HTTPS 来源，不要求夹具措辞或 URL，也不额外抓取引用页面。
 - 需要真实联调时先按应用 `docs/configuration.md` 配置仓库外凭据，再使用实际 import-links 与不带 demo 的 replay。捕获命令、入库后的只读状态、实际回答及其可访问来源。
 - 搜索服务超时、读取失败与无可靠信息分别取证。没有足够资料或有效服务前提时报告阻塞原因，不改成纯知识库问题让它通过。
 
 ## Gotchas
+
+- 待办是为维基媒体请求配置 `User-Agent`，其中包含可识别的 Bot 名称、版本和项目联系渠道，再用获准的公开 URL 单独验证。参见[维基媒体访问策略](https://www.mediawiki.org/wiki/Wikimedia_APIs/Access_policy)。
 
 - 链接导入需要公开网络，但不需要 Tavily 凭据。搜索补充需要 Tavily，二者的缺失前提不同。
 - 本地假搜索与假 DNS 是生产网络边界替身，不是已经接入真实搜索服务的证据。默认 `web-case` 通过只证明 Assistant 到抓取器的真实代码链路，不证明 Tavily 账户或真实网页可用。
@@ -47,4 +49,4 @@ Preconditions:
 
 离线问答验收按证据、来源、回答和预算判定，不要求固定搜索词或模型调用位置。动态查询测试检查明显凭据和模型新增词的外发边界；合成 Agent 回放覆盖执行和停止。`test/url-reader.test.ts` 用假 DNS、连接与页面经过实际受保护抓取器，检查正文、跳转、分段、限额和取消。`test/task-runtime.test.ts` 检查指定 URL 在模型前读取、失败不伪造成功，以及未授权地址拒绝。原生 provider 协议由 `test/native-model.test.ts` 的 SSE 夹具单独覆盖。离线结果不证明真实模型决策质量，见[验证迁移说明](../../../../docs/agent-verification.md)。
 
-公开查询在外发前仍经 `SafePublicQuery` 校验。拒绝动作先获得一次修正反馈，持续拒绝为通知；相同规范化查询每轮只执行一次，允许不同合法查询。`test/followup-runtime.test.ts` 检查这些行为及旧私有文本不外发。`test/supplement-failure.test.ts` 用实际受保护抓取与补充器检查固定 search/page 阶段和错误码，部分页面失败不丢弃其他有效资料。空结果只表示未取得可用资料，不证明目标网站无词条。
+公开查询在外发前仍经 `SafePublicQuery` 校验。拒绝动作先获得一次修正反馈，持续拒绝为通知；相同规范化查询每轮只执行一次，允许不同合法查询。`test/followup-runtime.test.ts` 与 `test/tool-failure-notice.test.ts` 检查这些边界拒绝通知、服务故障优先级及旧私有文本不外发；`test/answer-delivery.test.ts` 检查本地优先门控；`test/assistant.test.ts` 检查内部制度空检引导与 `supplement` 网页节选后的 `read-url` 续读反馈。`test/supplement-failure.test.ts` 检查搜索和页面读取的失败阶段，以及部分页面失败时保留成功读取的资料。`test/public-web.test.ts` 用合成响应验证 HTTP 状态、挑战与无效空壳页检测和摘录来源。`diagnose` 可查看逐候选失败信息。空结果只表示未取得可用资料，无法据此判断目标网站是否有词条。

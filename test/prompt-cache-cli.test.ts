@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { syntheticEnv } from './fixtures/synthetic-env.ts';
+import { isTaskChoiceRequest } from './fixtures/task-choice-wire.ts';
 
 for (const toolMode of ['json', 'native']) test(`real CLI ${toolMode} reuses scoped context across restart and invalidates it on forget`, () => {
   const dir = mkdtempSync(join(tmpdir(), 'qqbot-cache-cli-'));
@@ -33,15 +34,12 @@ for (const toolMode of ['json', 'native']) test(`real CLI ${toolMode} reuses sco
     replay('记住，PRIVATE_CACHE_PREFERENCE');
     assert.match(JSON.stringify(replay('第一轮合成问题', 7, true)), /数据库/);
     replay('第二轮合成问题', 7, true);
-    const requests = wires();
+    const requests = wires().filter(wire => !isTaskChoiceRequest(wire));
     assert.equal(requests.length, 3);
     assert.deepEqual(requests[1]!.input.slice(0, requests[0]!.input.length), requests[0]!.input);
-    if (toolMode === 'json') assert.deepEqual(requests[2]!.input.slice(0, requests[1]!.input.length), requests[1]!.input);
-    else {
-      assert.deepEqual(requests[2]!.input.slice(0, requests[0]!.input.length), requests[0]!.input);
-      assert.notDeepEqual(requests[2]!.input.slice(0, requests[1]!.input.length), requests[1]!.input);
-      assert.ok(requests[1]!.input.some(item => item.type === 'function_call_output'));
-    }
+    assert.deepEqual(requests[2]!.input.slice(0, 3), requests[0]!.input.slice(0, 3));
+    assert.notDeepEqual(requests[2]!.input.slice(0, requests[1]!.input.length), requests[1]!.input);
+    if (toolMode === 'native') assert.ok(requests[1]!.input.some(item => item.type === 'function_call_output'));
     for (const name of readdirSync(captures)) assert.equal(run(['trace-replay', '--capture', join(captures, name)]).status, 'matched');
     const db = new DatabaseSync(database, { readOnly: true });
     let preferenceId: string;
@@ -50,7 +48,7 @@ for (const toolMode of ['json', 'native']) test(`real CLI ${toolMode} reuses sco
       assert.match(String(db.prepare('SELECT value FROM conversations WHERE key=?').get(JSON.stringify(['42', '101', '7']))!.value), /promptEpoch/);
     } finally { db.close(); }
     const diagnosis = run(['diagnose', '--db', database, '--group', '101', '--message', '2']);
-    assert.equal(diagnosis.modelUsage.length, 2);
+    assert.equal(diagnosis.modelUsage.length, 3);
     assert.equal(diagnosis.modelUsage[0].cachedInputTokens, 1000);
     assert.doesNotMatch(JSON.stringify(diagnosis), /PRIVATE_CACHE_PREFERENCE/);
     replay('另一位用户的问题', 8);

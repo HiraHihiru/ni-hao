@@ -4,9 +4,9 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { KnowledgeStore } from '../src/store.ts';
-import { groupScope } from '../src/domain.ts';
-import { RuntimeLease } from '../src/runtime-lease.ts';
+import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { groupScope } from '../src/agent/domain.ts';
+import { RuntimeLease } from '../src/ops/runtime-lease.ts';
 
 test('the shipped command-line check validates import, answer and restart deduplication', () => {
   const result = spawnSync(process.execPath, ['scripts/verify-cli.mjs', '.'], { encoding: 'utf8', timeout: 20000 });

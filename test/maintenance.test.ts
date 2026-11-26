@@ -6,12 +6,12 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { KnowledgeStore } from '../src/store.ts';
-import { groupScope } from '../src/domain.ts';
-import type { MessageState } from '../src/domain.ts';
+import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { groupScope } from '../src/agent/domain.ts';
+import type { MessageState } from '../src/agent/domain.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const maintenance = join(root, 'src', 'maintenance.ts');
+const maintenance = join(root, 'src', 'ops', 'maintenance.ts');
 
 function run(args: string[], cwd = root) {
   return spawnSync(process.execPath, [maintenance, ...args], { cwd, encoding: 'utf8', timeout: 20000 });

@@ -1,5 +1,5 @@
 import { appendFileSync } from 'node:fs';
-import { ModelFailureError } from '../../src/model-failure.ts';
+import { ModelFailureError } from '../../src/model/model-failure.ts';
 
 globalThis.fetch = async (url, options) => {
   if (String(url) !== 'https://synthetic-model.invalid/chat/completions') throw new Error('Unexpected acceptance fixture destination');

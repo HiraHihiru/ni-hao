@@ -5,14 +5,14 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { Assistant } from '../../../../src/assistant.ts';
-import { groupScope } from '../../../../src/domain.ts';
-import { DemoModel } from '../../../../src/model.ts';
-import { PublicHttpFetcher, TavilySearch, isPublicIp } from '../../../../src/public-web.ts';
-import { KnowledgeStore } from '../../../../src/store.ts';
-import { PublicSupplement } from '../../../../src/supplement.ts';
-import { hasValidAnswerEvidence } from '../../../../src/answer-evidence.ts';
-import { SEARCH_BUDGET } from '../../../../src/search-budget.ts';
+import { Assistant } from '../../../../src/agent/assistant.ts';
+import { groupScope } from '../../../../src/agent/domain.ts';
+import { DemoModel } from '../../../../src/model/model.ts';
+import { PublicHttpFetcher, TavilySearch, isPublicIp } from '../../../../src/knowledge/public-web.ts';
+import { KnowledgeStore } from '../../../../src/knowledge/store.ts';
+import { PublicSupplement } from '../../../../src/knowledge/supplement.ts';
+import { hasValidAnswerEvidence } from '../../../../src/agent/answer-evidence.ts';
+import { SEARCH_BUDGET } from '../../../../src/knowledge/search-budget.ts';
 import { captureChild, CHILD_OUTPUT_LIMIT, terminateOwnedTree } from './child-capture.mjs';
 
 const skill = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -270,7 +270,7 @@ export async function runOffline(options = {}) {
     } };
     const demo = new DemoModel();
     const modelCalls = [];
-    const model = { async answer(question, evidenceItems) {
+    const model = { async resolveTask() { return { kind: 'ready' }; }, async answer(question, evidenceItems) {
       const result = await demo.answer(question, evidenceItems);
       modelCalls.push({
         actionKind: result.kind,

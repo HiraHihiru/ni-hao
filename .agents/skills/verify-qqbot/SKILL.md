@@ -5,6 +5,8 @@ description: Verify apps/qqbot through its real import and replay CLI, existing 
 
 # Verify qqbot
 
+Agent 事实回答新增必需的任务选择确认请求，占用原八步预算并共享 120 秒回合期限，不重试确认。离线 Demo 和夹具显式返回合成 ready。`test/task-resolution.test.ts`、`test/model-task-resolution.test.ts` 与 capture、静态 eval、Scenario 贯穿测试检查实际确认调用和失败。CommandCode 外部服务没有在本轮实测，保留独立外部验收范围。
+
 本技能随群知识助手应用仓库维护。先读 [功能地图](features/README.md)，报告实际覆盖的入口。默认执行离线验证，不连接用户的 QQ、OpenAI、CommandCode 或 Tavily 账户。
 
 ## Launch
@@ -21,9 +23,9 @@ node .agents/skills/verify-qqbot/scripts/web-case.mjs --live
 
 依赖缺失时，在应用仓库根目录执行 `npm ci --ignore-scripts`，然后重新运行 doctor。安装依赖可能访问 npm，不属于应用离线取证阶段。
 
-完整行为套件有 9 分钟的子命令上限，CI 作业为 12 分钟，给导入、回放与清理保留时间。这不改变产品请求期限。
+完整行为套件有 12 分钟（720000 毫秒）的子命令上限，CI `verify` 作业为 18 分钟，`scenario` 作业为 8 分钟，给导入、回放与清理保留时间。这不改变产品请求期限。
 
-`run` 完整执行启动检查、类型检查、现有测试、现有 `scripts/verify-cli.mjs`、实际 CLI 场景和清理。临时目录最初为空，实际 `import` 命令创建数据库结构并导入合成资料。导入成功、只读查询发现资料和分块，并且消息回放产生有来源的回答，才构成可用性证明。
+`run` 完整执行启动检查、类型检查、现有测试、实际 CLI 场景和清理。`scripts/verify-cli.mjs` 由 `test/cli.test.ts` 执行一次，完整驱动不再额外重复调用。临时目录最初为空，实际 `import` 命令创建数据库结构并导入合成资料。导入成功、只读查询发现资料和分块，并且消息回放产生有来源的回答，才构成可用性证明。
 
 Windows 行为套件同时通过真实 PowerShell 和回环 OneBot 驱动手动 ops 入口，核对实例归属、拒绝错误停止、启停和重启、配置超时清理，以及 check-model 安全报告。详见[运维功能地图](features/operations.md)。该入口不运行用户部署或真实 QQ 服务。
 
@@ -47,7 +49,7 @@ Windows 行为套件同时通过真实 PowerShell 和回环 OneBot 驱动手动 
 
 编号 stdout/stderr 证据文件在子进程退出前即可读取，保留当前有界尾部，最终与捕获结果一致。先按进度找到阶段，再按需读取其日志，避免反复读取整个 manifest。字节数增长只表示有输出，不表示用例通过；安静阶段也不能仅凭输出时间判定卡死。阶段耗时保存在 manifest 的命令记录中。
 
-驱动复用应用的 TypeScript 检查、全部 `test/*.test.ts` 和 `scripts/verify-cli.mjs`，包括 OpenAI Responses 的合成 SSE 和邻接列表检索回归。额外从真实 CLI 驱动 Markdown 导入、空文档与非法格式拒绝、@ 提问回放、进程重启后的去重、其他群隔离、同源资料更新和精选问答导入。Windows 上使用合成配置启动真实前台启动器，确认鉴权、connected、ready 和带日期日志，随后终止自有树并重新取得运行锁。实际参数、stdout、stderr、退出码和每条命令的健康检查记录在 `manifest.json` 和编号日志中。副作用通过第二个只读 SQLite 视图确认，不通过内部写入函数伪造状态。
+驱动复用应用的 TypeScript 检查和全部 `test/*.test.ts`，其中包含 CLI 检查脚本、OpenAI Responses 的合成 SSE 和邻接列表检索回归。额外从真实 CLI 驱动 Markdown 导入、空文档与非法格式拒绝、@ 提问回放、进程重启后的去重、其他群隔离、同源资料更新和精选问答导入。Windows 上使用合成配置启动真实前台启动器，确认鉴权、connected、ready 和带日期日志，随后终止自有树并重新取得运行锁。实际参数、stdout、stderr、退出码和每条命令的健康检查记录在 `manifest.json` 和编号日志中。副作用通过第二个只读 SQLite 视图确认，不通过内部写入函数伪造状态。
 
 `run` 还在独立数据库上驱动 model-check 的合成代表问题、错误群失败与 diagnose 的只读查询，确认这些命令不创建消息账本记录。model-acceptance.json 和 diagnosis.json 保留结果。真实模型验收需要另行加载个人配置执行 model-check，不属于默认离线运行。
 
@@ -55,7 +57,7 @@ Windows 行为套件同时通过真实 PowerShell 和回环 OneBot 驱动手动 
 
 默认 `run` 也执行 `cache-case-offline`，在禁止联网的子进程中通过真实 Assistant 驱动两轮有来源的问答并比较请求前缀。`cache-case.json` 保存证据。`features.json` 单列供应商缓存对照未执行。复跑方法、生命周期测试和真实服务前提见[提示词缓存功能地图](features/prompt-caching.md)。
 
-行为套件同时执行 `followup-cli`、`followup-runtime`、`citation-boundary` 和 `supplement-failure`，检查引用格式修正、本人短会话解释、拒绝通知分类、公开查询去重以及 search/page 白名单错误。新的 capture 使用 schema 6，旧 1–5 仅可查看。`features.json` 单列这些功能回归与尚未进行的真实对话质量验收。
+行为套件同时执行 `followup-cli`、`followup-runtime`、`citation-boundary`、`supplement-failure`、`answer-delivery`、`tool-failure-notice`、`deepseek-official` 与 `eval-*` 回归，检查引用格式修正、本地优先与内部制度空检边界、友好错误提示、本人短会话解释、公开查询去重以及评估套件与规则守卫。`run` 另执行只读断网的 `eval-check`（`node eval/check.ts`）校验全部静态评测集结构；独立的 `npm run test:scenario` 与真实模型评测见[静态评估功能地图](features/eval.md)。新的 capture 使用 schema 11，旧 1–10 仅可查看。`features.json` 单列这些功能回归与尚未进行的真实对话质量验收。
 
 ## Captured web QA
 
@@ -69,7 +71,7 @@ node .agents/skills/verify-qqbot/scripts/web-case.mjs --case .agents/skills/veri
 
 用例格式为版本化 JSON：`schemaVersion`、`question`、`requiredAnswerTerms`，以及与真实来源预期分离的 `fixture` 和 `live`。`fixture.sources` 提供 1 到 3 个 HTTPS URL 和相对用例文件的 HTML 文件；`live.minimumCitedSources` 约束显式真实回放。用例最大 32 KiB，夹具合计最大 512 KiB（这是用例格式上限，不是生产网页读取上限）。用例与夹具先按真实路径和大小校验；夹具必须仍位于用例目录内且为普通文件，链接不能绕过边界。无效或超限输入不复制进证据。HTML 只作为假网络响应，不直接构造 Evidence。
 
-`--live` 只接受一个用例，使用全新自有数据库和事件执行一次实际 `src/cli.ts replay`，不加 `--demo`，保留 CLI 的捕获式 QQ 传输。它保留模型与搜索 provider 环境，清除所有 `ONEBOT_*`，不构造 OneBot 客户端、不运行 `run` 命令、不额外抓取引用页面、不自动重试。验证用例声明的必需概念词（公开代表用例为 `最小权限`）和至少一个实际引用的公开 HTTPS 来源，不要求固定夹具措辞或 URL。
+`--live` 只接受一个用例，使用全新自有数据库和事件执行一次实际 `src/cli.ts replay`，不加 `--demo`，保留 CLI 的捕获式 QQ 传输。它保留模型与搜索 provider 环境，清除所有 `ONEBOT_*` 与 `QQBOT_TRACE_*`，不构造 OneBot 客户端、不运行 `run` 命令、不额外抓取引用页面、不自动重试。验证用例声明的必需概念词（公开代表用例为 `最小权限`）和至少一个实际引用的公开 HTTPS 来源，不要求固定夹具措辞或 URL。
 
 真实 `--live` 需要仓库外配置的 OpenAI 或显式选择的 CommandCode，以及 Tavily 前提。没有这些前提时报告阻塞，不能用离线夹具结果替代。
 

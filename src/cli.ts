@@ -1,23 +1,23 @@
-import { inspectCapture } from './trace-inspect.ts';
-import { servicesPreflight } from './services-preflight.ts';
-import { configureCapture } from './turn-capture.ts';
-import { replayCapture } from './captured-replay.ts';
+import { inspectCapture } from './ops/trace-inspect.ts';
+import { servicesPreflight } from './ops/services-preflight.ts';
+import { configureCapture } from './ops/turn-capture.ts';
+import { replayCapture } from './ops/captured-replay.ts';
 import { readFileSync, statSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { groupScope } from './domain.ts';
-import { KnowledgeStore } from './store.ts';
-import { Assistant } from './assistant.ts';
-import { CommandCodeModel, OpenAIModel, configuredModelIdentity, DemoAgentModel, DemoModel } from './model.ts';
-import type { AnswerModel, Supplement } from './domain.ts';
-import { RuntimeLease } from './runtime-lease.ts';
-import { importDocument, importLinks, importQa } from './importer.ts';
-import { importNotionSnapshot } from './notion-snapshot.ts';
-import { diagnose } from './diagnostics.ts';
-import { modelAcceptance } from './model-acceptance.ts';
-import { PublicSupplement } from './supplement.ts';
-import { modelRequestSettings } from './model-settings.ts';
-import { TavilySearch } from './public-web.ts';
+import { groupScope } from './agent/domain.ts';
+import { KnowledgeStore } from './knowledge/store.ts';
+import { Assistant } from './agent/assistant.ts';
+import { CommandCodeModel, OpenAIModel, configuredModelIdentity, DemoAgentModel, DemoModel } from './model/model.ts';
+import type { AnswerModel, Supplement } from './agent/domain.ts';
+import { RuntimeLease } from './ops/runtime-lease.ts';
+import { importDocument, importLinks, importQa } from './knowledge/importer.ts';
+import { importNotionSnapshot } from './knowledge/notion-snapshot.ts';
+import { diagnose } from './ops/diagnostics.ts';
+import { modelAcceptance } from './model/model-acceptance.ts';
+import { PublicSupplement } from './knowledge/supplement.ts';
+import { modelRequestSettings } from './model/model-settings.ts';
+import { TavilySearch } from './knowledge/public-web.ts';
 
 function configuredSupplement(): Supplement {
   return new PublicSupplement(new TavilySearch({ apiKey: process.env.TAVILY_API_KEY }));
@@ -119,7 +119,7 @@ async function main(): Promise<void> {
       const controller = new AbortController();
       const model = configuredModel(controller.signal);
       const lease = new RuntimeLease(filename);
-      const { startRuntime } = await import('./runtime.ts');
+      const { startRuntime } = await import('./onebot/runtime.ts');
       let runtime: Awaited<ReturnType<typeof startRuntime>> | undefined;
       try {
         runtime = await startRuntime({ store, model, group, selfId: values.self, url, token,

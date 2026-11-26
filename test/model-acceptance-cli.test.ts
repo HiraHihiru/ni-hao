@@ -4,10 +4,10 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { KnowledgeStore } from '../src/store.ts';
-import { groupScope } from '../src/domain.ts';
-import { modelAcceptance } from '../src/model-acceptance.ts';
-import { ModelFailureError } from '../src/model-failure.ts';
+import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { groupScope } from '../src/agent/domain.ts';
+import { modelAcceptance } from '../src/model/model-acceptance.ts';
+import { ModelFailureError } from '../src/model/model-failure.ts';
 import { syntheticEnv } from './fixtures/synthetic-env.ts';
 
 function fixture() {
@@ -33,7 +33,7 @@ for (const mode of ['http', 'timeout']) test(`model-check CLI returns safe JSON 
     assert.equal(child.status, 1, child.stderr);
     assert(child.stdout.trim(), child.stderr);
     const report = JSON.parse(child.stdout);
-    assert.deepEqual(report, { schemaVersion: 1, status: 'failed', checks: { answerTerms: false, citations: false, expectedSource: false }, evidenceIds: [], failure: mode === 'http' ? { kind: 'request', code: 'http', httpStatus: 429 } : { kind: 'request', code: 'timeout' }, mode: 'live-model', provider: 'commandcode', model: 'synthetic' });
+    assert.deepEqual(report, { schemaVersion: 1, status: 'failed', checks: { answerTerms: false, citations: false, expectedSource: false }, evidenceIds: [], failure: mode === 'http' ? { kind: 'request', code: 'http', httpStatus: 429, errorCode: 'rate_limit_exceeded' } : { kind: 'request', code: 'timeout' }, mode: 'live-model', provider: 'commandcode', model: 'synthetic' });
     assert.doesNotMatch(child.stdout + child.stderr, /SECRET_CANARY|PRIVATE_PROMPT|Bearer|synthetic-model/);
     assert.equal(readFileSync(log, 'utf8'), 'model-call\n');
     assert.deepEqual(readFileSync(f.database), before);

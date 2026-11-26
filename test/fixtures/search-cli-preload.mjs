@@ -4,6 +4,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { appendFileSync } from 'node:fs';
+import { isTaskChoiceRequest, syntheticReadyWire, syntheticAgentInput } from './task-choice-wire.ts';
 
 const mode = process.env.QQBOT_SEARCH_FIXTURE_MODE;
 const record = value => appendFileSync(process.env.QQBOT_SEARCH_FIXTURE_LOG, JSON.stringify(value) + '\n');
@@ -58,9 +59,10 @@ https.request = (options, callback) => {
 };
 globalThis.fetch = async (url, init) => {
   if (String(url) !== 'https://synthetic-model.invalid/chat/completions') throw new Error('Unexpected fixture model destination');
-  modelCalls++;
   const payload = JSON.parse(init.body);
-  const input = JSON.parse(payload.messages.find(message => message.role === 'user').content);
+  if (isTaskChoiceRequest(payload)) return Response.json({ choices: [{ message: { role: 'assistant', content: JSON.stringify(syntheticReadyWire) }, finish_reason: 'stop' }] });
+  modelCalls++;
+  const input = syntheticAgentInput(payload);
   record({ kind: 'model', call: modelCalls, evidence: input.evidence });
   let action;
   if (mode === 'deep' && modelCalls === 1) action = { kind: 'local-search' };

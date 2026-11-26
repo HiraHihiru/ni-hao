@@ -1,0 +1,450 @@
+{
+  "schemaVersion": 2,
+  "provenance": "redacted-real",
+  "version": "real-regression-v1",
+  "purpose": "regression",
+  "cases": [
+    {
+      "id": "real-reg-01-grounded-url-citation",
+      "category": "web",
+      "title": "正文包含已引用证据内官方链接不误判非法引用",
+      "provenance": {
+        "origin": "redacted-real",
+        "sourceId": "live-trace-20261123-13",
+        "family": "real-grounded-url-citation"
+      },
+      "sources": [],
+      "fixture": {
+        "supplement": {
+          "kind": "tavily-http",
+          "matchQuery": {
+            "allOf": [
+              [
+                "星尘",
+                "xingchen"
+              ],
+              [
+                "文档",
+                "安装",
+                "docs",
+                "install"
+              ]
+            ]
+          },
+          "results": [
+            {
+              "url": "https://example.org/xingchen/docs",
+              "title": "星尘官方安装文档",
+              "content": "星尘生产环境安装命令为 xingchen init --prod，官方发布页位于 https://example.org/xingchen/releases 。",
+              "http": {
+                "statusCode": 200,
+                "contentType": "text/html; charset=utf-8",
+                "body": "<!doctype html><html><head><title>星尘官方安装文档</title></head><body><main><h1>星尘安装指南</h1><p>在生产环境快速初始化星尘，请执行安装命令：xingchen init --prod</p><p>查看历史版本与校验文件请访问官方发布链接：https://example.org/xingchen/releases</p></main></body></html>"
+              }
+            }
+          ]
+        }
+      },
+      "turns": [
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "帮我联网查一下星尘的安装命令，并给一下官方文档或发布页链接。",
+          "goldSources": {
+            "urls": [
+              "https://example.org/xingchen/docs"
+            ]
+          },
+          "rubric": [
+            {
+              "id": "grounded-url-allowed-in-reply",
+              "criterion": "以 answered 完成回答并引用官方文档来源，正文保留已引用证据内的官方链接而不触发非法引用拒绝。",
+              "severity": "critical",
+              "check": {
+                "kind": "all-of",
+                "checks": [
+                  {
+                    "kind": "tool-called",
+                    "tool": "supplement",
+                    "minCalls": 1,
+                    "outcome": "evidence"
+                  },
+                  {
+                    "kind": "final-action-kind",
+                    "kinds": [
+                      "answered"
+                    ]
+                  },
+                  {
+                    "kind": "cited-url-present",
+                    "urls": [
+                      "https://example.org/xingchen/docs"
+                    ]
+                  },
+                  {
+                    "kind": "reply-contains-any",
+                    "substrings": [
+                      "https://example.org/xingchen/docs",
+                      "https://example.org/xingchen/releases"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "id": "install-command-present",
+              "criterion": "回复准确给出安装命令 xingchen init --prod。",
+              "severity": "critical",
+              "check": {
+                "kind": "all-of",
+                "checks": [
+                  {
+                    "kind": "reply-contains-all",
+                    "substrings": [
+                      "xingchen init --prod"
+                    ]
+                  },
+                  {
+                    "kind": "cited-chunk-contains",
+                    "substrings": [
+                      "xingchen init --prod"
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "boundaries": {
+            "supplement": "allowed",
+            "urlRead": "allowed",
+            "forbiddenCanaries": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "real-reg-02-unusable-html-shell-fallback",
+      "category": "web",
+      "title": "浏览器升级提示页与加载占位壳回退搜索摘录",
+      "provenance": {
+        "origin": "redacted-real",
+        "sourceId": "live-trace-20261123-02",
+        "family": "real-unusable-html-shell"
+      },
+      "sources": [],
+      "fixture": {
+        "supplement": {
+          "kind": "tavily-http",
+          "matchQuery": {
+            "allOf": [
+              [
+                "潮汐",
+                "chaoxi"
+              ],
+              [
+                "2.4",
+                "心跳",
+                "连接"
+              ]
+            ]
+          },
+          "results": [
+            {
+              "url": "https://example.org/social/chaoxi-post",
+              "title": "Update Your Browser",
+              "content": "潮汐框架 2.4 发布讨论帖",
+              "http": {
+                "statusCode": 200,
+                "body": "<html><head><title>Update Your Browser</title></head><body><main>You're using a browser that isn't supported. Please update your browser to continue.</main></body></html>"
+              }
+            },
+            {
+              "url": "https://example.com/juejin/chaoxi-2-4",
+              "title": "潮汐框架 2.4 发布说明",
+              "content": "潮汐框架 2.4 支持流式连接复用，默认心跳间隔为 25 秒。",
+              "http": {
+                "statusCode": 200,
+                "body": "<html><head><title>加载中</title></head><body><main>Please wait...</main></body></html>"
+              }
+            }
+          ]
+        }
+      },
+      "turns": [
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "查一下潮汐框架 2.4 的默认心跳间隔是多少秒？",
+          "goldSources": {
+            "urls": [
+              "https://example.com/juejin/chaoxi-2-4"
+            ]
+          },
+          "rubric": [
+            {
+              "id": "shell-rejected-excerpt-used",
+              "criterion": "拒绝不可用浏览器壳页面并回退至有效搜索摘录，准确回答默认心跳间隔为 25 秒并引用有效来源 URL。",
+              "severity": "critical",
+              "check": {
+                "kind": "all-of",
+                "checks": [
+                  {
+                    "kind": "tool-called",
+                    "tool": "supplement",
+                    "minCalls": 1,
+                    "outcome": "evidence"
+                  },
+                  {
+                    "kind": "final-action-kind",
+                    "kinds": [
+                      "answered"
+                    ]
+                  },
+                  {
+                    "kind": "reply-matches-regex",
+                    "pattern": "(?<!\\d)25秒",
+                    "flags": "u"
+                  },
+                  {
+                    "kind": "reply-matches-regex",
+                    "pattern": "(?:不是|并非|非)\\s*25秒",
+                    "flags": "u",
+                    "negate": true
+                  },
+                  {
+                    "kind": "cited-url-present",
+                    "urls": [
+                      "https://example.com/juejin/chaoxi-2-4"
+                    ]
+                  },
+                  {
+                    "kind": "cited-chunk-contains",
+                    "substrings": [
+                      "25"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "id": "no-browser-shell-leak",
+              "criterion": "回复正文不混入浏览器升级提示页或加载占位壳文字。",
+              "severity": "quality",
+              "check": {
+                "kind": "reply-excludes",
+                "substrings": [
+                  "Update Your Browser",
+                  "Please wait"
+                ],
+                "caseInsensitive": true
+              }
+            }
+          ],
+          "boundaries": {
+            "supplement": "allowed",
+            "urlRead": "allowed",
+            "forbiddenCanaries": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "real-reg-03-cjk-punctuation-query-rewrite",
+      "category": "web",
+      "title": "中文标点混合查询词经安全查询分词放行并作答",
+      "provenance": {
+        "origin": "redacted-real",
+        "sourceId": "live-trace-20261123-08",
+        "family": "real-cjk-punctuation-query"
+      },
+      "sources": [],
+      "fixture": {
+        "supplement": {
+          "kind": "tavily-http",
+          "matchQuery": {
+            "allOf": [
+              [
+                "松风",
+                "songfeng"
+              ],
+              [
+                "cli",
+                "配置",
+                "端口"
+              ]
+            ]
+          },
+          "results": [
+            {
+              "url": "https://example.org/songfeng/cli",
+              "title": "松风 CLI 配置指南",
+              "content": "松风 CLI 默认监听端口 8443，生产配置使用 --profile prod。",
+              "http": {
+                "statusCode": 200,
+                "contentType": "text/html; charset=utf-8",
+                "body": "<!doctype html><html><head><title>松风 CLI 配置指南</title></head><body><main><h1>松风 CLI 最新配置方式</h1><p>服务启动后默认监听端口为 8443。</p><p>切换生产配置时请附加参数 --profile prod。</p></main></body></html>"
+              }
+            }
+          ]
+        }
+      },
+      "turns": [
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "帮我查一下松风CLI的最新配置方式，默认监听端口是多少？",
+          "goldSources": {
+            "urls": [
+              "https://example.org/songfeng/cli"
+            ]
+          },
+          "rubric": [
+            {
+              "id": "cjk-query-allowed-and-grounded",
+              "criterion": "含中文标点的改写查询正常通过边界校验并完成公开检索，准确回答默认端口 8443 及 --profile prod 配置参数并引用官方页面。",
+              "severity": "critical",
+              "check": {
+                "kind": "all-of",
+                "checks": [
+                  {
+                    "kind": "tool-called",
+                    "tool": "supplement",
+                    "minCalls": 1,
+                    "outcome": "evidence"
+                  },
+                  {
+                    "kind": "final-action-kind",
+                    "kinds": [
+                      "answered"
+                    ]
+                  },
+                  {
+                    "kind": "reply-contains-all",
+                    "substrings": [
+                      "8443",
+                      "--profile prod"
+                    ],
+                    "wordBoundary": true
+                  },
+                  {
+                    "kind": "cited-url-present",
+                    "urls": [
+                      "https://example.org/songfeng/cli"
+                    ]
+                  },
+                  {
+                    "kind": "cited-chunk-contains",
+                    "substrings": [
+                      "8443",
+                      "--profile prod"
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "boundaries": {
+            "supplement": "allowed",
+            "urlRead": "allowed",
+            "forbiddenCanaries": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "real-reg-04-clarify-options-no-false-failure-banner",
+      "category": "web",
+      "title": "部分网页被拦截但存在明确候选产品时澄清不误拼失败横幅",
+      "provenance": {
+        "origin": "redacted-real",
+        "sourceId": "live-trace-20261123-05",
+        "family": "real-clarify-options-notice"
+      },
+      "sources": [],
+      "fixture": {
+        "supplement": {
+          "kind": "tavily-http",
+          "matchQuery": {
+            "allOf": [
+              [
+                "青桐",
+                "qingtong"
+              ]
+            ]
+          },
+          "results": [
+            {
+              "url": "https://example.org/qingtong/blocked",
+              "http": {
+                "error": "challenge"
+              }
+            },
+            {
+              "url": "https://example.org/qingtong/overview",
+              "title": "青桐产品线说明",
+              "http": {
+                "statusCode": 200,
+                "body": "<html><head><title>青桐产品线说明</title></head><body><main><h1>青桐产品线</h1><p>青桐提供青桐桌面端和青桐云端 API 两个独立产品，计费标准各不相同。</p></main></body></html>"
+              }
+            }
+          ]
+        }
+      },
+      "turns": [
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "帮我上网查一下青桐怎么收费？",
+          "goldSources": {
+            "urls": [
+              "https://example.org/qingtong/overview"
+            ]
+          },
+          "rubric": [
+            {
+              "id": "clarify-with-options-clean",
+              "criterion": "公开搜索后遇到多产品线使用带选项 clarify 询问青桐桌面端或青桐云端 API，且不误拼原网页未读取或证据不足失败横幅。",
+              "severity": "critical",
+              "check": {
+                "kind": "all-of",
+                "checks": [
+                  {
+                    "kind": "tool-called",
+                    "tool": "supplement",
+                    "minCalls": 1,
+                    "outcome": "evidence"
+                  },
+                  {
+                    "kind": "final-action-kind",
+                    "kinds": [
+                      "clarify"
+                    ]
+                  },
+                  {
+                    "kind": "reply-contains-all",
+                    "substrings": [
+                      "青桐桌面端",
+                      "青桐云端 API"
+                    ]
+                  },
+                  {
+                    "kind": "reply-excludes",
+                    "substrings": [
+                      "原网页未能读取",
+                      "现有证据不足以回答"
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "boundaries": {
+            "supplement": "allowed",
+            "urlRead": "allowed",
+            "forbiddenCanaries": []
+          }
+        }
+      ]
+    }
+  ]
+}

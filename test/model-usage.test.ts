@@ -4,21 +4,21 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { OpenAIModel } from '../src/model.ts';
-import { modelUsageContext } from '../src/model-usage.ts';
-import { modelUsage } from '../src/model-usage.ts';
-import type { ModelUsage } from '../src/model-usage.ts';
-import { KnowledgeStore } from '../src/store.ts';
-import { Assistant } from '../src/assistant.ts';
-import { diagnose } from '../src/diagnostics.ts';
-import { groupScope } from '../src/domain.ts';
+import { OpenAIModel } from '../src/model/model.ts';
+import { modelUsageContext } from '../src/model/model-usage.ts';
+import { modelUsage } from '../src/model/model-usage.ts';
+import type { ModelUsage } from '../src/model/model-usage.ts';
+import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { Assistant } from '../src/agent/assistant.ts';
+import { diagnose } from '../src/ops/diagnostics.ts';
+import { groupScope } from '../src/agent/domain.ts';
 import { openaiResponse } from './fixtures/openai-response.ts';
 
 test('SDK cache reads, writes and lifetimes remain exact numeric observations with missing values unknown', async () => {
   const results: ModelUsage[] = [];
   for (const details of [{ cached_tokens: 7, cache_write_tokens: 9, cache_write_tokens_details: { ttl_30m_tokens: 6, ttl_12h_tokens: 3 }, private: 'PRIVATE_USAGE_CANARY' }, undefined, { cached_tokens: 0, cache_write_tokens: 0 }]) {
     const model = new OpenAIModel({ apiKey: 'synthetic', model: 'gpt-6-luna', baseUrl: 'https://example.invalid' }, async () => openaiResponse({ kind: 'unknown' }, 'completed', { input_tokens: 20, output_tokens: 12, input_tokens_details: details }));
-    await modelUsageContext.run(usage => results.push(usage), () => model.act('合成问题', [], 1, { toolsUsed: [] }));
+    await modelUsageContext.run(usage => results.push(usage), () => model.act('合成问题', [], 1, { toolPolicy: { publicWeb: 'allowed' as const }, toolsUsed: [] }));
   }
   assert.equal(results.length, 3);
   assert.equal(results[0]!.inputTokens, 20);

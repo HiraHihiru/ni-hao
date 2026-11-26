@@ -27,5 +27,6 @@ Preconditions:
 
 ## Gotchas
 
-- 必填 question 和 answer 不能为空。origin 是出处说明，不自动成为公网可点击页面。
-- 重新导入相同问答文件会整体替换该文件的正文分块，不应累积旧答案。
+- 必填 question 和 answer 不能为空；文件上限 4 MiB、1 至 100 条、`question` 单行且不超过 500 字符、`answer` 不超过 16000 字符、可选 `origin` 不超过 1000 字符且不自动成为公网可点击页面。
+- 来源按解析后的文件路径与群范围标识（`qa:<resolved-path>`）；重新导入同路径且内容变更会整体替换旧分块，内容未变则返回 `unchanged`，移动文件路径会视为新来源。
+- `verify.mjs` 的 `curated-qa-answer` 使用 `replay --demo` 驱动，不验证 `--agent-demo` 或真实模型对精选问答的语义筛选质量。

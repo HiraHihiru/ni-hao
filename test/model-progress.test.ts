@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate as turn } from 'node:timers/promises';
-import { ModelRequestProgress, modelProgressContext, type ModelProgress } from '../src/model-progress.ts';
-import { boundedJson, CommandCodeModel, OpenAIModel } from '../src/model.ts';
-import { ModelFailureError } from '../src/model-failure.ts';
+import { ModelRequestProgress, modelProgressContext, type ModelProgress } from '../src/model/model-progress.ts';
+import { boundedJson, CommandCodeModel, OpenAIModel } from '../src/model/model.ts';
+import { ModelFailureError } from '../src/model/model-failure.ts';
 import { openaiResponse } from './fixtures/openai-response.ts';
 
 function capture(config: ConstructorParameters<typeof ModelRequestProgress>[1], signal?: AbortSignal) {

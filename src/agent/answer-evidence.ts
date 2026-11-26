@@ -1,0 +1,45 @@
+import type { Evidence } from './domain.ts';
+
+const FORBIDDEN_NON_URL_SYNTAX = /file:\/\/|(?<![A-Za-z0-9+.-])[A-Za-z]:[\\/]|\\\\|[\uE200-\uE202]|\b[a-f0-9]{16}\/[A-Za-z0-9:_-]+/i;
+const RAW_URL = /https?:\/\/[^\s<>"'`，。！？；、（）【】「」《》]+/giu;
+
+function cleanUrl(raw: string): string {
+  let clean = raw.replace(/[.,!?;:]+$/u, '');
+  while (clean.endsWith(')') && (clean.match(/\)/gu)?.length ?? 0) > (clean.match(/\(/gu)?.length ?? 0)) clean = clean.slice(0, -1);
+  while (clean.endsWith(']') && (clean.match(/\]/gu)?.length ?? 0) > (clean.match(/\[/gu)?.length ?? 0)) clean = clean.slice(0, -1);
+  return clean;
+}
+
+function normalizeUrl(raw: string): string {
+  const cleaned = cleanUrl(raw);
+  try {
+    const parsed = new URL(cleaned);
+    parsed.hash = '';
+    return parsed.href.replace(/\/$/u, '');
+  } catch {
+    return cleaned.replace(/\/$/u, '');
+  }
+}
+
+function extractUrls(value: string): string[] {
+  return (value.match(RAW_URL) ?? []).map(normalizeUrl);
+}
+
+export function hasValidAnswerEvidence(text: string, ids: readonly string[], evidence: readonly Evidence[]): boolean {
+  const byId = new Map(evidence.map(item => [item.id, item]));
+  if (ids.length === 0 || !ids.every(id => byId.has(id)) || FORBIDDEN_NON_URL_SYNTAX.test(text)) return false;
+  const textUrls = extractUrls(text);
+  if (textUrls.length === 0) return true;
+  const grounded = new Set<string>();
+  for (const id of ids) {
+    const item = byId.get(id)!;
+    if (item.url) grounded.add(normalizeUrl(item.url));
+    for (const url of extractUrls(item.text)) grounded.add(url);
+  }
+  return textUrls.every(url => grounded.has(url));
+}
+
+export function hasValidReferences(text: string, ids: readonly string[], availableIds: readonly string[]): boolean {
+  const available = new Set(availableIds);
+  return ids.length > 0 && ids.every(id => available.has(id)) && !/https?:\/\/|file:\/\/|[A-Za-z]:[\\/]|\\\\|[\uE200-\uE202]|\b[a-f0-9]{16}\/[A-Za-z0-9:_-]+/i.test(text);
+}

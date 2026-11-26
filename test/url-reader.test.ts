@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { PublicHttpFetcher, type DnsResolver, type HttpDial } from '../src/public-web.ts';
-import { UrlReader, readUrlResultSchema } from '../src/url-reader.ts';
+import { PublicHttpFetcher, type DnsResolver, type HttpDial } from '../src/knowledge/public-web.ts';
+import { UrlReader, readUrlResultSchema } from '../src/knowledge/url-reader.ts';
 
 type Reply = { status?: number; headers?: Record<string, string>; body?: string | Uint8Array; wait?: number };
 function wire(replies: Reply[], dns: DnsResolver = async () => [{ address: '93.184.216.34', family: 4 }]) {
@@ -58,6 +58,26 @@ test('source truncation is disclosed without inventing continuation after stored
   assert.equal(result.evidence.text.length, 6000);
   assert.equal(result.nextOffset, undefined);
   assert.equal(result.truncated, true);
+});
+
+test('a targeted read finds a relevant heading beyond the opening excerpt', async () => {
+  const { reader, calls } = wire([{ body: [
+    '<main><h1>运维手册</h1>',
+    ...Array.from({ length: 16 }, (_, index) =>
+      `<p>通用说明第 ${index + 1} 条。${'例行检查和交接记录。'.repeat(57)}</p>`),
+    '<h2>故障回滚窗口</h2><p>每周三凌晨两点到四点。</p></main>',
+  ].join('') }]);
+  const url = 'https://example.com/guide';
+  const intro = await reader.read(url);
+  const focused = await reader.read(url, 0, undefined, '这个页面的故障回滚窗口是什么？');
+  assert.equal(intro.kind, 'evidence');
+  assert.equal(focused.kind, 'evidence');
+  assert.doesNotMatch(intro.evidence.text, /凌晨两点/u);
+  assert.match(focused.evidence.text, /故障回滚窗口[\s\S]*凌晨两点到四点/u);
+  assert.ok(focused.offset > 0);
+  assert.match(focused.evidence.locator, /故障回滚窗口/u);
+  assert.ok(readUrlResultSchema.safeParse(focused).success);
+  assert.equal(calls.length, 1);
 });
 
 test('two distinct URL attempts bound a turn, including failed requests', async () => {

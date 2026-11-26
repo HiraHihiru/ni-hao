@@ -6,10 +6,7 @@ import { join, resolve } from 'node:path';
 
 const workspace = resolve(process.argv[2] ?? '.');
 const cli = join(workspace, 'src', 'cli.ts');
-if (!existsSync(cli)) {
-  console.log(JSON.stringify({ status: 'not_implemented', command: 'import/replay', baseline: true }));
-  process.exit(process.argv.includes('--baseline') ? 0 : 1);
-}
+assert(existsSync(cli), `Missing CLI entrypoint: ${cli}`);
 const directory = mkdtempSync(join(tmpdir(), 'qqbot-cli-check-'));
 const database = join(directory, 'test.sqlite');
 const document = join(directory, 'memory.md');

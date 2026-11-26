@@ -1,10 +1,11 @@
+import { syntheticReadyTaskChoice } from './fixtures/task-choice.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Assistant } from '../src/assistant.ts';
-import { KnowledgeStore } from '../src/store.ts';
-import { groupScope } from '../src/domain.ts';
-import type { AgentAction, AgentContext, AnswerModel, Evidence, SendResult, SupplementResult } from '../src/domain.ts';
-import { CONVERSATION_TTL_MS } from '../src/conversation.ts';
+import { Assistant } from '../src/agent/assistant.ts';
+import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { groupScope } from '../src/agent/domain.ts';
+import type { AgentAction, AgentContext, AnswerModel, Evidence, SendResult, SupplementResult } from '../src/agent/domain.ts';
+import { CONVERSATION_TTL_MS } from '../src/memory/conversation.ts';
 
 const group = groupScope('101');
 const scope = { selfId: '42', group, senderId: '7' };
@@ -23,7 +24,7 @@ function fixture(decide: Decision, supplementResult: SupplementResult = { kind: 
   const calls: { question: string; context: AgentContext }[] = [];
   const searches: string[] = [];
   let delivery: SendResult = { kind: 'confirmed', messageId: 'confirmed-reply' };
-  const model: AnswerModel = {
+  const model: AnswerModel = { resolveTask: syntheticReadyTaskChoice,
     publicInfo: { provider: 'fixture', configuredModel: 'synthetic' },
     async answer() { throw new Error('Agent only'); },
     async act(question, evidence, step, context) {
@@ -162,13 +163,13 @@ test('query denial can ask for an explicit public target without sending private
   const f = fixture((_question, _evidence, step, context) => {
     if (step === 1) return { kind: 'search', query: 'PRIVATE_CANARY_NOT_IN_QUESTION' };
     assert.equal(context.lastToolResult, 'denied');
-    return { kind: 'clarify', text: '请明确要搜索的网站。', options: ['提供站名', '提供完整链接'] };
+    return { kind: 'clarify', task: 'current', text: '请明确要搜索的网站。', options: ['提供站名', '提供完整链接'] };
   });
   try {
     await f.app.handle(event(1, '在它的网站找一下角色'));
-    assert.match(f.sent[0]!, /明确.*网站/);
+    assert.match(f.sent[0]!, /1\. 提供站名\n2\. 提供完整链接/u);
     assert.equal(f.searches.length, 0);
-    assert.equal(f.store.observeConversation(session).pending?.prompt, '请明确要搜索的网站。');
+    assert.equal(f.store.observeConversation(session).pending?.prompt, f.sent[0]!.split('\n1.')[0]);
   } finally { f.store.close(); }
 });
 

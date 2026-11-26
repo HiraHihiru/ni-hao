@@ -1,13 +1,14 @@
+import { syntheticReadyTaskChoice } from './fixtures/task-choice.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Assistant } from '../src/assistant.ts';
-import { KnowledgeStore } from '../src/store.ts';
-import { groupScope } from '../src/domain.ts';
-import type { AgentContext, AnswerModel, SendResult } from '../src/domain.ts';
-import { memoryScope } from '../src/memory.ts';
+import { Assistant } from '../src/agent/assistant.ts';
+import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { groupScope } from '../src/agent/domain.ts';
+import type { AgentContext, AnswerModel, SendResult } from '../src/agent/domain.ts';
+import { memoryScope } from '../src/memory/memory.ts';
 
 const group = groupScope('101');
 const question = (id: number) => ({ key: `42:101:${id}`, group, messageId: String(id), senderId: '7', text: '合成问题' });
@@ -27,7 +28,7 @@ function fixture(model: AnswerModel) {
 
 test('explicit preference commands bypass model and persist even when acknowledgement is uncertain', async () => {
   let calls = 0;
-  const f = fixture({ async answer() { return { kind: 'unknown' }; }, async act() { calls++; return { kind: 'chat', text: '你好' }; } });
+  const f = fixture({ resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() { calls++; return { kind: 'chat', text: '你好' }; } });
   try {
     f.setDelivery({ kind: 'unknown' });
     assert.equal((await f.app.handle(event(1, '记住，先给结论，回答简短'))).kind, 'uncertain');
@@ -49,7 +50,7 @@ test('explicit preference commands bypass model and persist even when acknowledg
 
 test('preferences are fresh scoped data and forget clears current context while preserving history', async () => {
   const seen: AgentContext[] = [];
-  const f = fixture({ async answer() { return { kind: 'unknown' }; }, async act(_q, _e, _s, context) { seen.push(context); return { kind: 'chat', text: '这是一条普通回应。' }; } });
+  const f = fixture({ resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, _e, _s, context) { seen.push(context); return { kind: 'chat', text: '这是一条普通回应。' }; } });
   try {
     await f.app.handle(event(1, '记住，SYNTHETIC_PRIVATE_PREFERENCE'));
     await f.app.handle(event(2, '你好'));
@@ -80,7 +81,7 @@ test('preferences are fresh scoped data and forget clears current context while 
 
 test('confirmed history survives reopening and is returned in a separate recall channel', async () => {
   let mode: 'chat' | 'recall' | 'forge' = 'chat';
-  const f = fixture({ async answer() { return { kind: 'unknown' }; }, async act(_q, evidence, step, context) {
+  const f = fixture({ resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, evidence, step, context) {
     if (mode === 'chat') return { kind: 'chat', text: '我们决定先做查询工具。' };
     assert.equal(evidence.length, 0);
     if (step === 1) return { kind: 'history-search', query: '查询工具' };
@@ -106,7 +107,7 @@ test('confirmed history survives reopening and is returned in a separate recall 
 });
 
 test('only confirmed semantic replies archive; failures and uncertain delivery do not', async () => {
-  const f = fixture({ async answer() { return { kind: 'unknown' }; }, async act() { return { kind: 'chat', text: '合成普通回应' }; } });
+  const f = fixture({ resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() { return { kind: 'chat', text: '合成普通回应' }; } });
   try {
     for (const [index, kind] of ['failed', 'unknown', 'confirmed'].entries()) {
       f.setDelivery(kind === 'confirmed' ? { kind, messageId: 'ok' } : { kind: kind as 'failed' | 'unknown' });
@@ -121,7 +122,7 @@ test('only confirmed semantic replies archive; failures and uncertain delivery d
 
 test('history deletion preserves active preferences and never allows private public-search terms', async () => {
   let publicCalls = 0;
-  const f = fixture({ async answer() { return { kind: 'unknown' }; }, async act() { return { kind: 'chat', text: '合成消息' }; } });
+  const f = fixture({ resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() { return { kind: 'chat', text: '合成消息' }; } });
   try {
     await f.app.handle(event(1, '记住，SYNTHETIC_PRIVATE_CANARY'));
     await f.app.handle(event(2, '你好'));
@@ -129,7 +130,7 @@ test('history deletion preserves active preferences and never allows private pub
     assert.equal(f.store.memory.search(scope, '').length, 0);
     assert.equal(f.store.memory.preferences(scope).length, 1);
     const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42', transport: f.transport,
-      model: { async answer() { return { kind: 'unknown' }; }, async act(_q, _e, _s, context) { assert.match(JSON.stringify(context.preferences), /PRIVATE_CANARY/); return { kind: 'search', query: 'SYNTHETIC_PRIVATE_CANARY' }; } },
+      model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, _e, _s, context) { assert.match(JSON.stringify(context.preferences), /PRIVATE_CANARY/); return { kind: 'search', query: 'SYNTHETIC_PRIVATE_CANARY' }; } },
       supplement: { async retrieve() { publicCalls++; return { kind: 'empty' }; } },
     });
     await app.handle(event(4, 'OAuth 最小权限是什么'));
@@ -139,7 +140,7 @@ test('history deletion preserves active preferences and never allows private pub
 
 test('recovering an ordinary pre-deletion request never restores its old text to model or history', async () => {
   let calls = 0;
-  const f = fixture({ async answer() { return { kind: 'unknown' }; }, async act() { calls++; return { kind: 'chat', text: '普通回答' }; } });
+  const f = fixture({ resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() { calls++; return { kind: 'chat', text: '普通回答' }; } });
   try {
     f.store.claim({ ...question(1), text: 'SYNTHETIC_OLD_PRIVATE_TEXT' });
     await f.app.handle(event(2, '/历史 删除全部'));
@@ -153,7 +154,7 @@ test('recovering an ordinary pre-deletion request never restores its old text to
 });
 
 test('asking whether bot remembers does not create preferences or clear existing history', async () => {
-  const f = fixture({ async answer() { return { kind: 'unknown' }; }, async act() { return { kind: 'chat', text: '可以继续聊。' }; } });
+  const f = fixture({ resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() { return { kind: 'chat', text: '可以继续聊。' }; } });
   try {
     await f.app.handle(event(1, '你好'));
     await f.app.handle(event(2, '记住了吗？'));
@@ -163,9 +164,21 @@ test('asking whether bot remembers does not create preferences or clear existing
   } finally { f.close(); }
 });
 
+test('natural future-reply preference statement saves preference while questions do not', async () => {
+  const f = fixture({ resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() { return { kind: 'chat', text: '普通回答。' }; } });
+  try {
+    await f.app.handle(event(1, '以后回答会用什么模型？'));
+    assert.equal(f.store.memory.preferences(scope).length, 0);
+    await f.app.handle(event(2, '以后回答都用要点列表，别写大段话'));
+    assert.equal(f.store.memory.preferences(scope).length, 1);
+    assert.match(f.store.memory.preferences(scope)[0]!.text, /要点列表/u);
+    assert.match(f.sent.at(-1)!, /已保存偏好/u);
+  } finally { f.close(); }
+});
+
 test('history pagination only advances after confirmed delivery and lists failed questions', async () => {
   let calls = 0;
-  const f = fixture({ async answer() { return { kind: 'unknown' }; }, async act() { calls++; return { kind: 'chat', text: '确认的普通回复' }; } });
+  const f = fixture({ resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() { calls++; return { kind: 'chat', text: '确认的普通回复' }; } });
   try {
     for (let id = 1; id <= 11; id++) await f.app.handle(event(id, `分页问题_${id}`));
     f.setDelivery({ kind: 'failed' });

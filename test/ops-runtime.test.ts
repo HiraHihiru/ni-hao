@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { spawnSync } from 'node:child_process';
-import { KnowledgeStore, databaseIdentity, finalizeStoppedRuntime } from '../src/store.ts';
-import { RuntimeLease } from '../src/runtime-lease.ts';
-import { classifyRuntime } from '../src/diagnostics.ts';
-import type { RuntimeDiagnosticSnapshot } from '../src/domain.ts';
+import { KnowledgeStore, databaseIdentity, finalizeStoppedRuntime } from '../src/knowledge/store.ts';
+import { RuntimeLease } from '../src/ops/runtime-lease.ts';
+import { classifyRuntime } from '../src/ops/diagnostics.ts';
+import type { RuntimeDiagnosticSnapshot } from '../src/agent/domain.ts';
 import { syntheticEnv } from './fixtures/synthetic-env.ts';
 
 function fixture(t: TestContext) {
@@ -109,7 +109,7 @@ test('invalid or missing runtime rows fail closed and release both database lock
 
 test('ops helper validates bounded identity input without exposing receipt or error text', t => {
   const f = fixture(t);
-  const result = spawnSync(process.execPath, ['src/ops-runtime.ts', 'finalize-stop', f.database, JSON.stringify({ ...f.expected, processIdentity: 'PRIVATE_CANARY'.repeat(100) })], { encoding: 'utf8', env: syntheticEnv(process.env), timeout: 10000 });
+  const result = spawnSync(process.execPath, ['src/ops/ops-runtime.ts', 'finalize-stop', f.database, JSON.stringify({ ...f.expected, processIdentity: 'PRIVATE_CANARY'.repeat(100) })], { encoding: 'utf8', env: syntheticEnv(process.env), timeout: 10000 });
   assert.equal(result.status, 1); assert.equal(result.stderr, '');
   assert.deepEqual(JSON.parse(result.stdout), { kind: 'unavailable' });
   assert.doesNotMatch(result.stdout, /PRIVATE_CANARY/);

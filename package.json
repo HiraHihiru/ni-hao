@@ -12,6 +12,7 @@
     "start": "node src/cli.ts",
     "demo": "node scripts/demo.mjs",
     "verify": "node .agents/skills/verify-qqbot/scripts/verify.mjs run",
+    "verify:fast": "node scripts/verify-fast.mjs",
     "eval": "node eval/run.ts",
     "eval:lint": "node eval/lint.ts",
     "eval:check": "node eval/check.ts",

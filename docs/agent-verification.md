@@ -1,5 +1,9 @@
 # 向 Agent 迁移时的验证范围
 
+开发反馈入口为 `npm run verify:fast`，运行已有引用、追问、搜索故障与原生工具协议回归。完整 `npm run verify` 在长套件前执行同一入口，失败立即停止；仍执行全部行为测试和原有 CLI 场景。这些入口检查功能契约，不新增回答质量 eval。
+
+完整验证执行期间，编号 stdout/stderr 文件实时保留有界输出，终端只报告阶段、耗时和字节数。工作目录不确定时，先按[验证技能](../.agents/skills/verify-qqbot/SKILL.md)运行只读 doctor，确认其应用路径与目标工作树一致。
+
 Agent 的有效事实草稿在发送前必须调用 `resolveTask`，确认用户是否还有未确定的关键选择。输入只含本轮 `localQuestion`、同用户有效会话的 `history` 与 `pending`、当前证据。配置模型信息仍只用于审计和确定性回复。`ready` 释放原草稿，`clarify` 复用现有待澄清与确认发送路径。answer-only Legacy 模型保持原行为，合成 Demo 与测试替身显式返回 ready，不能据此判断真实选择质量。
 
 每个这样的 Agent 事实回答多一次模型请求，确认消费原有八步中的一步，与检索和动作共享 120 秒整轮期限。确认无剩余预算、格式无效、取消或请求失败时不发送草稿，也不重试确认。诊断使用独立 `task-resolution` 阶段；capture 11 使用 `resolve-task` 端口记录完整输入与结果或安全失败。旧 1–10 轨迹只可查看，主提示格式升为 `qqbot-context-v8`。

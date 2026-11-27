@@ -31,7 +31,7 @@ for (const toolMode of ['json', 'native']) test(`real CLI ${toolMode} reuses sco
   try {
     const document = join(dir, 'guide.md'); writeFileSync(document, '# 指南\n\n长期记忆可以使用数据库持久化。');
     run(['import', '--db', database, '--group', '101', document]);
-    replay('记住，PRIVATE_CACHE_PREFERENCE');
+    replay('/偏好 新建 PRIVATE_CACHE_PREFERENCE');
     assert.match(JSON.stringify(replay('第一轮合成问题', 7, true)), /数据库/);
     replay('第二轮合成问题', 7, true);
     const requests = wires().filter(wire => !isTaskChoiceRequest(wire));
@@ -53,7 +53,7 @@ for (const toolMode of ['json', 'native']) test(`real CLI ${toolMode} reuses sco
     assert.doesNotMatch(JSON.stringify(diagnosis), /PRIVATE_CACHE_PREFERENCE/);
     replay('另一位用户的问题', 8);
     assert.doesNotMatch(JSON.stringify(wires().at(-1)), /PRIVATE_CACHE_PREFERENCE|第一轮合成问题/);
-    replay(`忘掉，${preferenceId}`);
+    replay(`/偏好 忘记 ${preferenceId}`);
     replay('遗忘后的问题');
     assert.doesNotMatch(JSON.stringify(wires().at(-1)), /PRIVATE_CACHE_PREFERENCE|第一轮合成问题|第二轮合成问题/);
     const retained = new DatabaseSync(database, { readOnly: true });

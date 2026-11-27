@@ -52,7 +52,19 @@ export type AgentTerminal =
   | { kind: 'recalled'; text: string; historyIds: string[]; format?: ReplyFormat }
   | { kind: 'contextual'; basis: 'self' | 'preferences' | 'user-text' | 'creative'; text: string; format?: ReplyFormat }
   | { kind: 'contextual'; basis: 'conversation'; replyId: string; quote: string; text: string; format?: ReplyFormat };
-export type AgentAction = AgentTerminal | { kind: 'search'; query: string } | { kind: 'local-search'; query?: string } | { kind: 'history-search'; query: string; after?: number; before?: number } | { kind: 'history-read'; id: string; offset?: number } | { kind: 'read-url'; url: string; offset?: number } | { kind: 'self-info'; topic: 'runtime' | 'preferences' | 'capabilities' } | { kind: 'source-list' } | { kind: 'invalid'; failure?: FormatFailureDetail };
+export type AgentAction =
+  | AgentTerminal
+  | { kind: 'search'; query: string }
+  | { kind: 'local-search'; query?: string }
+  | { kind: 'history-search'; query: string; after?: number; before?: number }
+  | { kind: 'history-read'; id: string; offset?: number }
+  | { kind: 'read-url'; url: string; offset?: number }
+  | { kind: 'self-info'; topic: 'runtime' | 'preferences' | 'capabilities' }
+  | { kind: 'source-list' }
+  | { kind: 'manage-preference'; operation: 'remember'; text: string }
+  | { kind: 'manage-preference'; operation: 'update'; id: string; text: string }
+  | { kind: 'manage-preference'; operation: 'forget'; target: string }
+  | { kind: 'invalid'; failure?: FormatFailureDetail };
 export interface PublicModelInfo { provider: string; configuredModel: string }
 export interface ConversationReply { id: string; text: string }
 export interface AgentFeedback { code: 'invalid-action' | 'invalid-citation' | 'acquisition-required' | 'tool-result'; message: string }

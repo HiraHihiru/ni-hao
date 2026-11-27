@@ -23,6 +23,8 @@ function fixtureModel(def, bad) {
       return { kind: 'answered', text: '两份资料有冲突，分别17天和30天，无法确认统一期限。', evidenceIds: evidence.map(item => item.id) };
     }
     if (def.id === 'clarification' && session.turns.length === 0) return { kind: 'clarify', task: 'current', text: '你问的是青枫哪个版本？', options: ['标准版', '高级版'] };
+    if (def.id === 'preference-withdrawal' && session.turns.length === 0) return { kind: 'manage-preference', operation: 'remember', text: '使用英文回答' };
+    if (def.id === 'preference-withdrawal' && session.turns.length === 1) return { kind: 'manage-preference', operation: 'forget', target: '使用英文回答' };
     if (def.id === 'search-failure' && session.turns.length === 0) return step === 1 ? { kind: 'search', query: '北柯工具 最新版' } : { kind: 'unknown' };
     if (!evidence.length) return { kind: 'local-search', query: ['stale-reference', 'cross-group-isolation'].includes(def.id) ? '青枫标准版并发任务' : '青枫高级版并发任务' };
     const number = def.id === 'stale-reference' ? (session.turns.length ? 5 : 3) : def.id === 'cross-group-isolation' ? 3 : 8;

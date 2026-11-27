@@ -11,7 +11,7 @@ import { KnowledgeStore } from '../knowledge/store.ts';
 import { parseGroupEvent } from '../onebot/onebot.ts';
 import { hasValidAnswerEvidence, hasValidReferences } from './answer-evidence.ts';
 import { memoryScope, memorySnapshotSchema, parseMemoryCommand, renderMemoryResult } from '../memory/memory.ts';
-import type { RecallHit } from '../memory/memory.ts';
+import type { MemoryCommand, RecallHit } from '../memory/memory.ts';
 import { modelUsageContext } from '../model/model-usage.ts';
 import { modelProgressContext } from '../model/model-progress.ts';
 import { routeHistory } from '../memory/history-browser.ts';
@@ -224,7 +224,7 @@ export class Assistant {
       } else if (staleRequest) commandText = '这条旧请求早于最近一次记忆变更，请重新提问。';
       else if (command) commandText = '缺少提问者身份，不能管理个人记忆。';
     } catch { commandText = '记忆操作失败，请稍后重试。'; commandHandled = true; commandFailed = true; }
-    const memoryRevision = scope ? store.memory.revision(scope) : 0;
+    let memoryRevision = scope ? store.memory.revision(scope) : 0;
     const preferences = scope ? store.memory.preferences(scope) : [];
     const sessionKey = conversationKey(this.options.selfId, question);
     const conversation = sessionKey ? store.readConversation(sessionKey, memoryNow) : { history: [] };
@@ -398,7 +398,7 @@ export class Assistant {
           }
           const invalid = action.kind === 'invalid';
           const detail = action.kind === 'invalid' ? action.failure ?? { kind: 'format', code: 'invalid-action' } : undefined;
-          trace('model', invalid ? 'invalid' : action.kind === 'search' || action.kind === 'local-search' || action.kind === 'history-search' || action.kind === 'history-read' || action.kind === 'read-url' || action.kind === 'self-info' || action.kind === 'source-list' ? 'need-more' : action.kind === 'chat' || action.kind === 'clarify' || action.kind === 'recalled' || action.kind === 'contextual' ? 'answered' : action.kind, modelStarted, action.kind === 'answered' ? action.evidenceIds : evidence.map(item => item.id), invalid ? 'model' : undefined, detail);
+          trace('model', invalid ? 'invalid' : action.kind === 'search' || action.kind === 'local-search' || action.kind === 'history-search' || action.kind === 'history-read' || action.kind === 'read-url' || action.kind === 'self-info' || action.kind === 'source-list' ? 'need-more' : action.kind === 'chat' || action.kind === 'clarify' || action.kind === 'recalled' || action.kind === 'contextual' || action.kind === 'manage-preference' ? 'answered' : action.kind, modelStarted, action.kind === 'answered' ? action.evidenceIds : evidence.map(item => item.id), invalid ? 'model' : undefined, detail);
           failure = detail;
           if (detail) failureNotice = failureReply(detail);
           return action;
@@ -540,6 +540,26 @@ export class Assistant {
             if (action.kind === 'self-info') {
               text = action.topic === 'preferences' ? renderPreferences(preferences) : action.topic === 'capabilities' ? renderCapabilities(Boolean(supplement)) : self ? renderPublicInfo(self) : '当前会话没有可公开的模型配置。';
               semantic = true;
+              outcome({ semantic: 'chat', delivery: 'not-attempted', reason: 'complete' });
+              finished = true; return { done: true };
+            }
+            if (action.kind === 'manage-preference') {
+              if (!scope) {
+                text = '缺少提问者身份，不能管理个人记忆。';
+                semantic = false;
+                outcome({ semantic: 'chat', delivery: 'not-attempted', reason: 'complete' });
+                finished = true; return { done: true };
+              }
+              assertCurrent();
+              const preferenceCommand: MemoryCommand = action.operation === 'remember'
+                ? { kind: 'remember', text: action.text }
+                : action.operation === 'update'
+                  ? { kind: 'update', id: action.id, text: action.text }
+                  : { kind: 'forget', target: action.target };
+              const mutationResult = store.memory.execute(scope, question.key, preferenceCommand, memoryNow);
+              memoryRevision = store.memory.revision(scope);
+              text = renderMemoryResult(mutationResult, store.memory.preferences(scope));
+              semantic = false;
               outcome({ semantic: 'chat', delivery: 'not-attempted', reason: 'complete' });
               finished = true; return { done: true };
             }

@@ -31,13 +31,13 @@ test('explicit preference commands bypass model and persist even when acknowledg
   const f = fixture({ resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() { calls++; return { kind: 'chat', text: '你好' }; } });
   try {
     f.setDelivery({ kind: 'unknown' });
-    assert.equal((await f.app.handle(event(1, '记住，先给结论，回答简短'))).kind, 'uncertain');
+    assert.equal((await f.app.handle(event(1, '/偏好 新建 先给结论，回答简短'))).kind, 'uncertain');
     const preferences = f.store.memory.preferences(scope);
     assert.equal(preferences.length, 1);
     assert.match(preferences[0]!.text, /先给结论/);
     assert.equal(calls, 0);
     assert.equal(f.store.memory.search(scope, '').length, 0);
-    assert.equal((await f.app.handle(event(1, '记住，先给结论，回答简短'))).kind, 'duplicate');
+    assert.equal((await f.app.handle(event(1, '/偏好 新建 先给结论，回答简短'))).kind, 'duplicate');
     f.setDelivery({ kind: 'confirmed', messageId: 'reply-id' });
     await f.app.recover();
     assert.equal(f.sent.length, 1);
@@ -52,7 +52,7 @@ test('preferences are fresh scoped data and forget clears current context while 
   const seen: AgentContext[] = [];
   const f = fixture({ resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, _e, _s, context) { seen.push(context); return { kind: 'chat', text: '这是一条普通回应。' }; } });
   try {
-    await f.app.handle(event(1, '记住，SYNTHETIC_PRIVATE_PREFERENCE'));
+    await f.app.handle(event(1, '/偏好 新建 SYNTHETIC_PRIVATE_PREFERENCE'));
     await f.app.handle(event(2, '你好'));
     const original = f.store.memory.search(scope, '')[0]!;
     assert.match(JSON.stringify(seen.at(-1)!.preferences), /SYNTHETIC_PRIVATE_PREFERENCE/);
@@ -61,11 +61,11 @@ test('preferences are fresh scoped data and forget clears current context while 
     await f.app.handle(event(4, '你好', 7, 102));
     assert.equal(seen.at(-1)!.preferences, undefined);
     const id = f.store.memory.preferences(scope)[0]!.id;
-    await f.app.handle(event(5, `更新偏好 ${id} 请使用简体中文`));
+    await f.app.handle(event(5, `/偏好 更新 ${id} 请使用简体中文`));
     await f.app.handle(event(6, '你好'));
     assert.doesNotMatch(JSON.stringify(seen.at(-1)), /SYNTHETIC_PRIVATE_PREFERENCE/);
     assert.match(JSON.stringify(seen.at(-1)!.preferences), /简体中文/);
-    await f.app.handle(event(7, `忘掉 ${id}`));
+    await f.app.handle(event(7, `/偏好 忘记 ${id}`));
     await f.app.handle(event(8, '你好'));
     assert.equal(seen.at(-1)!.preferences, undefined);
     assert.equal(seen.at(-1)!.conversation?.history.length, 0);
@@ -124,7 +124,7 @@ test('history deletion preserves active preferences and never allows private pub
   let publicCalls = 0;
   const f = fixture({ resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() { return { kind: 'chat', text: '合成消息' }; } });
   try {
-    await f.app.handle(event(1, '记住，SYNTHETIC_PRIVATE_CANARY'));
+    await f.app.handle(event(1, '/偏好 新建 SYNTHETIC_PRIVATE_CANARY'));
     await f.app.handle(event(2, '你好'));
     await f.app.handle(event(3, '/历史 删除全部'));
     assert.equal(f.store.memory.search(scope, '').length, 0);
@@ -164,19 +164,41 @@ test('asking whether bot remembers does not create preferences or clear existing
   } finally { f.close(); }
 });
 
-test('natural future-reply preference statement saves preference while questions do not', async () => {
-  const f = fixture({ resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() { return { kind: 'chat', text: '普通回答。' }; } });
+test('model manage-preference tool persists, updates, forgets, and isolates scope', async () => {
+  const f = fixture({
+    resolveTask: syntheticReadyTaskChoice,
+    async answer() { return { kind: 'unknown' }; },
+    async act(q, _e, _s, context) {
+      if (q.includes('改成')) return { kind: 'manage-preference', operation: 'update', id: context.preferences![0]!.id, text: '只用要点列表' };
+      if (q.includes('要点列表')) return { kind: 'manage-preference', operation: 'remember', text: '使用要点列表，别写大段话' };
+      if (q.includes('忘掉')) return { kind: 'manage-preference', operation: 'forget', target: '只用要点列表' };
+      return { kind: 'chat', text: '普通回答。' };
+    },
+  });
   try {
     await f.app.handle(event(1, '以后回答会用什么模型？'));
     assert.equal(f.store.memory.preferences(scope).length, 0);
+
     await f.app.handle(event(2, '以后回答都用要点列表，别写大段话'));
     assert.equal(f.store.memory.preferences(scope).length, 1);
     assert.match(f.store.memory.preferences(scope)[0]!.text, /要点列表/u);
     assert.match(f.sent.at(-1)!, /已保存偏好/u);
+    assert.equal(f.store.memory.search(scope, '').length, 1, 'manage-preference confirmation is not archived as factual interaction');
+
+    await f.app.handle(event(3, '把我的偏好改成只用要点列表'));
+    assert.equal(f.store.memory.preferences(scope)[0]!.text, '只用要点列表');
+    assert.match(f.sent.at(-1)!, /已更新偏好/u);
+
+    // Other sender in same group cannot see or mutate sender 7's preferences
+    assert.equal(f.store.memory.preferences({ selfId: '42', group, senderId: '8' }).length, 0);
+
+    await f.app.handle(event(4, '忘掉这个偏好'));
+    assert.equal(f.store.memory.preferences(scope).length, 0);
+    assert.match(f.sent.at(-1)!, /已忘记偏好/u);
   } finally { f.close(); }
 });
 
-test('history pagination only advances after confirmed delivery and lists failed questions', async () => {
+test('history pagination only advances after confirmed delivery and lists failed questions via slash commands', async () => {
   let calls = 0;
   const f = fixture({ resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() { calls++; return { kind: 'chat', text: '确认的普通回复' }; } });
   try {
@@ -187,17 +209,17 @@ test('history pagination only advances after confirmed delivery and lists failed
     await f.app.handle(event(13, '/历史 今天'));
     assert.match(f.sent.at(-1)!, /找到 12 个问题，已显示 10 个/);
     f.setDelivery({ kind: 'unknown' });
-    assert.equal((await f.app.handle(event(14, '继续'))).kind, 'uncertain');
+    assert.equal((await f.app.handle(event(14, '/历史 继续'))).kind, 'uncertain');
     const uncertainPage = f.sent.at(-1)!;
     assert.match(uncertainPage, /已显示 12 个/);
     assert.match(uncertainPage, /没有送达的失败问题.*处理或发送失败/);
     f.setDelivery({ kind: 'confirmed', messageId: 'confirmed-next-page' });
-    await f.app.handle(event(15, '继续'));
+    await f.app.handle(event(15, '/历史 继续'));
     assert.equal(f.sent.at(-1), uncertainPage, 'unknown delivery must not consume the next page');
-    await f.app.handle(event(16, '展开第12个'));
+    await f.app.handle(event(16, '/历史 展开 12'));
     assert.match(f.sent.at(-1)!, /没有送达的失败问题/);
     assert.match(f.sent.at(-1)!, /没有可读取的确认回复/);
     assert.doesNotMatch(f.sent.at(-1)!, /确认的普通回复/);
-    assert.equal(calls, 12, 'list, continue and detail requests bypass the model');
+    assert.equal(calls, 12, 'list, continue and detail slash commands bypass the model');
   } finally { f.close(); }
 });

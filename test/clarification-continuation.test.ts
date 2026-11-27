@@ -41,7 +41,7 @@ test('a natural continuation retains the exact root and literal supplement throu
   try {
     await f.app.handle(event(1, root));
     await f.app.handle(event(2, supplement));
-    await f.app.handle(event(3, '第二个'));
+    await f.app.handle(event(3, '2'));
     assert.equal(f.sent.length, 3);
     assert.match(f.seen.at(-1)!.question, /白鹭哪个版本允许几个并发任务/);
     assert(f.seen.at(-1)!.question.includes(supplement));
@@ -54,19 +54,19 @@ test('version choice and deployment choice both survive successive clarification
   const f = fixture([clarify('current', '需要哪个版本？'), clarify('pending', '需要哪种部署方式？', ['本地部署', '托管部署'])]);
   try {
     await f.app.handle(event(1, root));
-    await f.app.handle(event(2, '第二个'));
-    await f.app.handle(event(3, '第一个'));
+    await f.app.handle(event(2, '2'));
+    await f.app.handle(event(3, '1'));
     assert.equal(f.seen.at(-1)!.question, `${root}\n用户选择：专业版\n用户选择：本地部署`);
     const pending = f.seen.at(-1)!.context.conversation!.pending!;
     assert.equal(pending.originalQuestion, root);
-    assert.equal(resolveConversation('第一个', { history: [], pending }).publicOrigin, `${root}\n第一个`);
+    assert.equal(resolveConversation('1', { history: [], pending }).publicOrigin, `${root}\n1`);
   } finally { f.store.close(); }
 });
 
 test('runtime-resolved choices survive even when the model labels the next clarification current', async () => {
   const f = fixture([clarify('current', '哪个版本？'), clarify('current', '哪种部署？', ['本地部署', '托管部署'])]);
   try {
-    await f.app.handle(event(1, root)); await f.app.handle(event(2, '第二个')); await f.app.handle(event(3, '第一个'));
+    await f.app.handle(event(1, root)); await f.app.handle(event(2, '2')); await f.app.handle(event(3, '1'));
     assert.equal(f.seen.at(-1)!.question, `${root}\n用户选择：专业版\n用户选择：本地部署`);
   } finally { f.store.close(); }
 });
@@ -80,8 +80,8 @@ test('public fallback after a natural continuation and ordinal never adds the lo
     await f.app.handle(event(2, current));
     const dbState = f.store.readConversation(f.key);
     assert.match(dbState.pending?.localTask ?? '', /PRIVATE_ROOT/);
-    await f.app.handle(event(3, '第二个'));
-    assert.deepEqual(outbound, [{ origin: `${current}\n第二个`, query: `${current} 第二个` }]);
+    await f.app.handle(event(3, '2'));
+    assert.deepEqual(outbound, [{ origin: `${current}\n2`, query: `${current} 2` }]);
     assert.doesNotMatch(JSON.stringify(outbound), /PRIVATE_ROOT|PRIVATE_CANDIDATE|用户补充/);
   } finally { f.store.close(); }
 });
@@ -118,7 +118,7 @@ test('ordinal overflow requests a complete restatement, makes no model call, and
   try {
     await f.app.handle(event(1, '根'.repeat(3900)));
     const before = f.store.readConversation(f.key);
-    await f.app.handle(event(2, '第二个'));
+    await f.app.handle(event(2, '2'));
     assert.equal(f.seen.length, 1);
     assert.match(f.sent[1]!, /重新完整说明问题和已选条件/);
     assert.equal(f.store.readConversation(f.key).pending, undefined);
@@ -131,7 +131,7 @@ test('a genuinely new task clears the old local root while a recognized selectio
   try {
     await f.app.handle(event(1, root));
     await f.app.handle(event(2, '不联网。请整理松鼠项目的部署说明。'));
-    await f.app.handle(event(3, '第一个'));
+    await f.app.handle(event(3, '1'));
     assert.match(f.seen.at(-1)!.question, /松鼠项目的部署说明/);
     assert.doesNotMatch(f.seen.at(-1)!.question, /白鹭|并发任务/);
   } finally { f.store.close(); }

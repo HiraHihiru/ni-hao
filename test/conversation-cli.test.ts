@@ -33,7 +33,7 @@ test('CLI greets without citations and resumes a clarification in a new process'
     const clarification = ask('这个记忆怎么做？', 2);
     assert.match(clarification.text, /1\. 短期上下文\n2\. 长期记忆/);
     assert.doesNotMatch(clarification.text, /来源|不知道/);
-    const answer = ask('第二个', 3);
+    const answer = ask('2', 3);
     assert.match(answer.text, /持久化存储/);
     assert.match(answer.text, /来源[\s\S]*Memory guide/);
     const calls = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
@@ -41,6 +41,6 @@ test('CLI greets without citations and resumes a clarification in a new process'
     assert.equal(greetingCalls.length, 1);
     assert.deepEqual(greetingCalls[0].evidence, []);
     assert(calls.some(input => input.evidence.length > 0 && /长期记忆/.test(JSON.stringify(input))));
-    assert.equal(ask('第二个', 3).kind, 'duplicate');
+    assert.equal(ask('2', 3).kind, 'duplicate');
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });

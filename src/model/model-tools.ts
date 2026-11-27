@@ -1,7 +1,7 @@
 import { tool } from 'ai';
 import { z } from 'zod';
 import type { AgentAction, AgentContext, AgentToolPolicy, Evidence } from '../agent/domain.ts';
-import { agentActionSchema, agentTerminalSchema } from './model-schema.ts';
+import { agentActionSchema, agentTerminalSchema, managePreferenceInputSchema } from './model-schema.ts';
 import { promptHandle } from '../agent/prompt-context.ts';
 
 export const nativeTools = {
@@ -12,6 +12,7 @@ export const nativeTools = {
   read_url: tool({ description: 'Read a public URL requested by the user or returned by a current source.', inputSchema: z.object({ url: z.string().min(1).max(2048), offset: z.number().int().min(0).max(48000).optional() }).strict(), strict: false }),
   self_info: tool({ description: 'Inspect the configured model, runtime metadata, or available functions of this assistant, or saved expression preferences of the current user. Not for external products, projects, versions, capacity, or concurrency limits.', inputSchema: z.object({ topic: z.enum(['runtime', 'preferences', 'capabilities']) }).strict(), strict: false }),
   source_list: tool({ description: 'List the imported-source catalog of the current group only when the user requests that catalog. Does not read document contents or answer factual questions.', inputSchema: z.object({}).strict(), strict: false }),
+  manage_preference: tool({ description: 'Save, update, or forget an expression preference ONLY when the current user explicitly requests managing their own response preference. Never call for ordinary chat, factual questions, or unrequested auto-memory.', inputSchema: managePreferenceInputSchema, strict: false }),
   finish: tool({ description: 'Propose a final response. Knowledge requires current evidence citations. Contextual responses use their declared basis.', inputSchema: agentTerminalSchema, strict: false }),
 };
 
@@ -22,7 +23,7 @@ export function nativeToolsFor(policy: AgentToolPolicy) {
     policy.publicWeb === 'allowed' || (name !== 'public_search' && name !== 'read_url')));
 }
 
-const kinds = { local_search: 'local-search', public_search: 'search', history_search: 'history-search', history_read: 'history-read', read_url: 'read-url', self_info: 'self-info', source_list: 'source-list' } as const;
+const kinds = { local_search: 'local-search', public_search: 'search', history_search: 'history-search', history_read: 'history-read', read_url: 'read-url', self_info: 'self-info', source_list: 'source-list', manage_preference: 'manage-preference' } as const;
 export function nativeAction(name: string, input: unknown): unknown {
   if (name === 'finish') return input;
   if (!(name in kinds) || typeof input !== 'object' || input === null || Array.isArray(input)) return undefined;

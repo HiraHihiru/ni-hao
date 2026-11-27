@@ -31,6 +31,23 @@ const contextualSchema = z.discriminatedUnion('basis', [
 ]);
 export const agentTerminalSchema = z.discriminatedUnion('kind', [answeredSchema, z.object({ kind: z.literal('need-more') }), z.object({ kind: z.literal('unknown') }), chatSchema, clarifySchema, recalledSchema, contextualSchema]);
 
+export const managePreferenceInputSchema = z.object({
+  operation: z.enum(['remember', 'update', 'forget']),
+  text: z.string().trim().min(1).max(500).optional(),
+  id: z.string().trim().min(1).max(80).optional(),
+  target: z.string().trim().min(1).max(500).optional(),
+}).strict().superRefine((val, ctx) => {
+  if (val.operation === 'remember' && (!val.text || val.id || val.target)) ctx.addIssue({ code: 'custom', message: 'remember requires text only' });
+  if (val.operation === 'update' && (!val.id || !val.text || val.target)) ctx.addIssue({ code: 'custom', message: 'update requires id and text' });
+  if (val.operation === 'forget' && (!val.target || val.id || val.text)) ctx.addIssue({ code: 'custom', message: 'forget requires target only' });
+});
+
+const managePreferenceSchema = z.discriminatedUnion('operation', [
+  z.object({ kind: z.literal('manage-preference'), operation: z.literal('remember'), text: z.string().trim().min(1).max(500) }).strict(),
+  z.object({ kind: z.literal('manage-preference'), operation: z.literal('update'), id: z.string().trim().min(1).max(80), text: z.string().trim().min(1).max(500) }).strict(),
+  z.object({ kind: z.literal('manage-preference'), operation: z.literal('forget'), target: z.string().trim().min(1).max(500) }).strict(),
+]);
+
 export const agentActionSchema = z.discriminatedUnion('kind', [
   answeredSchema,
   z.object({ kind: z.literal('need-more') }),
@@ -43,5 +60,6 @@ export const agentActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('read-url'), url: z.string().min(1).max(2048), offset: z.number().int().min(0).max(48000).optional() }).strict(),
   z.object({ kind: z.literal('self-info'), topic: z.enum(['runtime', 'preferences', 'capabilities']) }).strict(),
   z.object({ kind: z.literal('source-list') }).strict(),
+  managePreferenceSchema,
   z.object({ kind: z.literal('invalid') }),
 ]);

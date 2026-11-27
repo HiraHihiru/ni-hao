@@ -56,7 +56,7 @@ test('new captures replay exact tool policy and schema 10 remains readable but v
   const model: AnswerModel = { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() { return { kind: 'chat', text: '你好。' }; } };
   const f = await fixture(model);
   try {
-    await f.app.handle(event(1, '不要联网，你好'));
+    await f.app.handle(event(1, '/不联网 你好'));
     const filename = f.files()[0]!;
     const body = readCapture(filename);
     assert.equal(body.schemaVersion, 11);

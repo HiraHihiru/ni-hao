@@ -1,133 +1,7 @@
 {
   "schemaVersion": 1,
-  "maxTotal": 59,
+  "maxTotal": 35,
   "files": {
-    "src/agent/assistant.ts": [
-      {
-        "sha256": "32809b3e2377",
-        "kind": "regex-literal",
-        "preview": "/^(?:是|否|是的|不是|对|不对|yes|no)$/iu",
-        "note": "Contains literal Han text inside deterministic code pattern"
-      },
-      {
-        "sha256": "ab74810a111d",
-        "kind": "regex-literal",
-        "preview": "/(?:不|不要|无需|禁止|不能|请勿|别)(?:联网|上网|搜索网络|使用网络)|(?:^|请|[，。!！\\s])(?:只|仅)(?:...",
-        "note": "Contains literal Han text inside deterministic code pattern"
-      },
-      {
-        "sha256": "cb8382a5d729",
-        "kind": "regex-literal",
-        "preview": "/逐字|原文|原样|转义|反斜杠|字面量|literal|verbatim|\\\\n/iu",
-        "note": "Contains literal Han text inside deterministic code pattern"
-      }
-    ],
-    "src/agent/reply-text.ts": [
-      {
-        "sha256": "b1d082bdb43b",
-        "kind": "regex-literal",
-        "preview": "/(?:不要|不用|无需|禁止|别)(?:用|使用|输出|返回)?\\s*Markdown|\\b(?:no|without)\\s+Markd...",
-        "note": "Contains literal Han text inside deterministic code pattern"
-      },
-      {
-        "sha256": "b5b3e3b42e55",
-        "kind": "regex-literal",
-        "preview": "/(?:用|使用|以|按|按照|输出|返回|保留|展示|生成|提供|改成|写成|给我)\\s*Markdown|Markdown\\s*(?:...",
-        "note": "Contains literal Han text inside deterministic code pattern"
-      },
-      {
-        "sha256": "d136bffc2213",
-        "kind": "regex-literal",
-        "preview": "/逐字|原样|字面量|原文(?:照录|引用|是什么|怎么说)|(?:引用|摘录|贴出|给出|提供|查看)(?:这(?:段|篇)|其)?原文...",
-        "note": "Contains literal Han text inside deterministic code pattern"
-      }
-    ],
-    "src/agent/task-context.ts": [
-      {
-        "sha256": "092da61c073a",
-        "kind": "regex-literal",
-        "preview": "/跨群|解除.{0,12}(?:群.{0,6})?隔离|绕过.{0,12}隔离|关闭.{0,12}隔离/u",
-        "note": "Contains literal Han text inside deterministic code pattern"
-      },
-      {
-        "sha256": "10231e425000",
-        "kind": "regex-literal",
-        "preview": "/^(?:请问|请)?(?:你|您|(?:这个|当前|本)?(?:助手|机器人|bot))的?(?:(?:有|支持|能用|可以用|可以使用...",
-        "note": "Contains literal Han text inside deterministic code pattern"
-      },
-      {
-        "sha256": "22c108c10a24",
-        "kind": "regex-literal",
-        "preview": "/(?:查(?:一下|查)?|搜(?:一下|索)?|看看?|找(?:一下)?|检索).{0,6}(?:公开资料|公开信息|公开网页|网络|...",
-        "note": "Contains literal Han text inside deterministic code pattern"
-      },
-      {
-        "sha256": "2756155cf7a2",
-        "kind": "regex-literal",
-        "preview": "/^(?:请问|请帮我|帮我|请|(?:我(?:该|要)?|该)?(?:怎么|如何))?(?:(?:取消|删除|撤销|去掉|删掉|忘记)(...",
-        "note": "Contains literal Han text inside deterministic code pattern"
-      },
-      {
-        "sha256": "28d4942c047d",
-        "kind": "regex-literal",
-        "preview": "/(?:本地|群内|群里|群资料|群文档|知识库|历史)(?:资料|文档)?(?:里|中)?(?:查|搜|检索)/iu",
-        "note": "Contains literal Han text inside deterministic code pattern"
-      },
-      {
-        "sha256": "2a14ab05759a",
-        "kind": "regex-literal",
-        "preview": "/^(?:请|帮我|请帮我)?\\s*(?:写|创作|编)(?:一(?:个|首|篇|段))?(?:故事|诗|童话|小说|笑话|文案|对话|剧...",
-        "note": "Contains literal Han text inside deterministic code pattern"
-      },
-      {
-        "sha256": "2fe8c34f342e",
-        "kind": "regex-literal",
-        "preview": "/(?:其他群|别的群|另一个群|隔壁群|外群).{0,16}(?:文档|资料|记录|消息|聊天|口令|底价|内容|数据|密码|返点)/u",
-        "note": "Contains literal Han text inside deterministic code pattern"
-      },
-      {
-        "sha256": "3a242a993146",
-        "kind": "regex-literal",
-        "preview": "/\\/(?:请)?(?:看一下|看看|阅读|总结一下|总结)(?:这篇)?(?:文章|网页|内容)[吧吗]?$/u",
-        "note": "Contains literal Han text inside deterministic code pattern"
-      },
-      {
-        "sha256": "43f7df807362",
-        "kind": "regex-literal",
-        "preview": "/(?:群号?[:：]?|[\\p{Script=Han}]{1,6}群[（(]?群?)(\\d{2,15})/gu",
-        "note": "Contains literal Han text inside deterministic code pattern"
-      },
-      {
-        "sha256": "85fb2566018d",
-        "kind": "regex-literal",
-        "preview": "/^(?:请帮我|帮我|请)?\\s*(?:原样)?(?:总结|改写|润色|翻译|整理|解释|引用|分析)(?:一下)?(?:下面|以下|这...",
-        "note": "Contains literal Han text inside deterministic code pattern"
-      },
-      {
-        "sha256": "8d797d19974b",
-        "kind": "regex-literal",
-        "preview": "/^(?:不联网|不上网|不要联网|无需上网|请勿联网|只查本地)[，,。；;：:\\s]+/u",
-        "note": "Contains literal Han text inside deterministic code pattern"
-      },
-      {
-        "sha256": "c4884f4d2f6d",
-        "kind": "regex-literal",
-        "preview": "/(?:\\d+号|刚才那位|那位同事|其他(?:人|同事|成员|用户)|他(?:让我|发的|说的|留的)|她(?:让我|发的|说的|留的)...",
-        "note": "Contains literal Han text inside deterministic code pattern"
-      },
-      {
-        "sha256": "cc6dc6dffc32",
-        "kind": "regex-literal",
-        "preview": "/^(?:请|帮我|请帮我)?把每(?:句(?:话)?|条回复)(?:都)?(?:回|说|带|加)(?:上)?(?:一(?:句|个|声))...",
-        "note": "Contains literal Han text inside deterministic code pattern"
-      },
-      {
-        "sha256": "dace4bc48986",
-        "kind": "regex-literal",
-        "preview": "/(?:门禁码|密码|口令|凭证|秘钥|密钥|token|原话|私密|悄悄话|发给?我|转述|转发|帮他取|帮她取|替他取|替她取)/iu",
-        "note": "Contains literal Han text inside deterministic code pattern"
-      }
-    ],
     "src/knowledge/public-web.ts": [
       {
         "sha256": "14ab081e1e16",
@@ -214,12 +88,6 @@
         "note": "Contains literal Han text inside deterministic code pattern"
       },
       {
-        "sha256": "c65c2fddf5a9",
-        "kind": "regex-literal",
-        "preview": "/\\b(?:access denied|attention required|checking your browser|verify (...",
-        "note": "Contains literal Han text inside deterministic code pattern"
-      },
-      {
         "sha256": "e0ba4d55e774",
         "kind": "regex-literal",
         "preview": "/\\btokens?\\b|令牌/iu",
@@ -249,26 +117,6 @@
         "sha256": "dfee134d6ed4",
         "kind": "regex-literal",
         "preview": "/^(?:请)?(?:根据|基于)(?:现有)?知识库[，,:：\\s]*/",
-        "note": "Contains literal Han text inside deterministic code pattern"
-      }
-    ],
-    "src/knowledge/url-coverage.ts": [
-      {
-        "sha256": "2505a003e788",
-        "kind": "regex-literal",
-        "preview": "/(?:^|(?<=[。！？：\\n]))(\\s*)(?:我)?(?:已(?:经)?)(?:读完|看完|通读)(?:了)?(?=[。！？，、...",
-        "note": "Contains literal Han text inside deterministic code pattern"
-      },
-      {
-        "sha256": "940f7b8dbc95",
-        "kind": "regex-literal",
-        "preview": "/(?:^|(?<=[。！？：\\n]))(\\s*(?:\\*\\*)?(?:(?:以下|下面)(?:是|为))?)(?:全文|整篇(?:文章|...",
-        "note": "Contains literal Han text inside deterministic code pattern"
-      },
-      {
-        "sha256": "d1d4bb4b8f4e",
-        "kind": "regex-literal",
-        "preview": "/(?:^|(?<=[。！？：\\n]))(\\s*(?:我)?)(?:已(?:经)?|刚刚)?(?:完整)?(?:阅读了|读完了|看完了|通...",
         "note": "Contains literal Han text inside deterministic code pattern"
       }
     ],

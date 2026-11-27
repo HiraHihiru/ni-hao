@@ -317,13 +317,13 @@ test('policy denial notices preserve the prior confirmed clarification and histo
     const seen: string[] = [];
     const replies: string[] = [];
     let publicCalls = 0;
-    const nextQuestion = scenario === 'no-web' ? '新问题，不要联网' : '新的 TypeScript 问题';
+    const nextQuestion = scenario === 'no-web' ? '/不联网 新问题' : '新的 TypeScript 问题';
     try {
       const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
         model: { resolveTask: syntheticReadyTaskChoice, answer: noAnswer, async act(question) {
           seen.push(question);
           if (question === pending.originalQuestion) return clarify;
-          if (question === nextQuestion) return { kind: 'search', query: scenario === 'no-web' ? nextQuestion : 'LangGraph' };
+          if (question === nextQuestion || (scenario === 'no-web' && question === '新问题')) return { kind: 'search', query: scenario === 'no-web' ? '新问题' : 'LangGraph' };
           return { kind: 'unknown' };
         } },
         supplement: { async retrieve() { publicCalls++; return { kind: 'empty' }; } },

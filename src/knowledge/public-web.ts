@@ -576,6 +576,7 @@ export type SupplementResult = (
   | Readonly<{ status: "temporary-failure"; phase: "search" | "page"; reason: PublicWebErrorCode; httpStatus?: number }>
 ) & Readonly<{ pageFailures?: readonly PageReadFailure[] }>;
 
+// boundary-ok(format-syntax): HTML challenge and anti-bot stub detector | owner: qqbot
 const BLOCKING_PAGE = /\b(?:access denied|attention required|checking your browser|verify (?:that )?you are human|just a moment|enable javascript and cookies|403 forbidden|request (?:was )?blocked|cloudflare ray id|sorry, you have been blocked|complete the captcha)\b|访问被拒绝|请完成人机验证/iu;
 // boundary-ok(format-syntax): HTML browser-gate stub detector | owner: qqbot
 const UNSUPPORTED_BROWSER_PAGE = /\b(?:update your browser|unsupported browser|browser that isn['’]t supported)\b|请升级浏览器|不支持当前浏览器/iu;
@@ -586,7 +587,7 @@ export function isUnusableWebPage(title: string, text: string, url?: string): bo
   const trimmed = text.trim();
   if (!trimmed || !/\p{L}/u.test(trimmed)) return true;
   const combined = `${title}\n${trimmed}`;
-  if (BLOCKING_PAGE.test(combined)) return true;
+  if (trimmed.length <= 1200 && BLOCKING_PAGE.test(combined)) return true;
   if (url && /\/unsupportedbrowser(?:[/?#]|$)/iu.test(url)) return true;
   if (trimmed.length <= 600 && UNSUPPORTED_BROWSER_PAGE.test(combined)) return true;
   if (trimmed.length <= 80 && LOADING_STUB_PAGE.test(trimmed)) return true;

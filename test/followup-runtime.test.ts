@@ -185,7 +185,7 @@ test('query denial can ask for an explicit public target without sending private
 test('a prohibited web action cannot be archived as a completed factual answer', async () => {
   const f = fixture(() => ({ kind: 'search', query: '主题甲' }));
   try {
-    await f.app.handle(event(1, '不要联网，主题甲是什么？'));
+    await f.app.handle(event(1, '/不联网 主题甲是什么？'));
     assert.equal(f.searches.length, 0);
     assert.equal(f.sent.length, 1);
     assert.equal(f.store.memory.snapshot(scope).timeline?.[0]?.state, 'confirmed-notice');

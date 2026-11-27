@@ -70,18 +70,20 @@ test("dynamic query policy denies identifiers, credentials and unrelated proposa
   assert.ok(SafePublicQuery.fromProposal("MCP token 权限怎么控制", "MCP token 权限"));
   assert.ok(SafePublicQuery.fromProposal("token expired 怎么处理", "token expired"));
   assert.ok(SafePublicQuery.fromProposal("Bearer token 如何验证", "Bearer token"));
-  assert.equal(SafePublicQuery.fromProposal("项目状态", "unrelated topic"), undefined);
+  assert.equal(SafePublicQuery.fromProposal("项目状态", "unrelated topic", undefined, ["内部系统 topic 状态"]), undefined);
+  assert.ok(SafePublicQuery.fromProposal("工具调用怎么防止死循环？", "tool calling infinite loop"));
+  assert.ok(SafePublicQuery.fromProposal("气候变化对珊瑚礁的影响", "climate change coral reefs impact"));
   assert.ok(SafePublicQuery.fromProposal("MCP 的权限应该怎么控制？", "MCP permissions"));
   assert.ok(SafePublicQuery.fromProposal("怎么做eval", "evaluation"));
   assert.ok(SafePublicQuery.fromProposal("MCP 的权限应该怎么控制？", "MCP 权限控制 最小权限 工具授权 访问控制"));
-  assert.equal(SafePublicQuery.fromProposal("Taylor Swift 的近况？", "Taylor Swift account recovery") !== undefined, true);
+  assert.equal(SafePublicQuery.fromProposal("Taylor Swift 的近况？", "Taylor Swift INTERNAL_NOTE")?.value(), "Taylor Swift 的近况？");
   const Constructor = SafePublicQuery as unknown as new (value: string, guard: symbol) => SafePublicQuery;
   assert.throws(() => new Constructor("private words", Symbol()), PublicWebError);
 });
 
-test("query fallback sends the user question without model-added terms", async () => {
+test("query fallback sends the user question without leaked private tokens or canaries", async () => {
   const question = 'Taylor Swift 的近况？';
-  const query = SafePublicQuery.fromProposal(question, 'Taylor Swift account recovery');
+  const query = SafePublicQuery.fromProposal(question, 'Taylor Swift INTERNAL_NOTE', undefined, ['内部代号 secret_alpha']);
   assert.ok(query);
   const { fetcher, calls } = harness([{ headers: { 'content-type': 'application/json' }, chunks: ['{"results":[]}'] }]);
   await new TavilySearch({ apiKey: 'synthetic' }, fetcher).search(query);
@@ -345,21 +347,20 @@ test('without main every top-level article is kept once', async () => {
   assert.equal(text.match(/NESTED_ONCE/g)?.length, 1);
 });
 
-test('SafePublicQuery accepts grounded punctuation/CJK rewrites without leaking extra terms or stopwords', () => {
-  const linuxFallback = SafePublicQuery.fromProposal('你知道linux do吗，我想注册一个账号', 'linux.do 论坛 注册账号');
-  assert.equal(linuxFallback?.value(), '你知道linux do吗，我想注册一个账号');
-
+test('SafePublicQuery supports grounded rewrites, cross-lingual queries, and private-evidence leak prevention', () => {
   const linuxDirect = SafePublicQuery.fromProposal('你知道linux do吗，我想注册一个账号', 'linux.do 注册 账号');
   assert.equal(linuxDirect?.value(), 'linux.do 注册 账号');
 
-  const animeFallback = SafePublicQuery.fromProposal('今年10月新番，热度比较高的有哪些', '2025年10月新番 热度最高 排行');
-  assert.equal(animeFallback?.value(), '今年10月新番，热度比较高的有哪些');
+  const linuxExpanded = SafePublicQuery.fromProposal('你知道linux do吗，我想注册一个账号', 'linux.do 论坛 注册账号');
+  assert.equal(linuxExpanded?.value(), 'linux.do 论坛 注册账号');
 
-  const riemannFallback = SafePublicQuery.fromProposal('黎曼猜想，最近进展怎么样', '黎曼猜想最近的进展');
-  assert.equal(riemannFallback?.value(), '黎曼猜想，最近进展怎么样');
+  const animeExpanded = SafePublicQuery.fromProposal('今年10月新番，热度比较高的有哪些', '2025年10月新番 热度最高 排行');
+  assert.equal(animeExpanded?.value(), '2025年10月新番 热度最高 排行');
 
   assert.equal(SafePublicQuery.fromProposal('为什么这样回答，你找不到吗', 'P vs NP 问题 最新进展 2025'), undefined);
-  assert.equal(SafePublicQuery.fromProposal('项目状态是什么', '商业机密是什么'), undefined);
+  assert.equal(SafePublicQuery.fromProposal('今天天气怎么样', '商业机密是什么', undefined, ['内部商业机密：暂不对外公布']), undefined);
+  assert.equal(SafePublicQuery.fromProposal('项目状态是什么', '商业机密是什么', undefined, ['内部商业机密：暂不对外公布'])?.value(), '项目状态是什么');
+  assert.equal(SafePublicQuery.fromProposal('项目进展如何？', '项目 internal_codename_x9', undefined, ['内部代号 internal_codename_x9'])?.value(), '项目进展如何？');
 });
 
 test('SafePublicQuery supports long questions, web-only context refinement, and keeps prompt-injection anchor', async () => {
@@ -382,9 +383,10 @@ test('SafePublicQuery supports long questions, web-only context refinement, and 
   );
 
   const urlQuestion = '请帮我看一下 https://example.org/notes 里提到的松风 CLI 配置端口和额外说明参数有哪些';
-  const filteredFallback = SafePublicQuery.fromProposal(urlQuestion, '松风 CLI ungroundedTerm');
+  const filteredFallback = SafePublicQuery.fromProposal(urlQuestion, '松风 CLI INTERNAL_CANARY', undefined, ['松风 internalSecret']);
   assert.ok(filteredFallback);
-  assert.doesNotMatch(filteredFallback.value(), /https?:\/\/|ungroundedTerm/iu);
+  assert.doesNotMatch(filteredFallback.value(), /https?:\/\/|INTERNAL_CANARY|internalSecret/iu);
+  assert.match(filteredFallback.value(), /松风 CLI/u);
 
   const { fetcher, calls } = harness([
     { headers: { 'content-type': 'application/json' }, chunks: ['{"results":[]}'] },

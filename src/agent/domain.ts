@@ -58,7 +58,7 @@ export type AgentAction =
   | { kind: 'local-search'; query?: string }
   | { kind: 'history-search'; query: string; after?: number; before?: number }
   | { kind: 'history-read'; id: string; offset?: number }
-  | { kind: 'read-url'; url: string; offset?: number }
+  | { kind: 'read-url'; url: string; offset?: number; focus?: string }
   | { kind: 'self-info'; topic: 'runtime' | 'preferences' | 'capabilities' }
   | { kind: 'source-list' }
   | { kind: 'manage-preference'; operation: 'remember'; text: string }
@@ -128,7 +128,7 @@ export type SupplementResult = (
 ) & { pageFailures?: readonly PageReadFailure[] };
 
 export interface Supplement {
-  retrieve(question: string, proposedQuery?: string, signal?: AbortSignal, seenCandidates?: Set<string>, publicContext?: readonly string[]): Promise<SupplementResult>;
+  retrieve(question: string, proposedQuery?: string, signal?: AbortSignal, seenCandidates?: Set<string>, publicContext?: readonly string[], privateContext?: readonly string[]): Promise<SupplementResult>;
 }
 
 export type TraceStage = 'retrieval' | 'model' | 'task-resolution' | 'supplement' | 'send';

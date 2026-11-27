@@ -194,10 +194,13 @@ export class KnowledgeStore {
 
   retrieve(group: GroupScope, question: string, limit = 4): Evidence[] {
     if (!Number.isInteger(limit) || limit < 1 || limit > 8) throw new Error('Invalid evidence limit');
-    const query = terms(question.replace(/^(?:请)?(?:根据|基于)(?:现有)?知识库[，,:：\s]*/, '').replace(/(?:分别)?是什么[？?。\s]*$/, ''));
+    const query = terms(question);
     const rows = this.db.prepare('SELECT c.id,c.source_id,c.text,c.locator,s.title,s.kind,s.url FROM chunks c JOIN sources s ON c.source_id=s.id WHERE s.scope=? ORDER BY c.rowid').all(group);
     const indexed = rows.map(row => ({ row, contentTerms: terms(String(row.text)), headingTerms: terms(String(row.locator).replace(/ · 行 \d+-\d+$/, '')), titleTerms: terms(String(row.title)) })); // boundary-ok(format-syntax): chunk locator line-range format | owner: qqbot
-    const weights = new Map([...query].map(term => [term, Math.log(1 + indexed.length / (1 + indexed.filter(item => item.contentTerms.has(term)).length))]));
+    const weights = new Map([...query].map(term => {
+      const df = indexed.filter(item => item.contentTerms.has(term)).length;
+      return [term, Math.log(1 + (indexed.length - df + 0.5) / (df + 0.5))];
+    }));
     const ranked = indexed.map(({ row, contentTerms, headingTerms, titleTerms }, index) => {
       const title = String(row.title);
       const text = String(row.text);

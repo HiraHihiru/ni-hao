@@ -20,7 +20,7 @@ import { hasPrivateCredential, SafePublicQuery } from '../knowledge/public-web.t
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
 import { failureReply, ModelFailureError, sanitizeFailure, sanitizePageFailures } from '../model/model-failure.ts';
 import type { FailureDetail } from '../model/model-failure.ts';
-import { linkFocus, overviewOffsets, UrlReader } from '../knowledge/url-reader.ts';
+import { overviewOffsets, UrlReader } from '../knowledge/url-reader.ts';
 import type { UrlReadEvidence } from '../knowledge/url-reader.ts';
 import { UrlCoverage } from '../knowledge/url-coverage.ts';
 import { asSlashCommand, parseHelpCommand, parseWebDirective } from '../boundary/slash-command.ts';
@@ -356,6 +356,7 @@ export class Assistant {
         const urls = requestedUrls(effectiveText);
         const urlReader = this.options.urlReader ?? new UrlReader();
         const urlReads = new Set<string>();
+        let urlReadCount = 0;
         const replies = conversationReplies(question.key, conversation);
         const self = model.publicInfo ? { ...model.publicInfo, capabilities: publicCapabilities(Boolean(supplement)) } : undefined;
         const assertCurrent = () => {
@@ -575,18 +576,19 @@ export class Assistant {
               try { const parsed = new URL(action.url); parsed.hash = ''; url = parsed.href; }
               catch { lastToolResult = 'denied'; feedback = { code: 'tool-result', message: '网页地址格式无效。' }; return { done: false }; }
               const allowed = urls.includes(url) || evidence.some(item => item.kind === 'web' && item.locator !== SEARCH_EXCERPT_LOCATOR && item.url?.split('#', 1)[0] === url);
-              const key = JSON.stringify(focus ? [url, action.offset ?? 0, 'focus'] : [url, action.offset ?? 0]);
-              if (toolPolicy.publicWeb === 'forbidden' || !allowed || urlReads.has(key) || urlReads.size >= 4) {
+              const effectiveFocus = focus ?? action.focus;
+              const key = JSON.stringify(effectiveFocus ? [url, action.offset ?? 0, 'focus', effectiveFocus] : [url, action.offset ?? 0]);
+              if (toolPolicy.publicWeb === 'forbidden' || !allowed || urlReads.has(key) || urlReadCount >= 4) {
                 lastToolResult = 'denied'; feedback = { code: 'tool-result', message: '网页读取被拒绝：只允许本轮用户给出的链接或本轮已成功读取的公开检索链接，且不得重复同一段。' };
                 return { done: false };
               }
               urlReads.add(key);
+              urlReadCount++;
               if (!toolsUsed.includes('read-url')) toolsUsed.push('read-url');
-              const input = { url, offset: action.offset ?? 0, ...(focus ? { focus } : {}) };
-              const result = await cancellable(() => capturePort('url-read', input, () => urlReader.read(input.url, input.offset, deadlineSignal, focus)), deadlineSignal);
+              const input = { url, offset: action.offset ?? 0, ...(effectiveFocus ? { focus: effectiveFocus } : {}) };
+              const result = await cancellable(() => capturePort('url-read', input, () => urlReader.read(input.url, input.offset, deadlineSignal, effectiveFocus)), deadlineSignal);
               assertCurrent();
-              if (focus) {
-                urlReads.delete(key);
+              if (effectiveFocus) {
                 urlReads.add(JSON.stringify([url, result.kind === 'evidence' ? result.offset : input.offset]));
               }
               lastToolResult = result.kind;
@@ -673,7 +675,15 @@ export class Assistant {
             }
             if (!supplement) { outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'missing-service' }); text = '公开检索尚未配置，现有证据不足以回答。'; finished = true; return { done: true }; }
             const publicContext = evidence.filter(item => item.kind === 'web').flatMap(item => [item.title, item.text]);
-            const plannedQuery = SafePublicQuery.fromProposal(publicOrigin, action.query, publicContext);
+            const privateContext: string[] = [
+              ...evidence.filter(item => item.kind !== 'web').flatMap(item => [item.title, item.text]),
+              ...recalled.flatMap(item => [item.question, item.reply]),
+              ...preferences.map(item => item.text),
+              ...conversation.history.map(turn => turn.text),
+              ...(conversation.pending ? [conversation.pending.localTask ?? '', conversation.pending.prompt, ...conversation.pending.options].filter(Boolean) : []),
+              ...replies.map(item => item.text),
+            ];
+            const plannedQuery = SafePublicQuery.fromProposal(publicOrigin, action.query, publicContext, privateContext);
             if (!plannedQuery) {
               lastToolResult = 'denied';
               publicSearchDenied = true;
@@ -694,7 +704,7 @@ export class Assistant {
             started = performance.now();
             trace('supplement', 'started', started);
             let result;
-            try { result = await cancellable(() => capturePort('supplement', { question: publicOrigin, proposedQuery: query }, () => supplement.retrieve(publicOrigin, query, deadlineSignal, seenPublicCandidates, publicContext)), deadlineSignal); }
+            try { result = await cancellable(() => capturePort('supplement', { question: publicOrigin, proposedQuery: query }, () => supplement.retrieve(publicOrigin, query, deadlineSignal, seenPublicCandidates, publicContext, privateContext)), deadlineSignal); }
             catch (error) {
               const detail = classifyFailure(error);
               trace('supplement', detail.kind === 'cancelled' ? 'cancelled' : 'failed', started, [], detail.kind === 'cancelled' ? 'cancelled' : 'supplement', detail);
@@ -730,13 +740,12 @@ export class Assistant {
             return { done: true };
           }
         };
-        const focus = urls.length ? linkFocus(effectiveText) : undefined;
         for (const url of urls) {
           if (toolPolicy.publicWeb === 'forbidden') break;
           bootstrapSteps++;
-          const { page } = await executeAction({ kind: 'read-url', url }, focus);
+          const { page } = await executeAction({ kind: 'read-url', url });
           if (finished) break;
-          if (page && !focus) {
+          if (page) {
             for (const offset of overviewOffsets(page, Math.floor(4 / urls.length))) {
               bootstrapSteps++;
               await executeAction({ kind: 'read-url', url, offset });

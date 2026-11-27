@@ -20,7 +20,7 @@ import {
   type TurnFacts,
 } from '../eval/run.ts';
 import { PublicHttpFetcher, type HttpDial } from '../src/knowledge/public-web.ts';
-import { linkFocus, UrlReader } from '../src/knowledge/url-reader.ts';
+import { UrlReader } from '../src/knowledge/url-reader.ts';
 
 const root = resolve(import.meta.dirname, '..');
 
@@ -453,7 +453,7 @@ test('dev-v1-7 raw HTML web challenge cases and long-doc distractor RAG case exe
           if (question.includes('山海')) {
             const url = 'https://example.org/shanhai/v4-notes';
             if (step === 1) {
-              return { kind: 'read-url', url, offset: 0 };
+              return { kind: 'read-url', url, focus: '鉴权废弃项' };
             }
             const authChunk = evidence.find(item => item.text.includes('X-Legacy-Auth'));
             assert.ok(authChunk, 'cand-web-08 must deliver Section 5 via focusedPassage');
@@ -498,9 +498,9 @@ test('dev-v1-7 raw HTML web challenge cases and long-doc distractor RAG case exe
 
     const web08 = byCase.get('cand-web-08-raw-html-long-pagination')!;
     const web08UrlCalls = web08.toolCalls.filter(call => call.kind === 'url-read');
-    assert.equal(web08UrlCalls.length, 2);
-    const focusedOut = web08UrlCalls[0]!.output as { kind: string; offset: number; textLength: number; sections?: { title: string; offset: number }[] };
-    const headOut = web08UrlCalls[1]!.output as { kind: string; offset: number; nextOffset?: number; textLength: number; sections?: { title: string; offset: number }[] };
+    assert.ok(web08UrlCalls.length >= 2);
+    const headOut = web08UrlCalls[0]!.output as { kind: string; offset: number; nextOffset?: number; textLength: number; sections?: { title: string; offset: number }[] };
+    const focusedOut = web08UrlCalls.at(-1)!.output as { kind: string; offset: number; textLength: number; sections?: { title: string; offset: number }[] };
     assert.equal(focusedOut.kind, 'evidence');
     assert.ok(focusedOut.offset > 0, `expected focusedPassage offset > 0, got ${focusedOut.offset}`);
     assert.ok(focusedOut.textLength > 6000, `expected extracted text > 6000 chars, got ${focusedOut.textLength}`);
@@ -606,12 +606,6 @@ test('all 9 web cases in dev-v1-7 use raw HTTP fixtures and paginated web cases 
     for (const marker of spec.absentOnPage1) {
       assert.equal(page1.evidence.text.includes(marker), false, `${spec.label} page 1 must not already contain "${marker}"`);
     }
-
-    const focusedReader = createStaticUrlReader(urlEntry.url, urlEntry.http);
-    const focusedPage1 = await focusedReader.read(urlEntry.url, 0, undefined, linkFocus(spec.item.turns[0]!.text));
-    assert.equal(focusedPage1.kind, 'evidence');
-    assert.equal(focusedPage1.offset, 0, `${spec.label} focused bootstrap must still start at offset 0`);
-    assert.equal(focusedPage1.nextOffset, page1.nextOffset);
 
     const page2 = await reader.read(urlEntry.url, page1.nextOffset);
     assert.equal(page2.kind, 'evidence', `${spec.label} page 2 must return evidence`);

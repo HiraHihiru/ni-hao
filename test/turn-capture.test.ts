@@ -436,35 +436,42 @@ test('date browsing, continuation and indexed detail replay canonical snapshots 
 
 test('focused URL acquisition and public model metadata replay without network access', async () => {
   let reads = 0;
+  const focus = '工具执行';
   const model: AnswerModel = { resolveTask: syntheticReadyTaskChoice,
     publicInfo: { provider: 'openai', configuredModel: 'fixture-public-model' },
     async answer() { throw new Error('Agent only'); },
-    async act(_question, evidence, _step, context) {
+    async act(_question, evidence, step, context) {
       assert.equal(Object.hasOwn(context, 'self'), false);
-      assert.equal(evidence.length, 1);
-      return { kind: 'answered', text: '文章说明应用控制工具执行。', evidenceIds: [evidence[0]!.id] };
+      if (step === 1) return { kind: 'read-url', url: 'https://example.com/article', focus };
+      const focused = evidence.find(item => item.id === 'fixture-url');
+      assert.ok(focused);
+      return { kind: 'answered', text: '文章说明应用控制工具执行。', evidenceIds: [focused.id] };
     },
   };
-  const focus = '这篇文档怎么控制工具执行？';
   const f = await fixture(model, undefined, undefined, { async read(url, offset, _signal, phrase) {
     reads++;
     assert.equal(offset, 0);
-    assert.equal(phrase, focus);
     const text = '应用控制工具执行。';
+    if (!phrase) {
+      return { kind: 'evidence', requestedUrl: url, finalUrl: url, offset: 0, truncated: false,
+        evidence: { id: 'fixture-url-intro', title: '合成文章', locator: '开头', text: '文章概述。', kind: 'web', url } };
+    }
+    assert.equal(phrase, focus);
     return { kind: 'evidence', requestedUrl: url, finalUrl: url, offset: 9000, truncated: false, textLength: 9000 + text.length,
       sections: [{ title: '工具执行', offset: 9000 }],
       evidence: { id: 'fixture-url', title: '合成文章', locator: '工具执行', text, kind: 'web', url } };
   } });
   try {
-    await f.app.handle(event(1, `${focus} https://example.com/article`));
+    await f.app.handle(event(1, `这篇文档怎么控制${focus}？ https://example.com/article`));
     const filename = f.files()[0]!;
     const body = readCapture(filename);
     assert.equal(body.schemaVersion, 11);
-    assert.equal(body.entries.filter(entry => entry.port === 'url-read').length, 1);
-    assert.deepEqual(body.entries.find(entry => entry.port === 'url-read')?.input, { url: 'https://example.com/article', offset: 0, focus });
+    const urlEntries = body.entries.filter(entry => entry.port === 'url-read');
+    assert.equal(urlEntries.length, 2);
+    assert.deepEqual(urlEntries[1]?.input, { url: 'https://example.com/article', offset: 0, focus });
     assert.deepEqual(body.modelInfo, model.publicInfo);
     assert.equal((await replayCapture(filename)).status, 'matched');
-    assert.equal(reads, 1);
+    assert.equal(reads, 2);
   } finally { await f.close(); }
 });
 

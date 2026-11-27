@@ -421,21 +421,28 @@ test('a long article overview samples later sections and discloses incomplete co
   } finally { f.store.close(); }
 });
 
-test('a focused bootstrap reserves the actual fragment and rejects a duplicate read', async () => {
+test('a focused model read-url reserves the actual fragment and rejects a duplicate offset read', async () => {
   const first = page();
   assert.equal(first.kind, 'evidence');
   const focusedOffset = 9000;
   let modelSteps = 0;
   let reads = 0;
-  const f = fixture(evidence => ++modelSteps === 1
-    ? { kind: 'read-url', url: requestedUrl, offset: focusedOffset }
-    : { kind: 'answered', text: '每天检查备份。', evidenceIds: evidence.map(item => item.id) }, {
-    urlReader: { async read() { reads++; return { ...first, offset: focusedOffset }; } },
+  const f = fixture((evidence, context) => {
+    ++modelSteps;
+    if (modelSteps === 1) return { kind: 'read-url', url: requestedUrl, focus: '备份要求' };
+    if (modelSteps === 2) return { kind: 'read-url', url: requestedUrl, offset: focusedOffset };
+    assert.equal(context.lastToolResult, 'denied');
+    return { kind: 'answered', text: '每天检查备份。', evidenceIds: [evidence.at(-1)!.id] };
+  }, {
+    urlReader: { async read(_url, offset = 0, _signal, focus) {
+      reads++;
+      return focus ? { ...first, offset: focusedOffset, evidence: { ...first.evidence, id: 'url-focused' } } : { ...first, offset };
+    } },
   });
   try {
     await f.app.handle(event(`这篇文章的备份要求是什么？ ${requestedUrl}`));
     assert.match(f.sent[0]!, /每天检查备份/u);
-    assert.equal(reads, 1);
+    assert.equal(reads, 2);
   } finally { f.store.close(); }
 });
 

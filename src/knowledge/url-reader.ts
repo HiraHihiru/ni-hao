@@ -36,38 +36,33 @@ type PageResult = { kind: 'page'; stored: StoredPage } | Exclude<ReadUrlResult, 
 
 const SEGMENT_CHARS = SEARCH_BUDGET.excerptChars;
 
-export function linkFocus(question: string): string | undefined {
-  const text = question.replace(/https:\/\/[^\s<>"'`，。！？；、（）【】「」《》]+/giu, ' ').trim();
-  const compact = text.replace(/[\s，。！？：,.!?:]/gu, '');
-  if (!compact ||
-      /^(?:(?:请|帮我|给我|简单|简要|详细|完整|全面))*(?:看(?:一下|看)?|查看|读(?:一下|一遍)?|打开|阅读|概括|摘要|总结|讲(?:解|讲|一下)|解读|介绍|解释|说说)(?:一下)?(?:这(?:篇|个|份|段|一页|一篇)|整(?:篇|页|份)|全部)?(?:文章|网页|页面|文档|手册|指南|报告|链接内容|链接|内容|全文)?(?:讲了什么|的主要内容|的主要观点|的核心观点|的主要结论|的要点|的全文|的内容|的意思|主要讲什么|的重点)?(?:吧|吗)?$/u.test(compact) ||
-      /^(?:这(?:篇|份|个))?(?:文章|网页|文档|页面|链接)(?:主要)?(?:讲|写|说)了?(?:些)?什么[呢吗]?$/u.test(compact) ||
-      /^(?:please\s+)?(?:summari[sz]e|explain|read|take a look at|give me (?:a summary|an overview) of)(?:\s+(?:(?:this|the|whole|entire)\s+)*(?:article|page|document|link|content|it))?[\s.!?]*$/iu.test(text)) return undefined;
-  return text;
-}
-
 function focusedPassage(page: PageData, focus: string): { offset: number; heading?: string } {
   const { text, sections } = page;
   if (text.length <= SEGMENT_CHARS) return { offset: 0 };
-  const query = focus.slice(0, 500).toLocaleLowerCase()
-    .replace(/(?:这个|这篇|这份|链接|文章|网页|文档|里面|请问|请帮我|我想知道|关于|怎么|如何|是否|是什么|有哪些|是多少|几点|什么时候|讲一下|解释一下|只讲|详细讲|能不能)/gu, ' ')
-    .replace(/\b(?:the|what|about|does|this|page|article|say|when|where|can|you|please|tell)\b/gu, ' ');
+  const query = focus.slice(0, 500).normalize('NFKC').toLocaleLowerCase();
   const terms = new Set((query.match(/[a-z][a-z0-9-]{2,}|\d+|[\p{Script=Han}]{2,}/gu) ?? []).slice(0, 24));
   for (const term of [...terms]) {
     if (!/^\p{Script=Han}{3,}$/u.test(term)) continue;
     for (let index = 0; terms.size < 48 && index < term.length - 1; index++) terms.add(term.slice(index, index + 2));
   }
   if (!terms.size) return { offset: 0 };
+  const maxStart = text.length - SEGMENT_CHARS;
+  const stride = Math.floor(SEGMENT_CHARS / 2);
+  const windowStarts: number[] = [0];
+  for (let offset = stride; offset < text.length; offset += stride) windowStarts.push(Math.min(offset, maxStart));
+  const lowerWindows = windowStarts.map(start => text.slice(start, start + SEGMENT_CHARS).toLocaleLowerCase());
+  const termWeights = new Map([...terms].map(term => {
+    const df = lowerWindows.filter(win => win.includes(term)).length;
+    return [term, Math.log(1 + (lowerWindows.length - df + 0.5) / (df + 0.5)) * Math.min(term.length, 12)];
+  }));
   const score = (value: string) => {
     const lower = value.toLocaleLowerCase();
-    return [...terms].reduce((total, term) => total + (lower.includes(term) ? Math.min(term.length, 12) : 0), 0);
+    return [...terms].reduce((total, term) => total + (lower.includes(term) ? termWeights.get(term)! : 0), 0);
   };
-  const maxStart = text.length - SEGMENT_CHARS;
-  let best: { offset: number; score: number; heading?: string } = { offset: 0, score: score(text.slice(0, SEGMENT_CHARS)) };
-  for (let offset = Math.floor(SEGMENT_CHARS / 2); offset < text.length; offset += Math.floor(SEGMENT_CHARS / 2)) {
-    const start = Math.min(offset, maxStart);
-    const candidate = score(text.slice(start, start + SEGMENT_CHARS));
-    if (candidate > best.score) best = { offset: start, score: candidate };
+  let best: { offset: number; score: number; heading?: string } = { offset: 0, score: score(lowerWindows[0]!) };
+  for (let i = 1; i < windowStarts.length; i++) {
+    const candidate = score(lowerWindows[i]!);
+    if (candidate > best.score) best = { offset: windowStarts[i]!, score: candidate };
   }
   for (const section of sections ?? []) {
     const headingScore = score(section.title);

@@ -308,7 +308,7 @@ test('option clarification after partial sibling page failure omits the insuffic
   });
   try {
     await f.app.handle(event(1, '今年10月新番，热度比较高的有哪些'));
-    assert.equal(f.sent[0], '请确认你指的是以下哪个对象或条件。\n1. 2026年10月新番\n2. 2025年10月新番');
+    assert.equal(f.sent[0], '请选择年份\n1. 2026年10月新番\n2. 2025年10月新番');
   } finally { f.store.close(); }
 });
 

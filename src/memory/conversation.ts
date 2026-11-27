@@ -52,6 +52,6 @@ export function resolveConversation(question: string, state: ConversationState):
 export function clarificationPending(question: string, state: ConversationState, resolved: ReturnType<typeof resolveConversation>, action: { task: 'current' | 'pending'; text: string; options: string[] }): PendingClarification | undefined {
   const localTask = resolved.selected ? resolved.localQuestion : action.task === 'pending' && state.pending ? `${state.pending.localTask ?? state.pending.originalQuestion}\n用户补充：${question}` : question;
   if (resolved.overflow || localTask.length > 4000) return undefined;
-  const pending = { originalQuestion: resolved.originalQuestion, ...(localTask !== resolved.originalQuestion ? { localTask } : {}), prompt: action.text, options: [...action.options] };
+  const pending = { originalQuestion: resolved.originalQuestion, ...(localTask !== resolved.originalQuestion ? { localTask } : {}), prompt: action.text.slice(0, 500), options: [...action.options] };
   return JSON.stringify({ history: [], pending, ...(state.browser ? { browser: state.browser } : {}) }).length <= CONVERSATION_CHARS ? pending : undefined;
 }

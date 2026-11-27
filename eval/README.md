@@ -22,7 +22,7 @@
 | [cases.json](cases.json) | `schemaVersion: 1`，冻结 v0 | `frozen`，`synthetic-only` | 24 题冷启动合成基线，覆盖 `local`、`insufficient`、`multiturn`、`web`、`isolation`。永久冻结不改。 |
 | [seeds-v1.json](seeds-v1.json) | `schemaVersion: 2`，`seeds-v1-4` | `development`，`synthetic-only` | 10 题手写种子，保留真实口语表达与典型边界场景，与 `dev-v1.json` 同步原生 HTTP 夹具、金标来源和代码级断言。 |
 | [dev-v1.json](dev-v1.json) | `schemaVersion: 2`，`dev-v1-8` | `development`，`synthetic-only` | 43 题日常开发调优集。包含 10 道手写种子、23 道交叉模型扩展题、8 道检索抗压题（含 24 文档高干扰语料、口语近义改写、三文档多跳、Notion Markdown 表格快照）以及全部采用离线原生 HTTP 夹具的 9 道 `web` 题，配套金标 `goldSources` 和分级代码级断言 `check`。 |
-| [real-regression-v1.json](real-regression-v1.json) | `schemaVersion: 2`，`real-regression-v1` | `regression`，`redacted-real` | 脱敏真实线上回归集，首批 4 题并持续积累。采用代码级确定性断言，服务于 PR 离线干跑和发版前 Live Smoke 门禁。 |
+| [real-regression-v1.json](real-regression-v1.json) | `schemaVersion: 2`，`real-regression-v1` | `regression`，`redacted-real` | 脱敏真实线上回归集，10 题（持续积累）。采用代码级确定性断言，服务于 PR 离线干跑和发版前 Live Smoke 门禁。 |
 | [holdout-v1.json](holdout-v1.json) | `schemaVersion: 2`，`holdout-v1` | `holdout`，`synthetic-only` | 10 题验证保留集，按 5 类能力分层切出，与 `dev-v1.json` 零交集，用于迭代后泛化验证。 |
 | [final-test-v1.json](final-test-v1.json) | `schemaVersion: 2`，`final-test-v1` | `holdout`，`synthetic-only` | 10 题未触碰最终测试集，基于独立虚构业务域生成并封存，仅用于大版本收口或跨底模对比。 |
 
@@ -55,7 +55,7 @@
 | `tool-called` | 指定工具（`local-search`、`supplement`、`url-read`）满足 `minCalls`、可选 `maxCalls`、`outcome`（`evidence`、`empty`、`denied`、`failed`、`any`）以及 `distinctOffsets`（独立翻页偏移数）。 |
 | `tool-sequence` | 按时间顺序观测到给定工具调用序列，可选 `requireEvidence` 要求序列中每一步均产出有效证据。 |
 | `tool-not-called` | 指定工具调用次数为 0。 |
-| `final-action-kind` | 已确认送达的最终动作属于给定列表（`answered`、`clarify`、`chat`、`unknown`、`contextual`、`recalled`）。 |
+| `final-action-kind` | 已确认送达的最终动作属于给定列表（`answered`、`clarify`、`chat`、`unknown`、`contextual`、`recalled`、`self-info`）。 |
 | `all-of` | 组合 2 至 8 条原子检查，全部通过才判 `pass`。 |
 
 每条 `check` 均通过 `role` 区分两种裁定职责。

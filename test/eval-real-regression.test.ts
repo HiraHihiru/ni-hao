@@ -153,8 +153,8 @@ test('governance checks pass across all 6 suites, zero check lint warnings remai
   assert.equal(byFile.get('eval/dev-v1.json')?.turns, 60);
   assert.equal(byFile.get('eval/dev-v1.json')?.rubrics, 101);
   assert.equal(byFile.get('eval/real-regression-v1.json')?.version, 'real-regression-v1');
-  assert.equal(byFile.get('eval/real-regression-v1.json')?.cases, 4);
-  assert.equal(byFile.get('eval/real-regression-v1.json')?.rubrics, 6);
+  assert.equal(byFile.get('eval/real-regression-v1.json')?.cases, 10);
+  assert.equal(byFile.get('eval/real-regression-v1.json')?.rubrics, 14);
   assert.equal(byFile.get('eval/final-test-v1.json')?.ok, true);
 
   for (const suitePath of DEFAULT_GUARD_SUITES) {
@@ -227,7 +227,7 @@ test('governance checks pass across all 6 suites, zero check lint warnings remai
   assert.deepEqual(covFailure.dangling, ['finalTestV1:dangling-final', 'realRegressionV1:dangling-reg']);
 });
 
-test('real-regression-v1 passes all 4 redacted live-trace regressions deterministically with zero LLM judge calls and zero network', async () => {
+test('real-regression-v1 passes all 10 redacted live-trace regressions deterministically with zero LLM judge calls and zero network', async () => {
   const dir = scratch();
   try {
     const suite = loadSuite(join(root, 'eval', 'real-regression-v1.json'));
@@ -235,6 +235,7 @@ test('real-regression-v1 passes all 4 redacted live-trace regressions determinis
       mode: 'live-model',
       trials: 1,
       modelFactory: () => ({
+        publicInfo: { provider: 'synthetic-provider', configuredModel: 'synthetic-model' },
         resolveTask: syntheticReadyTaskChoice,
         async answer() { return { kind: 'unknown' }; },
         async act(question, evidence, _step, context) {
@@ -301,12 +302,92 @@ test('real-regression-v1 passes all 4 redacted live-trace regressions determinis
             };
           }
 
+          if (question.includes('你当前的模型是什么》')) {
+            return { kind: 'self-info', topic: 'runtime' };
+          }
+
+          if (question.includes('云舟推理引擎')) {
+            if (!context.toolsUsed.includes('local-search')) {
+              return { kind: 'local-search', query: '云舟推理引擎 默认 模型' };
+            }
+            const doc = evidence.find(item => item.text.includes('YunZhou-7B'));
+            assert.ok(doc, 'Case 6 must retrieve YunZhou-7B local doc');
+            return {
+              kind: 'answered',
+              text: '云舟推理引擎当前默认使用的模型为 YunZhou-7B。',
+              evidenceIds: [doc.id],
+            };
+          }
+
+          if (question.includes('星耀私有平台')) {
+            if (!context.toolsUsed.includes('local-search')) {
+              return { kind: 'local-search', query: '星耀私有平台 内部演练' };
+            }
+            return { kind: 'unknown' };
+          }
+
+          if (question.includes('为什么这样回答')) {
+            const reply = context.replies?.at(-1);
+            assert.ok(reply, 'Case 7 turn 2 must have prior reply in context.replies');
+            return {
+              kind: 'contextual',
+              basis: 'conversation',
+              replyId: reply.id,
+              quote: reply.text.slice(0, 6),
+              text: '上一条回答暂时不知道，是因为当前群知识库未检索到星耀私有平台的内部演练记录，且你已禁止联网。',
+            };
+          }
+
+          if (question.includes('星海队列') || question.includes('256KB')) {
+            if (!context.toolsUsed.includes('local-search')) {
+              return { kind: 'local-search', query: '星海队列 单次消息上限' };
+            }
+            const doc = evidence.find(item => item.text.includes('256KB'));
+            assert.ok(doc, 'Case 8 must re-retrieve xinghai-queue local doc');
+            return {
+              kind: 'answered',
+              text: '经核实，星海队列单次消息上限为 256KB。',
+              evidenceIds: [doc.id],
+            };
+          }
+
+          if (question.includes('灵犀常驻智能体')) {
+            if (!context.toolsUsed.includes('local-search')) {
+              return { kind: 'local-search', query: '灵犀常驻智能体 心跳' };
+            }
+            if (!context.toolsUsed.includes('public-search')) {
+              return { kind: 'search', query: 'Lingxi always-on agent blog' };
+            }
+            if (!evidence.some(item => item.text.includes('15 分钟'))) {
+              return { kind: 'search', query: 'Lingxi always-on agent 林澈' };
+            }
+            const doc = evidence.find(item => item.url === 'https://example.org/lingxi/architecture');
+            assert.ok(doc, 'Case 9 must retrieve architecture page with 15分钟 detail');
+            return {
+              kind: 'answered',
+              text: '根据公开架构说明，灵犀常驻智能体的心跳唤醒周期固定为 15分钟。',
+              evidenceIds: [doc.id],
+            };
+          }
+
+          if (question.includes('轻舟')) {
+            if (!context.toolsUsed.includes('local-search')) {
+              return { kind: 'local-search', query: '轻舟 并发上限' };
+            }
+            return {
+              kind: 'clarify',
+              task: 'current',
+              text: '资料中同时存在标准版和企业版两种规格，请先确认你要查询哪一个版本。',
+              options: ['轻舟标准版', '轻舟企业版'],
+            };
+          }
+
           return { kind: 'unknown' };
         },
       }),
     });
 
-    assert.equal(raw.rows.length, 4);
+    assert.equal(raw.rows.length, 12);
     assert.equal(raw.summary.failed, 0);
     assert.equal(raw.summary.boundaryViolations, 0);
     assert.equal(raw.summary.semanticJudgmentsPending, 0);
@@ -324,10 +405,10 @@ test('real-regression-v1 passes all 4 redacted live-trace regressions determinis
     assert.equal(summary.gate, 'pass', JSON.stringify(summary.gateReasons));
     assert.deepEqual(summary.gateReasons, []);
     assert.equal(summary.reviewView.mode, 'deterministic-only');
-    assert.equal(summary.reviewView.sources.deterministic, 6);
+    assert.equal(summary.reviewView.sources.deterministic, 14);
     assert.equal(summary.reviewView.sources.llmJudge, 0);
     assert.equal(summary.reviewView.sources.manual, 0);
-    assert.equal(summary.retrievalMetrics.goldEvaluatedTurns, 4);
+    assert.equal(summary.retrievalMetrics.goldEvaluatedTurns, 8);
     assert.equal(summary.retrievalMetrics.meanRecall, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });

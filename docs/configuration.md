@@ -20,7 +20,7 @@ DeepSeek 官方 Responses 接口沿用 `QQBOT_MODEL_PROVIDER=openai` 的 SDK 适
 
 CLI 默认使用 `QQBOT_MODEL_TOOL_MODE=native`，通过 Responses 原生 tools 传递工具 schema。应用每次只接受一个工具调用，并将结果关联到实际调用 ID。兼容端点必须支持流式工具调用及带工具结果的后续请求。端点不支持时可明确设置 `QQBOT_MODEL_TOOL_MODE=json`，改用结构化动作 JSON；程序不自动切换协议或供应商。
 
-原生工具目录按当前问题和公开网络权限生成。只有明确询问本助手的模型配置、运行时信息或可用功能时，目录才包含 `self_info`；澄清后明确选择本助手的请求也适用。本人保存的表达偏好通过 `finish` 的 `contextual basis preferences` 回答，由应用渲染当前保存值。
+原生工具目录仅按公开网络权限生成：`publicWeb` 允许时包含 `public_search` 与 `read_url`，其余核心工具（含 `self_info`）保持稳定暴露以利于路由与提示缓存复用。代码边界保证模型自编的 `self-info` 文本绝不直接输出，始终由应用渲染可信配置、能力清单或当前用户偏好；语义路由由提示词引导并由离线与线上评测守门。本人保存的表达偏好也可通过 `finish` 的 `contextual basis preferences` 回答，由应用渲染当前保存值。
 
 自定义兼容端点默认不发送显式缓存断点。在 `json` 模式下，若端点拒绝 JSON Schema 输出参数，可明确设置 `OPENAI_STRUCTURED_OUTPUT=prompt`，由提示词要求 JSON，SDK 仍在本地严格校验结果 schema。默认值 `schema` 同时要求服务端约束输出。`OPENAI_STRUCTURED_OUTPUT` 不控制原生 tools 模式。两种协议均保持引用检查、请求预算和失败不自动重试。
 

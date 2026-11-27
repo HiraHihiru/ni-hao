@@ -43,3 +43,11 @@ export function hasValidReferences(text: string, ids: readonly string[], availab
   const available = new Set(availableIds);
   return ids.length > 0 && ids.every(id => available.has(id)) && !/https?:\/\/|file:\/\/|[A-Za-z]:[\\/]|\\\\|[\uE200-\uE202]|\b[a-f0-9]{16}\/[A-Za-z0-9:_-]+/i.test(text);
 }
+
+export function hasSafeConversationDiscussionText(text: string, replyText: string): boolean {
+  if (FORBIDDEN_NON_URL_SYNTAX.test(text)) return false;
+  const urls = extractUrls(text);
+  if (urls.length === 0) return true;
+  const grounded = new Set(extractUrls(replyText));
+  return urls.every(url => grounded.has(url));
+}

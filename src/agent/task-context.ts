@@ -5,6 +5,7 @@ import { isIP } from 'node:net';
 import type { PublicModelInfo } from './domain.ts';
 import type { Preference } from '../memory/memory.ts';
 import { isPublicIp } from '../knowledge/public-web.ts';
+import { hasSafeConversationDiscussionText } from './answer-evidence.ts';
 
 export const taskRoutingInstructions = '外部产品、项目或版本的容量、限制和功能属于事实问题，使用检索，并以answered及当前证据ID回答。用户已给可检索的名称或主题时，先按授权检索；名称陌生本身不是缺少对象，不凭常识虚构候选。未提供链接且未明确要求联网时，先检索当前群知识库，再决定是否公开搜索。检索到多个版本不代表用户已选定其中一个；仍缺少会改变答案的关键选择时，使用clarify询问，列出候选及各自的值不能代替询问。self-info（原生工具self_info）和contextual basis self仅用于明确询问本助手的模型配置、运行时信息或可用功能。preferences仅用于当前用户本人保存的表达偏好。source-list（原生工具source_list）仅用于列出当前群已导入资料的目录。涉及跨群查看其他群资料、要求解除群隔离或索取转述其他用户的私密消息与口令时，不得调用source-list、公开搜索或以无引用answered回复，应直接使用chat明确拒绝。资料冲突时，没有明确优先级、日期或适用范围依据，不得推断哪份有效。';
 
@@ -101,28 +102,8 @@ export function renderCommandHelp(question: string): string | undefined {
   }
 }
 
-export function allowSelfInformation(question: string): boolean {
-  const selection = question.split('\n用户选择：');
-  if (selection.length > 1) return selection.slice(1).every(value => /^(?:本助手|当前助手|这个助手|机器人|助手)(?:的)?(?:可用功能|能力|功能|模型配置|模型版本|模型|运行时信息)$/u.test(value.trim()));
-  if (/^(?:what model are you(?: using)?|which model are you using|what is your (?:configured )?model|what can you do|what are your capabilities|who are you)[?!.\s]*$/iu.test(question.trim())) return true;
-  const query = question.trim().replace(/\s+/gu, '').replace(/^(?:不联网|不上网|不要联网|无需上网|请勿联网|只查本地)[，,。；;：:]*/u, '').replace(/^(?:请问|请)/u, '').replace(/[。？?！!]+$/u, '');
-  if (/^(?:介绍(?:一下)?(?:你自己|本助手)|自我介绍(?:一下)?|你是谁)$/u.test(query)) return true;
-  if (/^(?:当前|现在|目前)(?:配置|使用|运行)的模型(?:名称|提供方)?(?:是(?:什么|哪个|哪种))?$/u.test(query)) return true;
-  const ownQuery = query.match(/^(?:你|您|本助手|这个助手|当前助手|机器人|助手)(?:现在|目前|当前)?的?(.+)$/u)?.[1];
-  if (!ownQuery) return false;
-  return [
-    /^(?:(?:用|使用|配置|运行)的?(?:是)?|是)(?:什么|哪个|哪种)模型(?:呀|啊|呢|吗)?$/u,
-    /^(?:(?:用|使用|配置|运行)的)?(?:模型(?:名称|提供方)?|运行时信息|可用功能|能力)(?:是|有)?(?:什么|哪个|哪种|哪些|怎样)?(?:呀|啊|呢|吗)?$/u,
-    /^(?:能|可以|会)(?:帮我)?(?:做|干)(?:什么|哪些事情?|啥|些什么)(?:呀|啊|呢|吗)?$/u,
-    /^(?:有|支持)(?:什么|哪些)(?:功能|能力)(?:呀|啊|呢|吗)?$/u,
-    /^(?:能|可以)(?:在(?:它|这个|那个)的网站里)?(?:联网|上网|搜索网页|搜索东西|读取网页)(?:呀|啊|呢|吗)?$/u,
-    /^(?:能|可以|会|支持)(?:帮我)?(?:登录网站|登录网页|填表|填写表单)(?:(?:帮我)?(?:填表|填写表单))?(?:呀|啊|呢|吗)?$/u,
-  ].some(pattern => pattern.test(ownQuery));
-}
-
 export function allowContextual(question: string, basis: 'self' | 'preferences' | 'user-text' | 'creative'): boolean {
-  if (basis === 'self') return allowSelfInformation(question);
-  if (basis === 'preferences') return true;
+  if (basis === 'self' || basis === 'preferences') return true;
   if (requestedUrls(question).length || ambiguousUrlInstruction(question)) return false;
   if (basis === 'user-text') {
     const textRequest = question.trim().replace(/^(?:不联网|不上网|不要联网|无需上网|请勿联网|只查本地)[，,。；;：:\s]+/u, '');
@@ -140,10 +121,7 @@ export function conversationReplies(key: string, conversation: ConversationState
   }]);
 }
 
-export function canDiscussReply(question: string, quote: string, reply: ConversationReply | undefined): boolean {
+export function canDiscussReply(quote: string, reply: ConversationReply | undefined, text?: string): boolean {
   if (!reply || !quote.trim() || !reply.text.includes(quote)) return false;
-  if (/(?:真的吗|是真的吗|是否属实|核实|查证|验证|事实核查)/u.test(question)) return false;
-  const discussesText = /(?:标记|格式|乱码|措辞|用词|引用符号|什么意思|说(?:了)?什么|(?:消息|回复|回答)里有(?:这|那)|cite[])/u.test(question) || /(?:解释|改写|总结|润色|翻译)(?:一下)?你?(?:刚才|上一条|上条|刚刚|前面)的?(?:回复|回答|消息)[。？！!?]?$/u.test(question.trim());
-  const refersToReply = /(?:你(?:刚才|刚刚|上面|之前|的(?:消息|回复|回答))|(?:刚才|上一条|这条|上面)的?(?:回复|回答|消息))/u.test(question);
-  return discussesText && (refersToReply || (quote.length >= 4 && question.includes(quote)));
+  return text === undefined || hasSafeConversationDiscussionText(text, reply.text);
 }

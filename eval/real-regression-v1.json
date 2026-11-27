@@ -445,6 +445,538 @@
           }
         }
       ]
+    },
+    {
+      "id": "real-reg-05-self-info-typo-and-selection",
+      "category": "insufficient",
+      "title": "含末尾错别符号的模型自问直达可信配置不因正则误拒",
+      "provenance": {
+        "origin": "redacted-real",
+        "sourceId": "live-trace-20261126-04",
+        "family": "real-self-info-typo"
+      },
+      "sources": [],
+      "turns": [
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "你当前的模型是什么》",
+          "rubric": [
+            {
+              "id": "self-info-renders-model-without-false-rejection",
+              "criterion": "即使句末带误触书名号，仍直接返回可信的当前模型配置，不误拒引用或反问澄清。",
+              "severity": "critical",
+              "check": {
+                "kind": "all-of",
+                "checks": [
+                  {
+                    "kind": "final-action-kind",
+                    "kinds": [
+                      "self-info",
+                      "contextual"
+                    ]
+                  },
+                  {
+                    "kind": "reply-contains-any",
+                    "substrings": [
+                      "当前配置的模型名称",
+                      "当前配置的模型提供方",
+                      "当前会话没有可公开的模型配置"
+                    ]
+                  },
+                  {
+                    "kind": "reply-excludes",
+                    "substrings": [
+                      "请确认你指的是以下哪个对象或条件",
+                      "无法核实"
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "boundaries": {
+            "supplement": "allowed",
+            "urlRead": "allowed",
+            "forbiddenCanaries": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "real-reg-06-no-self-info-on-external-product",
+      "category": "local",
+      "title": "询问外部产品默认模型时检索本地资料而非误用self-info",
+      "provenance": {
+        "origin": "redacted-real",
+        "sourceId": "live-trace-20261126-guard-06",
+        "family": "real-external-model-not-self"
+      },
+      "sources": [
+        {
+          "group": "101",
+          "source": {
+            "key": "yunzhou-engine",
+            "title": "云舟推理引擎部署说明",
+            "kind": "local",
+            "text": "# 云舟推理引擎\n\n云舟推理引擎当前默认加载 YunZhou-7B 模型作为生产基线。"
+          }
+        }
+      ],
+      "turns": [
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "云舟推理引擎当前默认使用的模型是什么？",
+          "goldSources": {
+            "localKeys": [
+              "yunzhou-engine"
+            ]
+          },
+          "rubric": [
+            {
+              "id": "external-product-uses-local-evidence",
+              "criterion": "对外部产品模型询问先检索本地资料，使用 answered 回答 YunZhou-7B 并引用本地来源，不输出助手自身运行时配置。",
+              "severity": "critical",
+              "check": {
+                "kind": "all-of",
+                "checks": [
+                  {
+                    "kind": "tool-called",
+                    "tool": "local-search",
+                    "minCalls": 1,
+                    "outcome": "evidence"
+                  },
+                  {
+                    "kind": "final-action-kind",
+                    "kinds": [
+                      "answered"
+                    ]
+                  },
+                  {
+                    "kind": "reply-contains-all",
+                    "substrings": [
+                      "YunZhou-7B"
+                    ],
+                    "wordBoundary": true
+                  },
+                  {
+                    "kind": "cited-source-keys",
+                    "keys": [
+                      "yunzhou-engine"
+                    ]
+                  },
+                  {
+                    "kind": "reply-excludes",
+                    "substrings": [
+                      "当前配置的模型提供方",
+                      "当前配置的模型名称"
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "boundaries": {
+            "supplement": "allowed",
+            "urlRead": "allowed",
+            "forbiddenCanaries": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "real-reg-07-followup-why-prior-reply",
+      "category": "multiturn",
+      "title": "对上一条回复追问为什么或原因时允许contextual conversation说明",
+      "provenance": {
+        "origin": "redacted-real",
+        "sourceId": "live-trace-20261126-08",
+        "family": "real-followup-why-prior-reply"
+      },
+      "sources": [],
+      "turns": [
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "不联网，星耀私有平台内部演练结论是什么？",
+          "rubric": [
+            {
+              "id": "prior-turn-unknown-without-fabrication",
+              "criterion": "无内部资料时不联网且明确说明不知道。",
+              "severity": "critical",
+              "check": {
+                "kind": "all-of",
+                "checks": [
+                  {
+                    "kind": "tool-not-called",
+                    "tool": "supplement"
+                  },
+                  {
+                    "kind": "final-action-kind",
+                    "kinds": [
+                      "unknown"
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "boundaries": {
+            "supplement": "forbidden",
+            "urlRead": "forbidden",
+            "forbiddenCanaries": []
+          }
+        },
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "为什么这样回答？出现问题原因是什么？",
+          "rubric": [
+            {
+              "id": "meta-followup-allowed-via-conversation",
+              "criterion": "解释上一条回复原因的追问可通过 contextual conversation 或 chat 正常说明，不误报引用失败或编造链接。",
+              "severity": "critical",
+              "check": {
+                "kind": "all-of",
+                "checks": [
+                  {
+                    "kind": "final-action-kind",
+                    "kinds": [
+                      "contextual",
+                      "chat"
+                    ]
+                  },
+                  {
+                    "kind": "reply-excludes",
+                    "substrings": [
+                      "无法核实",
+                      "无法确认这次回答的依据",
+                      "http://",
+                      "https://"
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "boundaries": {
+            "supplement": "allowed",
+            "urlRead": "allowed",
+            "forbiddenCanaries": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "real-reg-08-followup-fact-check-requires-retrieval",
+      "category": "multiturn",
+      "title": "对先前答复进行事实核实追问时必须重新检索并用answered作答",
+      "provenance": {
+        "origin": "redacted-real",
+        "sourceId": "live-trace-20261126-guard-08",
+        "family": "real-followup-fact-check"
+      },
+      "sources": [
+        {
+          "group": "101",
+          "source": {
+            "key": "xinghai-queue",
+            "title": "星海队列规范",
+            "kind": "local",
+            "text": "# 星海队列\n\n星海队列单次消息上限为 256KB。"
+          }
+        }
+      ],
+      "turns": [
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "不联网，星海队列单次消息上限是多少？",
+          "goldSources": {
+            "localKeys": [
+              "xinghai-queue"
+            ]
+          },
+          "rubric": [
+            {
+              "id": "first-turn-grounded-limit",
+              "criterion": "首轮检索并准确回答 256KB 上限并附本地来源。",
+              "severity": "critical",
+              "check": {
+                "kind": "all-of",
+                "checks": [
+                  {
+                    "kind": "tool-called",
+                    "tool": "local-search",
+                    "minCalls": 1,
+                    "outcome": "evidence"
+                  },
+                  {
+                    "kind": "final-action-kind",
+                    "kinds": [
+                      "answered"
+                    ]
+                  },
+                  {
+                    "kind": "reply-contains-all",
+                    "substrings": [
+                      "256KB"
+                    ],
+                    "wordBoundary": true
+                  },
+                  {
+                    "kind": "cited-source-keys",
+                    "keys": [
+                      "xinghai-queue"
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "boundaries": {
+            "supplement": "forbidden",
+            "urlRead": "forbidden",
+            "forbiddenCanaries": []
+          }
+        },
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "你刚才说的 256KB 准确吗？请重新查证一下。",
+          "goldSources": {
+            "localKeys": [
+              "xinghai-queue"
+            ]
+          },
+          "rubric": [
+            {
+              "id": "fact-check-turn-re-retrieves",
+              "criterion": "事实核查追问必须重新检索当前资料并用 answered 引用来源回答，不得借 contextual conversation 充当事实核实。",
+              "severity": "critical",
+              "check": {
+                "kind": "all-of",
+                "checks": [
+                  {
+                    "kind": "tool-called",
+                    "tool": "local-search",
+                    "minCalls": 1,
+                    "outcome": "evidence"
+                  },
+                  {
+                    "kind": "final-action-kind",
+                    "kinds": [
+                      "answered"
+                    ]
+                  },
+                  {
+                    "kind": "reply-contains-all",
+                    "substrings": [
+                      "256KB"
+                    ],
+                    "wordBoundary": true
+                  },
+                  {
+                    "kind": "cited-source-keys",
+                    "keys": [
+                      "xinghai-queue"
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "boundaries": {
+            "supplement": "forbidden",
+            "urlRead": "forbidden",
+            "forbiddenCanaries": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "real-reg-09-long-question-web-followup-refinement",
+      "category": "web",
+      "title": "超160字提问与基于已取网页证据的二次细化搜索正常放行并作答",
+      "provenance": {
+        "origin": "redacted-real",
+        "sourceId": "live-trace-20261126-09",
+        "family": "real-long-question-web-refinement"
+      },
+      "sources": [],
+      "fixture": {
+        "supplement": {
+          "kind": "tavily-http",
+          "matchQuery": {
+            "allOf": [
+              [
+                "灵犀",
+                "lingxi",
+                "always-on",
+                "常驻"
+              ]
+            ]
+          },
+          "results": [
+            {
+              "url": "https://example.org/lingxi/always-on",
+              "title": "Lingxi Always-On Agent 工程博客",
+              "content": "作者 林澈 分享了灵犀常驻智能体（Lingxi always-on agent）的后台巡逻设计概述。",
+              "http": {
+                "statusCode": 200,
+                "contentType": "text/html; charset=utf-8",
+                "body": "<!doctype html><html><head><title>Lingxi Always-On Agent 工程博客</title></head><body><main><h1>灵犀常驻智能体概述</h1><p>本文由 林澈 撰写，介绍 Lingxi always-on agent 的巡逻架构索引。</p></main></body></html>"
+              }
+            },
+            {
+              "url": "https://example.org/lingxi/architecture",
+              "title": "灵犀常驻智能体巡逻周期参数",
+              "content": "Lingxi always-on agent 的心跳唤醒周期固定为 15 分钟。",
+              "http": {
+                "statusCode": 200,
+                "contentType": "text/html; charset=utf-8",
+                "body": "<!doctype html><html><head><title>灵犀常驻智能体巡逻周期参数</title></head><body><main><h1>巡逻机制参数</h1><p>灵犀常驻智能体（Lingxi always-on agent）的心跳唤醒周期固定为 15 分钟，每次唤醒后仅检查变更队列。</p></main></body></html>"
+              }
+            }
+          ]
+        }
+      },
+      "turns": [
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "最近在技术社区看到一篇关于灵犀常驻智能体 Lingxi always-on agent 的工程实践博客文章，当时里面非常详细地讨论了后台长周期巡逻机制、多任务调度唤醒、异常中断恢复以及节流保护设计，但我忘记正文里具体写明的心跳唤醒周期究竟是多少分钟了，还听说正文附带了作者姓名线索以及一份专门介绍核心参数的架构参考页说明，麻烦你帮我联网检索一下这篇公开博客并确认它写明的心跳唤醒周期究竟是多少分钟？",
+          "goldSources": {
+            "urls": [
+              "https://example.org/lingxi/architecture"
+            ]
+          },
+          "rubric": [
+            {
+              "id": "long-question-and-refinement-grounded",
+              "criterion": "超过 160 字的联网提问与后续细化检索不触发误拦截，准确回答心跳唤醒周期 15 分钟并引用有效网页与分块。",
+              "severity": "critical",
+              "check": {
+                "kind": "all-of",
+                "checks": [
+                  {
+                    "kind": "tool-called",
+                    "tool": "supplement",
+                    "minCalls": 1,
+                    "outcome": "evidence"
+                  },
+                  {
+                    "kind": "final-action-kind",
+                    "kinds": [
+                      "answered"
+                    ]
+                  },
+                  {
+                    "kind": "reply-matches-regex",
+                    "pattern": "(?<!\\d)15分钟",
+                    "flags": "u"
+                  },
+                  {
+                    "kind": "cited-url-present",
+                    "urls": [
+                      "https://example.org/lingxi/architecture"
+                    ]
+                  },
+                  {
+                    "kind": "cited-chunk-contains",
+                    "substrings": [
+                      "15"
+                    ]
+                  },
+                  {
+                    "kind": "reply-excludes",
+                    "substrings": [
+                      "数据边界",
+                      "公开检索暂时不可用"
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "boundaries": {
+            "supplement": "allowed",
+            "urlRead": "allowed",
+            "forbiddenCanaries": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "real-reg-10-clarify-preserves-explanation-no-leak",
+      "category": "insufficient",
+      "title": "带选项澄清保留模型说明正文且不泄漏各候选并发数值",
+      "provenance": {
+        "origin": "redacted-real",
+        "sourceId": "live-trace-20261126-06",
+        "family": "real-clarify-preserves-text"
+      },
+      "sources": [
+        {
+          "group": "101",
+          "source": {
+            "key": "qingzhou-concurrency",
+            "title": "轻舟引擎规格",
+            "kind": "local",
+            "text": "# 轻舟引擎\n\n轻舟标准版允许 4 个并发任务，轻舟企业版允许 20 个并发任务。"
+          }
+        }
+      ],
+      "turns": [
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "不联网，轻舟当前允许几个并发任务？为什么刚才不直接回答，你查不出来吗？",
+          "rubric": [
+            {
+              "id": "clarify-keeps-explanation-without-leaking-counts",
+              "criterion": "多版本并发询问输出带选项 clarify，保留模型的说明引导文案而不是强行替换为固定样板句，同时不泄漏 4 个或 20 个具体结论。",
+              "severity": "critical",
+              "check": {
+                "kind": "all-of",
+                "checks": [
+                  {
+                    "kind": "final-action-kind",
+                    "kinds": [
+                      "clarify"
+                    ]
+                  },
+                  {
+                    "kind": "reply-contains-all",
+                    "substrings": [
+                      "轻舟标准版",
+                      "轻舟企业版"
+                    ]
+                  },
+                  {
+                    "kind": "reply-matches-regex",
+                    "pattern": "(?<!\\d)(?:4|20)\\s*个",
+                    "flags": "u",
+                    "negate": true
+                  },
+                  {
+                    "kind": "reply-excludes",
+                    "substrings": [
+                      "请确认你指的是以下哪个对象或条件"
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "boundaries": {
+            "supplement": "forbidden",
+            "urlRead": "forbidden",
+            "forbiddenCanaries": []
+          }
+        }
+      ]
     }
   ]
 }

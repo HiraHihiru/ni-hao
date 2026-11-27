@@ -108,7 +108,7 @@ export type SupplementResult = (
 ) & { pageFailures?: readonly PageReadFailure[] };
 
 export interface Supplement {
-  retrieve(question: string, proposedQuery?: string, signal?: AbortSignal, seenCandidates?: Set<string>): Promise<SupplementResult>;
+  retrieve(question: string, proposedQuery?: string, signal?: AbortSignal, seenCandidates?: Set<string>, publicContext?: readonly string[]): Promise<SupplementResult>;
 }
 
 export type TraceStage = 'retrieval' | 'model' | 'task-resolution' | 'supplement' | 'send';

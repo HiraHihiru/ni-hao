@@ -48,7 +48,7 @@ test('official DeepSeek actual native SDK completes retrieval, cited finish and 
     assert.deepEqual(model.publicInfo, { provider: 'deepseek', configuredModel: config.model });
     assert.equal(requests[0].tool_choice, 'required');
     assert.equal(requests[0].max_output_tokens, 1800);
-    assert.deepEqual(requests[0].tools.map((item: any) => item.name), ['local_search', 'history_search', 'history_read', 'source_list', 'finish']);
+    assert.deepEqual(requests[0].tools.map((item: any) => item.name), ['local_search', 'history_search', 'history_read', 'self_info', 'source_list', 'finish']);
     assert.ok(requests[1].input.some((item: any) => item.type === 'function_call_output' && item.call_id === 'search'));
     assert.deepEqual(requests[2].tool_choice, { type: 'function', name: 'resolve_task' });
     assert.equal(requests[2].max_output_tokens, 500);

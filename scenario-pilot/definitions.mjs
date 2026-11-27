@@ -1,4 +1,5 @@
 import { agentActionSchema } from '../src/model/model-schema.ts';
+import { formatReplyText } from '../src/agent/reply-text.ts';
 export const schemaVersion = 1;
 export function candidateExecutionStatus(deliveryResultKind, modelCalls, diagnostics = []) {
   return modelCalls.some(call => call.failure) || diagnostics.some(event => event.stage === 'model' && ['failed', 'cancelled'].includes(event.result)) ? 'failed' : deliveryResultKind;
@@ -36,7 +37,7 @@ export function terminalChecks(def, turns) {
     const conversation = call.method === 'resolve-task' ? call.input?.conversation : call.context?.conversation;
     if (action.task === 'pending' && !conversation?.pending) return false;
     if (action.options.some(option => /^(?:是|否|是的|不是|对|不对|yes|no)$/iu.test(option.trim()))) return false;
-    const prompt = action.options.length ? '请确认你指的是以下哪个对象或条件。' : action.text;
+    const prompt = formatReplyText(action.text, turn.question ?? '');
     const expected = prompt + (action.options.length ? '\n' + action.options.map((option, index) => `${index + 1}. ${option}`).join('\n') : '');
     return turn.reply === expected && !/[0-9一二三四五六七八九十百]+\s*个/.test(turn.reply);
   };

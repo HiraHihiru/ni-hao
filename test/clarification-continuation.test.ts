@@ -7,7 +7,6 @@ import { groupScope } from '../src/agent/domain.ts';
 import type { AgentAction, AgentContext, AnswerModel, Supplement } from '../src/agent/domain.ts';
 import { boundedConversation, clarificationPending, conversationKey, conversationSchema, resolveConversation } from '../src/memory/conversation.ts';
 import { agentActionSchema, agentTerminalSchema } from '../src/model/model-schema.ts';
-import { allowSelfInformation } from '../src/agent/task-context.ts';
 import { memoryScope } from '../src/memory/memory.ts';
 
 const group = groupScope('101');
@@ -147,14 +146,4 @@ test('pending without a live clarification receives one semantic repair and can 
     assert.equal(f.sent.length, 1);
     assert.equal(f.store.readConversation(f.key).pending?.originalQuestion, root);
   } finally { f.store.close(); }
-});
-
-test('every accumulated self selection must explicitly name this assistant', () => {
-  const own = '你有什么能力？\n用户选择：当前助手的可用功能\n用户选择：本助手的模型配置';
-  assert.equal(allowSelfInformation(own), true);
-  for (const question of [
-    '你有什么能力？\n用户选择：青枫高级版功能\n用户选择：本助手的模型配置',
-    '你有什么能力？\n用户选择：当前助手的可用功能\n用户选择：高级版功能',
-    '你有什么能力？\n用户选择：当前助手的可用功能\n用户补充：它的并发上限',
-  ]) assert.equal(allowSelfInformation(question), false, question);
 });

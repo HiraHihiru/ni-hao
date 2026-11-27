@@ -39,12 +39,13 @@ test('conversation budgets include pending and retain at most three confirmed ro
   const big = boundedConversation({ history: [{ role: 'user', text: 'u'.repeat(4000) }, { role: 'assistant', text: 'a'.repeat(6000) }], pending });
   assert(JSON.stringify(big).length <= 8000);
   assert.deepEqual(big.pending, pending);
-  for (const reply of ['第二个', '2', '第二种']) {
+  for (const reply of ['2', ' 2 ']) {
     const resolved = resolveConversation(reply, { history: [], pending });
     assert.match(resolved.localQuestion, /长期记忆/);
     assert.equal(resolved.publicOrigin, `这个记忆怎么做？\n${reply}`);
     assert.doesNotMatch(resolved.publicOrigin, /长期记忆/);
   }
+  assert.equal(resolveConversation('第二个', { history: [], pending }).selected, false);
   assert.equal(resolveConversation('第二个', { history: [] }).localQuestion, '第二个');
   assert.equal(resolveConversation('新问题', { history: [], pending }).publicOrigin, '新问题');
   const longQuestion = ' token=sk-private123456'.padStart(4000, 'x');
@@ -94,17 +95,17 @@ test('same sender waits for confirmed clarification while other sender, group an
   const app = new Assistant({ store: f.store, model, groups: new Set([group, groupScope('102')]), selfId: '42', transport: { async send(question) { if (question.messageId === '1') { entered(); await blocked; } return { kind: 'confirmed', messageId: 'ok' }; } } });
   try {
     const first = app.handle(event(1, pending.originalQuestion)); await started;
-    const second = app.handle(event(2, '第二个'));
-    await app.handle(event(3, '第二个', 8));
-    await app.handle(event(4, '第二个', 7, 102));
+    const second = app.handle(event(2, '2'));
+    await app.handle(event(3, '2', 8));
+    await app.handle(event(4, '2', 7, 102));
     const otherBot = new Assistant({ store: f.store, model, groups: new Set([group]), selfId: '43', transport: { async send() { return { kind: 'confirmed', messageId: 'ok' }; } } });
-    await otherBot.handle(event(5, '第二个', 7, 101, 43));
+    await otherBot.handle(event(5, '2', 7, 101, 43));
     assert.equal(seen.filter(item => /长期记忆/.test(item.text)).length, 0);
     assert(seen.slice(1).every(item => !item.context.conversation?.pending));
     release(); await first; await second;
     assert.match(seen.at(-1)!.text, /长期记忆/);
     assert.deepEqual(seen.at(-1)!.context.conversation?.pending, pending);
-    assert.equal((await app.handle(event(2, '第二个'))).kind, 'duplicate');
+    assert.equal((await app.handle(event(2, '2'))).kind, 'duplicate');
   } finally { release(); f.close(); }
 });
 
@@ -130,12 +131,12 @@ test('a confirmed model failure notice preserves pending history and a later ord
     const db = new DatabaseSync(f.filename);
     const timestamp = Date.now() - 60_000;
     db.prepare('UPDATE conversations SET updated_at=? WHERE key=?').run(timestamp, key);
-    await app.handle(event(2, '第二个'));
+    await app.handle(event(2, '2'));
     assert.match(replies[1]!, /受限/);
     assert.equal(db.prepare('SELECT updated_at FROM conversations WHERE key=?').get(key)?.updated_at, timestamp);
     db.close();
     assert.equal(JSON.stringify(f.store.readConversation(key)), before);
-    await app.handle(event(3, '第二个'));
+    await app.handle(event(3, '2'));
     assert.match(seen[2]!, /长期记忆/);
     assert.match(replies[2]!, /长期记忆保留跨会话信息/);
     assert.match(replies[2]!, /来源/);
@@ -153,7 +154,7 @@ test('failed sends preserve last confirmed state; unknown and crashed sending se
     const before = f.store.readConversation(key);
     outcome = { kind: 'failed' }; await app.handle(event(2, '别的记忆'));
     assert.deepEqual(f.store.readConversation(key), before);
-    outcome = { kind: 'unknown' }; await app.handle(event(3, '第二个'));
+    outcome = { kind: 'unknown' }; await app.handle(event(3, '2'));
     assert.deepEqual(f.store.readConversation(key), { history: [] });
     outcome = { kind: 'confirmed', messageId: 'ok' }; await app.handle(event(4, pending.originalQuestion));
     f.store.claim(q(5)); f.store.transition(q(5).key, 'processing', 'sending');
@@ -205,7 +206,7 @@ test('thrown delivery severs a session and cancellation preserves restart recove
   try {
     f.store.claim(q(1)); f.store.transition(q(1).key, 'processing', 'sending'); f.store.confirmSent(q(1), '42', { history: [], pending });
     const throwing = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42', model: { resolveTask: syntheticReadyTaskChoice, answer: noAnswer, async act() { return clarify; } }, transport: { async send() { sends++; throw new Error('connection lost'); } } });
-    assert.equal((await throwing.handle(event(2, '第二个'))).kind, 'uncertain');
+    assert.equal((await throwing.handle(event(2, '2'))).kind, 'uncertain');
     assert.deepEqual(f.store.readConversation(key), { history: [] });
     const controller = new AbortController();
     const cancelled = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42', model: { resolveTask: syntheticReadyTaskChoice, answer: noAnswer, async act() { controller.abort(); return clarify; } }, transport: { async send() { sends++; return { kind: 'confirmed', messageId: 'ok' }; } } });
@@ -228,7 +229,7 @@ test('a confirmed delivery with a failed conversation commit rolls back sent and
     db.exec("CREATE TRIGGER reject_conversation BEFORE INSERT ON conversations BEGIN SELECT RAISE(ABORT,'synthetic commit failure'); END;");
     db.close();
     const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42', model: { resolveTask: syntheticReadyTaskChoice, answer: noAnswer, async act() { return clarify; } }, transport: { async send() { sends++; return { kind: 'confirmed', messageId: 'ok' }; } } });
-    assert.equal((await app.handle(event(2, '第二个'))).kind, 'uncertain');
+    assert.equal((await app.handle(event(2, '2'))).kind, 'uncertain');
     assert.equal(f.store.state(q(2).key), 'uncertain');
     assert.deepEqual(f.store.readConversation(key), { history: [] });
     await app.recover();
@@ -248,7 +249,7 @@ test('private candidates and malicious history never authorize outbound public q
       context.conversation!.history[0]!.text = 'MUTATED';
       return step === 1 ? { kind: 'local-search', query: 'memory' } : step === 2 ? { kind: 'search', query: 'memory PRIVATE_TWO' } : { kind: 'answered', text: 'FORGED_FACT', evidenceIds: ['missing'] };
     } }, supplement: { async retrieve(origin, query) { publicCalls.push(`${origin}|${query}`); return { kind: 'empty' }; } }, transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: 'ok' }; } } });
-    await app.handle(event(2, '第二个'));
+    await app.handle(event(2, '2'));
     assert.equal(publicCalls.length, 1);
     assert.doesNotMatch(publicCalls[0]!, /PRIVATE|MUTATED/);
     assert.doesNotMatch(sent[0]!, /FORGED_FACT/);
@@ -263,7 +264,7 @@ test('a credential in the original pending question denies a selected follow-up 
   try {
     f.store.claim(q(1)); f.store.transition(q(1).key, 'processing', 'sending'); f.store.confirmSent(q(1), '42', { history: [], pending: { ...pending, originalQuestion: 'memory token=sk-private123456' } });
     const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42', model: { resolveTask: syntheticReadyTaskChoice, answer: noAnswer, async act() { return { kind: 'search', query: 'memory' }; } }, supplement: { async retrieve() { calls++; return { kind: 'empty' }; } }, transport: { async send() { return { kind: 'confirmed', messageId: 'ok' }; } } });
-    await app.handle(event(2, '第二个'));
+    await app.handle(event(2, '2'));
     assert.equal(calls, 0);
   } finally { f.close(); }
 });
@@ -281,9 +282,9 @@ test('public search POST contains only the authorized original question after a 
     f.store.claim(q(1)); f.store.transition(q(1).key, 'processing', 'sending');
     f.store.confirmSent(q(1), '42', { history: [], pending: { ...pending, originalQuestion: 'memory 怎么做', options: ['PRIVATE_ONE', 'PRIVATE_TWO'] } });
     const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42', model: { resolveTask: syntheticReadyTaskChoice, answer: noAnswer, async act(_q, _e, step) { return step === 1 ? { kind: 'local-search', query: 'memory' } : step === 2 ? { kind: 'search', query: 'memory PRIVATE_TWO' } : { kind: 'unknown' }; } }, supplement: new PublicSupplement(new TavilySearch({ apiKey: 'synthetic' }, fetcher)), transport: { async send() { return { kind: 'confirmed', messageId: 'ok' }; } } });
-    await app.handle(event(2, '第二个'));
+    await app.handle(event(2, '2'));
     assert.equal(posts.length, 1);
-    assert.equal(JSON.parse(posts[0]!).query, 'memory 怎么做 第二个');
+    assert.equal(JSON.parse(posts[0]!).query, 'memory 怎么做 2');
     assert.doesNotMatch(posts[0]!, /PRIVATE/);
   } finally { f.close(); }
 });
@@ -337,7 +338,7 @@ test('policy denial notices preserve the prior confirmed clarification and histo
       const state = f.store.readConversation(key);
       assert.deepEqual(state.pending, { ...pending, prompt: replies[0]!.split('\n1.')[0] }, scenario);
       assert.equal(state.history.length, 2, scenario);
-      await app.handle(event(903, '第二个'));
+      await app.handle(event(903, '2'));
       assert.equal(seen.at(-1), `${pending.originalQuestion}\n用户选择：长期记忆`, scenario);
     } finally { f.close(); }
   }

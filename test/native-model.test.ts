@@ -35,8 +35,8 @@ test('Assistant sends per-turn public web permission to the real native SDK tool
       const result = await app.handle({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: index + 1, group_id: 101, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text } }] });
       assert.equal(result.kind, 'replied');
     }
-    assert.deepEqual(requests[0]!.tools.map((item: any) => item.name), ['local_search', 'history_search', 'history_read', 'self_info', 'source_list', 'finish']);
-    assert.deepEqual(requests[1]!.tools.map((item: any) => item.name), ['local_search', 'public_search', 'history_search', 'history_read', 'read_url', 'self_info', 'source_list', 'finish']);
+    assert.deepEqual(requests[0]!.tools.map((item: any) => item.name), ['local_search', 'history_search', 'history_read', 'self_info', 'source_list', 'manage_preference', 'finish']);
+    assert.deepEqual(requests[1]!.tools.map((item: any) => item.name), ['local_search', 'public_search', 'history_search', 'history_read', 'read_url', 'self_info', 'source_list', 'manage_preference', 'finish']);
     for (const [index, publicWeb] of ['forbidden', 'allowed'].entries()) {
       const blocks = requests[index]!.input.filter((item: any) => item.role === 'user').flatMap((item: any) => item.content.map((part: any) => JSON.parse(part.text)));
       assert.deepEqual(blocks.filter((item: any) => item.kind === 'control').at(-1).execution.toolPolicy, { publicWeb });
@@ -74,7 +74,7 @@ test('native SDK sends real schemas and pairs retrieval and rejected finish call
   assert.equal(requests[0]?.stream, true);
   assert.equal(requests[0]?.tool_choice, 'required');
   assert.equal(requests[0]?.parallel_tool_calls, false);
-  assert.deepEqual(requests[0]?.tools.map((tool: any) => tool.name), ['local_search', 'public_search', 'history_search', 'history_read', 'read_url', 'self_info', 'source_list', 'finish']);
+  assert.deepEqual(requests[0]?.tools.map((tool: any) => tool.name), ['local_search', 'public_search', 'history_search', 'history_read', 'read_url', 'self_info', 'source_list', 'manage_preference', 'finish']);
   assert.ok(requests[0]?.tools.every((tool: any) => tool.parameters && tool.strict === false));
   const second = requests[1]?.input;
   assert.ok(second.some((item: any) => item.type === 'function_call' && item.call_id === 'call_search'));

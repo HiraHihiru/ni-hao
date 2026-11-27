@@ -246,11 +246,11 @@ for (const directive of ['/不联网', '/本地', 'assistant-option'] as const) 
 test('preferences expose only current own group values and ignore invented model text', async () => {
   const f = fixture(() => ({ kind: 'contextual', basis: 'preferences', text: 'INVENTED_PREFERENCE' }));
   try {
-    await f.app.handle(event('记住，回复简短', 1));
-    await f.app.handle(event('记住，OTHER_PERSON_PRIVATE', 2, 8));
-    await f.app.handle(event('记住，OTHER_GROUP_PRIVATE', 3, 7, 102));
+    await f.app.handle(event('/偏好 新建 回复简短', 1));
+    await f.app.handle(event('/偏好 新建 OTHER_PERSON_PRIVATE', 2, 8));
+    await f.app.handle(event('/偏好 新建 OTHER_GROUP_PRIVATE', 3, 7, 102));
     const preferenceId = f.store.memory.preferences({ selfId: '42', group, senderId: '7' })[0]!.id;
-    await f.app.handle(event(`更新偏好 ${preferenceId} 回复使用中文`, 4));
+    await f.app.handle(event(`/偏好 更新 ${preferenceId} 回复使用中文`, 4));
     await f.app.handle(event('我保存了什么偏好？', 5));
     const reply = f.sent.at(-1)!;
     assert.match(reply, /回复使用中文/);

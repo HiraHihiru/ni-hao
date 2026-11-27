@@ -35,8 +35,8 @@ export function confirmedConversation(previous: ConversationState, user: string,
 
 export function resolveConversation(question: string, state: ConversationState): { localQuestion: string; publicOrigin: string; originalQuestion: string; selected: boolean; overflow: boolean } {
   const pending = state.pending;
-  const ordinal = question.trim().normalize('NFKC').match(/^(?:第\s*)?([1-5一二三四五两])\s*(?:个|种|项)?[。.!！]?$/u)?.[1];
-  const index = ordinal ? '一二三四五'.indexOf(ordinal === '两' ? '二' : ordinal) + 1 || Number(ordinal) : 0;
+  const ordinal = question.trim().normalize('NFKC').match(/^([1-5])$/u)?.[1];
+  const index = ordinal ? Number(ordinal) : 0;
   const selected = pending && index > 0 ? pending.options[index - 1] : undefined;
   const selection = selected ? `\n用户选择：${selected}` : '';
   const localQuestion = selected ? `${pending!.localTask ?? pending!.originalQuestion}${selection}` : question;

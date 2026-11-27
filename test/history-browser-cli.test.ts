@@ -62,7 +62,7 @@ test('real CLI browses a stable Shanghai timeline across processes without consu
     assert.equal(firstQuestions.length, 10);
     assert.equal(new Set(firstQuestions).size, 10);
     replay('快照建立后的新问题');
-    const second = replay('继续', { browser: true });
+    const second = replay('/历史 继续', { browser: true });
     assert.match(second, /找到 12 个问题，已显示 12 个/);
     assert.match(second, /已列完/);
     assert.match(second, /今日问题_12.*通知已确认送达/);
@@ -70,7 +70,7 @@ test('real CLI browses a stable Shanghai timeline across processes without consu
     const secondQuestions = [...second.matchAll(/今日问题_\d+/gu)].map(match => match[0]);
     assert.equal(secondQuestions.length, 2);
     assert.equal(new Set([...firstQuestions, ...secondQuestions]).size, 12);
-    const detail = replay('展开第3个', { browser: true });
+    const detail = replay('/历史 展开 3', { browser: true });
     assert.match(detail, new RegExp(firstQuestions[2]!));
     assert.match(detail, /合成确认回复/);
     assert.equal(calls(), before + 1, 'only the ordinary new question may call the model');
@@ -130,16 +130,16 @@ test('real CLI supports /历史 搜索 without consulting the model, expands hit
 
     const searchReply = replay('/历史 搜索 回滚演练', { browser: true, now: noon + 9000 });
     assert.match(searchReply, /本次相关性搜索返回 4 条命中，不代表全部历史/);
-    assert.match(searchReply, /可说“展开第 1 个”查看详情/);
+    assert.match(searchReply, /可发送“\/历史 展开 1”查看详情/);
     assert.doesNotMatch(searchReply, /普通无关聊天记录|其他用户|其他群/);
     const matched = [...searchReply.matchAll(/发布窗口回滚演练_\d+/gu)].map(match => match[0]);
     assert.equal(matched.length, 4);
 
-    const detail = replay('展开第 1 个', { browser: true, now: noon + 10000 });
+    const detail = replay('/历史 展开 1', { browser: true, now: noon + 10000 });
     assert.match(detail, new RegExp(matched[0]!));
     assert.match(detail, /合成确认回复/);
 
-    const pageReply = replay('继续', { browser: true, now: noon + 11000 });
+    const pageReply = replay('/历史 继续', { browser: true, now: noon + 11000 });
     assert.match(pageReply, /主题搜索只显示有限命中/);
 
     const otherUser = replay('/历史 搜索 回滚演练', { user: 8, browser: true, now: noon + 12000 });

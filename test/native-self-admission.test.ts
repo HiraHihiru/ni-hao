@@ -66,7 +66,7 @@ for (const saved of [false, true]) {
   test(`native preference finish uses the trusted current preference renderer with saved=${saved}`, async () => {
     const f = fixture([{ name: 'finish', input: { kind: 'contextual', basis: 'preferences', text: 'INVENTED_PREFERENCE' } }]);
     try {
-      if (saved) await f.app.handle(event('记住，回复使用中文', 1));
+      if (saved) await f.app.handle(event('/偏好 新建 回复使用中文', 1));
       assert.equal((await f.app.handle(event('我保存了什么偏好？', 2))).kind, 'replied');
       assert.ok(f.requests[0]!.tools.some(tool => tool.name === 'self_info'));
       assert.match(f.sent.at(-1)!, saved ? /回复使用中文/u : /尚未为本人保存显式偏好/u);
@@ -88,7 +88,7 @@ test('one native model derives each turn catalog from its public permission with
         assert.equal(names.includes('self_info'), true);
         assert.equal(names.includes('public_search'), publicWeb === 'allowed');
         assert.equal(names.includes('read_url'), publicWeb === 'allowed');
-        assert.deepEqual(names.filter(name => !['public_search', 'read_url'].includes(name)), ['local_search', 'history_search', 'history_read', 'self_info', 'source_list', 'finish']);
+        assert.deepEqual(names.filter(name => !['public_search', 'read_url'].includes(name)), ['local_search', 'history_search', 'history_read', 'self_info', 'source_list', 'manage_preference', 'finish']);
       }
     }
   } finally { f.store.close(); }

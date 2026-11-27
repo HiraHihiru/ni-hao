@@ -60,7 +60,7 @@ for (const selectedQuestion of ['不联网，白鹭专业版允许多少并发�
   });
 }
 
-for (const continuation of ['我说的是专业版，不联网。', '第二个']) {
+for (const continuation of ['我说的是专业版，不联网。', '2']) {
   test(`confirmed clarification resumes with fresh retrieval after ${continuation}`, async () => {
     let checks = 0;
     const f = fixture(async () => ++checks === 1 ? clarify : { kind: 'ready' }, (_question, evidence, step) => step === 1 ? { kind: 'local-search', query: '白鹭' } : { kind: 'answered', text: checks ? '专业版支持12个并发任务。' : draft, evidenceIds: evidence.map(item => item.id) });
@@ -72,7 +72,7 @@ for (const continuation of ['我说的是专业版，不联网。', '第二个']
       assert.equal(f.actions.filter(item => item.step === 1).length, 2);
       assert.equal(f.resolutions[1]!.conversation.pending?.originalQuestion, question);
       assert.equal(f.store.readConversation(session).pending, undefined);
-      if (continuation === '第二个') assert.match(f.resolutions[1]!.localQuestion, /用户选择：专业版/);
+      if (continuation === '2') assert.match(f.resolutions[1]!.localQuestion, /用户选择：专业版/);
       else assert.equal(f.resolutions[1]!.localQuestion, continuation);
     } finally { f.store.close(); }
   });

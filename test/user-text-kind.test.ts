@@ -91,7 +91,7 @@ test('resolved pending text cannot substitute for text in the current user messa
   try {
     await f.app.handle(event(1, question));
     firstTurn = false;
-    await f.app.handle(event(2, '第二个'));
+    await f.app.handle(event(2, '2'));
     assert(f.calls[1]!.question.startsWith(question));
     assert.match(f.calls[1]!.question, /用户选择：逐句解释/u);
     assert.equal(f.sent[1], '无法核实回答的来源，暂时不能给出可靠答案。');

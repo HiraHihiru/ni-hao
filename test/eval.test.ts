@@ -108,6 +108,7 @@ test('fresh case and trial state prevents conversation and preference carryover'
     factories++;
     return { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(question, _evidence, step, context) {
       observations.push({ question, history: context.conversation?.history.length ?? 0, preferences: context.preferences?.length ?? 0 });
+      if (question.startsWith('记住')) return { kind: 'manage-preference', operation: 'remember', text: question.replace(/^记住[，,]/u, '').trim() };
       return step === 1 ? { kind: 'local-search' } : { kind: 'chat', text: '收到。' };
     } };
   } });

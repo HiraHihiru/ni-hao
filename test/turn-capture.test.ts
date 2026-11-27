@@ -85,12 +85,12 @@ test('memory commands and history recall replay real scratch mutations and rejec
   } };
   const f = await fixture(model);
   try {
-    await f.app.handle(event(1, '记住，先给结论'));
+    await f.app.handle(event(1, '/偏好 新建 先给结论'));
     await f.app.handle(event(2, '讨论合成方案'));
     await f.app.handle(event(3, '回忆上次方案'));
     const scope = memoryScope('42', { key: '42:101:4', group, messageId: '4', senderId: '7', text: '' })!;
     const id = f.store.memory.preferences(scope)[0]!.id;
-    await f.app.handle(event(4, `忘掉，${id}`));
+    await f.app.handle(event(4, `/偏好 忘记 ${id}`));
     await f.app.handle(event(5, '/历史 删除全部'));
     const wallClock = Date.now;
     Date.now = () => wallClock() + 31 * 86400000;
@@ -228,7 +228,7 @@ test('queued clarification second option records actual full conversation and in
   } };
   const f = await fixture(model);
   try {
-    await Promise.all([f.app.handle(event(1, '选哪个')), f.app.handle(event(2, '第二个'))]);
+    await Promise.all([f.app.handle(event(1, '选哪个')), f.app.handle(event(2, '2'))]);
     for (const file of f.files()) assert.equal((await replayCapture(file)).status, 'matched');
     const second = f.files().map(readCapture).find(body => body.question.messageId === '2')!;
     assert.equal(second.conversation?.history.length, 2); assert.equal(second.outcome?.semantic, 'chat');
@@ -247,7 +247,7 @@ test('schema 11 exactly replays natural clarification and two accumulated choice
   } };
   const f = await fixture(model);
   try {
-    for (const [index, text] of [root, '不联网，版本还未确定。', '第二个', '第一个'].entries()) await f.app.handle(event(index + 1, text));
+    for (const [index, text] of [root, '不联网，版本还未确定。', '2', '1'].entries()) await f.app.handle(event(index + 1, text));
     const files = f.files();
     assert.equal(files.length, 4);
     for (const filename of files) { assert.equal(readCapture(filename).schemaVersion, 11); assert.equal((await replayCapture(filename)).status, 'matched'); }
@@ -423,7 +423,7 @@ test('date browsing, continuation and indexed detail replay canonical snapshots 
   try {
     for (let index = 1; index <= 12; index++) await f.app.handle(event(index, `合成历史问题 ${index}`));
     const before = calls;
-    for (const [id, text] of [[20, '/历史 今天'], [21, '继续'], [22, '展开第3个']] as const) assert.equal((await f.app.handle(event(id, text))).kind, 'replied');
+    for (const [id, text] of [[20, '/历史 今天'], [21, '/历史 继续'], [22, '/历史 展开 3']] as const) assert.equal((await f.app.handle(event(id, text))).kind, 'replied');
     assert.equal(calls, before);
     const wallClock = Date.now;
     Date.now = () => wallClock() + 31 * 86400000;

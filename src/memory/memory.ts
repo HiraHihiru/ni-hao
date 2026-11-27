@@ -5,6 +5,7 @@ import type { GroupScope, Question } from '../agent/domain.ts';
 import { confirmedHistoryReplySchema, historyEntrySchema, historyCursorStateSchema } from './history-types.ts';
 import type { ConfirmedHistoryReply, HistoryEntry, HistoryState, HistoryPage, HistoryDetail, HistoryCursorState } from './history-types.ts';
 export type { ConfirmedHistoryReply, HistoryEntry, HistoryState, HistoryPage, HistoryDetail, HistoryCursorState } from './history-types.ts';
+import { asSlashCommand } from '../boundary/slash-command.ts';
 
 export interface MemoryScope { selfId: string; group: GroupScope; senderId: string }
 export const preferenceSchema = z.object({ id: z.string().min(1).max(80), text: z.string().min(1).max(2000) }).strict();
@@ -42,20 +43,21 @@ export function memoryScope(selfId: string, question: Question): MemoryScope | u
 }
 
 export function parseMemoryCommand(currentText: string): MemoryCommand | undefined {
-  const value = currentText.trim();
+  const value = asSlashCommand(currentText);
+  if (!value) return undefined;
   if (value === '/偏好') return { kind: 'list' };
   if (value === '/历史 删除全部') return { kind: 'delete-history' };
   // boundary-ok(explicit-command): explicit /历史 删除 slash command | owner: qqbot
   const deleteId = value.match(/^\/历史\s+删除\s+(m-[a-f0-9]{24})$/u)?.[1];
   if (deleteId) return { kind: 'delete-history', id: deleteId };
-  const remember = value.match(/^(?:记住[，,:：\s]+|\/偏好\s+(?:新建|添加)\s+)([\s\S]+)$/u)?.[1]?.trim();
+  // boundary-ok(explicit-command): explicit /偏好 新建 slash command | owner: qqbot
+  const remember = value.match(/^\/偏好\s+(?:新建|添加)\s+([\s\S]+)$/u)?.[1]?.trim();
   if (remember) return { kind: 'remember', text: remember };
-  if (/^(?:以后|之后|后续|从现在起)(?:你)?(?:的)?(?:回答|回复)[\s\S]{2,}$/u.test(value) && !/[?？吗呢]$/u.test(value) && !/https?:\/\//iu.test(value)) {
-    return { kind: 'remember', text: value };
-  }
-  const update = value.match(/^(?:更新偏好|\/偏好\s+更新)\s+(\S+)\s+([\s\S]+)$/u);
+  // boundary-ok(explicit-command): explicit /偏好 更新 slash command | owner: qqbot
+  const update = value.match(/^\/偏好\s+更新\s+(\S+)\s+([\s\S]+)$/u);
   if (update?.[1] && update[2]?.trim()) return { kind: 'update', id: update[1], text: update[2].trim() };
-  const target = value.match(/^(?:忘掉[，,:：\s]+|\/偏好\s+(?:忘记|忘掉)\s+)([\s\S]+)$/u)?.[1]?.trim();
+  // boundary-ok(explicit-command): explicit /偏好 忘记 slash command | owner: qqbot
+  const target = value.match(/^\/偏好\s+(?:忘记|忘掉)\s+([\s\S]+)$/u)?.[1]?.trim();
   return target ? { kind: 'forget', target } : undefined;
 }
 

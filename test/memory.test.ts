@@ -39,20 +39,29 @@ function confirm(store: KnowledgeStore, id: string, text: string, reply = '已�
   return q;
 }
 
-test('only anchored explicit current-message memory commands authorize mutation', () => {
-  assert.deepEqual(parseMemoryCommand('记住，回答简洁'), { kind: 'remember', text: '回答简洁' });
-  assert.deepEqual(parseMemoryCommand('记住: 回答简洁'), { kind: 'remember', text: '回答简洁' });
-  assert.deepEqual(parseMemoryCommand('记住 回答简洁'), { kind: 'remember', text: '回答简洁' });
-  assert.equal(parseMemoryCommand('记住回答简洁'), undefined);
+test('only anchored explicit slash commands authorize deterministic mutation and NL passes through to model', () => {
   assert.deepEqual(parseMemoryCommand('/偏好 新建 prefer TypeScript'), { kind: 'remember', text: 'prefer TypeScript' });
-  assert.deepEqual(parseMemoryCommand('更新偏好 p-123 用中文'), { kind: 'update', id: 'p-123', text: '用中文' });
+  assert.deepEqual(parseMemoryCommand('/偏好 添加 回答简洁'), { kind: 'remember', text: '回答简洁' });
   assert.deepEqual(parseMemoryCommand('/偏好 更新 p-123 用中文'), { kind: 'update', id: 'p-123', text: '用中文' });
-  assert.deepEqual(parseMemoryCommand('忘掉：p-123'), { kind: 'forget', target: 'p-123' });
-  assert.deepEqual(parseMemoryCommand('忘掉 p-123'), { kind: 'forget', target: 'p-123' });
   assert.deepEqual(parseMemoryCommand('/偏好 忘记 p-123'), { kind: 'forget', target: 'p-123' });
+  assert.deepEqual(parseMemoryCommand('/偏好 忘掉 p-123'), { kind: 'forget', target: 'p-123' });
   assert.deepEqual(parseMemoryCommand('/偏好'), { kind: 'list' });
   assert.deepEqual(parseMemoryCommand('/历史 删除全部'), { kind: 'delete-history' });
-  for (const value of ['我喜欢简短回答', '请记住，回答简洁', '他说“记住，秘密”', '> 记住，秘密', '记住', '记住，', '记住了吗？', '记住是什么意思？', '忘掉了吗？', '/偏好 更新 p-123', '如何使用 /历史 删除全部']) assert.equal(parseMemoryCommand(value), undefined);
+  assert.deepEqual(parseMemoryCommand('/历史 删除 m-0123456789abcdef01234567'), { kind: 'delete-history', id: 'm-0123456789abcdef01234567' });
+  for (const value of [
+    '记住，回答简洁',
+    '记住: 回答简洁',
+    '记住 回答简洁',
+    '更新偏好 p-123 用中文',
+    '忘掉：p-123',
+    '以后回答都用要点列表',
+    '我喜欢简短回答',
+    '记住了吗？',
+    '记住是什么意思？',
+    '忘掉了吗？',
+    '/偏好 更新 p-123',
+    '如何使用 /历史 删除全部',
+  ]) assert.equal(parseMemoryCommand(value), undefined);
   assert.equal(memoryScope('42', { ...question('x', 'text'), senderId: undefined }), undefined);
 });
 
@@ -129,7 +138,7 @@ test('only explicit confirmed archive input records raw pairs independently of s
   const notice = question('notice', '问题'); assert(f.store.claim(notice, now)); assert(f.store.transition(notice.key, 'processing', 'sending', now)); assert(f.store.confirmSent(notice, '42', undefined, now));
   const failed = question('failed', '失败问题'); assert(f.store.claim(failed, now)); assert(f.store.transition(failed.key, 'processing', 'failed', now));
   const uncertain = question('uncertain', '不明问题'); assert(f.store.claim(uncertain, now)); assert(f.store.transition(uncertain.key, 'processing', 'sending', now)); f.store.markUncertain(uncertain, '42');
-  confirm(f.store, 'command', '记住，never archive command');
+  confirm(f.store, 'command', '/偏好 新建 never archive command');
   assert.equal(f.store.memory.search(owner, '', {}, now).length, 1);
   assert(!f.store.confirmSent(q, '42', undefined, now, { text: 'duplicate', messageId: 'duplicate', evidenceIds: [] }));
   assert.equal(f.store.memory.search(owner, '', {}, now).length, 1);

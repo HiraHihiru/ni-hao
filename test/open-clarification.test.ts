@@ -31,7 +31,8 @@ test('clarification boundaries accept an open question and reject a single inven
   assert.equal(conversationSchema.safeParse({ history: [], pending: { ...pending, options: ['猜测'] } }).success, false);
   assert.equal(resolveConversation('第二个', { history: [], pending }).selected, false);
   assert.equal(resolveConversation('第二个', { history: [], pending }).localQuestion, '第二个');
-  assert.equal(resolveConversation('第二个', { history: [], pending: { ...pending, options: ['入门版', '专业版'] } }).localQuestion, '第二个\n用户选择：专业版');
+  assert.equal(resolveConversation('2', { history: [], pending: { ...pending, options: ['入门版', '专业版'] } }).localQuestion, '第二个\n用户选择：专业版');
+  assert.equal(resolveConversation('第二个', { history: [], pending: { ...pending, options: ['入门版', '专业版'] } }).selected, false);
 });
 
 for (const mode of ['json', 'native'] as const) {

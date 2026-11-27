@@ -23,6 +23,7 @@ export function parseHistoryIntent(text: string, now: number, active: boolean): 
   if (read) return { kind: 'read', index: Number(read[1]) };
   if (/^(?:\/历史\s+)?继续列表$/u.test(value)) return { kind: 'continue-list' };
   if (/^(?:\/历史\s+)?(?:继续|继续展开|前面还有(?:啊|呢)?[，,]?你能检索到吗|前面还有(?:啊|呢)?|还有呢)$/u.test(value)) return active || value.startsWith('/历史') || /前面还有/u.test(value) ? { kind: 'continue' } : undefined;
+  // boundary-ok(explicit-command): explicit /历史 搜索 slash command | owner: qqbot
   const search = value.match(/^\/历史\s+搜索\s+(.+)$/u);
   if (search) return { kind: 'search', query: search[1]!.slice(0, 500) };
   const explicit = value.startsWith('/历史');
@@ -31,6 +32,7 @@ export function parseHistoryIntent(text: string, now: number, active: boolean): 
   const date = value.match(/\b(20[0-9]{2}-[0-9]{2}-[0-9]{2})\b/u)?.[1];
   let start = date ? Date.parse(date + 'T00:00:00+08:00') : localDay - (value.includes('昨天') ? DAY : 0);
   if (!Number.isFinite(start) || start < 0 || (date && new Date(start + 8 * 3600000).toISOString().slice(0, 10) !== date)) return;
+  // boundary-ok(explicit-command): explicit /历史 date slash command | owner: qqbot
   if (explicit && !/^\/历史(?:\s+(?:今天|昨天|20[0-9]{2}-[0-9]{2}-[0-9]{2}))?(?:下午|上午)?$/u.test(value)) return;
   const afternoon = value.includes('下午'), morning = value.includes('上午');
   const end = start + (afternoon ? 18 : morning ? 12 : 24) * 3600000;

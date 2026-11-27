@@ -196,7 +196,7 @@ export class KnowledgeStore {
     if (!Number.isInteger(limit) || limit < 1 || limit > 8) throw new Error('Invalid evidence limit');
     const query = terms(question.replace(/^(?:请)?(?:根据|基于)(?:现有)?知识库[，,:：\s]*/, '').replace(/(?:分别)?是什么[？?。\s]*$/, ''));
     const rows = this.db.prepare('SELECT c.id,c.source_id,c.text,c.locator,s.title,s.kind,s.url FROM chunks c JOIN sources s ON c.source_id=s.id WHERE s.scope=? ORDER BY c.rowid').all(group);
-    const indexed = rows.map(row => ({ row, contentTerms: terms(String(row.text)), headingTerms: terms(String(row.locator).replace(/ · 行 \d+-\d+$/, '')), titleTerms: terms(String(row.title)) }));
+    const indexed = rows.map(row => ({ row, contentTerms: terms(String(row.text)), headingTerms: terms(String(row.locator).replace(/ · 行 \d+-\d+$/, '')), titleTerms: terms(String(row.title)) })); // boundary-ok(format-syntax): chunk locator line-range format | owner: qqbot
     const weights = new Map([...query].map(term => [term, Math.log(1 + indexed.length / (1 + indexed.filter(item => item.contentTerms.has(term)).length))]));
     const ranked = indexed.map(({ row, contentTerms, headingTerms, titleTerms }, index) => {
       const title = String(row.title);
@@ -213,17 +213,17 @@ export class KnowledgeStore {
     for (const candidate of ranked) {
       if (covered.has(candidate.index)) continue;
       const anchor = rows[candidate.index]!;
-      const heading = String(anchor.locator).replace(/ · 行 \d+-\d+$/, '');
+      const heading = String(anchor.locator).replace(/ · 行 \d+-\d+$/, ''); // boundary-ok(format-syntax): chunk locator line-range format | owner: qqbot
       const adjacent = [candidate.index - 1, candidate.index, candidate.index + 1].filter(index => {
         const row = rows[index];
-        return row && row.source_id === anchor.source_id && String(row.locator).replace(/ · 行 \d+-\d+$/, '') === heading;
+        return row && row.source_id === anchor.source_id && String(row.locator).replace(/ · 行 \d+-\d+$/, '') === heading; // boundary-ok(format-syntax): chunk locator line-range format | owner: qqbot
       });
       const passage = adjacent.map(index => rows[index]!);
       const text = passage.map(row => String(row.text)).join('\n\n');
       if (text.length <= localPassageCharLimit) {
         candidate.item.text = text;
-        const first = String(passage[0]!.locator).match(/ · 行 (\d+)-\d+$/)![1];
-        const last = String(passage.at(-1)!.locator).match(/ · 行 \d+-(\d+)$/)![1];
+        const first = String(passage[0]!.locator).match(/ · 行 (\d+)-\d+$/)![1]; // boundary-ok(format-syntax): chunk locator line-range format | owner: qqbot
+        const last = String(passage.at(-1)!.locator).match(/ · 行 \d+-(\d+)$/)![1]; // boundary-ok(format-syntax): chunk locator line-range format | owner: qqbot
         candidate.item.locator = `${heading} · 行 ${first}-${last}`;
         for (const index of adjacent) covered.add(index);
       } else covered.add(candidate.index);

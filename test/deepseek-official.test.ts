@@ -34,7 +34,7 @@ test('official DeepSeek actual native SDK completes retrieval, cited finish and 
   store.importSource(group, { key: 'guide', title: '白鹭手册', kind: 'local', text: '白鹭专业版支持12个并发任务。' });
   const app = new Assistant({ store, model, selfId: '42', groups: new Set([group]), transport: { async send(_question, text) { sent.push(text); return { kind: 'confirmed', messageId: 'reply' }; } } });
   try {
-    const result = await app.handle({ post_type: 'message', message_type: 'group', self_id: 42, group_id: 101, user_id: 7, message_id: 1, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '不联网，白鹭专业版支持几个并发任务？' } }] });
+    const result = await app.handle({ post_type: 'message', message_type: 'group', self_id: 42, group_id: 101, user_id: 7, message_id: 1, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '/不联网 白鹭专业版支持几个并发任务？' } }] });
     assert.equal(result.kind, 'replied');
     assert.equal(requests.length, 3);
     for (const body of requests) {

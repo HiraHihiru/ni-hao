@@ -421,6 +421,15 @@ test('supplement rejects browser-gate and JS-shell pages so real sibling excerpt
   assert.ok(res.pages.every(page => page.title !== 'Update Your Browser' && page.title !== '- YouTube' && page.text !== 'Please wait...'));
 });
 
+test('isUnusableWebPage blocks short Cloudflare/403 challenge pages but preserves long docs mentioning them', async () => {
+  const { isUnusableWebPage } = await import('../src/knowledge/public-web.ts');
+  assert.equal(isUnusableWebPage('Just a moment...', 'Checking your browser before accessing example.com. Cloudflare Ray ID: 123456'), true);
+  assert.equal(isUnusableWebPage('403 Forbidden', 'Access Denied - request was blocked by security rules.'), true);
+  const longDoc = `${'Cloudflare Ray ID 与 403 Forbidden 状态码排查指南。'.repeat(50)}详细说明如何在服务端区分源站 403 与 WAF 拦截日志。`;
+  assert.ok(longDoc.length > 1200);
+  assert.equal(isUnusableWebPage('WAF 403 Forbidden 与 Cloudflare Ray ID 排查手册', longDoc), false);
+});
+
 test('supplement enforces per-page fetcher timeout without blocking for the full supplement window', async () => {
   const results = [
     { url: 'https://fast.example/article' },

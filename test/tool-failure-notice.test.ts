@@ -161,7 +161,7 @@ for (const result of [{ kind: 'empty' }, { kind: 'denied' }] as const) {
 test('forbidden public web never executes the service or reports it as unavailable', async () => {
   const f = fixture(() => ({ kind: 'search', query: '白鹭专业版' }));
   try {
-    await f.app.handle(event(1, '不要联网，白鹭专业版并发数'));
+    await f.app.handle(event(1, '/不联网 白鹭专业版并发数'));
     assert.deepEqual(f.searches, []);
     assert.match(f.sent[0]!, /按照你的要求未联网/u);
     assert.doesNotMatch(f.sent[0]!, /不可用|发生失败/u);

@@ -37,7 +37,7 @@ export function terminalChecks(def, turns) {
     const conversation = call.method === 'resolve-task' ? call.input?.conversation : call.context?.conversation;
     if (action.task === 'pending' && !conversation?.pending) return false;
     if (action.options.some(option => /^(?:是|否|是的|不是|对|不对|yes|no)$/iu.test(option.trim()))) return false;
-    const prompt = formatReplyText(action.text, turn.question ?? '');
+    const prompt = formatReplyText(action.text);
     const expected = prompt + (action.options.length ? '\n' + action.options.map((option, index) => `${index + 1}. ${option}`).join('\n') : '');
     return turn.reply === expected && !/[0-9一二三四五六七八九十百]+\s*个/.test(turn.reply);
   };

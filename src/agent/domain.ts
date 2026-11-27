@@ -38,12 +38,20 @@ export interface SourceInput {
   url?: string;
 }
 
+export type ReplyFormat = 'plain' | 'raw';
+
 export type ModelResult =
-  | { kind: 'answered'; text: string; evidenceIds: string[] }
+  | { kind: 'answered'; text: string; evidenceIds: string[]; format?: ReplyFormat }
   | { kind: 'need-more' }
   | { kind: 'unknown' };
 
-export type AgentTerminal = ModelResult | { kind: 'chat'; text: string } | { kind: 'clarify'; task: 'current' | 'pending'; text: string; options: string[] } | { kind: 'recalled'; text: string; historyIds: string[] } | { kind: 'contextual'; basis: 'self' | 'preferences' | 'user-text' | 'creative'; text: string } | { kind: 'contextual'; basis: 'conversation'; replyId: string; quote: string; text: string };
+export type AgentTerminal =
+  | ModelResult
+  | { kind: 'chat'; text: string; format?: ReplyFormat }
+  | { kind: 'clarify'; task: 'current' | 'pending'; text: string; options: string[] }
+  | { kind: 'recalled'; text: string; historyIds: string[]; format?: ReplyFormat }
+  | { kind: 'contextual'; basis: 'self' | 'preferences' | 'user-text' | 'creative'; text: string; format?: ReplyFormat }
+  | { kind: 'contextual'; basis: 'conversation'; replyId: string; quote: string; text: string; format?: ReplyFormat };
 export type AgentAction = AgentTerminal | { kind: 'search'; query: string } | { kind: 'local-search'; query?: string } | { kind: 'history-search'; query: string; after?: number; before?: number } | { kind: 'history-read'; id: string; offset?: number } | { kind: 'read-url'; url: string; offset?: number } | { kind: 'self-info'; topic: 'runtime' | 'preferences' | 'capabilities' } | { kind: 'source-list' } | { kind: 'invalid'; failure?: FormatFailureDetail };
 export interface PublicModelInfo { provider: string; configuredModel: string }
 export interface ConversationReply { id: string; text: string }

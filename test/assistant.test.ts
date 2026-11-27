@@ -238,7 +238,7 @@ test('invalid model action is retried within the turn budget without executing t
 });
 
 test('explicit local-only request does not call public search', async () => {
-  for (const question of ['只查知识库 memory', '请勿上网 memory']) {
+  for (const question of ['/本地 memory', '/不联网 memory']) {
   const f = fixture(); let searches = 0; const replies: string[] = [];
   const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
     model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() { return { kind: 'search', query: 'memory' }; } },

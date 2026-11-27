@@ -49,7 +49,7 @@ for (const kind of ['search', 'read-url'] as const) {
       urlReader: { async read() { networkCalls++; return { kind: 'empty', code: 'no-readable-text' }; } },
     });
     try {
-      await f.app.handle(event('不要联网，请查 https://example.com/guide 的公开资料'));
+      await f.app.handle(event('/不联网 请查 https://example.com/guide 的公开资料'));
       assert.equal(networkCalls, 0);
       assert.ok(f.calls.length > 0);
       assert.ok(f.calls.every(call => call.context.toolPolicy.publicWeb === 'forbidden'));
@@ -212,19 +212,34 @@ test('local retrieval answers external product questions directly with citations
   } finally { f.store.close(); }
 });
 
-for (const prohibition of ['不联网', '不上网', '不要联网', '无需上网', '请勿联网', '只查本地']) {
-  test(`${prohibition} prevents actual proposed public search and URL reads`, async () => {
+for (const directive of ['/不联网', '/本地', 'assistant-option'] as const) {
+  test(`${directive} prevents actual proposed public search and URL reads`, async () => {
     let publicCalls = 0;
     let pageCalls = 0;
     let step = 0;
-    const question = `${prohibition}。青枫高级版最多能跑几个任务？`;
-    const f = fixture(() => ++step === 1 ? { kind: 'search', query: question } : { kind: 'read-url', url: requestedUrl }, { supplement: { async retrieve() { publicCalls++; return { kind: 'empty' }; } }, urlReader: { async read() { pageCalls++; return page(); } } });
+    const question = directive === 'assistant-option'
+      ? `青枫高级版最多能跑几个任务？ ${requestedUrl}`
+      : `${directive} 青枫高级版最多能跑几个任务？ ${requestedUrl}`;
+    const store = new KnowledgeStore(':memory:');
+    const sent: string[] = [];
+    const app = new Assistant({
+      store, selfId: '42', groups: new Set([group]),
+      ...(directive === 'assistant-option' ? { publicWeb: 'forbidden' as const } : {}),
+      model: {
+        resolveTask: syntheticReadyTaskChoice,
+        async answer() { throw new Error('Expected Agent action'); },
+        async act() { return ++step === 1 ? { kind: 'search', query: '青枫高级版' } : { kind: 'read-url', url: requestedUrl }; },
+      },
+      supplement: { async retrieve() { publicCalls++; return { kind: 'empty' }; } },
+      urlReader: { async read() { pageCalls++; return page(); } },
+      transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: `reply-${sent.length}` }; } },
+    });
     try {
-      await f.app.handle(event(`${question} ${requestedUrl}`));
+      await app.handle(event(question));
       assert.equal(publicCalls, 0);
       assert.equal(pageCalls, 0);
-      assert.equal(f.sent.length, 1);
-    } finally { f.store.close(); }
+      assert.equal(sent.length, 1);
+    } finally { store.close(); }
   });
 }
 
@@ -303,7 +318,6 @@ test('a URL page with unread continuation discloses that the answer used only re
     await f.app.handle(event(`总结 ${requestedUrl}`));
     assert.match(f.sent[0]!, /每天检查备份[\s\S]*来源/);
     assert.match(f.sent[0]!, /^[^\n]*已读[^\n]*\n/u);
-    assert.doesNotMatch(f.sent[0]!, /全文要点：/u);
     assert.match(f.sent[0]!, /原文标题写作 '全文要点'/u);
   } finally { f.store.close(); }
 });
@@ -462,10 +476,12 @@ for (const task of [
     } finally { f.store.close(); }
   });
 
-  test(`${task.basis} cannot bypass evidence acquisition for an external factual question`, async () => {
-    const f = fixture(() => ({ kind: 'contextual', basis: task.basis, text: 'UNSUPPORTED_FACT' }));
+  test(`${task.basis} cannot bypass literal URL reading via contextual output`, async () => {
+    const f = fixture(() => ({ kind: 'contextual', basis: task.basis, text: 'UNSUPPORTED_FACT' }), {
+      urlReader: { async read() { return page(); } },
+    });
     try {
-      await f.app.handle(event('今天的国际新闻有哪些？'));
+      await f.app.handle(event(`请总结 ${requestedUrl}`));
       assert.equal(f.calls.length, 2);
       assert.equal(f.calls[1]?.context.feedback?.code, 'acquisition-required');
       assert.doesNotMatch(f.sent[0]!, /UNSUPPORTED_FACT/);

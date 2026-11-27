@@ -2,6 +2,7 @@ const verbatimRequest = /逐字|原样|字面量|原文(?:照录|引用|是什�
 const markdownRequest = /(?:用|使用|以|按|按照|输出|返回|保留|展示|生成|提供|改成|写成|给我)\s*Markdown|Markdown\s*(?:源码|源代码|原文|格式(?:输出|回复))|\b(?:in|as|raw)\s+Markdown\b/iu;
 const plainTextRequest = /(?:不要|不用|无需|禁止|别)(?:用|使用|输出|返回)?\s*Markdown|\b(?:no|without)\s+Markdown\b/iu;
 
+// boundary-ok(format-syntax): markdown fenced code and quote protector | owner: qqbot
 const literals = new RegExp([
   /^ {0,3}(?<fence>(?<fenceMark>`|~)\k<fenceMark>{2,})[^\r\n]*(?:\r?\n|(?![\s\S]))[\s\S]*?(?:^ {0,3}\k<fence>\k<fenceMark>*[ \t]*(?=\r?$)|(?![\s\S]))/u,
   /^ {0,3}>[^\r\n]*/u,

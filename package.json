@@ -8,6 +8,7 @@
   },
   "scripts": {
     "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
+    "lint:boundary": "node scripts/boundary-guard.ts",
     "test": "node --test --test-concurrency=1 test/*.test.ts",
     "start": "node src/cli.ts",
     "demo": "node scripts/demo.mjs",

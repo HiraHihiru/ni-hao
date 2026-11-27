@@ -35,7 +35,7 @@ function git(args) {
 function doctor() {
   assert(Number(process.versions.node.split('.')[0]) >= 24, 'Node.js 24 or newer is required');
   assert.equal(parse(join(app, 'package.json')).name, 'group-knowledge-assistant');
-  for (const file of ['src/cli.ts', 'src/model/model-acceptance.ts', 'src/ops/maintenance.ts', 'src/ops/ops-runtime.ts', 'scripts/verify-cli.mjs', 'scripts/cache-acceptance.mjs', 'eval/check.ts', 'node_modules/typescript/bin/tsc', 'node_modules/@ai-sdk/openai/package.json', 'test/runtime.test.ts', 'test/openai.test.ts', 'test/diagnostics.test.ts']) assert(existsSync(join(app, file)), `Missing ${file}; run npm ci --ignore-scripts in the application repository`);
+  for (const file of ['src/cli.ts', 'src/model/model-acceptance.ts', 'src/ops/maintenance.ts', 'src/ops/ops-runtime.ts', 'scripts/boundary-guard.ts', 'scripts/boundary-baseline.json', 'scripts/verify-cli.mjs', 'scripts/cache-acceptance.mjs', 'eval/check.ts', 'node_modules/typescript/bin/tsc', 'node_modules/@ai-sdk/openai/package.json', 'test/runtime.test.ts', 'test/openai.test.ts', 'test/diagnostics.test.ts']) assert(existsSync(join(app, file)), `Missing ${file}; run npm ci --ignore-scripts in the application repository`);
   const result = spawnSync(process.execPath, ['src/cli.ts', 'doctor'], { cwd: app, encoding: 'utf8', env: environment('strict'), timeout: 20000, windowsHide: true });
   assert.equal(result.status, 0, result.stderr);
   const config = JSON.parse(result.stdout);
@@ -153,6 +153,7 @@ async function run() {
     const canaries = readFileSync(join(evidence, 'canary-network.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
     assert(canaries.some(row => row.action === 'fetch' && !row.allowed) && canaries.some(row => row.action === 'tcp' && !row.allowed), 'Network guard did not intercept both canaries');
     await command('typecheck', ['node_modules/typescript/bin/tsc', '--noEmit']);
+    await command('boundary-guard', ['scripts/boundary-guard.ts']);
     await command('fast-regressions', ['scripts/verify-fast.mjs']);
     const cacheCase = JSON.parse(await command('cache-case-offline', ['scripts/cache-acceptance.mjs', '--pairs', '1', '--out', join(evidence, 'cache-case.json')]));
     assert.equal(cacheCase.status, 'VERIFIED_WIRE_FIXTURE');

@@ -45,6 +45,7 @@ export function parseMemoryCommand(currentText: string): MemoryCommand | undefin
   const value = currentText.trim();
   if (value === '/偏好') return { kind: 'list' };
   if (value === '/历史 删除全部') return { kind: 'delete-history' };
+  // boundary-ok(explicit-command): explicit /历史 删除 slash command | owner: qqbot
   const deleteId = value.match(/^\/历史\s+删除\s+(m-[a-f0-9]{24})$/u)?.[1];
   if (deleteId) return { kind: 'delete-history', id: deleteId };
   const remember = value.match(/^(?:记住[，,:：\s]+|\/偏好\s+(?:新建|添加)\s+)([\s\S]+)$/u)?.[1]?.trim();

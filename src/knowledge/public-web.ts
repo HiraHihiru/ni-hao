@@ -60,6 +60,7 @@ const VOCABULARY: ReadonlyArray<readonly [string, RegExp]> = [
 const GENERIC = new Set(["AI agent", "context", "tool calling", "tokens"]);
 
 export function hasPrivateCredential(value: string): boolean {
+  // boundary-ok(security-dlp): credential and secret leak detection regex | owner: qqbot
   return /[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|\b(?:tvly|sk|key)[-_][A-Za-z0-9_-]{8,}\b|\b(?:api[_ -]?key|access[_ -]?token|token|password|secret|credential)\s*(?:is\s+|[:=]\s*)\S+|\b(?:token|password|secret|credential)\s+(?=[A-Za-z0-9_-]{8,}\b)(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]+|\bbearer\s+(?!token\b)[A-Za-z0-9._~+/-]{8,}|(?:密码|验证码|密钥|口令|令牌)(?:\s*(?:是|为|[:：=])\s*|\s+)\S+/iu.test(value);
 }
 
@@ -576,7 +577,9 @@ export type SupplementResult = (
 ) & Readonly<{ pageFailures?: readonly PageReadFailure[] }>;
 
 const BLOCKING_PAGE = /\b(?:access denied|attention required|checking your browser|verify (?:that )?you are human|just a moment|enable javascript and cookies|403 forbidden|request (?:was )?blocked|cloudflare ray id|sorry, you have been blocked|complete the captcha)\b|访问被拒绝|请完成人机验证/iu;
+// boundary-ok(format-syntax): HTML browser-gate stub detector | owner: qqbot
 const UNSUPPORTED_BROWSER_PAGE = /\b(?:update your browser|unsupported browser|browser that isn['’]t supported)\b|请升级浏览器|不支持当前浏览器/iu;
+// boundary-ok(format-syntax): HTML loading-stub detector | owner: qqbot
 const LOADING_STUB_PAGE = /^(?:please wait|loading|redirecting|just a second|请稍候|正在跳转|加载中)[\s.。…!！]*$/iu;
 
 export function isUnusableWebPage(title: string, text: string, url?: string): boolean {

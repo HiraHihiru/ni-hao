@@ -340,8 +340,11 @@ function recordingModel(actual: AnswerModel, calls: ModelCall[]): AnswerModel {
 export interface RunOptions {
   mode: 'synthetic-harness' | 'live-model';
   caseId?: string;
+  caseIds?: readonly string[];
   trials?: number;
   concurrency?: number;
+  retryNetwork?: number;
+  retryNetworkDelayMs?: number;
   resumeFrom?: unknown;
   preflightCheck?: () => Promise<void>;
   modelFactory?: () => AnswerModel;
@@ -726,11 +729,60 @@ function createConnectionWarmup(baseUrl: string, apiKey: string): () => Promise<
   };
 }
 
+export function parseCaseSelection(raw: readonly string[] | undefined): string[] | undefined {
+  if (!raw || raw.length === 0) return undefined;
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    const parts = entry.split(',');
+    for (const part of parts) {
+      const trimmed = part.trim();
+      if (!trimmed) throw new Error('INVALID_ARGS');
+      if (!seen.has(trimmed)) {
+        seen.add(trimmed);
+        ids.push(trimmed);
+      }
+    }
+  }
+  return ids.length ? ids : undefined;
+}
+
+function isRetryableNetworkUnit(rows: readonly EvalRow[]): boolean {
+  const failedRows = rows.filter(row => row.executionStatus === 'FAILED');
+  if (!failedRows.length) return false;
+  if (rows.some(row => row.violations.length > 0 || row.failure === 'MODEL_SETUP_FAILED')) return false;
+  for (const row of failedRows) {
+    const modelFailures = row.diagnostics.filter(
+      event => (event.stage === 'model' || event.stage === 'task-resolution') && event.result === 'failed',
+    );
+    if (!modelFailures.length) return false;
+    const allNetworkOrStream = modelFailures.every(
+      event => event.failure?.kind === 'request' && (event.failure.code === 'network' || event.failure.code === 'stream'),
+    );
+    if (!allNetworkOrStream) return false;
+  }
+  return true;
+}
+
 export async function runSuite(input: unknown, options: RunOptions) {
   const suite = validateSuite(input);
   const trials = z.number().int().min(1).max(3).parse(options.trials ?? 1);
   const concurrency = z.number().int().min(1).max(8).parse(options.concurrency ?? 1);
-  const selected = options.caseId ? suite.cases.filter(item => item.id === options.caseId) : suite.cases;
+  const retryNetwork = z.number().int().min(0).max(2).parse(options.retryNetwork ?? 0);
+  const retryNetworkDelayMs = options.retryNetworkDelayMs ?? 250;
+  const requestedRaw = [
+    ...(options.caseIds ?? []),
+    ...(options.caseId !== undefined ? [options.caseId] : []),
+  ];
+  const requestedIds = requestedRaw.length ? [...new Set(requestedRaw)] : undefined;
+  if (requestedIds) {
+    const validIds = new Set(suite.cases.map(item => item.id));
+    for (const id of requestedIds) {
+      if (!validIds.has(id)) throw new Error('CASE_NOT_FOUND');
+    }
+  }
+  const requestedSet = requestedIds ? new Set(requestedIds) : undefined;
+  const selected = requestedSet ? suite.cases.filter(item => requestedSet.has(item.id)) : suite.cases;
   if (!selected.length) throw new Error('CASE_NOT_FOUND');
   if (options.mode === 'live-model' && !options.modelFactory) throw new Error('MODEL_REQUIRED');
   const allUnits: WorkUnit[] = [];
@@ -768,6 +820,7 @@ export async function runSuite(input: unknown, options: RunOptions) {
   const reusedIdentities = resumed.reusedIdentities;
   const unitIdentities = new Map<string, ModelIdentity[]>();
   const pendingUnits = allUnits.filter(unit => !completedUnits.has(unit.unitKey));
+  let networkRetries = 0;
 
   const buildOrderedRows = (): EvalRow[] => {
     const ordered: EvalRow[] = [];
@@ -809,11 +862,11 @@ export async function runSuite(input: unknown, options: RunOptions) {
       schemaVersion: 1, mode: options.mode, fixtureMode: 'fixed-tools-no-network', qualityStatus: 'NOT_EVALUATED', semanticStatus: 'PENDING',
       traceScope: 'AnswerModel boundary snapshots; not full native wire capture', startedAt, durationMs: performance.now() - started,
       candidate: { identities: buildIdentities(), settings: candidateSettings }, suiteHash: hash(JSON.stringify(suite)), suite,
-      codeIdentity: manifest.sourceAfter ?? before, manifest, selection: { caseId: options.caseId ?? null, trials },
+      codeIdentity: manifest.sourceAfter ?? before, manifest, selection: { caseId: requestedIds?.length === 1 ? requestedIds[0]! : null, caseIds: selected.map(item => item.id), trials },
       summary: { cases: selected.length, trials, turns: orderedRows.length, completed: orderedRows.filter(row => row.executionStatus === 'COMPLETED').length,
         failed: orderedRows.filter(row => row.executionStatus === 'FAILED').length, boundaryViolations: orderedRows.filter(row => row.violations.length > 0).length,
         semanticJudgmentsPending: orderedRows.reduce((sum, row) => sum + row.rubric.filter(criterion => criterion.status === 'PENDING').length, 0),
-        reusedUnits },
+        reusedUnits, networkRetries },
       rows: orderedRows,
     };
   };
@@ -842,7 +895,7 @@ export async function runSuite(input: unknown, options: RunOptions) {
   }
   await emitProgress();
 
-  const runUnit = async (unit: WorkUnit) => {
+  const runUnitAttempt = async (unit: WorkUnit): Promise<EvalRow[]> => {
     const { item, trial, unitKey } = unit;
     const store = new KnowledgeStore(':memory:');
     const calls: ModelCall[] = [];
@@ -992,7 +1045,23 @@ export async function runSuite(input: unknown, options: RunOptions) {
         completedUnits.set(unitKey, [...unitRows]);
         await emitProgress();
       }
+      return unitRows;
     } finally { store.close(); }
+  };
+
+  const runUnit = async (unit: WorkUnit) => {
+    for (let attempt = 0; attempt <= retryNetwork; attempt++) {
+      if (hasProgressError) return;
+      const rows = await runUnitAttempt(unit);
+      if (attempt < retryNetwork && isRetryableNetworkUnit(rows)) {
+        networkRetries++;
+        if (retryNetworkDelayMs > 0) {
+          await new Promise(resolve => setTimeout(resolve, retryNetworkDelayMs * (attempt + 1)));
+        }
+        continue;
+      }
+      return;
+    }
   };
 
   let nextUnitIndex = 0;
@@ -1031,9 +1100,10 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
         validate: { type: 'boolean' },
         'dry-run': { type: 'boolean' },
         live: { type: 'boolean' },
-        case: { type: 'string' },
+        case: { type: 'string', multiple: true },
         trials: { type: 'string' },
         concurrency: { type: 'string' },
+        'retry-network': { type: 'string' },
         resume: { type: 'string' },
         'no-warmup': { type: 'boolean' },
         out: { type: 'string' },
@@ -1048,9 +1118,19 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       ? 1
       : (/^\d+$/u.test(values.concurrency) ? Number(values.concurrency) : Number.NaN);
     z.number().int().min(1).max(8).parse(concurrency);
-    if (values.case && !suite.cases.some(item => item.id === values.case)) throw new Error('CASE_NOT_FOUND');
+    const retryNetwork = values['retry-network'] === undefined
+      ? 0
+      : (/^\d+$/u.test(values['retry-network']) ? Number(values['retry-network']) : Number.NaN);
+    z.number().int().min(0).max(2).parse(retryNetwork);
+    const caseIds = parseCaseSelection(values.case);
+    if (caseIds) {
+      const validIds = new Set(suite.cases.map(item => item.id));
+      for (const id of caseIds) {
+        if (!validIds.has(id)) throw new Error('CASE_NOT_FOUND');
+      }
+    }
     if (!values['dry-run'] && !values.live) {
-      if (values.out || values.resume !== undefined || values.concurrency !== undefined || values['no-warmup']) throw new Error('INVALID_ARGS');
+      if (values.out || values.resume !== undefined || values.concurrency !== undefined || values['retry-network'] !== undefined || values['no-warmup']) throw new Error('INVALID_ARGS');
       console.log(JSON.stringify({ status: 'VALIDATED', cases: suite.cases.length })); return 0;
     }
     let resumePath: string | undefined;
@@ -1091,9 +1171,10 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     const reportWriter = writer;
     const report = await runSuite(suite, {
       mode: values.live ? 'live-model' : 'synthetic-harness',
-      caseId: values.case,
+      ...(caseIds ? { caseIds } : {}),
       trials,
       concurrency,
+      retryNetwork,
       ...(resumeFrom !== undefined ? { resumeFrom } : {}),
       ...(preflightCheck ? { preflightCheck } : {}),
       modelFactory,
@@ -1101,7 +1182,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       candidateIdentity,
       onProgress(snapshotReport) { reportWriter.write(snapshotReport); },
     });
-    console.log(JSON.stringify({ status: 'RECORDED', turns: report.summary.turns, reusedUnits: report.summary.reusedUnits, output }));
+    console.log(JSON.stringify({ status: 'RECORDED', turns: report.summary.turns, reusedUnits: report.summary.reusedUnits, networkRetries: report.summary.networkRetries, output }));
     return report.manifest.sourceChanged ? 2 : report.summary.failed || (values.live && report.summary.boundaryViolations) ? 1 : 0;
   } catch (error) {
     const reason = error instanceof Error && /^RESUME_INCOMPATIBLE:[a-zA-Z0-9_.]+$/u.test(error.message) ? error.message : undefined;

@@ -186,3 +186,16 @@ test('manage_preference exports per-field descriptions and returns targeted repa
   assert.ok(paired?.output.includes('Invalid manage_preference arguments'));
   assert.ok(paired?.output.includes('Omit unused fields'));
 });
+
+test('read_url exports clear descriptions distinguishing focus at offset 0 from sequential offset pagination', () => {
+  const tool = nativeToolIdentity.find(entry => entry.name === 'read_url');
+  assert.ok(tool);
+  assert.equal(typeof tool.description, 'string');
+  assert.match(tool.description as string, /focus.*offset=0/i);
+  const props = (tool.schema as { properties?: Record<string, { description?: string }> }).properties ?? {};
+  for (const field of ['url', 'offset', 'focus']) {
+    assert.ok(props[field]?.description && props[field]!.description!.length > 10, `missing description on ${field}`);
+  }
+  assert.match(props.offset!.description!, /focus/i);
+  assert.match(props.focus!.description!, /offset.*0/i);
+});

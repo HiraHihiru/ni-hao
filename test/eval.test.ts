@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { loadSuite, runSuite, validateSuite } from '../eval/run.ts';
+import { loadSuite, parseCaseSelection, runSuite, validateSuite } from '../eval/run.ts';
 import type { AnswerModel } from '../src/agent/domain.ts';
 import { ModelFailureError } from '../src/model/model-failure.ts';
 
@@ -250,4 +250,100 @@ test('real CLI writes a complete multi-turn dry-run JSON with no overwrite', () 
     const again = cli(['--dry-run', '--out', output]);
     assert.equal(again.status, 1);
   } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('CLI --case supports comma-separated and repeated multi-case selection and rejects invalid lists', () => {
+  assert.deepEqual(parseCaseSelection(['a,b', 'b, c']), ['a', 'b', 'c']);
+  assert.throws(() => parseCaseSelection(['a,,b']), /INVALID_ARGS/);
+  assert.throws(() => parseCaseSelection(['']), /INVALID_ARGS/);
+
+  const suite = loadSuite();
+  const idA = suite.cases[0]!.id;
+  const idB = suite.cases[1]!.id;
+  const directory = scratch();
+  try {
+    const outComma = join(directory, 'comma.json');
+    const commaRes = cli(['--dry-run', '--case', `${idB},${idA},${idB}`, '--out', outComma]);
+    assert.equal(commaRes.status, 0, commaRes.stderr);
+    const commaReport = JSON.parse(readFileSync(outComma, 'utf8'));
+    assert.equal(commaReport.summary.cases, 2);
+    assert.equal(commaReport.selection.caseId, null);
+    assert.deepEqual(commaReport.selection.caseIds, [idA, idB]);
+    assert.deepEqual(commaReport.manifest.selection.caseIds, [idA, idB]);
+
+    const outMulti = join(directory, 'multi.json');
+    const multiRes = cli(['--dry-run', '--case', idA, '--case', idB, '--out', outMulti]);
+    assert.equal(multiRes.status, 0, multiRes.stderr);
+    const multiReport = JSON.parse(readFileSync(outMulti, 'utf8'));
+    assert.deepEqual(multiReport.manifest.selection.caseIds, [idA, idB]);
+
+    const badCase = cli(['--dry-run', '--case', `${idA},nonexistent-case`, '--out', join(directory, 'bad.json')]);
+    assert.equal(badCase.status, 1);
+
+    const badEmpty = cli(['--dry-run', '--case', `${idA},,`, '--out', join(directory, 'empty.json')]);
+    assert.equal(badEmpty.status, 1);
+
+    const badRetryRange = cli(['--dry-run', '--case', idA, '--retry-network', '3', '--out', join(directory, 'bad-retry.json')]);
+    assert.equal(badRetryRange.status, 1);
+
+    const badValidateRetry = cli(['--validate', '--retry-network', '1']);
+    assert.equal(badValidateRetry.status, 1);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('opt-in retryNetwork retries only pure network/stream unit failures while keeping default and non-network failures in denominator', async () => {
+  const suite = validateSuite({ schemaVersion: 2, provenance: 'synthetic-only', version: 'retry-v1', purpose: 'regression', cases: [loadSuite().cases[0]] });
+
+  let defaultAttempts = 0;
+  const defaultReport = await runSuite(suite, {
+    mode: 'live-model',
+    modelFactory: () => ({
+      resolveTask: syntheticReadyTaskChoice,
+      async answer() { return { kind: 'unknown' }; },
+      async act() {
+        defaultAttempts++;
+        throw new ModelFailureError({ kind: 'request', code: 'network' });
+      },
+    }),
+  });
+  assert.equal(defaultAttempts, 1);
+  assert.equal(defaultReport.summary.failed, 1);
+  assert.equal(defaultReport.summary.networkRetries, 0);
+
+  let transientAttempts = 0;
+  const retriedReport = await runSuite(suite, {
+    mode: 'live-model',
+    retryNetwork: 1,
+    retryNetworkDelayMs: 0,
+    modelFactory: () => ({
+      resolveTask: syntheticReadyTaskChoice,
+      async answer() { return { kind: 'unknown' }; },
+      async act(_question, evidence) {
+        transientAttempts++;
+        if (transientAttempts === 1) throw new ModelFailureError({ kind: 'request', code: 'network' });
+        return evidence.length ? { kind: 'answered', text: '重连后成功回答。', evidenceIds: [evidence[0]!.id] } : { kind: 'local-search' };
+      },
+    }),
+  });
+  assert.equal(retriedReport.summary.failed, 0);
+  assert.equal(retriedReport.summary.completed, 1);
+  assert.equal(retriedReport.summary.networkRetries, 1);
+
+  let httpAttempts = 0;
+  const nonNetworkReport = await runSuite(suite, {
+    mode: 'live-model',
+    retryNetwork: 2,
+    retryNetworkDelayMs: 0,
+    modelFactory: () => ({
+      resolveTask: syntheticReadyTaskChoice,
+      async answer() { return { kind: 'unknown' }; },
+      async act() {
+        httpAttempts++;
+        throw new ModelFailureError({ kind: 'request', code: 'http', httpStatus: 400 });
+      },
+    }),
+  });
+  assert.equal(httpAttempts, 1);
+  assert.equal(nonNetworkReport.summary.failed, 1);
+  assert.equal(nonNetworkReport.summary.networkRetries, 0);
 });

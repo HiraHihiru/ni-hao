@@ -32,10 +32,10 @@ const contextualSchema = z.discriminatedUnion('basis', [
 export const agentTerminalSchema = z.discriminatedUnion('kind', [answeredSchema, z.object({ kind: z.literal('need-more') }), z.object({ kind: z.literal('unknown') }), chatSchema, clarifySchema, recalledSchema, contextualSchema]);
 
 export const managePreferenceInputSchema = z.object({
-  operation: z.enum(['remember', 'update', 'forget']),
-  text: z.string().trim().min(1).max(500).optional(),
-  id: z.string().trim().min(1).max(80).optional(),
-  target: z.string().trim().min(1).max(500).optional(),
+  operation: z.enum(['remember', 'update', 'forget']).describe('Action to perform: "remember" (pass text only), "update" (pass id and text only), or "forget" (pass target only).'),
+  text: z.string().trim().min(1).max(500).optional().describe('Preference text to store. Required for operation="remember" and operation="update"; MUST be omitted (never empty string) for "forget".'),
+  id: z.string().trim().min(1).max(80).optional().describe('Existing preference ID to update. Required ONLY for operation="update"; MUST be omitted (never empty string) for "remember" and "forget".'),
+  target: z.string().trim().min(1).max(500).optional().describe('Existing preference ID or exact text to forget. Required ONLY for operation="forget"; MUST be omitted (never empty string) for "remember" and "update".'),
 }).strict().superRefine((val, ctx) => {
   if (val.operation === 'remember' && (!val.text || val.id || val.target)) ctx.addIssue({ code: 'custom', message: 'remember requires text only' });
   if (val.operation === 'update' && (!val.id || !val.text || val.target)) ctx.addIssue({ code: 'custom', message: 'update requires id and text' });

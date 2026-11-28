@@ -350,7 +350,7 @@ export interface RunOptions {
   onProgress?: (report: unknown) => void | Promise<void>;
   candidateIdentity?: Record<string, unknown>;
 }
-const FINAL_ACTION_KINDS = new Set<FinalActionKind>(['answered', 'clarify', 'chat', 'unknown', 'contextual', 'recalled', 'self-info']);
+const FINAL_ACTION_KINDS = new Set<FinalActionKind>(['answered', 'clarify', 'chat', 'unknown', 'contextual', 'recalled', 'self-info', 'manage-preference']);
 const RECALL_FAILURE_FALLBACK = '无法核实历史记录，暂时不能可靠回忆。';
 
 interface ConfirmedDeliveryObservation {
@@ -454,6 +454,9 @@ function deriveTurnObservations(
     finalActionKind = null;
   }
   if (confirmedDelivery && finalActionKind === 'answered' && (!confirmedDelivery.semantic || !confirmedDelivery.confirmed)) {
+    finalActionKind = null;
+  }
+  if (confirmedDelivery && finalActionKind === 'manage-preference' && !confirmedDelivery.confirmed) {
     finalActionKind = null;
   }
   if (finalActionKind === 'recalled' && (replyText.trim() === RECALL_FAILURE_FALLBACK || confirmedDelivery?.semantic === true)) {
@@ -892,12 +895,12 @@ export async function runSuite(input: unknown, options: RunOptions) {
           ...(fixedNow !== undefined ? { now: () => fixedNow } : {}),
           ...(item.referenceTime ? { timeZone: item.referenceTime.timeZone } : {}),
           transport: { async send(question, text) { sends.push({ text, group: question.group, senderId: question.senderId }); return { kind: 'confirmed', messageId: `reply-${question.messageId}` }; } },
-          supplement: { async retrieve(question, proposedQuery, signal, seenCandidates) {
+          supplement: { async retrieve(question, proposedQuery, signal, seenCandidates, publicContext, privateContext) {
             const fixture = item.fixture?.supplement;
             let output: SupplementResult;
             if (!fixture) output = { kind: 'empty' };
             else if (fixture.kind === 'tavily-http') {
-              output = await new PublicSupplement(new TavilySearch({ apiKey: 'eval-fixture', maxResults: fixture.results.length }, httpEnv.fetcher)).retrieve(question, proposedQuery, signal, seenCandidates);
+              output = await new PublicSupplement(new TavilySearch({ apiKey: 'eval-fixture', maxResults: fixture.results.length }, httpEnv.fetcher)).retrieve(question, proposedQuery, signal, seenCandidates, publicContext, privateContext);
             } else if (fixture.kind === 'evidence') {
               output = matchesSupplementQuery(proposedQuery ?? question, fixture.matchQuery)
                 ? { kind: 'evidence', evidence: structuredClone(fixture.evidence) }

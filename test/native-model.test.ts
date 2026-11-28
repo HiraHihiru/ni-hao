@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { OpenAIModel } from '../src/model/model.ts';
+import { managePreferenceInputSchema } from '../src/model/model-schema.ts';
+import { nativeToolIdentity } from '../src/model/model-tools.ts';
 import { modelRequestSettings } from '../src/model/model-settings.ts';
 import { nativeResponse } from './fixtures/openai-native-response.ts';
 import { openaiResponse } from './fixtures/openai-response.ts';
@@ -153,4 +155,34 @@ test('CLI defaults native while explicit JSON stays a separate protocol', async 
   assert.deepEqual(await model.forTurn().act!('question', [], 1, context), { kind: 'unknown' });
   assert.equal(requests[0].tools, undefined);
   assert.notEqual(model.promptIdentity, new OpenAIModel(config).promptIdentity);
+});
+
+test('manage_preference exports per-field descriptions and returns targeted repair feedback on invalid args', async () => {
+  const tool = nativeToolIdentity.find(entry => entry.name === 'manage_preference');
+  assert.ok(tool);
+  assert.equal(typeof tool.description, 'string');
+  assert.match(tool.description as string, /remember.*text.*update.*id.*text.*forget.*target/i);
+  const props = (tool.schema as { properties?: Record<string, { description?: string }> }).properties ?? {};
+  for (const field of ['operation', 'text', 'id', 'target']) {
+    assert.ok(props[field]?.description && props[field]!.description!.length > 10, `missing description on ${field}`);
+  }
+  assert.equal(managePreferenceInputSchema.safeParse({ operation: 'remember', text: '使用要点列表' }).success, true);
+  assert.equal(managePreferenceInputSchema.safeParse({ operation: 'update', id: 'p-1', text: '只用要点列表' }).success, true);
+  assert.equal(managePreferenceInputSchema.safeParse({ operation: 'forget', target: 'p-1' }).success, true);
+  assert.equal(managePreferenceInputSchema.safeParse({ operation: 'remember', text: '使用要点列表', id: '' }).success, false);
+  assert.equal(managePreferenceInputSchema.safeParse({ operation: 'remember', target: '使用要点列表' }).success, false);
+
+  const { model, requests } = fixture([
+    nativeResponse([{ id: 'bad_pref', name: 'manage_preference', input: { operation: 'remember', text: '使用要点列表', id: '' } }]),
+    nativeResponse([{ id: 'ok_pref', name: 'manage_preference', input: { operation: 'remember', text: '使用要点列表' } }]),
+  ]);
+  const turn = model.forTurn();
+  assert.equal((await turn.act!('以后回答都用要点列表', [], 1, context)).kind, 'invalid');
+  assert.deepEqual(
+    await turn.act!('以后回答都用要点列表', [], 2, { ...context, lastActionInvalid: true }),
+    { kind: 'manage-preference', operation: 'remember', text: '使用要点列表' },
+  );
+  const paired = requests[1]?.input.find((item: any) => item.type === 'function_call_output' && item.call_id === 'bad_pref');
+  assert.ok(paired?.output.includes('Invalid manage_preference arguments'));
+  assert.ok(paired?.output.includes('Omit unused fields'));
 });

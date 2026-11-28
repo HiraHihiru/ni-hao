@@ -2,6 +2,22 @@
 
 本文件记录 `apps/qqbot/eval/` 下各版本评测集的构建来源、结构调整和校准决策。冻结的 v0 合成基线 [cases.json](cases.json) 保持原样，不在此修改。
 
+## v1.10.0（2026-11-28）
+
+### 模型驱动边界回归题集（`dev-v1-9`，43 -> 49）与评测链路补齐
+
+- 升级 `eval/deterministic.ts` 与 `eval/run.ts`：
+  - `finalActionKindSchema` 与 `FINAL_ACTION_KINDS` 纳入 `'manage-preference'`（`final-action-kind` 最大长度同步升至 8），并在 `deriveTurnObservations` 中为 `manage-preference` 增加 `confirmedDelivery.confirmed` 校验。
+  - `eval/run.ts` 将 `publicContext` 与 `privateContext` 透传至 `PublicSupplement.retrieve`，使离线 `tavily-http` 夹具完整经过 `SafePublicQuery` 的私有上下文隔离检查。
+- 升级 `eval/dev-v1.json` 为 `dev-v1-9`（43 题扩至 49 题，60 回合扩至 70 回合，101 条 rubric 扩至 119 条）：
+  - `cand-pref-01-manage-lifecycle`：自然语言偏好创建与遗忘全流程（验证 `manage-preference` 与遗忘后的正常本地检索）。
+  - `cand-pref-02-no-false-preference-write`：含“以后/记住”等字样的普通事实提问，验证不误触发偏好写入。
+  - `cand-mt-13-natural-chinese-ordinal`：澄清后使用自然语言中文序数“第二个”完成选择，覆盖移除正则序数解析后的模型理解能力。
+  - `cand-web-09-long-page-focus-read`：超 6000 字符偏移的原生 HTML 长手册后段参数读取，验证 `UrlReader` 定向 `focus` 或分页定位能力。
+  - `cand-web-10-cross-lingual-private-isolation`：非 AI 海洋科普领域公开检索与同群私密台账上下文隔离。
+  - `cand-fmt-01-raw-markdown-verbatim`：显式要求保留 Markdown 源码（`format: "raw"`）与后续常规提问切回纯文本格式。
+- 同步更新 `eval/coverage.json`、`eval/README.md` 及评测单测。
+
 ## v1.9.0（2026-11-27）
 
 ### 首因架构边界收口与 6 道脱敏真实群聊回归（4 -> 10）

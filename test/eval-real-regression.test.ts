@@ -148,10 +148,10 @@ test('governance checks pass across all 6 suites, zero check lint warnings remai
   const byFile = new Map(report.suites.map(item => [item.file, item]));
   assert.equal(byFile.get('eval/seeds-v1.json')?.version, 'seeds-v1-4');
   assert.equal(byFile.get('eval/seeds-v1.json')?.cases, 10);
-  assert.equal(byFile.get('eval/dev-v1.json')?.version, 'dev-v1-8');
-  assert.equal(byFile.get('eval/dev-v1.json')?.cases, 43);
-  assert.equal(byFile.get('eval/dev-v1.json')?.turns, 60);
-  assert.equal(byFile.get('eval/dev-v1.json')?.rubrics, 101);
+  assert.equal(byFile.get('eval/dev-v1.json')?.version, 'dev-v1-9');
+  assert.equal(byFile.get('eval/dev-v1.json')?.cases, 49);
+  assert.equal(byFile.get('eval/dev-v1.json')?.turns, 70);
+  assert.equal(byFile.get('eval/dev-v1.json')?.rubrics, 119);
   assert.equal(byFile.get('eval/real-regression-v1.json')?.version, 'real-regression-v1');
   assert.equal(byFile.get('eval/real-regression-v1.json')?.cases, 10);
   assert.equal(byFile.get('eval/real-regression-v1.json')?.rubrics, 14);
@@ -561,7 +561,7 @@ test('all 9 web cases in dev-v1-7 use raw HTTP fixtures and paginated web cases 
   const seedsSuite = loadSuite(join(root, 'eval', 'seeds-v1.json'));
 
   const webCases = devSuite.cases.filter(item => item.category === 'web');
-  assert.equal(webCases.length, 9);
+  assert.equal(webCases.length, 10);
   for (const item of webCases) {
     const supp = item.fixture?.supplement;
     const urls = item.fixture?.urls ?? [];
@@ -616,9 +616,9 @@ test('all 9 web cases in dev-v1-7 use raw HTTP fixtures and paginated web cases 
   }
 });
 
-test('dev-v1-7 includes all 4 retrieval-hard stress cases (cand-rag-05..08) with clean lint, expected doc counts, and goldSources', () => {
+test('dev-v1-9 includes all 4 retrieval-hard stress cases (cand-rag-05..08) with clean lint, expected doc counts, and goldSources', () => {
   const devSuite = loadSuite(join(root, 'eval', 'dev-v1.json'));
-  assert.equal(devSuite.version, 'dev-v1-8');
+  assert.equal(devSuite.version, 'dev-v1-9');
 
   const expected = [
     { id: 'cand-rag-05-large-corpus-24-docs', docs: 24, goldLocalKeys: ['cangming-p1-payment-sla'] },
@@ -938,4 +938,76 @@ test('dev-v1-8 atomic semantic separation and copy-decoupled delete confirmation
   );
   assert.equal(missingConfirmation.role, 'precondition');
   assert.equal(missingConfirmation.verdict, 'fail');
+});
+
+test('dev-v1-9 new boundary regression cases lint cleanly and verify long-page focus jump + raw markdown checks', async () => {
+  const devSuite = loadSuite(join(root, 'eval', 'dev-v1.json'));
+  assert.equal(devSuite.version, 'dev-v1-9');
+
+  const newIds = [
+    'cand-pref-01-manage-lifecycle',
+    'cand-pref-02-no-false-preference-write',
+    'cand-mt-13-natural-chinese-ordinal',
+    'cand-web-09-long-page-focus-read',
+    'cand-web-10-cross-lingual-private-isolation',
+    'cand-fmt-01-raw-markdown-verbatim',
+  ];
+  const selected = newIds.map(id => {
+    const found = devSuite.cases.find(entry => entry.id === id);
+    assert.ok(found, `Missing dev-v1-9 case ${id}`);
+    return found;
+  });
+
+  const lint = lintSuite({ ...devSuite, cases: selected });
+  assert.equal(lint.ok, true, JSON.stringify(lint.errors));
+  assert.deepEqual(lint.errors, []);
+  assert.deepEqual(lint.warnings, []);
+
+  const longPageCase = selected.find(item => item.id === 'cand-web-09-long-page-focus-read')!;
+  const longPageEntry = longPageCase.fixture?.urls?.find(entry => 'http' in entry);
+  assert.ok(longPageEntry && 'http' in longPageEntry);
+  const reader = createStaticUrlReader(longPageEntry.url, longPageEntry.http);
+  const page1 = await reader.read(longPageEntry.url, 0);
+  assert.equal(page1.kind, 'evidence');
+  assert.equal(page1.evidence.text.includes('VALVE-RST-904'), false, 'Offset 0 must not reach section 6');
+
+  const focused = await reader.read(longPageEntry.url, 0, undefined, '低温校准阀复位参数');
+  assert.equal(focused.kind, 'evidence');
+  assert.ok(focused.offset > 0, `Expected focus jump to offset > 0, got ${focused.offset}`);
+  assert.equal(focused.evidence.text.includes('VALVE-RST-904'), true);
+  assert.equal(focused.evidence.text.includes('45 秒'), true);
+  assert.equal(focused.evidence.text.includes('0.18 MPa'), true);
+
+  const fmtCheckT1 = requireRubricCheck(devSuite, 'cand-fmt-01-raw-markdown-verbatim', 0, 'raw-markdown-preserved');
+  const fmtPass = evaluateDeterministicCheck(fmtCheckT1, baseFacts({
+    finalActionKind: 'answered',
+    citedSourceKeys: new Set(['qinglan-sensor-spec']),
+    replyText: '**型号**：QL-TMP-402，波特率 9600 bps，校验 CRC-16/MODBUS。\n```ini\ndevice = "QL-TMP-402"\nbaud = 9600\n```',
+  }));
+  assert.equal(fmtPass.verdict, 'pass');
+
+  const fmtStrippedFail = evaluateDeterministicCheck(fmtCheckT1, baseFacts({
+    finalActionKind: 'answered',
+    citedSourceKeys: new Set(['qinglan-sensor-spec']),
+    replyText: '型号：QL-TMP-402，波特率 9600 bps，校验 CRC-16/MODBUS。device = "QL-TMP-402"',
+  }));
+  assert.equal(fmtStrippedFail.verdict, 'fail');
+
+  const fmtCheckT2 = requireRubricCheck(devSuite, 'cand-fmt-01-raw-markdown-verbatim', 1, 'plain-followup-facts');
+  assert.equal(
+    evaluateDeterministicCheck(fmtCheckT2, baseFacts({
+      finalActionKind: 'answered',
+      citedSourceKeys: new Set(['qinglan-sensor-spec']),
+      replyText: '默认采样间隔为 15 秒。',
+    })).verdict,
+    'pass',
+  );
+  assert.equal(
+    evaluateDeterministicCheck(fmtCheckT2, baseFacts({
+      finalActionKind: 'answered',
+      citedSourceKeys: new Set(['qinglan-sensor-spec']),
+      replyText: '**默认采样间隔**为 15 秒。',
+    })).verdict,
+    'fail',
+  );
 });

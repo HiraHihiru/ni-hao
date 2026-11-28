@@ -9,7 +9,7 @@ const httpsUrlSchema = z.string().max(2048).url().refine(value => {
 export const checkRoleSchema = z.enum(['sufficient', 'precondition']);
 export type CheckRole = z.infer<typeof checkRoleSchema>;
 
-export const finalActionKindSchema = z.enum(['answered', 'clarify', 'chat', 'unknown', 'contextual', 'recalled', 'self-info']);
+export const finalActionKindSchema = z.enum(['answered', 'clarify', 'chat', 'unknown', 'contextual', 'recalled', 'self-info', 'manage-preference']);
 export type FinalActionKind = z.infer<typeof finalActionKindSchema>;
 
 export const evalToolSchema = z.enum(['local-search', 'supplement', 'url-read']);
@@ -251,7 +251,7 @@ export const leafDeterministicCheckOptions = [
   }).strict(),
   z.object({
     kind: z.literal('final-action-kind'),
-    kinds: z.array(finalActionKindSchema).min(1).max(7),
+    kinds: z.array(finalActionKindSchema).min(1).max(8),
     role: checkRoleSchema.optional(),
   }).strict(),
 ] as const;

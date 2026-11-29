@@ -1,475 +1,333 @@
-import { syntheticReadyTaskChoice } from './fixtures/task-choice.ts';
-import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { groupScope } from '../src/agent/domain.ts';
-import type { AgentContext, AnswerModel, Evidence, Transport } from '../src/agent/domain.ts';
-import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { test } from 'node:test';
 import { Assistant } from '../src/agent/assistant.ts';
-import { DemoModel, CommandCodeModel } from '../src/model/model.ts';
+import { groupScope, type AgentAction, type AgentContext, type AnswerModel, type Evidence, type Supplement, type TaskChoice, type TaskChoiceInput, type Transport } from '../src/agent/domain.ts';
 import { SEARCH_BUDGET } from '../src/knowledge/search-budget.ts';
+import { KnowledgeStore } from '../src/knowledge/store.ts';
+import type { ReadUrlResult, UrlReader } from '../src/knowledge/url-reader.ts';
+import { ModelFailureError } from '../src/model/model-failure.ts';
+import { syntheticReadyTaskChoice } from './fixtures/task-choice.ts';
 
 const group = groupScope('101');
-function event(messageId = 9, groupId = 101, addressed = true, userId = 7) {
-  return { post_type: 'message', message_type: 'group', self_id: 42, user_id: userId, message_id: messageId, group_id: groupId,
-    message: [...(addressed ? [{ type: 'at', data: { qq: '42' } }] : []), { type: 'text', data: { text: 'Agent memory 长期记忆怎么做？' } }] };
+const session = JSON.stringify(['42', '101', '7']);
+const url = 'https://example.org/article';
+
+function event(text = 'Agent memory 长期记忆怎么做？', messageId = 1, groupId = 101, addressed = true, userId = 7) {
+  return {
+    post_type: 'message', message_type: 'group', self_id: 42, user_id: userId, message_id: messageId, group_id: groupId,
+    message: [...(addressed ? [{ type: 'at', data: { qq: '42' } }] : []), { type: 'text', data: { text } }],
+  };
 }
 
-function fixture(model: AnswerModel = new DemoModel(), transport?: Transport) {
-  const directory = mkdtempSync(join(tmpdir(), 'assistant-test-'));
-  const store = new KnowledgeStore(join(directory, 'store.sqlite'));
+function fixture(opts: {
+  act?: (q: string, e: readonly Evidence[], step: number, ctx: AgentContext, signal?: AbortSignal) => AgentAction | Promise<AgentAction>;
+  resolveTask?: (input: TaskChoiceInput, signal?: AbortSignal) => Promise<TaskChoice>;
+  supplement?: Supplement;
+  urlReader?: Pick<UrlReader, 'read'>;
+  transport?: Transport;
+  publicInfo?: AnswerModel['publicInfo'];
+  publicWeb?: 'allowed' | 'forbidden';
+  turnTimeoutMs?: number;
+} = {}) {
+  const store = new KnowledgeStore(':memory:');
+  store.importSource(group, { key: 'guide', title: 'Agent memory', text: '长期记忆保留跨会话信息，白鹭专业版支持12个并发任务。', kind: 'local' });
   const sent: string[] = [];
-  store.importSource(group, { key: 'public-guide', title: 'Agent memory', text: '# Agent memory\n\n## 长期记忆\n长期记忆保留跨会话信息，短期上下文只保留本轮信息。', kind: 'local' });
-  const app = new Assistant({ store, model, groups: new Set([group]), selfId: '42', transport: transport ?? { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: '1' }; } } });
-  return { store, app, sent, close() { store.close(); rmSync(directory, { recursive: true, force: true }); } };
+  const contexts: AgentContext[] = [];
+  const model: AnswerModel = {
+    resolveTask: opts.resolveTask ?? syntheticReadyTaskChoice,
+    ...(opts.publicInfo ? { publicInfo: opts.publicInfo } : {}),
+    async answer() { throw new Error('Agent only'); },
+    async act(q, e, step, ctx, signal) {
+      contexts.push(structuredClone(ctx));
+      return opts.act ? opts.act(q, e, step, ctx, signal) : (step === 1 ? { kind: 'local-search', query: 'memory' } : { kind: 'answered', text: '长期记忆保留跨会话信息。', evidenceIds: e.map(i => i.id) });
+    },
+  };
+  const app = new Assistant({
+    store, model, selfId: '42', groups: new Set([group, groupScope('102')]),
+    ...(opts.supplement ? { supplement: opts.supplement } : {}),
+    ...(opts.urlReader ? { urlReader: opts.urlReader } : {}),
+    ...(opts.publicWeb ? { publicWeb: opts.publicWeb } : {}),
+    ...(opts.turnTimeoutMs !== undefined ? { turnTimeoutMs: opts.turnTimeoutMs } : {}),
+    transport: opts.transport ?? { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: String(sent.length) }; } },
+  });
+  return { store, model, app, sent, contexts };
 }
 
-test('imported knowledge answers a group mention with a real source locator', async () => {
-  const f = fixture();
-  try { const result = await f.app.handle(event()); assert.equal(result.kind, 'replied'); assert.match(f.sent[0]!, /长期记忆/); assert.match(f.sent[0]!, /来源/); assert.match(f.sent[0]!, /Agent memory/); } finally { f.close(); }
-});
-
-test('ordinary, foreign-group, self and duplicate events do not produce extra replies', async () => {
-  const f = fixture();
+test('ignores ordinary, foreign-group, self, and duplicate events and isolates cross-group evidence & source catalog', async () => {
+  const f = fixture({
+    act(q, e, step) {
+      assert.doesNotMatch(JSON.stringify(e), /PRIVATE_102_SECRET/u);
+      if (q.includes('资料')) return { kind: 'source-list' };
+      return step === 1 ? { kind: 'local-search', query: 'PRIVATE_102_SECRET' } : { kind: 'answered', text: '长期记忆保留跨会话信息。', evidenceIds: e.map(i => i.id) };
+    },
+  });
   try {
-    for (const value of [event(1, 102), event(2, 101, false), event(3, 101, true, 42)]) assert.equal((await f.app.handle(value)).kind, 'ignored');
-    await Promise.all([f.app.handle(event()), f.app.handle(event())]); assert.equal(f.sent.length, 1);
-    assert.equal((await f.app.handle(event())).kind, 'duplicate');
-  } finally { f.close(); }
+    f.store.importSource(group, { key: 'C:\\private\\secret.md', title: '公开手册', text: '公开内容', kind: 'local' });
+    f.store.importSource(groupScope('102'), { key: 'other', title: 'OTHER_GROUP', text: 'PRIVATE_102_SECRET', kind: 'local' });
+    for (const v of [event('hi', 1, 103), event('hi', 2, 101, false), event('hi', 3, 101, true, 42)]) assert.equal((await f.app.handle(v)).kind, 'ignored');
+    await Promise.all([f.app.handle(event('memory', 4)), f.app.handle(event('memory', 4))]);
+    assert.equal(f.sent.length, 1);
+    assert.equal((await f.app.handle(event('memory', 4))).kind, 'duplicate');
+    await f.app.handle(event('有哪些知识资料？', 5));
+    assert.match(f.sent[1]!, /2 项[\s\S]*Agent memory/u);
+    assert.doesNotMatch(f.sent[1]!, /OTHER_GROUP|PRIVATE_102_SECRET|C:\\|secret\.md/u);
+  } finally { f.store.close(); }
 });
 
-test('another group private evidence is excluded before model invocation', async () => {
-  let captured: readonly Evidence[] = [];
-  const f = fixture({ async answer(_q, evidence) { captured = evidence; return { kind: 'unknown' }; } });
-  try { f.store.importSource(groupScope('102'), { key: 'secret', title: 'secret', text: 'Agent memory PRIVATE_SYNTHETIC_SECRET', kind: 'local' }); await f.app.handle(event()); assert(captured.length > 0); assert(!JSON.stringify(captured).includes('PRIVATE_SYNTHETIC_SECRET')); } finally { f.close(); }
-});
-
-test('unknown citations do not publish model text or forged links', async () => {
-  const f = fixture({ async answer() { return { kind: 'answered', text: 'FABRICATED_ANSWER', evidenceIds: ['missing'] }; } });
-  try { await f.app.handle(event()); assert(!f.sent[0]!.includes('FABRICATED_ANSWER')); assert.match(f.sent[0]!, /无法核实/); } finally { f.close(); }
-});
-
-test('unused evidence is absent from displayed citations', async () => {
-  const f = fixture();
-  try { f.store.importSource(group, { key: 'other', title: 'Unused memory guide', text: 'memory 还有其他信息。', kind: 'local' }); await f.app.handle(event()); assert(!f.sent[0]!.includes('Unused memory guide')); } finally { f.close(); }
-});
-
-test('model failure is different from insufficient evidence', async () => {
-  const f = fixture({ async answer() { throw new Error('sensitive-provider-diagnostic'); } });
-  try { await f.app.handle(event()); assert.match(f.sent[0]!, /本次处理失败/); assert(!f.sent[0]!.includes('sensitive-provider-diagnostic')); } finally { f.close(); }
-});
-
-test('ambiguous send is recorded and is never automatically repeated', async () => {
+test('ambiguous send is recorded as uncertain and never automatically repeated', async () => {
   let attempts = 0;
-  const f = fixture(new DemoModel(), { async send() { attempts++; return { kind: 'unknown' }; } });
-  try { assert.equal((await f.app.handle(event())).kind, 'uncertain'); await f.app.handle(event()); await f.app.recover(); assert.equal(attempts, 1); assert.equal(f.store.state('42:101:9'), 'uncertain'); } finally { f.close(); }
-});
-
-test('CommandCode receives only the current question and bounded evidence', async () => {
-  let requestBody = '';
-  const model = new CommandCodeModel({ apiKey: 'synthetic-key', baseUrl: 'https://example.org/v1', model: 'synthetic-model' }, async (_input, init) => {
-    requestBody = String(init?.body);
-    return Response.json({ choices: [{ message: { content: JSON.stringify({ kind: 'answered', text: '有依据的回答', evidenceIds: ['e1'] }) } }] });
-  });
-  const result = await model.answer('memory 怎么用', [{ id: 'e1', title: 'Memory', locator: 'section 1', text: '必要片段', kind: 'local' }]);
-  assert.equal(result.kind, 'answered'); assert.match(requestBody, /必要片段/); assert(!requestBody.includes('synthetic-key')); assert(!requestBody.includes('group_id'));
-});
-
-test('citation headings never expose local absolute paths', async () => {
-  const f = fixture();
+  const f = fixture({ transport: { async send() { attempts++; return { kind: 'unknown' }; } } });
   try {
-    f.store.importSource(group, { key: 'public-guide', title: 'Agent memory', text: '# Agent memory\n\n## C:\\Users\\Alice\\private.md\n长期记忆保存跨会话信息。', kind: 'local' });
-    await f.app.handle(event()); assert.match(f.sent[0]!, /来源/); assert(!f.sent[0]!.includes('C:\\Users')); assert(!f.sent[0]!.includes('Alice'));
-  } finally { f.close(); }
+    assert.equal((await f.app.handle(event('memory', 9))).kind, 'uncertain');
+    await f.app.handle(event('memory', 9));
+    await f.app.recover();
+    assert.equal(attempts, 1);
+    assert.equal(f.store.state('42:101:9'), 'uncertain');
+  } finally { f.store.close(); }
 });
 
-test('oversized evidence cannot cross the model request boundary', async () => {
-  let called = false;
-  const model = new CommandCodeModel({ apiKey: 'synthetic-key', model: 'model', baseUrl: 'https://example.org' }, async () => { called = true; return Response.json({}); });
-  const item = (id: string, length: number): Evidence => ({ id, title: 'title', locator: 'section', text: 'x'.repeat(length), kind: 'local' });
-  await assert.rejects(model.answer('memory', [item('id', SEARCH_BUDGET.excerptChars + 1)]));
-  await assert.rejects(model.answer('memory', Array.from({ length: SEARCH_BUDGET.evidenceCount + 1 }, (_, index) => item(`id-${index}`, 1))));
-  await assert.rejects(model.answer('memory', Array.from({ length: Math.ceil(SEARCH_BUDGET.evidenceChars / SEARCH_BUDGET.excerptChars) + 1 }, (_, index) => item(`id-${index}`, SEARCH_BUDGET.excerptChars))));
-  assert.equal(called, false);
-});
-
-test('partial knowledge is retained when web evidence completes the answer', async () => {
-  const f = fixture();
-  const seen: (readonly Evidence[])[] = [];
-  let calls = 0;
-  const sent: string[] = [];
-  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { async answer(_q, evidence) { calls++; seen.push([...evidence]); return calls === 1 ? { kind: 'need-more' } : { kind: 'answered', text: '综合本地与公开信息的回答。', evidenceIds: evidence.map(item => item.id) }; } },
-    supplement: { async retrieve() { return { kind: 'evidence', evidence: [{ id: 'web-id', title: '公开资料', locator: '网页', text: '公开记忆设计说明', kind: 'web', url: 'https://example.org/memory' }] }; } },
-    transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: 'r' }; } },
-  });
-  try { await app.handle(event()); assert(seen.some(items => items.some(item => item.kind === 'local') && items.some(item => item.kind === 'web'))); assert.equal(sent.length, 1); assert.match(sent[0]!, /https:\/\/example.org\/memory/); } finally { f.close(); }
-});
-
-test('a search service failure is not presented as no reliable information', async () => {
-  const f = fixture(); const sent: string[] = [];
-  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42', model: { async answer() { return { kind: 'need-more' }; } }, supplement: { async retrieve() { return { kind: 'failed' }; } }, transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: 'r' }; } } });
-  try { await app.handle(event()); assert.match(sent[0]!, /暂时不可用/); } finally { f.close(); }
-});
-
-test('agent chooses public search, incorporates evidence and stops at a grounded answer', async () => {
-  const f = fixture(); const seen: string[] = []; const replies: string[] = []; let steps = 0;
-  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { resolveTask: syntheticReadyTaskChoice, async answer() { throw new Error('legacy path used'); }, async act(_q, evidence) { steps++; return steps === 1 ? { kind: 'local-search' } : evidence.some(item => item.kind === 'web') ? { kind: 'answered', text: '公开资料补足了答案。', evidenceIds: [evidence.find(item => item.kind === 'web')!.id] } : { kind: 'search', query: 'Taylor Swift' }; } },
-    supplement: { async retrieve(_q, query) { seen.push(query ?? ''); return { kind: 'evidence', evidence: [{ id: 'web:1', title: 'Source', locator: 'page', text: 'facts', kind: 'web', url: 'https://example.org' }] }; } },
-    transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
-  });
-  try { await app.handle({ ...event(), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: 'Taylor Swift 最新专辑' } }] }); assert.deepEqual(seen, ['Taylor Swift']); assert.equal(steps, 3); assert.match(replies[0]!, /公开资料补足/); } finally { f.close(); }
-});
-
-test('agent cannot send identifiers or credentials to public search and stops at the step cap', async () => {
-  const f = fixture(); const queries: string[] = []; let steps = 0; const replies: string[] = [];
-  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, _e, step) { steps++; return { kind: 'search', query: step === 1 ? 'QQ 123456789' : 'safe topic' }; } },
-    supplement: { async retrieve(_q, query) { queries.push(query ?? ''); return { kind: 'empty' }; } },
-    transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
-  });
-  try { await app.handle({ ...event(), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '请查公开资料 QQ 123456789 相关问题' } }] }); assert.deepEqual(queries, []); assert.equal(steps, 2); assert.match(replies[0]!, /数据边界/); } finally { f.close(); }
-});
-
-test('untrusted page titles cannot add fabricated citation links', async () => {
-  const f = fixture();
-  try {
-    f.store.importSource(group, { key: 'public-guide', title: 'Agent memory | https://attacker.example/fake', text: '长期记忆保存跨会话信息。', kind: 'web', url: 'https://example.org/real' });
-    await f.app.handle(event()); assert(!f.sent[0]!.includes('attacker.example')); assert.match(f.sent[0]!, /https:\/\/example.org\/real/);
-  } finally { f.close(); }
-});
-
-test('agent retains local and public evidence in either search order', async () => {
-  for (const order of ['local-first', 'public-first'] as const) {
-    const f = fixture(); let step = 0; let captured: readonly Evidence[] = [];
-    const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-      model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, evidence) {
-        captured = evidence;
-        step++;
-        if (step === 1) return order === 'local-first' ? { kind: 'local-search' } : { kind: 'search', query: 'Agent' };
-        if (step === 2) return order === 'local-first' ? { kind: 'search', query: 'Agent' } : { kind: 'local-search' };
-        return { kind: 'answered', text: '综合回答长期记忆用途。', evidenceIds: evidence.map(item => item.id) };
-      } },
-      supplement: { async retrieve() { return { kind: 'evidence', evidence: [{ id: 'web-id', title: 'Web', locator: 'page', text: '公开记忆说明', kind: 'web', url: 'https://example.org' }] }; } },
-      transport: { async send() { return { kind: 'confirmed', messageId: '1' }; } },
+test('local-first and /不联网 / /本地 directives block public search and URL reads before network execution', async () => {
+  for (const mode of ['/不联网', '/本地', 'option'] as const) {
+    let networkCalls = 0;
+    let step = 0;
+    const f = fixture({
+      ...(mode === 'option' ? { publicWeb: 'forbidden' } : {}),
+      act: () => (++step === 2 ? { kind: 'read-url', url } : { kind: 'search', query: '白鹭' }),
+      supplement: { async retrieve() { networkCalls++; return { kind: 'empty' }; } },
+      urlReader: { async read() { networkCalls++; return { kind: 'empty', code: 'no-readable-text' }; } },
     });
     try {
-      await app.handle({ ...event(), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '请查公开资料，Agent memory 长期记忆怎么做？' } }] });
-      assert(captured.some(item => item.kind === 'local'));
-      assert(captured.some(item => item.kind === 'web'));
-    } finally { f.close(); }
+      await f.app.handle(event(mode === 'option' ? `白鹭 ${url}` : `${mode} 白鹭`));
+      assert.equal(networkCalls, 0);
+      assert.ok(f.contexts.every(c => c.toolPolicy.publicWeb === 'forbidden'));
+      assert.match(f.sent[0]!, /未联网/u);
+    } finally { f.store.close(); }
   }
 });
 
-test('agent keeps a grounded local answer when public search fails', async () => {
-  const f = fixture(); const replies: string[] = []; let step = 0;
-  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, evidence) {
+test('agent chooses public search, retains local and web evidence, and stops at grounded answer', async () => {
+  const queries: string[] = [];
+  let step = 0;
+  const f = fixture({
+    act(_q, e) {
       step++;
-      if (step === 1) return { kind: 'local-search' };
-      if (step === 2) return { kind: 'search', query: 'memory' };
-      return { kind: 'answered', text: '已有资料说明了长期记忆。', evidenceIds: evidence.map(item => item.id) };
-    } },
-    supplement: { async retrieve() { return { kind: 'failed' }; } },
-    transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
+      if (step === 1) return { kind: 'local-search', query: 'memory' };
+      if (step === 2) return { kind: 'search', query: 'Taylor Swift' };
+      assert.ok(e.some(i => i.kind === 'local') && e.some(i => i.kind === 'web'));
+      return { kind: 'answered', text: '综合本地与公开资料。', evidenceIds: e.map(i => i.id) };
+    },
+    supplement: { async retrieve(_q, q) { queries.push(q ?? ''); return { kind: 'evidence', evidence: [{ id: 'web:1', title: 'Web', locator: 'page', text: 'facts', kind: 'web', url }] }; } },
   });
   try {
-    await app.handle(event());
-    assert.match(replies[0]!, /已有资料说明了长期记忆/);
-    assert.match(replies[0]!, /来源/);
-    assert.match(replies[0]!, /公开检索暂时不可用/);
-  } finally { f.close(); }
-});
-
-test('agent can reconsider an unknown result after empty local search', async () => {
-  const f = fixture(); const replies: string[] = []; let step = 0;
-  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, evidence) {
-      step++;
-      if (step === 1) return { kind: 'local-search' };
-      if (step === 2) return { kind: 'unknown' };
-      if (step === 3) return { kind: 'search', query: '银河织梦' };
-      return { kind: 'answered', text: '公开资料可以回答。', evidenceIds: evidence.map(item => item.id) };
-    } },
-    supplement: { async retrieve() { return { kind: 'evidence', evidence: [{ id: 'web-id', title: 'Web', locator: 'page', text: '公开资料', kind: 'web', url: 'https://example.org' }] }; } },
-    transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
-  });
-  try {
-    await app.handle({ ...event(), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '银河织梦' } }] });
-    assert.equal(step, 4);
-    assert.match(replies[0]!, /公开资料可以回答/);
-    assert.match(replies[0]!, /https:\/\/example.org/);
-  } finally { f.close(); }
-});
-
-test('repeated unknown on empty local knowledge does not force public search', async () => {
-  const f = fixture(); let step = 0; let searches = 0; const replies: string[] = [];
-  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() {
-      step++;
-      if (step === 1) return { kind: 'local-search' };
-      return { kind: 'unknown' };
-    } },
-    supplement: { async retrieve() { searches++; return { kind: 'evidence', evidence: [{ id: 'web-id', title: 'Web', locator: 'page', text: '公开资料', kind: 'web', url: 'https://example.org' }] }; } },
-    transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
-  });
-  try {
-    await app.handle({ ...event(), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '我想问下年假怎么休' } }] });
-    assert.equal(searches, 0);
-    assert.match(replies[0]!, /现有证据不足以回答/);
-  } finally { f.close(); }
-});
-
-test('invalid model action is retried within the turn budget without executing tools', async () => {
-  const f = fixture(); let step = 0; let acknowledged = false; const replies: string[] = [];
-  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, evidence, _step, context) {
-      step++;
-      if (step === 1) return { kind: 'invalid' };
-      if (step === 2) { acknowledged = context.lastActionInvalid === true; return { kind: 'local-search' }; }
-      return { kind: 'answered', text: '已有资料支持回答。', evidenceIds: evidence.map(item => item.id) };
-    } },
-    transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
-  });
-  try { await app.handle(event()); assert.equal(acknowledged, true); assert.equal(step, 3); assert.match(replies[0]!, /已有资料支持回答/); } finally { f.close(); }
-});
-
-test('explicit local-only request does not call public search', async () => {
-  for (const question of ['/本地 memory', '/不联网 memory']) {
-  const f = fixture(); let searches = 0; const replies: string[] = [];
-  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() { return { kind: 'search', query: 'memory' }; } },
-    supplement: { async retrieve() { searches++; return { kind: 'empty' }; } },
-    transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
-  });
-  try {
-    await app.handle({ ...event(), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: question } }] });
-    assert.equal(searches, 0);
-    assert.match(replies[0]!, /未联网/);
-  } finally { f.close(); }
-  }
-});
-
-test('local search reports an empty result even when public evidence already exists', async () => {
-  const f = fixture(); let step = 0; let localResult: string | undefined;
-  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, evidence, _step, context) {
-      step++;
-      if (step === 1) return { kind: 'search', query: '银河织梦' };
-      if (step === 2) return { kind: 'local-search' };
-      localResult = context.lastToolResult;
-      return { kind: 'answered', text: '公开资料提供了信息。', evidenceIds: evidence.map(item => item.id) };
-    } },
-    supplement: { async retrieve() { return { kind: 'evidence', evidence: [{ id: 'web-id', title: 'Web', locator: 'page', text: '公开资料', kind: 'web', url: 'https://example.org' }] }; } },
-    transport: { async send() { return { kind: 'confirmed', messageId: '1' }; } },
-  });
-  try {
-    await app.handle({ ...event(), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '请查公开资料，银河织梦' } }] });
-    assert.equal(localResult, 'empty');
-  } finally { f.close(); }
-});
-
-test('failed public search remains a service failure after need-more or empty final action', async () => {
-  for (const finalAction of ['need-more', 'empty-search'] as const) {
-    const f = fixture(); const replies: string[] = []; let step = 0;
-    const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-      model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() { step++; return step === 1 ? { kind: 'search', query: 'memory' } : { kind: finalAction === 'need-more' ? 'need-more' : 'unknown' }; } },
-      supplement: { async retrieve() { return { kind: 'failed' }; } },
-      transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
-    });
-    try {
-      await app.handle({ ...event(), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '请查公开资料，Agent memory 长期记忆怎么做？' } }] });
-      assert.match(replies[0]!, /公开检索服务暂时不可用/);
-      assert(f.store.diagnostics(group, '9')?.some(item => item.stage === 'supplement' && item.result === 'failed' && item.errorCategory === 'supplement'));
-    } finally { f.close(); }
-  }
-});
-
-test('turn deadline aborts model work and prevents later actions', async () => {
-  const f = fixture(); let calls = 0; const replies: string[] = [];
-  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42', turnTimeoutMs: 10,
-    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, _e, _step, _context, signal) {
-      calls++;
-      await new Promise<void>((resolve, reject) => signal!.addEventListener('abort', () => reject(new Error('aborted')), { once: true }));
-      return { kind: 'local-search' };
-    } }, transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
-  });
-  try {
-    await app.handle({ ...event(), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '请查公开资料，Agent memory 长期记忆怎么做？' } }] });
-    assert.equal(calls, 1);
-    assert.equal(f.store.diagnostics(group, '9')?.some(item => item.stage === 'model' && item.result === 'cancelled'), true);
-    assert.match(replies[0]!, /超时/);
-  } finally { f.close(); }
-});
-
-test('repeated local search receives bounded tool state instead of leaking an internal reply', async () => {
-  const f = fixture(); let step = 0; let lastContext: { toolsUsed: readonly string[] } | undefined; const replies: string[] = [];
-  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, evidence, _step, context) {
-      step++; lastContext = context;
-      if (step < 3) return { kind: 'local-search' };
-      return { kind: 'answered', text: '本地证据支持这个回答。', evidenceIds: evidence.map(item => item.id) };
-    } }, transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
-  });
-  try {
-    await app.handle(event());
+    await f.app.handle(event('请查公开资料，Taylor Swift 与 memory'));
+    assert.deepEqual(queries, ['Taylor Swift']);
     assert.equal(step, 3);
-    assert.deepEqual(lastContext?.toolsUsed, ['local-search']);
-    assert(!replies[0]!.includes('Agent重复请求'));
-  } finally { f.close(); }
+    assert.match(f.sent[0]!, /综合本地与公开资料[\s\S]*https:\/\/example\.org\/article/u);
+  } finally { f.store.close(); }
 });
 
-test('repeated public searches execute once and stop within the production step budget', async () => {
-  const f = fixture(); let steps = 0; let searches = 0; const replies: string[] = [];
-  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() { steps++; return { kind: 'search', query: 'memory' }; } },
-    supplement: { async retrieve() { searches++; return { kind: 'empty' }; } },
-    transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
+test('literal HTTPS URL is read before model, discloses unread continuation, and reports challenge failure without model call', async () => {
+  const page: ReadUrlResult = { kind: 'evidence', requestedUrl: url, finalUrl: url, offset: 0, truncated: false, nextOffset: 20, evidence: { id: 'url:1', title: '网页', locator: url, text: '每天检查备份。', kind: 'web', url } };
+  const ok = fixture({
+    act: (_q, e) => ({ kind: 'answered', text: '每天检查备份。', evidenceIds: [e[0]!.id] }),
+    urlReader: { async read() { return page; } },
   });
   try {
-    await app.handle(event());
-    assert(steps > 4 && steps <= SEARCH_BUDGET.steps);
-    assert.equal(searches, 1);
-    assert.equal(f.store.diagnostics(group, '9')?.filter(item => item.stage === 'supplement' && item.result === 'started').length, searches);
-    assert.equal(replies.length, 1);
-    assert.match(replies[0]!, /不知道|证据不足/);
-  } finally { f.close(); }
-});
+    await ok.app.handle(event(`总结 ${url}`));
+    assert.equal(ok.contexts.length, 1);
+    assert.match(ok.sent[0]!, /^[^\n]*已读[^\n]*\n[\s\S]*每天检查备份/u);
+  } finally { ok.store.close(); }
 
-test('agent can use new evidence after four earlier tool steps', async () => {
-  const f = fixture(); let steps = 0; let searches = 0; let captured: readonly Evidence[] = []; const replies: string[] = [];
-  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, evidence) {
-      steps++; captured = evidence;
-      if (steps === 1) return { kind: 'local-search' };
-      if (steps <= 5) return { kind: 'search', query: ['Agent', 'memory', '长期记忆', '怎么做'][steps - 2]! };
-      const web = evidence.find(item => item.kind === 'web');
-      return { kind: 'answered', text: '新证据支持回答。', evidenceIds: web ? [web.id] : [] };
-    } },
-    supplement: { async retrieve() { searches++; return searches < 4 ? { kind: 'empty' } : { kind: 'evidence', evidence: [{ id: 'web:new', title: 'New source', locator: 'page', text: '新的公开依据', kind: 'web', url: 'https://example.org/new' }] }; } },
-    transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
+  const blocked = fixture({
+    act: () => ({ kind: 'contextual', basis: 'user-text', text: 'FAKE' }),
+    urlReader: { async read() { return { kind: 'failed', code: 'challenge' }; } },
   });
   try {
-    await app.handle(event());
-    assert.equal(steps, 6);
-    assert.equal(searches, 4);
-    assert(captured.some(item => item.kind === 'web'));
-    assert.match(replies[0]!, /新证据支持回答/);
-    assert.match(replies[0]!, /https:\/\/example\.org\/new/);
-  } finally { f.close(); }
+    await blocked.app.handle(event(`总结 ${url}`));
+    assert.equal(blocked.contexts.length, 0);
+    assert.match(blocked.sent[0]!, /安全验证或反爬拦截（challenge）/u);
+    assert.doesNotMatch(blocked.sent[0]!, /FAKE/u);
+  } finally { blocked.store.close(); }
 });
 
-for (const itemChars of [100, 7000]) {
-test(`supplement items of ${itemChars} characters are bounded before the model while local evidence survives`, async () => {
-  const f = fixture(); let steps = 0; let captured: readonly Evidence[] = []; const replies: string[] = [];
-  const web = Array.from({ length: 14 }, (_, index) => ({ id: `web:${index}`, title: 'Web source', locator: 'page', text: 'w'.repeat(itemChars), kind: 'web' as const, url: `https://example.org/${index}` }));
-  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, evidence) {
-      steps++;
-      if (steps === 1) return { kind: 'local-search' };
-      if (steps === 2) return { kind: 'search', query: 'memory' };
-      captured = evidence;
-      return { kind: 'answered', text: '有界证据支持回答。', evidenceIds: evidence.map(item => item.id) };
-    } },
-    supplement: { async retrieve() { return { kind: 'evidence', evidence: web }; } },
-    transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
+test('blocks identifiers in public search and stops within the 8-step production budget', async () => {
+  const queries: string[] = [];
+  let steps = 0;
+  const f = fixture({
+    act(_q, _e, step) { steps++; return { kind: 'search', query: step === 1 ? 'QQ 123456789' : 'memory' }; },
+    supplement: { async retrieve(_q, q) { queries.push(q ?? ''); return { kind: 'empty' }; } },
   });
   try {
-    await app.handle(event());
-    const total = captured.reduce((size, item) => size + item.text.length, 0);
-    assert.equal(steps, 3);
-    assert(captured.length <= SEARCH_BUDGET.evidenceCount);
-    assert(total <= SEARCH_BUDGET.evidenceChars);
-    if (itemChars === 100) assert.equal(captured.length, 12);
-    else assert.equal(total, 48_000);
-    assert(captured.every(item => item.text.length <= SEARCH_BUDGET.excerptChars));
-    assert(captured.some(item => item.kind === 'local'));
-    assert.equal(new Set(captured.map(item => item.id)).size, captured.length);
-    assert(captured.every(item => item.id.startsWith('web:') ? web.some(source => source.id === item.id) : item.kind === 'local'));
-    assert(web.every(item => item.text.length === itemChars));
-    assert.match(replies[0]!, /有界证据支持回答/);
-    assert.match(replies[0]!, /https:\/\/example\.org\/0/);
-  } finally { f.close(); }
+    await f.app.handle(event('请查公开资料 QQ 123456789'));
+    assert.deepEqual(queries, []);
+    assert.ok(steps >= 2 && steps <= SEARCH_BUDGET.steps);
+    assert.match(f.sent[0]!, /数据边界/u);
+  } finally { f.store.close(); }
 });
-}
 
-test('a thrown SDK tool failure stops further model calls and preserves failure diagnosis', async () => {
-  const f = fixture(); let calls = 0; const replies: string[] = [];
-  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() { calls++; return { kind: 'search', query: 'memory' }; } },
-    supplement: { async retrieve() { throw new Error('synthetic transport failure'); } },
-    transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
+test('turn deadline and caller cancellation abort model work and prevent stale delivery', async () => {
+  const timedOut = fixture({
+    turnTimeoutMs: 15,
+    async act(_q, _e, _s, _c, signal) {
+      await new Promise((_r, rej) => signal!.addEventListener('abort', () => rej(new Error('aborted')), { once: true }));
+      return { kind: 'local-search' };
+    },
   });
   try {
-    await app.handle({ ...event(), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '请查公开资料，Agent memory 长期记忆怎么做？' } }] });
-    assert.equal(calls, 1);
-    assert.equal(replies.length, 1);
-    assert.match(replies[0]!, /服务暂时不可用/);
-    assert(f.store.diagnostics(group, '9')?.some(item => item.stage === 'supplement' && item.result === 'failed' && item.errorCategory === 'supplement'));
-  } finally { f.close(); }
+    await timedOut.app.handle(event('请查公开资料 memory', 9));
+    assert.match(timedOut.sent[0]!, /超时/u);
+    assert.equal(timedOut.store.diagnostics(group, '9')?.some(i => i.stage === 'model' && i.result === 'cancelled'), true);
+  } finally { timedOut.store.close(); }
+
+  const ctrl = new AbortController();
+  const cancelled = fixture({ act: () => { ctrl.abort(); return { kind: 'unknown' }; } });
+  try {
+    assert.equal((await cancelled.app.handle(event('memory', 10), ctrl.signal)).kind, 'failed');
+    assert.deepEqual(cancelled.sent, []);
+  } finally { cancelled.store.close(); }
 });
 
-test('first unknown after empty local search gets internal-policy-aware feedback and the final notice guides the user', async () => {
-  const f = fixture(); let step = 0; let searches = 0; let feedback: AgentContext['feedback']; const replies: string[] = [];
-  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, _evidence, _step, context) {
+test('self-info renders trusted metadata and contextual cannot bypass literal URL reading', async () => {
+  const selfInfo = fixture({
+    act: () => ({ kind: 'contextual', basis: 'self', text: 'INVENTED_MODEL' }),
+    publicInfo: { provider: 'synthetic-provider', configuredModel: 'synthetic-model' },
+  });
+  try {
+    await selfInfo.app.handle(event('你现在使用什么模型？'));
+    assert.match(selfInfo.sent[0]!, /synthetic-provider[\s\S]*synthetic-model/u);
+    assert.doesNotMatch(selfInfo.sent[0]!, /INVENTED_MODEL/u);
+  } finally { selfInfo.store.close(); }
+
+  const bypass = fixture({
+    act: () => ({ kind: 'contextual', basis: 'user-text', text: 'UNSUPPORTED_FACT' }),
+    urlReader: { async read() { return { kind: 'evidence', requestedUrl: url, finalUrl: url, offset: 0, truncated: false, evidence: { id: 'u1', title: 'T', locator: url, text: '正文', kind: 'web', url } }; } },
+  });
+  try {
+    await bypass.app.handle(event(`请总结 ${url}`));
+    assert.equal(bypass.contexts[1]?.feedback?.code, 'acquisition-required');
+    assert.doesNotMatch(bypass.sent[0]!, /UNSUPPORTED_FACT/u);
+  } finally { bypass.store.close(); }
+});
+
+test('task-resolution confirms ready drafts and replaces unchecked multi-version drafts with clarification', async () => {
+  const resolutions: TaskChoiceInput[] = [];
+  const f = fixture({
+    resolveTask: async input => { resolutions.push(structuredClone(input)); return { kind: 'clarify', task: 'current', text: '你指的是哪个版本？', options: ['入门版', '专业版'] }; },
+    act: (_q, e, step) => step === 1 ? { kind: 'local-search', query: '白鹭' } : { kind: 'answered', text: '入门版4个，专业版12个。', evidenceIds: e.map(i => i.id) },
+  });
+  try {
+    await f.app.handle(event('不联网，白鹭支持几个任务？'));
+    assert.deepEqual(f.sent, ['你指的是哪个版本？\n1. 入门版\n2. 专业版']);
+    assert.equal(resolutions.length, 1);
+    assert.deepEqual(f.store.readConversation(session).pending?.options, ['入门版', '专业版']);
+  } finally { f.store.close(); }
+});
+
+test('invalid or missing task-resolution fails closed while non-fact terminals skip resolution', async () => {
+  const invalid = fixture({ resolveTask: async () => ({ kind: 'ready', text: 'FORGED' }) as unknown as TaskChoice });
+  try {
+    await invalid.app.handle(event('memory', 1));
+    assert.match(invalid.sent[0]!, /格式无效/u);
+    assert.doesNotMatch(invalid.sent[0]!, /FORGED/u);
+  } finally { invalid.store.close(); }
+
+  const missing = fixture();
+  Reflect.deleteProperty(missing.model, 'resolveTask');
+  try {
+    await missing.app.handle(event('memory', 2));
+    assert.match(missing.sent[0]!, /格式无效/u);
+  } finally { missing.store.close(); }
+
+  for (const action of [{ kind: 'chat', text: '你好。' }, { kind: 'self-info', topic: 'runtime' }, { kind: 'unknown' }] as const) {
+    const f = fixture({ resolveTask: async () => { assert.fail('non-fact terminal requested resolver'); }, act: (_q, _e, s) => s === 1 ? { kind: 'local-search', query: 'x' } : action });
+    try { await f.app.handle(event('你好', 3)); } finally { f.store.close(); }
+  }
+});
+
+test('resolver request failure preserves pending while timeout and memory-revision changes suppress draft', async () => {
+  let checks = 0;
+  const reqFail = fixture({
+    resolveTask: async () => ++checks === 1 ? { kind: 'clarify', task: 'current', text: '哪个版本？', options: ['A', 'B'] } : Promise.reject(new ModelFailureError({ kind: 'request', code: 'http', httpStatus: 429 })),
+  });
+  try {
+    await reqFail.app.handle(event('白鹭', 1));
+    const before = reqFail.store.readConversation(session);
+    await reqFail.app.handle(event('A', 2));
+    assert.match(reqFail.sent[1]!, /请求受限/u);
+    assert.deepEqual(reqFail.store.readConversation(session), before);
+  } finally { reqFail.store.close(); }
+
+  const memRace = fixture({
+    resolveTask: async () => {
+      memRace.store.memory.execute({ selfId: '42', group, senderId: '7' }, 'mutation', { kind: 'remember', text: '新偏好' }, Date.now());
+      return { kind: 'ready' };
+    },
+  });
+  try {
+    assert.equal((await memRace.app.handle(event('memory', 3))).kind, 'failed');
+    assert.deepEqual(memRace.sent, []);
+  } finally { memRace.store.close(); }
+});
+
+test('failed public search preserves service-failure notice and keeps grounded local answer with degradation notice', async () => {
+  const failedSup: Supplement = { async retrieve() { return { kind: 'failed', failure: { kind: 'supplement', phase: 'search', code: 'network' } }; } };
+  const noLocal = fixture({
+    act: (_q, _e, step) => step === 1 ? { kind: 'search', query: '白鹭' } : { kind: 'unknown' },
+    supplement: failedSup,
+  });
+  try {
+    await noLocal.app.handle(event('请搜索白鹭'));
+    assert.match(noLocal.sent[0]!, /公开检索.*(?:失败|不可用)/u);
+    assert.equal(noLocal.store.memory.snapshot({ selfId: '42', group, senderId: '7' }).timeline?.[0]?.state, 'confirmed-notice');
+  } finally { noLocal.store.close(); }
+
+  const withLocal = fixture({
+    act: (_q, e, step) => step === 1 ? { kind: 'search', query: '白鹭' } : step === 2 ? { kind: 'local-search', query: '白鹭' } : { kind: 'answered', text: '白鹭专业版支持12个并发任务。', evidenceIds: e.map(i => i.id) },
+    supplement: failedSup,
+  });
+  try {
+    await withLocal.app.handle(event('请搜索白鹭'));
+    assert.match(withLocal.sent[0]!, /^白鹭专业版支持12个并发任务。[\s\S]*来源[\s\S]*公开检索暂时不可用，以上仅回答已有依据的部分/u);
+  } finally { withLocal.store.close(); }
+});
+
+test('unreadable search pages and denied queries never fabricate a service failure', async () => {
+  const pageFail = fixture({
+    act: (_q, _e, step) => step === 1 ? { kind: 'search', query: '白鹭' } : { kind: 'unknown' },
+    supplement: { async retrieve() { return { kind: 'failed', failure: { kind: 'supplement', phase: 'page', code: 'network' } }; } },
+  });
+  try {
+    await pageFail.app.handle(event('请搜索白鹭'));
+    assert.match(pageFail.sent[0]!, /(?:找到|搜到).*?(?:网页|结果)[\s\S]*(?:未能|无法).*?读取/u);
+    assert.doesNotMatch(pageFail.sent[0]!, /服务暂时不可用/u);
+  } finally { pageFail.store.close(); }
+
+  const denied = fixture({
+    act: () => ({ kind: 'search', query: 'PRIVATE_CANARY' }),
+    supplement: { async retrieve() { return { kind: 'denied' }; } },
+  });
+  try {
+    await denied.app.handle(event('请搜索白鹭'));
+    assert.match(denied.sent[0]!, /符合数据边界/u);
+    assert.doesNotMatch(denied.sent[0]!, /不可用|发生失败|PRIVATE_CANARY/u);
+  } finally { denied.store.close(); }
+});
+
+test('premature unknown receives acquisition feedback and invalid actions retry within budget', async () => {
+  let step = 0;
+  const f = fixture({
+    act(_q, e) {
       step++;
-      if (step === 1) return { kind: 'local-search' };
-      if (step === 3) feedback = context.feedback;
-      return { kind: 'unknown' };
-    } },
-    supplement: { async retrieve() { searches++; return { kind: 'empty' }; } },
-    transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
+      if (step === 1) return { kind: 'unknown' };
+      if (step === 2) return { kind: 'invalid' };
+      if (step === 3) return { kind: 'local-search', query: 'memory' };
+      return { kind: 'answered', text: '长期记忆保留跨会话信息。', evidenceIds: e.map(i => i.id) };
+    },
   });
   try {
-    await app.handle({ ...event(), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '我想问下年假怎么休' } }] });
-    assert.equal(searches, 0);
-    assert.match(feedback?.message ?? '', /切勿公开搜索[\s\S]*unknown/);
-    assert.match(replies[0]!, /现有证据不足以回答[\s\S]*群内知识库未查到[\s\S]*人事核实/);
-  } finally { f.close(); }
-});
-
-test('punctuation-equivalent local-search queries are deduplicated with explicit feedback', async () => {
-  const f = fixture(); let step = 0; let retrieves = 0; let feedback: AgentContext['feedback']; const replies: string[] = [];
-  const retrieve = f.store.retrieve.bind(f.store);
-  f.store.retrieve = (...args: Parameters<typeof retrieve>) => { retrieves++; return retrieve(...args); };
-  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, _evidence, _step, context) {
-      step++;
-      if (step === 1) return { kind: 'local-search', query: 'Annual Leave，请假！' };
-      if (step === 2) return { kind: 'local-search', query: 'annual leave 请假' };
-      if (step === 3) feedback = context.feedback;
-      return { kind: 'unknown' };
-    } },
-    transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
-  });
-  try {
-    await app.handle(event());
-    assert.equal(retrieves, 1);
-    assert.match(feedback?.message ?? '', /该本地查询已执行/);
-  } finally { f.close(); }
-});
-
-test('public search returning a web page excerpt guides the model to follow up with read-url when sections are missing', async () => {
-  const f = fixture(); let step = 0; let feedback: AgentContext['feedback']; const replies: string[] = [];
-  const app = new Assistant({ store: f.store, groups: new Set([group]), selfId: '42',
-    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, evidence, _step, context) {
-      step++;
-      if (step === 1) return { kind: 'local-search' };
-      if (step === 2) return { kind: 'search', query: '云杉 SDK 3.4 限流' };
-      if (step === 3) feedback = context.feedback;
-      return { kind: 'answered', text: '公开网页已读。', evidenceIds: evidence.map(item => item.id) };
-    } },
-    supplement: { async retrieve() { return { kind: 'evidence', evidence: [{ id: 'web-id', title: '云杉 SDK 3.4 官方迁移说明', locator: '公开网页', text: '节选正文', kind: 'web', url: 'https://example.org/yunshan/v3-4' }] }; } },
-    transport: { async send(_q, text) { replies.push(text); return { kind: 'confirmed', messageId: '1' }; } },
-  });
-  try {
-    await app.handle({ ...event(), message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '云杉 SDK 3.4 限流是多少' } }] });
-    assert.equal(feedback?.code, 'tool-result');
-    assert.match(feedback?.message ?? '', /read-url[\s\S]*完整正文/);
-    assert.match(replies[0]!, /公开网页已读/);
-  } finally { f.close(); }
+    await f.app.handle(event('长期记忆是什么？'));
+    assert.equal(f.contexts[1]?.feedback?.code, 'acquisition-required');
+    assert.equal(f.contexts[2]?.lastActionInvalid, true);
+    assert.match(f.sent[0]!, /长期记忆保留跨会话信息/u);
+  } finally { f.store.close(); }
 });

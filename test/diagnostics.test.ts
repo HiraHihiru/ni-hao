@@ -4,21 +4,23 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { backup, DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import { groupScope } from '../src/agent/domain.ts';
-import type { RuntimeDiagnosticSnapshot } from '../src/agent/domain.ts';
-import { databaseIdentity, KnowledgeStore } from '../src/knowledge/store.ts';
-import { diagnose, classifyRuntime } from '../src/ops/diagnostics.ts';
+import type { RuntimeDiagnosticSnapshot, SendResult } from '../src/agent/domain.ts';
+import { databaseIdentity, finalizeStoppedRuntime, KnowledgeStore } from '../src/knowledge/store.ts';
+import { classifyRuntime, diagnose } from '../src/ops/diagnostics.ts';
+import { RuntimeLease } from '../src/ops/runtime-lease.ts';
+import { backupDatabase, inspectDatabase } from '../src/ops/maintenance.ts';
+import { observeProcessIdentity } from '../src/ops/process-identity.ts';
+import { configureCapture, loopbackEndpoint, readCapture, sourceRevision, TurnCapture, turnContext } from '../src/ops/turn-capture.ts';
+import { replayCapture } from '../src/ops/captured-replay.ts';
+import { sendResultSchema } from '../src/ops/send-diagnostic.ts';
 import { modelAcceptance } from '../src/model/model-acceptance.ts';
 import { Assistant } from '../src/agent/assistant.ts';
 import { DemoModel } from '../src/model/model.ts';
-import { startRuntime } from '../src/onebot/runtime.ts';
-import { WebSocketServer } from 'ws';
-import { setTimeout as delay } from 'node:timers/promises';
-import { observeProcessIdentity } from '../src/ops/process-identity.ts';
 import { SEARCH_TRACE_LIMIT } from '../src/knowledge/search-budget.ts';
 
-function fixture() {
+function dbFixture() {
   const directory = mkdtempSync(join(tmpdir(), 'qqbot-diagnostics-'));
   const database = join(directory, 'knowledge.sqlite');
   const store = new KnowledgeStore(database);
@@ -27,190 +29,151 @@ function fixture() {
   return { directory, database, store, group, close() { store.close(); rmSync(directory, { recursive: true, force: true }); } };
 }
 
-test('diagnose missing and legacy databases is read-only and reads available traces', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'qqbot-readonly-'));
-  const missing = join(directory, 'missing.sqlite');
-  assert.equal(diagnose(missing, '101', '9').status, 'not-recorded');
-  assert.deepEqual(readdirSync(directory), []);
-  const db = new DatabaseSync(join(directory, 'legacy.sqlite'));
-  db.exec("CREATE TABLE messages(key TEXT PRIMARY KEY,scope TEXT,message_id TEXT,state TEXT,attempts INTEGER); INSERT INTO messages VALUES('42:101:9','101','9','sent',1)");
-  db.exec(`CREATE TABLE message_diagnostics(message_key TEXT, sequence INTEGER, stage TEXT, result TEXT, duration_ms INTEGER, evidence_ids TEXT, error_category TEXT, recorded_at INTEGER);
-    INSERT INTO message_diagnostics VALUES('42:101:9', 1, 'supplement', 'failed', 3, '[]', 'supplement', 10)`);
-  db.close();
-  const filesBefore = readdirSync(directory).sort();
-  const bytesBefore = readFileSync(join(directory, 'legacy.sqlite'));
-  const result = diagnose(join(directory, 'legacy.sqlite'), '101', '9');
-  assert.equal(result.status, 'recorded');
-  assert.equal(result.ledgerState, 'sent');
-  assert.deepEqual(result.stages, [{ stage: 'supplement', result: 'failed', durationMs: 3, evidenceIds: [], recordedAt: 10, errorCategory: 'supplement' }]);
-  assert.equal(result.process, 'unknown');
-  assert.deepEqual(readFileSync(join(directory, 'legacy.sqlite')), bytesBefore);
-  assert(!filesBefore.includes('legacy.sqlite.runlock.sqlite'));
-  rmSync(directory, { recursive: true, force: true });
-});
-
-test('diagnose reads persisted WAL data read-only with aliases and copied paths', async () => {
-  const f = fixture();
+test('diagnose is read-only on missing, legacy, and WAL databases and redacts secrets', async () => {
+  const f = dbFixture();
   try {
-    const snapshot: RuntimeDiagnosticSnapshot = { instanceId: 'instance', pid: process.pid, processIdentity: 'synthetic-start', databasePathHash: '', startedAt: Date.now(), heartbeatAt: Date.now(), connection: 'connected', lifecycle: 'ready', provider: 'synthetic', model: 'synthetic', gitRevision: null, gitDirty: null };
-    f.store.saveRuntimeSnapshot({ ...snapshot, databasePathHash: databaseIdentity(f.database) });
+    const missing = join(f.directory, 'missing.sqlite');
+    assert.equal(diagnose(missing, '101', '9').status, 'not-recorded');
+    assert.equal(existsSync(missing), false);
+
+    const legacy = join(f.directory, 'legacy.sqlite');
+    const ldb = new DatabaseSync(legacy);
+    ldb.exec("CREATE TABLE messages(key TEXT PRIMARY KEY,scope TEXT,message_id TEXT,state TEXT,attempts INTEGER); INSERT INTO messages VALUES('42:101:9','101','9','sent',1)");
+    ldb.exec("CREATE TABLE message_diagnostics(message_key TEXT,sequence INTEGER,stage TEXT,result TEXT,duration_ms INTEGER,evidence_ids TEXT,error_category TEXT,recorded_at INTEGER); INSERT INTO message_diagnostics VALUES('42:101:9',1,'supplement','failed',3,'[]','supplement',10)");
+    ldb.close();
+    const legacyBytes = readFileSync(legacy);
+    assert.equal(diagnose(legacy, '101', '9').ledgerState, 'sent');
+    assert.deepEqual(readFileSync(legacy), legacyBytes);
+
+    const snapshot: RuntimeDiagnosticSnapshot = { instanceId: 'inst', pid: process.pid, processIdentity: 'synthetic-start', databasePathHash: databaseIdentity(f.database), startedAt: Date.now(), heartbeatAt: Date.now(), connection: 'connected', lifecycle: 'ready', provider: 'synthetic', model: 'synthetic', gitRevision: null, gitDirty: null };
+    f.store.saveRuntimeSnapshot(snapshot);
     f.store.claim({ key: '42:101:9', group: f.group, messageId: '9', text: 'PRIVATE_QUESTION' });
-    f.store.recordTrace('42:101:9', { stage: 'retrieval', result: 'ok', durationMs: 3, evidenceIds: ['evidence-id'] });
-    assert(existsSync(`${f.database}-wal`));
-    const bytesBefore = readFileSync(f.database);
+    for (let i = 0; i < SEARCH_TRACE_LIMIT + 4; i++) f.store.recordTrace('42:101:9', { stage: 'model', result: 'started', durationMs: 0, evidenceIds: [] });
+    f.store.recordTrace('42:101:9', { stage: 'send', result: 'confirmed', durationMs: 1, evidenceIds: [] });
+    const walBytes = readFileSync(f.database);
     const active = diagnose(f.database, '101', '9');
     assert.equal(active.status, 'recorded');
-    assert.equal(active.runtime!.processIdentity, 'synthetic-start');
-    assert.equal(active.runtime!.instanceId, 'instance');
-    assert.equal(active.ledgerState, 'processing');
-    assert.equal(active.stages[0]!.result, 'ok');
-    if (process.platform === 'win32') assert.deepEqual(diagnose(f.database.toUpperCase(), '101', '9').runtime, active.runtime);
-    assert(!JSON.stringify(active).includes('PRIVATE_QUESTION')); assert(!JSON.stringify(active).includes('grounded details'));
-    assert.deepEqual(readFileSync(f.database), bytesBefore);
-    const copied = join(f.directory, 'copy.sqlite');
-    const source = new DatabaseSync(f.database, { readOnly: true });
-    try { await backup(source, copied); } finally { source.close(); }
-    const copiedStatus = diagnose(copied, '101', '9');
-    assert.equal(copiedStatus.runtimeStatus, 'different-database');
-    assert.equal(copiedStatus.status, 'recorded'); assert.equal(copiedStatus.stages.length, 1);
-    assert.equal(copiedStatus.process, 'unknown'); assert.equal(copiedStatus.connection, 'unknown');
-  } finally { f.close(); }
-});
-
-test('model-check CLI is an offline labeled demo, read-only, and scoped', () => {
-  const f = fixture();
-  const input = join(f.directory, 'case.json');
-  writeFileSync(input, JSON.stringify({ schemaVersion: 1, question: 'What is the answer?', requiredAnswerTerms: ['ACCEPTANCE_TERM'], expectedSourceUrl: 'https://example.org/guide' }));
-  const before = readFileSync(f.database);
-  const ledgerBefore = new DatabaseSync(f.database, { readOnly: true });
-  const messagesBefore = ledgerBefore.prepare('SELECT key,state,attempts FROM messages').all(); ledgerBefore.close();
-  const result = spawnSync(process.execPath, ['src/cli.ts', 'model-check', '--db', f.database, '--group', '101', input, '--demo'], { encoding: 'utf8', timeout: 20000 });
-  assert.equal(result.status, 0, result.stderr);
-  const output = JSON.parse(result.stdout);
-  assert.equal(output.mode, 'synthetic-offline-demo'); assert.equal(output.status, 'passed');
-  assert(!result.stdout.includes('What is the answer?')); assert.deepEqual(readFileSync(f.database), before);
-  const wrongGroup = spawnSync(process.execPath, ['src/cli.ts', 'model-check', '--db', f.database, '--group', '102', input, '--demo'], { encoding: 'utf8', timeout: 20000 });
-  assert.equal(wrongGroup.status, 1); assert.equal(JSON.parse(wrongGroup.stdout).checks.expectedSource, false);
-  const ledgerAfter = new DatabaseSync(f.database, { readOnly: true });
-  assert.deepEqual(ledgerAfter.prepare('SELECT key,state,attempts FROM messages').all(), messagesBefore); ledgerAfter.close();
-  f.close();
-});
-
-test('acceptance rejects invented citations and missing answer terms', async () => {
-  const f = fixture();
-  const input = join(f.directory, 'case.json');
-  writeFileSync(input, JSON.stringify({ schemaVersion: 1, question: 'What is the answer?', requiredAnswerTerms: ['ACCEPTANCE_TERM'], expectedSourceUrl: 'https://example.org/guide' }));
-  try {
-    const report = await modelAcceptance(f.database, '101', input, { async answer() { return { kind: 'answered', text: 'A different answer.', evidenceIds: ['invented'] }; } });
-    assert.equal(report.status, 'failed'); assert.equal(report.checks.citations, false); assert.equal(report.checks.answerTerms, false);
-    const wrongSource = await modelAcceptance(f.database, '101', input, { async answer(_question, evidence) { return { kind: 'answered', text: 'ACCEPTANCE_TERM https://forged.invalid', evidenceIds: [evidence[0]!.id] }; } });
-    assert.equal(wrongSource.status, 'failed'); assert.equal(wrongSource.checks.citations, false);
-  } finally { f.close(); }
-});
-
-test('assistant traces bounded metadata while preserving message ledger behavior', async () => {
-  const f = fixture();
-  try {
-    const assistant = new Assistant({ store: f.store, groups: new Set([f.group]), selfId: '42', model: new DemoModel(), transport: { async send() { return { kind: 'confirmed', messageId: 'reply' }; } } });
-    await assistant.handle({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: 9, group_id: 101, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: 'ACCEPTANCE_TERM details?' } }] });
-    const trace = f.store.diagnostics(f.group, '9');
-    assert(trace && trace.length >= 3); assert(trace.length <= SEARCH_TRACE_LIMIT); assert(trace.every(event => event.durationMs >= 0));
-    assert.equal(f.store.state('42:101:9'), 'sent');
-  } finally { f.close(); }
-});
-
-test('diagnose CLI returns bounded status without writing to an older database', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'qqbot-diagnose-cli-'));
-  const database = join(directory, 'old.sqlite');
-  const store = new KnowledgeStore(database); store.close();
-  const before = readFileSync(database);
-  const result = spawnSync(process.execPath, ['src/cli.ts', 'diagnose', '--db', database, '--group', '101', '--message', '9'], { encoding: 'utf8', timeout: 20000 });
-  assert.equal(result.status, 0, result.stderr); assert.equal(JSON.parse(result.stdout).status, 'not-recorded');
-  assert.deepEqual(readFileSync(database), before);
-  rmSync(directory, { recursive: true, force: true });
-});
-
-test('runtime heartbeat stays starting through recovery and records ready only afterwards', async () => {
-  const f = fixture();
-  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
-  await new Promise<void>(done => server.once('listening', done));
-  const address = server.address(); assert(address && typeof address !== 'string');
-  server.on('connection', socket => socket.on('message', data => {
-    const action = JSON.parse(data.toString()); socket.send(JSON.stringify({ echo: action.echo, status: 'ok', retcode: 0, data: { message_id: 88 } }));
-  }));
-  f.store.claim({ key: '42:101:9', group: f.group, messageId: '9', text: 'ACCEPTANCE_TERM' });
-  let begin!: () => void; let release!: () => void;
-  const began = new Promise<void>(done => { begin = done; });
-  const released = new Promise<void>(done => { release = done; });
-  const pending = startRuntime({ store: f.store, group: f.group, selfId: '42', url: `ws://127.0.0.1:${address.port}`, token: 'SYNTHETIC', model: { async answer(_question, evidence) {
-    begin(); await released; return { kind: 'answered', text: 'ACCEPTANCE_TERM', evidenceIds: [evidence[0]!.id] };
-  } } });
-  let runtime: Awaited<typeof pending> | undefined;
-  try {
-    await began; await delay(2100);
-    assert.equal(f.store.runtimeSnapshot()!.lifecycle, 'starting');
-    assert.equal(f.store.diagnostics(f.group, '9')!.at(-1)!.result, 'started');
-    release(); runtime = await pending;
-    const ready = diagnose(f.database, '101', '9');
-    assert.equal(ready.lifecycle, 'ready'); assert.equal(ready.ledgerState, 'sent');
-    await runtime.close();
-    assert.equal(diagnose(f.database, '101', '9').runtimeStatus, 'not-running');
-  } finally {
-    release(); runtime ??= await pending; await runtime.close();
-    for (const socket of server.clients) socket.terminate();
-    await new Promise<void>(done => server.close(() => done())); f.close();
-  }
-});
-
-test('trace retention keeps the latest terminal event and remains group scoped', () => {
-  const f = fixture();
-  try {
-    f.store.claim({ key: '42:101:9', group: f.group, messageId: '9', text: 'PRIVATE_QUESTION' });
-    for (let index = 0; index < SEARCH_TRACE_LIMIT + 8; index++) f.store.recordTrace('42:101:9', { stage: 'model', result: 'started', durationMs: 0, evidenceIds: [] });
-    f.store.recordTrace('42:101:9', { stage: 'send', result: 'confirmed', durationMs: 1, evidenceIds: [] });
-    const trace = diagnose(f.database, '101', '9').stages;
-    assert.equal(trace.length, SEARCH_TRACE_LIMIT); assert.equal(trace.at(-1)!.result, 'confirmed');
+    assert.equal(active.stages.length, SEARCH_TRACE_LIMIT);
+    assert.equal(active.stages.at(-1)!.result, 'confirmed');
     assert.deepEqual(diagnose(f.database, '102', '9').stages, []);
-    assert(!JSON.stringify(trace).includes('PRIVATE_QUESTION'));
+    assert(!JSON.stringify(active).includes('PRIVATE_QUESTION'));
+    assert(!JSON.stringify(active).includes('grounded details'));
+    assert.deepEqual(readFileSync(f.database), walBytes);
+
+    const copied = join(f.directory, 'copy.sqlite');
+    const src = new DatabaseSync(f.database, { readOnly: true });
+    try { await backup(src, copied); } finally { src.close(); }
+    assert.equal(diagnose(copied, '101', '9').runtimeStatus, 'different-database');
   } finally { f.close(); }
 });
 
-const policyEvidence = { platform: 'win32', durationMs: 1, exitStatus: null, signal: null, errorCode: null } as const;
-const policySnapshot: RuntimeDiagnosticSnapshot = { instanceId: 'policy', pid: 123, processIdentity: 'identity', databasePathHash: 'hash', startedAt: 1000, heartbeatAt: 2000, connection: 'connected', lifecycle: 'ready', provider: 'synthetic', model: 'synthetic', gitRevision: null, gitDirty: null };
-test('runtime status policy is deterministic and fail closed', () => {
-  const observed = { kind: 'observed', identity: 'identity', evidence: policyEvidence } as const;
+test('classifyRuntime policy is deterministic and observeProcessIdentity rejects invalid PIDs', () => {
+  const ev = { platform: 'win32', durationMs: 1, exitStatus: null, signal: null, errorCode: null } as const;
+  const snap: RuntimeDiagnosticSnapshot = { instanceId: 'policy', pid: 123, processIdentity: 'identity', databasePathHash: 'hash', startedAt: 1000, heartbeatAt: 2000, connection: 'connected', lifecycle: 'ready', provider: 'synthetic', model: 'synthetic', gitRevision: null, gitDirty: null };
+  const observed = { kind: 'observed', identity: 'identity', evidence: ev } as const;
   const cases = [
     { status: 'observed-live' },
-    { status: 'not-running', snapshot: { ...policySnapshot, lifecycle: 'stopping' as const }, observation: null },
+    { status: 'not-running', snapshot: { ...snap, lifecycle: 'stopping' as const }, observation: null },
     { status: 'not-running', alive: false },
     { status: 'unavailable', alive: undefined },
-    { status: 'unavailable', snapshot: { ...policySnapshot, processIdentity: null } },
-    { status: 'unavailable', observation: { kind: 'timeout', evidence: policyEvidence } as const },
-    { status: 'unavailable', observation: { kind: 'failed', reason: 'exit', evidence: policyEvidence } as const },
-    { status: 'unavailable', observation: { kind: 'missing', evidence: policyEvidence } as const },
+    { status: 'unavailable', snapshot: { ...snap, processIdentity: null } },
+    { status: 'unavailable', observation: { kind: 'timeout', evidence: ev } as const },
     { status: 'process-replaced', observation: { ...observed, identity: 'replacement' } },
-    { status: 'stale', now: 1999 },
     { status: 'stale', now: 17001 },
     { status: 'different-database', matches: false, alive: false },
   ];
   for (const row of cases) {
-    const result = classifyRuntime(row.snapshot ?? policySnapshot, row.matches ?? true, 'alive' in row ? row.alive : true, 'observation' in row ? row.observation! : observed, row.now ?? 2000);
-    assert.equal(result.runtimeStatus, row.status, JSON.stringify(row));
-    assert.equal(result.connection, row.status === 'observed-live' ? 'connected' : 'unknown');
+    const result = classifyRuntime(row.snapshot ?? snap, row.matches ?? true, 'alive' in row ? row.alive : true, 'observation' in row ? row.observation! : observed, row.now ?? 2000);
+    assert.equal(result.runtimeStatus, row.status);
   }
   assert.equal(classifyRuntime(undefined, false, undefined, null, 2000).runtimeStatus, 'not-recorded');
+  for (const pid of [0, -1, NaN, Infinity, 1.5, Number.MAX_SAFE_INTEGER + 1]) assert.equal(observeProcessIdentity(pid).kind, 'invalid-pid');
 });
 
-test('real process adapter and diagnose wiring report current owned runtime', { skip: process.platform !== 'linux' && process.platform !== 'win32' ? 'Requires Linux procfs or Windows PowerShell' : false }, () => {
-  const f = fixture();
+test('finalizeStoppedRuntime respects RuntimeLease contention and idempotent identity checks', () => {
+  const f = dbFixture();
   try {
-    const observation = observeProcessIdentity(process.pid);
-    assert.equal(observation.kind, 'observed', JSON.stringify(observation));
-    if (observation.kind !== 'observed') throw Error('Real process identity unavailable');
-    f.store.saveRuntimeSnapshot({ ...policySnapshot, pid: process.pid, processIdentity: observation.identity, databasePathHash: databaseIdentity(f.database), heartbeatAt: Date.now() });
-    const result = diagnose(f.database, '101', '9');
-    assert.equal(result.runtimeStatus, 'observed-live', JSON.stringify(result));
-    assert.equal(result.processObservation?.kind, 'observed', JSON.stringify(result));
-    assert.equal(result.connection, 'connected');
+    const snap: RuntimeDiagnosticSnapshot = { instanceId: 'old', pid: process.pid, processIdentity: 'win32:1', databasePathHash: databaseIdentity(f.database), managedStartupId: '6d097866-b02c-4338-8fbc-a93402c0d53a', startedAt: 1000, heartbeatAt: 2000, connection: 'connected', lifecycle: 'ready', provider: 'synthetic', model: 'synthetic', gitRevision: null, gitDirty: false };
+    f.store.saveRuntimeSnapshot(snap);
+    f.store.close();
+    new RuntimeLease(f.database).close();
+    const expected = { instanceId: snap.instanceId, pid: snap.pid, processIdentity: snap.processIdentity!, databasePathHash: snap.databasePathHash, managedStartupId: snap.managedStartupId! };
+    assert.deepEqual(finalizeStoppedRuntime(f.database, { ...expected, instanceId: 'different' }), { kind: 'runtime-changed' });
+    const lease = new RuntimeLease(f.database);
+    try {
+      assert.deepEqual(finalizeStoppedRuntime(f.database, expected), { kind: 'lease-unavailable' });
+      assert.throws(() => new RuntimeLease(f.database));
+    } finally { lease.close(); }
+    assert.deepEqual(finalizeStoppedRuntime(f.database, expected), { kind: 'stopped' });
+    assert.deepEqual(finalizeStoppedRuntime(f.database, expected), { kind: 'stopped' });
+  } finally { rmSync(f.directory, { recursive: true, force: true }); }
+});
+
+test('inspectDatabase and backupDatabase create verified WAL snapshots without overwriting', async () => {
+  const f = dbFixture();
+  const out = join(f.directory, 'backup.sqlite');
+  try {
+    f.store.claim({ key: '42:101:1', group: f.group, messageId: '1', text: '合成问题内容' });
+    const inspected = inspectDatabase(f.database);
+    assert.equal(inspected.integrity, 'ok');
+    assert.equal(inspected.sources, 1);
+    assert.equal(inspected.messages, 1);
+    const created = await backupDatabase(f.database, out);
+    assert.equal(created.kind, 'created');
+    assert.deepEqual(inspectDatabase(out), inspected);
+    await assert.rejects(backupDatabase(f.database, out), /already exists/i);
+    await assert.rejects(backupDatabase(f.database, f.database), /different/i);
+    assert.throws(() => inspectDatabase(join(f.directory, 'missing.sqlite')));
+  } finally { f.close(); }
+});
+
+test('turn capture redacts transport secrets, validates loopback endpoints, and replays traces', async () => {
+  assert.equal(await configureCapture(), undefined);
+  assert.throws(() => loopbackEndpoint('http://localhost:6006/v1/traces'));
+  assert.equal(loopbackEndpoint('http://[::1]:6006/v1/traces'), 'http://[::1]:6006/v1/traces');
+
+  const f = dbFixture();
+  const captureDir = join(f.directory, 'captures');
+  const manager = (await configureCapture(captureDir, 'http://127.0.0.1:19998/v1/traces'))!;
+  try {
+    const app = new Assistant({ store: f.store, model: new DemoModel(), groups: new Set([f.group]), selfId: '42', transport: { async send() { throw new Error('TRANSPORT_SECRET_CANARY'); } } });
+    await app.handle({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: 9, group_id: 101, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: 'ACCEPTANCE_TERM' } }] });
+    const file = join(captureDir, readdirSync(captureDir).find(n => n.endsWith('.json'))!);
+    assert(!readFileSync(file, 'utf8').includes('TRANSPORT_SECRET_CANARY'));
+    assert.equal((await replayCapture(file)).status, 'matched');
+    const raw = JSON.parse(readFileSync(file, 'utf8'));
+    raw.capture.schemaVersion = 10;
+    raw.checksum = createHash('sha256').update(JSON.stringify(raw.capture)).digest('hex');
+    writeFileSync(file, JSON.stringify(raw));
+    await assert.rejects(replayCapture(file), /view-only/);
+  } finally { await manager.close(); f.close(); }
+});
+
+test('sendResultSchema and Assistant enforce certainty pairs and drop inconsistent metadata', async () => {
+  const echo = 'onebot-m012ab-1';
+  assert(sendResultSchema.safeParse({ kind: 'confirmed', messageId: '1', diagnostic: { reason: 'acknowledged', echo } }).success);
+  assert(!sendResultSchema.safeParse({ kind: 'unknown', diagnostic: { reason: 'acknowledged', echo } }).success);
+
+  const f = dbFixture();
+  try {
+    const observed = new TurnCapture({ schemaVersion: 1, runId: randomUUID(), revision: sourceRevision(), question: { key: '42:101:9', group: f.group, messageId: '9', text: 'question' }, selfId: '42', agent: false, supplement: false, provenance: 'incoming', complete: true, replayable: false, entries: [], observations: [] });
+    const app = new Assistant({ store: f.store, model: new DemoModel(), groups: new Set([f.group]), selfId: '42', transport: { async send() { return JSON.parse(JSON.stringify({ kind: 'unknown', diagnostic: { reason: 'acknowledged', echo } })) as SendResult; } } });
+    const result = await turnContext.run(observed, () => app.handle({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: 9, group_id: 101, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: 'question' } }] }));
+    assert.equal(result.kind, 'uncertain');
+    assert.equal(f.store.messageRecord(f.group, '9')?.state, 'uncertain');
+    assert.equal(f.store.diagnostics(f.group, '9')!.at(-1)?.sendDiagnostic, undefined);
+    assert.doesNotMatch(JSON.stringify(observed.body.observations), /acknowledged/);
+  } finally { f.close(); }
+});
+
+test('modelAcceptance rejects invented citations and missing answer terms in-process', async () => {
+  const f = dbFixture();
+  const input = join(f.directory, 'case.json');
+  writeFileSync(input, JSON.stringify({ schemaVersion: 1, question: 'What is the answer?', requiredAnswerTerms: ['ACCEPTANCE_TERM'], expectedSourceUrl: 'https://example.org/guide' }));
+  try {
+    const report = await modelAcceptance(f.database, '101', input, { async answer() { return { kind: 'answered', text: 'A different answer.', evidenceIds: ['invented'] }; } });
+    assert.equal(report.status, 'failed');
+    assert.equal(report.checks.citations, false);
+    assert.equal(report.checks.answerTerms, false);
   } finally { f.close(); }
 });

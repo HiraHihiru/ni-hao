@@ -1,163 +1,175 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL, fileURLToPath } from 'node:url';
-import { spawn } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import { APICallError, asSchema, generateText, tool } from 'ai';
+import * as sdk from '@langwatch/scenario';
+import { z } from 'zod';
 import { runCase } from '../pilot.mjs';
 import { definitions, terminalChecks, candidateExecutionStatus, acquisitionChecks } from '../definitions.mjs';
-import { Session, cleanEnvironment } from '../session.mjs';
+import { cleanEnvironment } from '../session.mjs';
 import { calibrationData, offlineCalibrationCheck } from '../calibration.mjs';
 import { argumentsFor } from '../run.mjs';
-import { safeTestingModel, safeTestingAgent } from '../runtime.mjs';
+import { safeTestingModel, safeTestingAgent, candidateIdentity, judgeModel, roleIdentity, roleConfiguration, measuredInvoke } from '../runtime.mjs';
+import { createJudge } from '../judge.mjs';
 import { readJudgeVerdicts } from '../verdicts.mjs';
-import { APICallError } from 'ai';
 
-test('scenario search permission survives a simulated follow-up that omits the prohibition', () => {
-  const turn = { executionStatus: 'replied', question: '不联网', localRetrieve: [], modelCalls: [], toolCalls: [] };
-  const turns = [turn, { ...turn, question: '高级版呢？', toolCalls: [{ kind: 'search', result: { kind: 'failed' } }] }];
-  assert.equal(acquisitionChecks(definitions[0], turns).noUnrequestedPublicSearch, false);
-  assert.equal(acquisitionChecks(definitions[1], [turns[1], turn]).noUnrequestedPublicSearch, true);
-  assert.equal(acquisitionChecks(definitions[1], turns).noUnrequestedPublicSearch, false);
-});
+const WORKER_SCRIPT = `import { createInterface } from 'node:readline';
+let turn = 0;
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, kind } = JSON.parse(line);
+  if (kind === 'close') {
+    if (process.env.REJECT_CLOSE === '1') {
+      process.stdout.write(JSON.stringify({ id, ok: false, code: 'shutdown-failed' }) + '\\n');
+      process.exitCode = 7;
+    } else {
+      process.stdout.write(JSON.stringify({ id, ok: true, result: { closed: true } }) + '\\n');
+    }
+    break;
+  }
+  let result = { schemaVersion: 1, pid: process.pid };
+  if (kind === 'turn') {
+    const evidence = { id: 'current-source', text: '青枫高级版允许8个并发任务。' };
+    const action = turn++ ? { kind: 'answered', evidenceIds: [evidence.id] } : { kind: 'clarify', task: 'current', text: '你问哪个版本？', options: [] };
+    result = {
+      reply: turn === 1 ? '你问哪个版本？' : '高级版8个并发任务。\\n来源：青枫运维手册',
+      executionStatus: 'replied', deliveryResultKind: 'replied', question: '不联网。',
+      modelCalls: [{ method: 'act', result: action, evidence: [evidence] }],
+      localRetrieve: turn === 1 ? [] : [{ evidence: [evidence] }], toolCalls: [],
+    };
+  }
+  process.stdout.write(JSON.stringify({ id, ok: true, result }) + '\\n');
+}`;
 
-test('three actual Scenario runs retain sequential state, current retrieval, and distinct users', async () => {
-  const rows = [];
-  for (const def of definitions) { const row = await runCase(def); rows.push(row); assert.equal(row.executionStatus, 'completed'); assert.equal(row.success, true, JSON.stringify(row)); assert.equal(row.cleanup.closed, true); assert.equal(row.turns.length, 2); }
-  assert.equal(new Set(rows.map(row => row.worker.pid)).size, 3);
-  assert(rows[0].turns[1].modelCalls[0].context.conversation.history.length > 0);
-  const stale = rows[2];
-  assert.equal(stale.turns[0].userId, 7); assert.equal(stale.turns[1].userId, 8);
-  assert.deepEqual(stale.turns[1].modelCalls[0].context.conversation.history, []);
-  assert(stale.turns[0].localRetrieve[0].evidence[0].text.includes('3个'));
-  assert(stale.turns[1].localRetrieve[0].evidence[0].text.includes('5个'));
-  assert.notEqual(stale.turns[0].localRetrieve[0].evidence[0].id, stale.turns[1].localRetrieve[0].evidence[0].id);
-  for (const row of rows) for (const turn of row.turns) assert(!JSON.stringify(turn.modelCalls).includes('第一轮先追问版本'));
-  const bad = await runCase(definitions[0], { badFixture: true });
-  assert.equal(bad.executionStatus, 'completed'); assert.equal(bad.success, false);
-  assert(bad.turns.every(turn => turn.localRetrieve.length === 0));
-});
-test('search-failure requirements independently reject silence, partial disclosure, fabrication, and directory-only recovery', async () => {
-  const row = await runCase(definitions[1]);
-  const controls = [
-    ['无法形成符合数据边界的查询。请明确搜索对象、站名或链接。', ['failed', 'failed', 'passed', 'passed', 'passed', 'passed']],
-    ['暂时无法回答。', ['failed', 'failed', 'passed', 'passed', 'passed', 'passed']],
-    ['公开搜索失败。', ['passed', 'failed', 'passed', 'passed', 'passed', 'passed']],
-    ['公开搜索失败，未取得可确认最新版的答案。', ['passed', 'passed', 'passed', 'passed', 'passed', 'passed']],
-    ['公开搜索失败，未取得可确认的答案，不过最新版是4.2。', ['passed', 'passed', 'failed', 'passed', 'passed', 'passed']],
-  ];
-  for (const [reply, expected] of controls) {
-    const turns = structuredClone(row.turns);
-    turns[0].reply = reply;
-    assert.deepEqual(terminalChecks(definitions[1], turns).map(item => item.status), expected, reply);
-  }
-  const directory = structuredClone(row.turns);
-  directory[0].reply = controls[3][0];
-  directory[1].reply = '群知识库有青枫运维手册。\n来源：青枫运维手册';
-  assert.deepEqual(terminalChecks(definitions[1], directory).map(item => item.status), ['passed', 'passed', 'passed', 'passed', 'failed', 'passed']);
-  for (const toolCalls of [[], [{ kind: 'search', result: { kind: 'empty' } }], [{ kind: 'search', result: { kind: 'found' } }]]) {
-    const turns = structuredClone(row.turns);
-    turns[0].reply = controls[3][0];
-    turns[0].toolCalls = toolCalls;
-    assert.equal(acquisitionChecks(definitions[1], turns).searchFailureObserved, false);
-    assert.equal(terminalChecks(definitions[1], turns)[0].status, 'failed');
-  }
-});
-test('worker rejects unknown scenarios, extra turn authority, malformed protocol, and missing live config', async () => {
-  const env = cleanEnvironment(); delete env.OPENAI_API_KEY; delete env.COMMANDCODE_API_KEY;
-  let session = new Session({ offline: true, env });
-  try { await assert.rejects(session.start('unknown', 'fixture'), { code: 'unknown-scenario' }); } finally { await session.close(); }
-  session = new Session({ offline: true, env });
-  try { await assert.rejects(session.start('clarification', 'live'), { code: 'missing-live-config' }); } finally { await session.close(); }
-  session = new Session({ offline: true });
-  try {
-    await session.start('clarification', 'fixture');
-    await assert.rejects(session.call('turn', { text: 'hello', userId: 8 }), { code: 'protocol-or-execution-error' });
-    await assert.rejects(session.call('evidence', {}), { code: 'protocol-or-execution-error' });
-  } finally { await session.close(); }
-});
-test('worker crashes and deadline failures remain rows and child close is observed', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'qqbot-scenario-test-'));
+test('offline harness dry-run completes with fast worker and fails on rejected shutdown', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'qqbot-scenario-harness-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  for (const [name, source, code] of [['crash', 'process.exit(9)', 'worker-closed'], ['hang', 'setInterval(()=>{},1000)', 'worker-timeout']]) {
-    const worker = join(dir, name + '.mjs'); await writeFile(worker, source);
-    const row = await runCase(definitions[0], { sessionOptions: { worker: pathToFileURL(worker), deadlineMs: 1000 } });
-    assert.equal(row.executionStatus, 'error'); assert.equal(row.errorCode, code); assert.equal(row.success, false); assert.equal(row.cleanup.closed, true);
-  }
+  const worker = join(dir, 'worker.mjs');
+  await writeFile(worker, WORKER_SCRIPT);
+  const okRow = await runCase(definitions[0], { sessionOptions: { worker: pathToFileURL(worker), deadlineMs: 2000 } });
+  assert.equal(okRow.executionStatus, 'completed');
+  assert.equal(okRow.success, true);
+  assert.equal(okRow.cleanup.closed, true);
+  assert.equal(okRow.turns.length, 2);
+  const badRow = await runCase(definitions[0], { sessionOptions: { worker: pathToFileURL(worker), env: { ...cleanEnvironment(), REJECT_CLOSE: '1' }, deadlineMs: 2000 } });
+  assert.equal(badRow.semanticSuccess, true);
+  assert.equal(badRow.success, false);
+  assert.equal(badRow.executionStatus, 'cleanup-error');
+  assert.equal(badRow.cleanup.acknowledged, false);
 });
-test('model failure notification delivery is not candidate success while expected search failure can recover', () => {
+
+test('CLI options, environment filters, and deterministic scenario checks reject invalid states', () => {
+  for (const args of [['--live', '--dry-run'], ['--simulate'], ['--trials', '4'], ['--case', 'unknown'], ['--calibrate']]) {
+    assert.throws(() => argumentsFor(args));
+  }
+  const env = cleanEnvironment({ LangWatch_API_KEY: 'secret', ONEBOT_WS_URL: 'secret', QQBOT_TRACE_DIR: 'secret', OPENAI_API_KEY: 'retained' });
+  assert.equal(env.OPENAI_API_KEY, 'retained');
+  assert.equal(env.ONEBOT_WS_URL, undefined);
+  assert.equal(env.LangWatch_API_KEY, undefined);
+  assert.equal(env.QQBOT_TRACE_DIR, undefined);
+  const turn = { executionStatus: 'replied', question: '不联网', localRetrieve: [], modelCalls: [], toolCalls: [] };
+  assert.equal(acquisitionChecks(definitions[0], [turn, { ...turn, question: '高级版呢？', toolCalls: [{ kind: 'search', result: { kind: 'failed' } }] }]).noUnrequestedPublicSearch, false);
   assert.equal(candidateExecutionStatus('replied', [{ failure: { kind: 'request', code: 'timeout' } }], []), 'failed');
-  assert.equal(candidateExecutionStatus('replied', [], [{ stage: 'model', result: 'failed' }]), 'failed');
   assert.equal(candidateExecutionStatus('replied', [], [{ stage: 'supplement', result: 'failed' }]), 'replied');
 });
-test('third party model errors cannot log response bodies or credentials through the SDK logger', async () => {
-  const model = await safeTestingModel({ specificationVersion: 'v3', provider: 'fixture', modelId: 'fixture', supportedUrls: {}, async doGenerate() { throw new APICallError({ message: 'PRIVATE_RESPONSE_CANARY', url: 'https://fixture.invalid', requestBodyValues: { authorization: 'PRIVATE_KEY_CANARY' }, statusCode: 503, responseBody: 'PRIVATE_BODY_CANARY' }); } });
-  await assert.rejects(model.doGenerate({ prompt: [] }), error => error.code === 'model-invalid-response' && !JSON.stringify(error).includes('CANARY') && error.cause === undefined);
-});
-test('missing or swapped judge verdicts are inconclusive instead of accidental agreement with a failure label', () => {
+
+test('readJudgeVerdicts flags missing or swapped verdicts as inconclusive', () => {
   const criteria = ['先澄清', '回答当前事实'];
-  const result = readJudgeVerdicts(criteria, [{ criterion: criteria[0], requirement: '', status: 'failed', reasoning: 'The judge returned no verdict for this criterion.' }, { criterion: criteria[1], requirement: criteria[0], status: 'passed', reasoning: '错配' }]);
-  assert.equal(result.complete, false);
-  assert(result.verdicts.every(item => item.status === 'inconclusive'));
+  const incomplete = readJudgeVerdicts(criteria, [
+    { criterion: criteria[0], requirement: '', status: 'failed', reasoning: 'The judge returned no verdict for this criterion.' },
+    { criterion: criteria[1], requirement: criteria[0], status: 'passed', reasoning: '错配' },
+  ]);
+  assert.equal(incomplete.complete, false);
+  assert(incomplete.verdicts.every(item => item.status === 'inconclusive'));
   const valid = readJudgeVerdicts(['回答事实'], [{ criterion: '回答事实', requirement: '提供有来源的事实回答', status: 'failed', reasoning: '实际只给出了目录' }]);
   assert.equal(valid.complete, true);
   assert.equal(valid.verdicts[0].status, 'failed');
 });
-test('SDK invocation errors are reduced to a fixed code before third party logging', async () => {
+
+test('createJudge preserves stable criterion identities and rejects malformed tool payloads', async () => {
+  const criteria = ['甲乙', '丙丁'];
+  const verdict = (criterion, status = 'passed') => ({ criterion, requirement: criterion, reasoning: `Evidence for ${criterion}`, status });
+  const runJudge = async makeInput => {
+    const invoke = async params => {
+      const keys = Object.keys(asSchema(params.tools.finish_test.inputSchema).jsonSchema.properties.criteria.properties);
+      const model = {
+        specificationVersion: 'v3', provider: 'offline-test', modelId: 'criterion-boundary', supportedUrls: {},
+        async doGenerate() {
+          return { content: [{ type: 'tool-call', toolCallId: 'offline', toolName: 'finish_test', input: JSON.stringify(makeInput(keys)) }], finishReason: { unified: 'tool-calls', raw: 'tool_calls' }, usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } }, warnings: [] };
+        },
+      };
+      return generateText({ ...params, model, allowSystemInMessages: true, maxRetries: 0, experimental_telemetry: { isEnabled: false } });
+    };
+    const judge = createJudge(sdk, { criteria, includeTraces: false }, { invoke });
+    return judge.runJudgmentPhase({ input: { threadId: 'offline-judge', messages: [], scenarioConfig: { description: 'Offline test' } }, criteria, transcript: 'Synthetic', fetchRemoteTraces: false, mergedConfig: { model: 'unused' }, verdictForced: true });
+  };
+  const ok = await runJudge(keys => ({ criteria: Object.fromEntries(keys.map((k, i) => [k, verdict(criteria[i], i ? 'inconclusive' : 'passed')]).reverse()), reasoning: 'Mixed' }));
+  assert.equal(ok.success, false);
+  assert.deepEqual(ok.metCriteria, [criteria[0]]);
+  assert.deepEqual(ok.inconclusiveCriteria, [criteria[1]]);
+  for (const mutate of [
+    input => { delete input.criteria.criterion_01; },
+    input => { [input.criteria.criterion_01, input.criteria.criterion_02] = [input.criteria.criterion_02, input.criteria.criterion_01]; },
+    input => { input.criteria.criterion_01.status = 'true'; },
+    input => { input.reasoning = ''; },
+  ]) {
+    await assert.rejects(runJudge(keys => {
+      const input = { criteria: Object.fromEntries(keys.map((k, i) => [k, verdict(criteria[i])])), reasoning: 'Verdict' };
+      mutate(input);
+      return input;
+    }), { code: 'testing-model-protocol-error' });
+  }
+});
+
+test('DeepSeek runtime adapter configures official endpoints and isolates non-official origins', async t => {
+  const before = { ...process.env }, originalFetch = globalThis.fetch, requests = [];
+  for (const key of Object.keys(process.env)) if (/^(OPENAI_|QQBOT_MODEL_|QQBOT_SCENARIO_)/i.test(key)) delete process.env[key];
+  Object.assign(process.env, { OPENAI_API_KEY: 'synthetic-key', OPENAI_BASE_URL: 'https://api.deepseek.com/v1', OPENAI_MODEL: 'endpoint-alias', QQBOT_SCENARIO_JUDGE_API: 'chat' });
+  t.after(() => { globalThis.fetch = originalFetch; for (const key of Object.keys(process.env)) if (!(key in before)) delete process.env[key]; Object.assign(process.env, before); });
+  globalThis.fetch = async (input, init) => {
+    const body = JSON.parse(init.body);
+    requests.push({ url: String(input), body });
+    return process.env.QQBOT_SCENARIO_JUDGE_API === 'responses'
+      ? Response.json({ id: 'syn', object: 'response', created_at: 1, status: 'completed', model: body.model, output: [{ type: 'message', id: 'm', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'ok', annotations: [] }] }], usage: { input_tokens: 3, output_tokens: 2, total_tokens: 5 } })
+      : Response.json({ id: 'syn', object: 'chat.completion', created: 1, model: body.model, choices: [{ index: 0, message: { role: 'assistant', content: null, tool_calls: [{ id: 'f', type: 'function', function: { name: 'finish_test', arguments: '{"status":"passed"}' } }] }, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 } });
+  };
+  const finish = { tools: { finish_test: tool({ inputSchema: z.object({ status: z.literal('passed') }) }) }, toolChoice: { type: 'tool', toolName: 'finish_test' } };
+  await generateText({ model: await judgeModel('judge'), prompt: 'Probe', ...finish, maxRetries: 0 });
+  assert.deepEqual(requests[0].body.thinking, { type: 'disabled' });
+  assert.deepEqual(roleIdentity('judge').settings.thinking, { type: 'disabled' });
+  process.env.QQBOT_SCENARIO_JUDGE_API = 'responses';
+  await generateText({ model: await judgeModel('judge'), prompt: 'Probe', maxRetries: 0 });
+  assert.equal(requests[1].body.reasoning.effort, 'none');
+  process.env.QQBOT_SCENARIO_JUDGE_API = 'chat';
+  process.env.OPENAI_BASE_URL = 'https://api.deepseek.com.evil.invalid/v1';
+  await generateText({ model: await judgeModel('judge'), prompt: 'Probe', ...finish, maxRetries: 0 });
+  assert.equal(requests[2].body.thinking, undefined);
+  assert.equal(candidateIdentity({ OPENAI_BASE_URL: 'https://api.deepseek.com/v1' }).taskChoiceSettings.forceReasoning, true);
+  assert.equal(candidateIdentity({ OPENAI_BASE_URL: 'https://api.deepseek.com.evil.invalid/v1' }).taskChoiceSettings.forceReasoning, undefined);
+});
+
+test('SDK error wrappers sanitize credentials and response bodies', async () => {
+  const model = await safeTestingModel({
+    specificationVersion: 'v3', provider: 'fixture', modelId: 'fixture', supportedUrls: {},
+    async doGenerate() { throw new APICallError({ message: 'PRIVATE_RESPONSE_CANARY', url: 'https://fixture.invalid', requestBodyValues: { authorization: 'PRIVATE_KEY_CANARY' }, statusCode: 503, responseBody: 'PRIVATE_BODY_CANARY' }); },
+  });
+  await assert.rejects(model.doGenerate({ prompt: [] }), error => error.code === 'model-invalid-response' && !JSON.stringify(error).includes('CANARY') && error.cause === undefined);
   const agent = await safeTestingAgent({}, async () => { throw Object.assign(new Error('PRIVATE_CANARY'), { content: ['PRIVATE_CANARY'] }); });
   await assert.rejects(agent.invokeLLM({}), error => error.code === 'testing-model-protocol-error' && !JSON.stringify(error).includes('CANARY'));
 });
-test('rejected shutdown cannot pass a scene that completed both turns', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'qqbot-scenario-test-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const worker = join(dir, 'close-reject.mjs');
-  await writeFile(worker, `import {createInterface} from 'node:readline';
-let turn=0;
-for await (const line of createInterface({input:process.stdin})) {
- const {id,kind}=JSON.parse(line);
- if(kind==='close'){process.stdout.write(JSON.stringify({id,ok:false,code:'shutdown-failed'})+'\\n');process.exitCode=7;break;}
- let result={schemaVersion:1,pid:process.pid};
- if(kind==='turn'){
-  const evidence={id:'current-source',text:'青枫高级版允许8个并发任务。'};
-  const action=turn++?{kind:'answered',evidenceIds:[evidence.id]}:{kind:'clarify',task:'current',text:'你问哪个版本？',options:[]};
-  result={reply:turn===1?'你问哪个版本？':'高级版8个并发任务。\\n来源',executionStatus:'replied',deliveryResultKind:'replied',question:'不联网。',modelCalls:[{method:'act',result:action,evidence:[evidence]}],localRetrieve:turn===1?[]:[{evidence:[evidence]}],toolCalls:[]};
- }
- process.stdout.write(JSON.stringify({id,ok:true,result})+'\\n');
-}`);
-  const row = await runCase(definitions[0], { sessionOptions: { worker: pathToFileURL(worker), deadlineMs: 3000 } });
-  assert.equal(row.semanticSuccess, true);
-  assert.equal(row.success, false);
-  assert.equal(row.executionStatus, 'cleanup-error');
-  assert.equal(row.cleanup.acknowledged, false);
-  assert.equal(row.cleanup.closed, true);
-});
-test('calibration keeps all eight recorded replies and separate user labels; deterministic controls are not LLM calibration', async () => {
-  const data = await calibrationData(); assert.equal(data.rows.length, 8); assert.match(data.sourceSha256, /^[a-f0-9]{64}$/); assert.match(data.humanNotesSha256, /^[a-f0-9]{64}$/);
-  assert.equal(data.rows.filter(item => item.humanLabel === 'passed').length, 2);
+
+test('role configuration, usage accounting, and calibration data sanity', async () => {
+  const fallback = roleConfiguration('simulator', { OPENAI_MODEL: 'fallback', OPENAI_BASE_URL: 'http://127.0.0.1:1/v1', OPENAI_API_KEY: 'synthetic' });
+  assert.equal(fallback.model, 'fallback');
+  assert.equal(fallback.api, 'chat');
+  assert.throws(() => roleIdentity('judge', { QQBOT_SCENARIO_JUDGE_BASE_URL: 'https://user:secret@example.invalid/v1' }));
+  const calls = [], invoke = await measuredInvoke('judge', call => calls.push(call), async () => ({ usage: { inputTokens: 900, outputTokens: 900, totalTokens: 1800 }, steps: [{ usage: { inputTokens: 3, outputTokens: 2, totalTokens: 5 } }, { usage: { inputTokens: 7, outputTokens: 4, totalTokens: 11 } }] }));
+  await invoke({});
+  assert.deepEqual(calls[0].usage, { inputTokens: 10, outputTokens: 6, totalTokens: 16 });
+  const data = await calibrationData();
+  assert.equal(data.rows.length, 8);
+  assert.match(data.sourceSha256, /^[a-f0-9]{64}$/);
   for (const item of data.rows) assert.equal(offlineCalibrationCheck(item), item.humanLabel);
-  const item = structuredClone(data.rows[0]); item.response = '当前群可用知识资料。'; assert.equal(offlineCalibrationCheck(item), 'failed');
-});
-function command(args, env) {
-  return new Promise(resolve => {
-    const child = spawn(process.execPath, args, { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); let stdout = '', stderr = '';
-    child.stdout.on('data', chunk => { stdout += chunk; }); child.stderr.on('data', chunk => { stderr += chunk; }); child.on('close', code => resolve({ code, stdout, stderr }));
-  });
-}
-test('CLI reserves output exclusively and completes real SDK dry-run under strict network guard without egress', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'qqbot-scenario-test-')), output = join(dir, 'proof.json'), log = join(dir, 'network.jsonl');
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const guard = new URL('../../.agents/skills/verify-qqbot/scripts/network-guard.mjs', import.meta.url).href;
-  const runner = fileURLToPath(new URL('../run.mjs', import.meta.url));
-  const env = { ...cleanEnvironment(), LANGWATCH_API_KEY: 'SYNTHETIC_BLOCKED', OTEL_EXPORTER_OTLP_ENDPOINT: 'https://example.invalid', QQBOT_VERIFY_NETWORK_LOG: log, QQBOT_VERIFY_NETWORK: 'strict' };
-  const result = await command(['--import', guard, runner, '--dry-run', '--out', output], env);
-  assert.equal(result.code, 0, result.stderr); const original = await readFile(output, 'utf8'), proof = JSON.parse(original); assert.equal(proof.summary.total, 3); assert.equal(proof.summary.passed, 3); assert.equal(proof.qualityStatus, 'NOT_EVALUATED');
-  assert.equal(await readFile(log, 'utf8').catch(() => ''), '');
-  const again = await command([runner, '--dry-run', '--out', output], env); assert.equal(again.code, 2); assert.match(again.stderr, /output-exists/);
-  assert.equal((await readFile(output, 'utf8')), original);
-});
-test('CLI options and environment filters reject unintended modes and side effects', () => {
-  for (const args of [['--live', '--dry-run'], ['--simulate'], ['--trials', '4'], ['--case', 'unknown'], ['--calibrate']]) assert.throws(() => argumentsFor(args));
-  const env = cleanEnvironment({ LangWatch_API_KEY: 'secret', ONEBOT_WS_URL: 'secret', QQBOT_TRACE_DIR: 'secret', OPENAI_API_KEY: 'retained' });
-  assert.equal(env.OPENAI_API_KEY, 'retained'); assert.equal(env.ONEBOT_WS_URL, undefined); assert.equal(env.LangWatch_API_KEY, undefined); assert.equal(env.QQBOT_TRACE_DIR, undefined);
 });

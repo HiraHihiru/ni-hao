@@ -5,7 +5,7 @@ description: Verify apps/qqbot through its real import and replay CLI, existing 
 
 # Verify qqbot
 
-Agent 事实回答新增必需的任务选择确认请求，占用原八步预算并共享 120 秒回合期限，不重试确认。离线 Demo 和夹具显式返回合成 ready。`test/task-resolution.test.ts`、`test/model-task-resolution.test.ts` 与 capture、静态 eval、Scenario 贯穿测试检查实际确认调用和失败。CommandCode 外部服务没有在本轮实测，保留独立外部验收范围。
+Agent 通过单轮 8 步 / 120 秒主循环直接完成检索、澄清与引用回答。CommandCode 外部服务没有在本轮实测，保留独立外部验收范围。
 
 本技能随群知识助手应用仓库维护。先读 [功能地图](features/README.md)，报告实际覆盖的入口。默认执行离线验证，不连接用户的 QQ、OpenAI、CommandCode 或 Tavily 账户。
 

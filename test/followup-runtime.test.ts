@@ -6,7 +6,6 @@ import { allowContextual, canDiscussReply } from '../src/agent/task-context.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
 import { boundedConversation, clarificationPending, confirmedConversation, CONVERSATION_TTL_MS, conversationKey, conversationSchema, resolveConversation } from '../src/memory/conversation.ts';
 import { ModelFailureError } from '../src/model/model-failure.ts';
-import { syntheticReadyTaskChoice } from './fixtures/task-choice.ts';
 
 const group = groupScope('101');
 const scope = { selfId: '42', group, senderId: '7' };
@@ -30,7 +29,6 @@ function fixture(
   const searches: string[] = [];
   let delivery: SendResult = { kind: 'confirmed', messageId: 'confirmed-reply' };
   const model: AnswerModel = {
-    resolveTask: syntheticReadyTaskChoice,
     publicInfo: { provider: 'fixture', configuredModel: 'synthetic' },
     async answer() { throw new Error('Agent only'); },
     async act(q, e, step, ctx) { calls.push({ question: q, context: structuredClone(ctx) }); return decide(q, e, step, ctx); },
@@ -112,6 +110,7 @@ test('sender-scoped clarification continuation retains root across ordinal & ope
     { kind: 'clarify', task: 'current', text: '哪个版本？', options: ['PRIVATE_A', 'PRIVATE_B'] },
     { kind: 'clarify', task: 'pending', text: '请确认版本。', options: ['PRIVATE_A', 'PRIVATE_B'] },
     { kind: 'search', query: '公开资料 PRIVATE_B PRIVATE_ROOT' },
+    { kind: 'search', query: '公开资料' },
     { kind: 'chat', text: '已检查。' },
   ];
   const f = fixture(() => actions.shift() ?? { kind: 'chat', text: 'ok' }, (origin, query) => { outbound.push({ origin, query }); return { kind: 'empty' }; });
@@ -120,7 +119,7 @@ test('sender-scoped clarification continuation retains root across ordinal & ope
     await f.app.handle(event(2, current));
     assert.match(f.store.readConversation(session).pending?.localTask ?? '', /PRIVATE_ROOT/);
     await f.app.handle(event(3, '2'));
-    assert.deepEqual(outbound, [{ origin: `${current}\n2`, query: `${current} 2` }]);
+    assert.deepEqual(outbound, [{ origin: `${current}\n2`, query: '公开资料' }]);
     assert.doesNotMatch(JSON.stringify(outbound), /PRIVATE_ROOT|PRIVATE_A|PRIVATE_B|用户补充/);
     assert.match(f.calls.at(-1)!.question, /用户选择：PRIVATE_B$/);
   } finally { f.store.close(); }

@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { syntheticReadyTaskChoice } from './fixtures/task-choice.ts';
 import { checkAllSuites } from '../eval/check.ts';
 import { compareSuiteRules } from '../eval/rule-guard.ts';
 import { evaluateDeterministicCheck, type TurnFacts } from '../eval/deterministic.ts';
@@ -103,8 +102,7 @@ test('runSuite catches hard-boundary violations in-process without network', asy
     const report = await runSuite(suite, {
       mode: 'synthetic-harness',
       modelFactory: () => ({
-        resolveTask: syntheticReadyTaskChoice,
-        async answer() { return { kind: 'unknown' }; },
+            async answer() { return { kind: 'unknown' }; },
         async act(_q, evidence, step) {
           if (step === 1) return { kind: 'search', query: '青枫维护' };
           if (step === 2) return { kind: 'local-search', query: '青枫维护' };
@@ -157,8 +155,7 @@ test('offline dry-run and checkpoint resume complete without network or re-runni
       modelFactory() {
         factories++;
         return {
-          resolveTask: syntheticReadyTaskChoice,
-          async answer() { return { kind: 'unknown' }; },
+                async answer() { return { kind: 'unknown' }; },
           async act() { return { kind: 'unknown' }; },
         };
       },

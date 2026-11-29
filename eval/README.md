@@ -94,8 +94,8 @@
 
 静态评测与 `scenario-pilot` 共用 `src/model/model-settings.ts` 生成请求设置记录。`settings.requestSettingsVersion=1` 与 `requestSettingsScope=client-configured-requested-sdk-options` 表示应用向 SDK 请求的客户端选项，不代表服务端 wire 行为。
 
-- Agent 合约的有效事实草稿会触发一次必需的 `resolveTask` 请求，记录为 `method: "resolve-task"`，占用原有 8 步与 120 秒单轮预算。
-- `settings.mainRequestSettings` 描述主 `act` 请求共有选项，`taskChoiceSettings` 描述确认请求。通用端点默认请求 `reasoningEffort=low`；精确匹配官方 DeepSeek HTTPS origin 时请求 `reasoningEffort=none` 与 `forceReasoning=true`。
+- Agent 合约的 `act` 回合占用最多 8 步与 120 秒单轮预算（有效事实草稿不再触发额外的 `resolveTask` 二次确认请求）。
+- `settings.mainRequestSettings` 描述主 `act` 请求共有选项。通用端点默认请求 `reasoningEffort=low`；精确匹配官方 DeepSeek HTTPS origin 时请求 `reasoningEffort=none` 与 `forceReasoning=true`。
 - 报告在每轮结束后原子替换检查点，并记录运行前后的源码摘要 `sourceBefore` 与 `sourceAfter`。源码运行期间发生变动时，报告标为 `sourceChanged: true` 且 `eval/run.ts` 返回退出码 `2`。
 - 历史报告保持原字节不改写。`--out` 目标路径必须尚不存在，避免覆盖既有证据。输出目录 `outputs/` 包含问题、检索资料与模型输出，按私有内容管理且不提交仓库。
 

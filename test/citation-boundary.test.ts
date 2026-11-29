@@ -4,7 +4,6 @@ import { hasValidAnswerEvidence, hasValidReferences } from '../src/agent/answer-
 import { Assistant } from '../src/agent/assistant.ts';
 import { groupScope, type AgentAction, type AgentContext, type AnswerModel, type Evidence } from '../src/agent/domain.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
-import { syntheticReadyTaskChoice } from './fixtures/task-choice.ts';
 
 const group = groupScope('101');
 const msgEvent = (text = '引用资料说明什么？', messageId = 1) => ({
@@ -26,7 +25,6 @@ function fixture(model: AnswerModel) {
 function actFixture(decide: (evidence: readonly Evidence[], context: AgentContext) => AgentAction) {
   const contexts: AgentContext[] = [];
   const f = fixture({
-    resolveTask: syntheticReadyTaskChoice,
     async answer() { throw new Error('Agent only'); },
     async act(_q, evidence, _step, context) { contexts.push(context); return decide(evidence, context); },
   });

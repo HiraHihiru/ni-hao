@@ -4,11 +4,11 @@
 
 完整验证执行期间，编号 stdout/stderr 文件实时保留有界输出，终端只报告阶段、耗时和字节数。工作目录不确定时，先按[验证技能](../.agents/skills/verify-qqbot/SKILL.md)运行只读 doctor，确认其应用路径与目标工作树一致。
 
-Agent 的有效事实草稿在发送前必须调用 `resolveTask`，确认用户是否还有未确定的关键选择。输入只含本轮 `localQuestion`、同用户有效会话的 `history` 与 `pending`、当前证据。配置模型信息仍只用于审计和确定性回复。`ready` 释放原草稿，`clarify` 复用现有待澄清与确认发送路径。answer-only Legacy 模型保持原行为，合成 Demo 与测试替身显式返回 ready，不能据此判断真实选择质量。
+Agent 在主循环通过原生 tools 或 XML 分节协议完成检索、澄清或引用回答，配置模型信息仍只用于审计和确定性回复。answer-only Legacy 模型保持原行为；合成 Demo 与测试替身仅验证机制契约，不能据此判断真实选择质量。
 
-每个这样的 Agent 事实回答多一次模型请求，确认消费原有八步中的一步，与检索和动作共享 120 秒整轮期限。确认无剩余预算、格式无效、取消或请求失败时不发送草稿，也不重试确认。诊断使用独立 `task-resolution` 阶段；capture 11 使用 `resolve-task` 端口记录完整输入与结果或安全失败。旧 1–10 轨迹只可查看，主提示格式升为 `qqbot-context-v8`。
+每个 Agent 回合最多 8 步，与检索和动作共享 120 秒整轮期限。capture 11 使用 `act` 与工具/补充端口记录完整输入与结果；旧 1–10 轨迹只可查看。
 
-静态 eval 与 Scenario 都转发并记录确认调用、耗时和错误，候选身份标记 `taskChoice=required-after-valid-answer-v1`。现有 rubric、校准和质量门槛不变。CommandCode 的实现由离线协议夹具验证，本轮没有实际调用外部 CommandCode 服务。
+静态 eval 与 Scenario 都转发并记录模型调用、耗时和错误。现有 rubric、校准和质量门槛不变。CommandCode 的实现由离线协议夹具验证，本轮没有实际调用外部 CommandCode 服务。
 
 Assistant 拥有唯一的有界 Agent 工具循环，模型动作与指定链接预读取共享最多八步。OpenAI CLI 默认发送原生 tools，单次请求只接受一个工具调用；适配器保存当前回合实际 assistant/tool 消息并按调用 ID 配对。显式 JSON 协议与合成模型复用相同的应用循环，不自动回退协议或供应商。AI SDK 负责单次流式请求，应用负责权限、证据、修正预算与发送确认。
 

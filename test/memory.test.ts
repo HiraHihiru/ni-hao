@@ -14,7 +14,6 @@ import { OpenAIModel, groundedMessages } from '../src/model/model.ts';
 import { PromptTurn, promptHandle } from '../src/agent/prompt-context.ts';
 import { modelRequestSettings } from '../src/model/model-settings.ts';
 import { openaiResponse } from './fixtures/openai-response.ts';
-import { syntheticReadyTaskChoice } from './fixtures/task-choice.ts';
 
 const now = 1_800_000_000_000;
 const group = groupScope('101');
@@ -174,7 +173,7 @@ test('Assistant preference commands & model manage-preference isolate scope and 
   const seen: AgentContext[] = [];
   let publicCalls = 0;
   const f = appFixture(t, {
-    resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; },
+    async answer() { return { kind: 'unknown' }; },
     async act(q, _e, _s, context) {
       seen.push(context);
       if (q.includes('改成')) return { kind: 'manage-preference', operation: 'update', id: context.preferences![0]!.id, text: '只用要点列表' };
@@ -197,7 +196,7 @@ test('Assistant preference commands & model manage-preference isolate scope and 
 
   const appWithSup = new Assistant({
     store: f.store, groups: new Set([group]), selfId: '42', transport: f.transport,
-    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act() { return { kind: 'search', query: 'SYNTHETIC_PRIVATE_CANARY' }; } },
+    model: { async answer() { return { kind: 'unknown' }; }, async act() { return { kind: 'search', query: 'SYNTHETIC_PRIVATE_CANARY' }; } },
     supplement: { async retrieve() { publicCalls++; return { kind: 'empty' }; } },
   });
   await appWithSup.handle(event(5, 'OAuth 最小权限是什么'));
@@ -214,7 +213,7 @@ test('Assistant preference commands & model manage-preference isolate scope and 
 test('Assistant confirmed history recall, unconfirmed-reply hiding, and paginated slash history', async t => {
   let mode: 'chat' | 'recall' | 'forge' = 'chat';
   const f = appFixture(t, {
-    resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; },
+    async answer() { return { kind: 'unknown' }; },
     async act(_q, evidence, step, context) {
       if (mode === 'chat') return { kind: 'chat', text: '我们决定先做查询工具。' };
       assert.equal(evidence.length, 0);
@@ -285,7 +284,7 @@ test('history timeline pagination, bounded detail continuation, specific deletio
 
 test('model history-read prompt handle validation and context-search budget recovery', async t => {
   const f = appFixture(t, {
-    resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; },
+    async answer() { return { kind: 'unknown' }; },
     async act(q, evidence, step, context) {
       if (q === '先聊两种记忆') return { kind: 'chat', text: '可以继续问长期记忆。' };
       assert.match(JSON.stringify(context.conversation), /长期记忆/);
@@ -303,7 +302,7 @@ test('model history-read prompt handle validation and context-search budget reco
   f.store.retrieve = (_s, query) => { seen.push(query); return []; };
   const budgetApp = new Assistant({
     store: f.store, selfId: '42', groups: new Set([group]), transport: f.transport,
-    model: { resolveTask: syntheticReadyTaskChoice, async answer() { return { kind: 'unknown' }; }, async act(_q, _e, step, ctx) {
+    model: { async answer() { return { kind: 'unknown' }; }, async act(_q, _e, step, ctx) {
       if (step < 5) return { kind: 'local-search', query: `q-${step}` };
       assert.equal(ctx.lastToolResult, 'budget-exhausted'); return { kind: 'unknown' };
     } },

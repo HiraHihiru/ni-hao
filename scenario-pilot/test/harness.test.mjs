@@ -146,8 +146,8 @@ test('DeepSeek runtime adapter configures official endpoints and isolates non-of
   process.env.OPENAI_BASE_URL = 'https://api.deepseek.com.evil.invalid/v1';
   await generateText({ model: await judgeModel('judge'), prompt: 'Probe', ...finish, maxRetries: 0 });
   assert.equal(requests[2].body.thinking, undefined);
-  assert.equal(candidateIdentity({ OPENAI_BASE_URL: 'https://api.deepseek.com/v1' }).taskChoiceSettings.forceReasoning, true);
-  assert.equal(candidateIdentity({ OPENAI_BASE_URL: 'https://api.deepseek.com.evil.invalid/v1' }).taskChoiceSettings.forceReasoning, undefined);
+  assert.equal(candidateIdentity({ OPENAI_BASE_URL: 'https://api.deepseek.com/v1' }).settings.mainRequestSettings.forceReasoning, true);
+  assert.equal(candidateIdentity({ OPENAI_BASE_URL: 'https://api.deepseek.com.evil.invalid/v1' }).settings.mainRequestSettings.forceReasoning, undefined);
 });
 
 test('SDK error wrappers sanitize credentials and response bodies', async () => {

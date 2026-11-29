@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Assistant } from '../src/agent/assistant.ts';
-import { groupScope, type AgentAction, type AgentContext, type AnswerModel, type Evidence, type Supplement, type TaskChoice, type TaskChoiceInput, type Transport } from '../src/agent/domain.ts';
+import { groupScope, type AgentAction, type AgentContext, type AnswerModel, type Evidence, type Supplement, type Transport } from '../src/agent/domain.ts';
 import { SEARCH_BUDGET } from '../src/knowledge/search-budget.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
 import type { ReadUrlResult, UrlReader } from '../src/knowledge/url-reader.ts';
 import { ModelFailureError } from '../src/model/model-failure.ts';
-import { syntheticReadyTaskChoice } from './fixtures/task-choice.ts';
 
 const group = groupScope('101');
 const session = JSON.stringify(['42', '101', '7']);
@@ -21,7 +20,6 @@ function event(text = 'Agent memory 长期记忆怎么做？', messageId = 1, gr
 
 function fixture(opts: {
   act?: (q: string, e: readonly Evidence[], step: number, ctx: AgentContext, signal?: AbortSignal) => AgentAction | Promise<AgentAction>;
-  resolveTask?: (input: TaskChoiceInput, signal?: AbortSignal) => Promise<TaskChoice>;
   supplement?: Supplement;
   urlReader?: Pick<UrlReader, 'read'>;
   transport?: Transport;
@@ -34,7 +32,6 @@ function fixture(opts: {
   const sent: string[] = [];
   const contexts: AgentContext[] = [];
   const model: AnswerModel = {
-    resolveTask: opts.resolveTask ?? syntheticReadyTaskChoice,
     ...(opts.publicInfo ? { publicInfo: opts.publicInfo } : {}),
     async answer() { throw new Error('Agent only'); },
     async act(q, e, step, ctx, signal) {
@@ -209,45 +206,14 @@ test('self-info renders trusted metadata and contextual cannot bypass literal UR
   } finally { bypass.store.close(); }
 });
 
-test('task-resolution confirms ready drafts and replaces unchecked multi-version drafts with clarification', async () => {
-  const resolutions: TaskChoiceInput[] = [];
-  const f = fixture({
-    resolveTask: async input => { resolutions.push(structuredClone(input)); return { kind: 'clarify', task: 'current', text: '你指的是哪个版本？', options: ['入门版', '专业版'] }; },
-    act: (_q, e, step) => step === 1 ? { kind: 'local-search', query: '白鹭' } : { kind: 'answered', text: '入门版4个，专业版12个。', evidenceIds: e.map(i => i.id) },
-  });
-  try {
-    await f.app.handle(event('不联网，白鹭支持几个任务？'));
-    assert.deepEqual(f.sent, ['你指的是哪个版本？\n1. 入门版\n2. 专业版']);
-    assert.equal(resolutions.length, 1);
-    assert.deepEqual(f.store.readConversation(session).pending?.options, ['入门版', '专业版']);
-  } finally { f.store.close(); }
-});
-
-test('invalid or missing task-resolution fails closed while non-fact terminals skip resolution', async () => {
-  const invalid = fixture({ resolveTask: async () => ({ kind: 'ready', text: 'FORGED' }) as unknown as TaskChoice });
-  try {
-    await invalid.app.handle(event('memory', 1));
-    assert.match(invalid.sent[0]!, /格式无效/u);
-    assert.doesNotMatch(invalid.sent[0]!, /FORGED/u);
-  } finally { invalid.store.close(); }
-
-  const missing = fixture();
-  Reflect.deleteProperty(missing.model, 'resolveTask');
-  try {
-    await missing.app.handle(event('memory', 2));
-    assert.match(missing.sent[0]!, /格式无效/u);
-  } finally { missing.store.close(); }
-
-  for (const action of [{ kind: 'chat', text: '你好。' }, { kind: 'self-info', topic: 'runtime' }, { kind: 'unknown' }] as const) {
-    const f = fixture({ resolveTask: async () => { assert.fail('non-fact terminal requested resolver'); }, act: (_q, _e, s) => s === 1 ? { kind: 'local-search', query: 'x' } : action });
-    try { await f.app.handle(event('你好', 3)); } finally { f.store.close(); }
-  }
-});
-
-test('resolver request failure preserves pending while timeout and memory-revision changes suppress draft', async () => {
-  let checks = 0;
+test('model request failure preserves pending while memory-revision changes suppress draft', async () => {
+  let stepCount = 0;
   const reqFail = fixture({
-    resolveTask: async () => ++checks === 1 ? { kind: 'clarify', task: 'current', text: '哪个版本？', options: ['A', 'B'] } : Promise.reject(new ModelFailureError({ kind: 'request', code: 'http', httpStatus: 429 })),
+    act: async (_q, e, step) => {
+      stepCount++;
+      if (stepCount === 1) return { kind: 'clarify', task: 'current', text: '哪个版本？', options: ['A', 'B'] };
+      throw new ModelFailureError({ kind: 'request', code: 'http', httpStatus: 429 });
+    },
   });
   try {
     await reqFail.app.handle(event('白鹭', 1));
@@ -258,9 +224,10 @@ test('resolver request failure preserves pending while timeout and memory-revisi
   } finally { reqFail.store.close(); }
 
   const memRace = fixture({
-    resolveTask: async () => {
+    act: async (_q, e, step) => {
+      if (step === 1) return { kind: 'local-search', query: 'memory' };
       memRace.store.memory.execute({ selfId: '42', group, senderId: '7' }, 'mutation', { kind: 'remember', text: '新偏好' }, Date.now());
-      return { kind: 'ready' };
+      return { kind: 'answered', text: '长期记忆保留跨会话信息。', evidenceIds: e.map(i => i.id) };
     },
   });
   try {

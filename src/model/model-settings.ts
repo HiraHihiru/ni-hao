@@ -2,7 +2,6 @@ import type { ModelConfig } from './model.ts';
 
 export const DEFAULT_MODEL_TIMEOUT_MS = 45000;
 export const MAIN_REQUEST_LIMITS = { maxOutputTokens: 1800, maxRetries: 0 } as const;
-export const TASK_CHOICE_REQUEST_LIMITS = { maxOutputTokens: 500, maxRetries: 0 } as const;
 export const STREAM_REQUEST_LIMITS = { streamRetries: 0 } as const;
 export const NATIVE_REQUEST_OPTIONS = { parallelToolCalls: false } as const;
 
@@ -26,10 +25,6 @@ export function candidateRequestSettings(provider: 'openai' | 'commandcode', con
       requestSettingsScope: 'client-configured-requested-sdk-options',
       timeoutScope: 'per-logical-model-request', retryScope: 'per-sdk-request',
       mainRequestSettings: { ...MAIN_REQUEST_LIMITS, ...common, ...(!openai ? { protocol: 'structured-json' } : {}) },
-    },
-    taskChoiceSettings: {
-      ...TASK_CHOICE_REQUEST_LIMITS, ...common,
-      protocol: openai && config.toolMode === 'native' ? 'resolve_task-tool' : 'flat-structured-json',
     },
   };
 }

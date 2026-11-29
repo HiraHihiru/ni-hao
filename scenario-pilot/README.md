@@ -4,7 +4,7 @@
 
 Scenario 与应用通过独立 worker 交互。每个场景每次试验创建自己的内存数据库，多轮复用该数据库和 Assistant。应用继续使用自己的 AI SDK 7，Scenario 的模拟用户和裁判使用独立安装的 AI SDK 6。
 
-worker 要求 Agent 同时实现 `act` 与 `resolveTask`，包括 `forTurn` 返回对象。有效事实草稿的确认记录为 `method=resolve-task`，保存输入、结果、耗时与安全失败。候选身份包含 `taskChoice=required-after-valid-answer-v1` 和实际确认请求设置；离线夹具只提供合成 ready。确认与原工具动作共享八步和 120 秒期限，既有 rubric、裁判校准和质量门槛不变。
+worker 要求 Agent 实现 `act`（包括 `forTurn` 返回对象）。模型与工具执行共享八步和 120 秒期限，既有 rubric、裁判校准和质量门槛不变。
 
 ## 安装和离线验证
 

@@ -27,7 +27,7 @@ const MAX_ENTRIES = 128;
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const json = (value: unknown): unknown => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 export function sameCaptured(left: unknown, right: unknown): boolean { return isDeepStrictEqual(json(left), json(right)); }
-const entrySchema = z.object({ port: z.enum(['answer', 'act', 'resolve-task', 'retrieve', 'supplement', 'url-read', 'send']), input: z.unknown(), result: z.unknown().optional(), failure: z.unknown().optional() }).strict();
+const entrySchema = z.object({ port: z.enum(['answer', 'act', 'retrieve', 'supplement', 'url-read', 'send']), input: z.unknown(), result: z.unknown().optional(), failure: z.unknown().optional() }).strict();
 export type CaptureEntry = z.infer<typeof entrySchema>;
 const outcomeSchema = z.object({ semantic: z.enum(['answered', 'chat', 'clarify', 'unknown', 'failed']), delivery: z.enum(['confirmed', 'failed', 'unknown', 'not-attempted']), reason: z.enum(['complete', 'public-policy', 'citation', 'budget', 'missing-service', 'model-error', 'retrieval-error', 'supplement-error', 'cancel', 'timeout', 'interrupted']), result: z.unknown(), ledger: z.enum(['processing', 'sending', 'sent', 'uncertain', 'failed']).optional() }).strict();
 export type TurnOutcome = z.infer<typeof outcomeSchema>;
@@ -124,7 +124,7 @@ export async function capturePort<T>(port: CaptureEntry['port'], input: unknown,
   const capture = turnContext.getStore();
   if (!capture) return call();
   const entry = capture.reserve(port, input);
-  const span = capture.span && manager?.provider.getTracer('qqbot-port').startSpan(`qqbot.${port}`, { attributes: { 'openinference.span.kind': port === 'act' || port === 'answer' || port === 'resolve-task' ? 'CHAIN' : 'TOOL', 'qqbot.port': port } });
+  const span = capture.span && manager?.provider.getTracer('qqbot-port').startSpan(`qqbot.${port}`, { attributes: { 'openinference.span.kind': port === 'act' || port === 'answer' ? 'CHAIN' : 'TOOL', 'qqbot.port': port } });
   spanContent(span, 'input.value', input);
   try {
     const result = await (span ? context.with(trace.setSpan(context.active(), span), call) : call());

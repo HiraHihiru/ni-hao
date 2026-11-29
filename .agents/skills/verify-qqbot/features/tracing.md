@@ -1,6 +1,6 @@
 # 私有轨迹与捕获回放
 
-schema 11 保留 `resolve-task` 端口，并采用仅持久化对话块的缓存生命周期，按实际顺序保存确认输入、结果或安全失败。摘要统计包含该端口，安全阶段展示包含 `task-resolution`。严格回放消费实际确认记录并比较发送与会话状态；旧 1–10 仅查看。`test/turn-capture.test.ts` 验证确认 ready、clarify、失败及顺序篡改。
+schema 11 采用仅持久化对话块的缓存生命周期，按实际顺序保存模型、工具与补充端口的输入、结果或安全失败。严格回放消费实际记录并比较发送与会话状态；旧 1–10 仅查看。`test/turn-capture.test.ts` 验证回答、clarify、失败及顺序篡改。
 
 维护范围为 core 离线行为。运行前执行 `scripts/preflight.mjs --scope core`。默认完整验证会通过 `test/*.test.ts` 包含下列测试，不读取生产数据库或真实模型凭据。
 

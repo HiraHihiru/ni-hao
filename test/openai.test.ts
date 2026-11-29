@@ -223,7 +223,6 @@ test('prompt epoch persists on confirmed delivery and resets on unknown delivery
   const contexts: AgentContext[] = [];
   const model = {
     promptIdentity: 'synthetic-lifecycle-v1',
-    async resolveTask() { return { kind: 'ready' as const }; },
     async answer() { return { kind: 'unknown' as const }; },
     async act(_q: string, _e: unknown, _s: number, c: AgentContext) { contexts.push(structuredClone(c)); return { kind: 'chat' as const, text: '回应' }; },
   };

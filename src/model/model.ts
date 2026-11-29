@@ -1,8 +1,8 @@
 import { observe, sdkTelemetry } from '../ops/turn-capture.ts';
 import { createHash } from 'node:crypto';
 import type { ModelMessage, SystemModelMessage } from 'ai';
-import type { AgentAction, AgentAnswerModel, AgentContext, Evidence, LegacyAnswerModel, ModelResult, TaskChoice, TaskChoiceInput } from '../agent/domain.ts';
-import { generateText, streamText, tool, NoObjectGeneratedError, NoOutputGeneratedError, Output, APICallError, ToolChoiceViolationError } from 'ai';
+import type { AgentAction, AgentAnswerModel, AgentContext, Evidence, LegacyAnswerModel, ModelResult } from '../agent/domain.ts';
+import { generateText, streamText, NoObjectGeneratedError, NoOutputGeneratedError, Output, APICallError, ToolChoiceViolationError } from 'ai';
 import { createOpenAI } from '@ai-sdk/openai';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { LanguageModelV4 } from '@ai-sdk/provider';
@@ -19,8 +19,7 @@ import type { FailureDetail } from './model-failure.ts';
 import { modelUsage, reportModelUsage } from './model-usage.ts';
 import { PROMPT_FORMAT, formatExecutionTime, promptHandle } from '../agent/prompt-context.ts';
 import { activeModelRequest, ModelRequestProgress, validateRequestDeadlines } from './model-progress.ts';
-import { parseTaskChoice, taskChoiceInstructions, taskChoicePrompt, taskChoiceWireSchema } from '../agent/task-resolution.ts';
-import { DEFAULT_MODEL_TIMEOUT_MS, MAIN_REQUEST_LIMITS, TASK_CHOICE_REQUEST_LIMITS, STREAM_REQUEST_LIMITS, NATIVE_REQUEST_OPTIONS, responsesCompatibility } from './model-settings.ts';
+import { DEFAULT_MODEL_TIMEOUT_MS, MAIN_REQUEST_LIMITS, STREAM_REQUEST_LIMITS, NATIVE_REQUEST_OPTIONS, responsesCompatibility } from './model-settings.ts';
 
 export function configuredModelIdentity(): { provider: 'openai' | 'commandcode'; model: string } {
   const provider = process.env.QQBOT_MODEL_PROVIDER ?? 'openai';
@@ -38,7 +37,6 @@ export class DemoModel implements LegacyAnswerModel {
 
 export class DemoAgentModel implements AgentAnswerModel {
   async answer(): Promise<ModelResult> { return { kind: 'unknown' }; }
-  async resolveTask(): Promise<TaskChoice> { return { kind: 'ready' }; }
   async act(_question: string, evidence: readonly Evidence[], step: number): Promise<AgentAction> {
     return step === 1 ? { kind: 'local-search' } : { kind: 'answered', text: evidence[0]?.text ?? '没有可用本地依据。', evidenceIds: evidence[0] ? [evidence[0].id] : [] };
   }
@@ -140,7 +138,7 @@ export class OpenAIModel implements AgentAnswerModel {
     const compatibility = responsesCompatibility(config);
     this.publicInfo = { provider: compatibility.provider, configuredModel: config.model };
     this.config = { ...config };
-    this.promptIdentity = `${PROMPT_FORMAT}:${createHash('sha256').update(JSON.stringify([config.model, explicitPromptCache(config), config.structuredOutput ?? 'schema', config.toolMode ?? 'json', nativeToolIdentity, agentInstructions(), nativeAgentInstructions(), z.toJSONSchema(agentActionSchema), taskChoiceInstructions, z.toJSONSchema(taskChoiceWireSchema), 'required-after-valid-answer-v1', { ...compatibility.reasoning, maxOutputTokens: TASK_CHOICE_REQUEST_LIMITS.maxOutputTokens }])).digest('hex')}`;
+    this.promptIdentity = `${PROMPT_FORMAT}:${createHash('sha256').update(JSON.stringify([config.model, explicitPromptCache(config), config.structuredOutput ?? 'schema', config.toolMode ?? 'json', nativeToolIdentity, agentInstructions(), nativeAgentInstructions(), z.toJSONSchema(agentActionSchema), compatibility.reasoning])).digest('hex')}`;
     this.request = request;
     const provider = createOpenAI({
       baseURL: config.baseUrl.replace(/\/$/, ''), apiKey: config.apiKey,
@@ -184,7 +182,6 @@ export class OpenAIModel implements AgentAnswerModel {
       publicInfo: this.publicInfo,
       promptIdentity: this.promptIdentity,
       answer: (question, evidence, signal) => this.answer(question, evidence, signal),
-      resolveTask: (input, signal) => this.resolveTask(input, signal),
       act: async (question, evidence, step, context, signal) => {
         try { return await this.requestModel(question, evidence, true, step, context, signal, state) as AgentAction; }
         catch (error) {
@@ -197,10 +194,6 @@ export class OpenAIModel implements AgentAnswerModel {
 
   async answer(question: string, evidence: readonly Evidence[], signal?: AbortSignal): Promise<ModelResult> {
     return await this.requestModel(question, evidence, false, 0, undefined, signal) as ModelResult;
-  }
-
-  async resolveTask(input: TaskChoiceInput, signal?: AbortSignal): Promise<TaskChoice> {
-    return requestTaskChoice(this.model, this.config, 'openai', input, signal);
   }
 
   async act(question: string, evidence: readonly Evidence[], step: number, context: AgentContext, signal?: AbortSignal): Promise<AgentAction> {
@@ -370,7 +363,7 @@ export class CommandCodeModel implements AgentAnswerModel {
     validateRequestDeadlines(config);
     this.publicInfo = { provider: 'commandcode', configuredModel: config.model };
     this.config = { ...config };
-    this.promptIdentity = `${PROMPT_FORMAT}:${createHash('sha256').update(JSON.stringify(['commandcode', config.model, agentInstructions(), z.toJSONSchema(agentActionSchema), taskChoiceInstructions, z.toJSONSchema(taskChoiceWireSchema), 'required-after-valid-answer-v1', { maxOutputTokens: TASK_CHOICE_REQUEST_LIMITS.maxOutputTokens }])).digest('hex')}`;
+    this.promptIdentity = `${PROMPT_FORMAT}:${createHash('sha256').update(JSON.stringify(['commandcode', config.model, agentInstructions(), z.toJSONSchema(agentActionSchema)])).digest('hex')}`;
     this.request = request;
     const provider = createOpenAICompatible({
       name: 'commandcode', baseURL: config.baseUrl.replace(/\/$/, ''), apiKey: config.apiKey,
@@ -431,10 +424,6 @@ export class CommandCodeModel implements AgentAnswerModel {
     return await this.requestModel(question, evidence, false, 0, undefined, signal) as ModelResult;
   }
 
-  async resolveTask(input: TaskChoiceInput, signal?: AbortSignal): Promise<TaskChoice> {
-    return requestTaskChoice(this.model, this.config, 'commandcode', input, signal);
-  }
-
   async act(question: string, evidence: readonly Evidence[], step: number, context: AgentContext, signal?: AbortSignal): Promise<AgentAction> {
     try { return await this.requestModel(question, evidence, true, step, context, signal) as AgentAction; }
     catch (error) {
@@ -480,73 +469,6 @@ export class CommandCodeModel implements AgentAnswerModel {
       throw new ModelFailureError({ kind: 'request', code: 'request-failed' });
     }
   }
-}
-
-async function requestTaskChoice(model: LanguageModelV4, config: ModelConfig, provider: 'openai' | 'commandcode', input: TaskChoiceInput, signal?: AbortSignal): Promise<TaskChoice> {
-  const prompt = taskChoicePrompt(input);
-  const progress = new ModelRequestProgress(provider, config, [...(config.signal ? [config.signal] : []), ...(signal ? [signal] : [])]);
-  let success = false;
-  try {
-    return await activeModelRequest.run(progress, async () => {
-      const started = performance.now();
-      const native = provider === 'openai' && config.toolMode === 'native';
-      observe({ type: 'model-input', provider: model.provider, model: model.modelId, system: taskChoiceInstructions, prompt });
-      let streamError: unknown;
-      try {
-        progress.signal.throwIfAborted();
-        let value: unknown;
-        if (provider === 'commandcode') {
-          const result = await generateText({
-            telemetry: sdkTelemetry(), model, system: taskChoiceInstructions, prompt,
-            output: Output.object({ schema: taskChoiceWireSchema }), ...TASK_CHOICE_REQUEST_LIMITS,
-            abortSignal: progress.signal,
-            onFinish: ({ usage }) => reportModelUsage(modelUsage(provider, usage, performance.now() - started)),
-          });
-          if (result.finishReason !== 'stop') throw new ModelFailureError({ kind: 'request', code: 'stream' });
-          value = result.output;
-        } else {
-          const output = Output.object({ schema: taskChoiceWireSchema });
-          const result = streamText({
-            telemetry: sdkTelemetry(), model, instructions: taskChoiceInstructions, messages: [{ role: 'user', content: prompt }],
-            ...(native ? {
-              tools: { resolve_task: tool({ description: 'Resolve only missing user choice before answering.', inputSchema: taskChoiceWireSchema }) },
-              toolChoice: { type: 'tool' as const, toolName: 'resolve_task' },
-            } : { output: config.structuredOutput === 'prompt' ? { ...output, responseFormat: Promise.resolve({ type: 'text' as const }) } : output }),
-            providerOptions: { openai: { store: false, ...responsesCompatibility(config).reasoning, ...(native ? NATIVE_REQUEST_OPTIONS : {}) } },
-            ...TASK_CHOICE_REQUEST_LIMITS, ...STREAM_REQUEST_LIMITS, abortSignal: progress.signal,
-            onError: ({ error }) => { streamError ??= error; },
-            onFinish: ({ text, usage }) => { observe({ type: 'model-output', text }); reportModelUsage(modelUsage(provider, usage, performance.now() - started)); },
-          });
-          if (native) {
-            const [calls, finishReason] = await Promise.all([result.toolCalls, result.finishReason]);
-            if (streamError) throw streamError;
-            if (finishReason !== 'tool-calls' && finishReason !== 'stop') throw new ModelFailureError({ kind: 'request', code: 'stream' });
-            const call = calls[0];
-            if (calls.length !== 1 || !call || call.toolName !== 'resolve_task' || ('invalid' in call && call.invalid)) throw new ModelFailureError({ kind: 'format', code: 'invalid-action' });
-            value = call.input;
-          } else {
-            const [answer, finishReason] = await Promise.all([result.output, result.finishReason]);
-            if (streamError) throw streamError;
-            if (finishReason !== 'stop') throw new ModelFailureError({ kind: 'request', code: 'stream' });
-            value = answer;
-          }
-        }
-        const choice = parseTaskChoice(value, input);
-        success = true;
-        return choice;
-      } catch (caught) {
-        if (progress.timeoutReason) throw new ModelFailureError({ kind: 'request', code: 'timeout' });
-        if (progress.signal.aborted) throw new ModelFailureError({ kind: 'cancelled', code: 'cancelled' });
-        const error = streamError ?? caught;
-        if (error instanceof ModelFailureError) throw error;
-        if (APICallError.isInstance(error) && error.cause instanceof ModelFailureError) throw error.cause;
-        if (APICallError.isInstance(error) && Number.isInteger(error.statusCode) && error.statusCode! >= 400 && error.statusCode! <= 599) throw new ModelFailureError({ kind: 'request', code: 'http', httpStatus: error.statusCode! });
-        const format = classifyFormatFailure(error);
-        if (format) throw new ModelFailureError(format);
-        throw new ModelFailureError({ kind: 'request', code: 'request-failed' });
-      }
-    });
-  } finally { progress.finish(success); }
 }
 
 export function normalizeModelJson(raw: string): string {

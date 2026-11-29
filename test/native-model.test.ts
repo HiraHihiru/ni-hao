@@ -5,15 +5,13 @@ import { ModelFailureError } from '../src/model/model-failure.ts';
 import { managePreferenceInputSchema } from '../src/model/model-schema.ts';
 import { nativeToolIdentity } from '../src/model/model-tools.ts';
 import { modelRequestSettings } from '../src/model/model-settings.ts';
-import { parseTaskChoice, taskChoiceInstructions, taskChoicePrompt } from '../src/agent/task-resolution.ts';
 import { Assistant } from '../src/agent/assistant.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
 import { PromptTurn } from '../src/agent/prompt-context.ts';
 import { confirmedConversation } from '../src/memory/conversation.ts';
-import { groupScope, type AgentContext, type TaskChoiceInput } from '../src/agent/domain.ts';
+import { groupScope, type AgentContext } from '../src/agent/domain.ts';
 import { nativeResponse } from './fixtures/openai-native-response.ts';
 import { openaiResponse } from './fixtures/openai-response.ts';
-import { isTaskChoiceRequest, syntheticTaskChoiceResponse } from './fixtures/task-choice-wire.ts';
 
 const config = { apiKey: 'fixture-key', model: 'gpt-6-luna', baseUrl: 'https://fixture.invalid/v1', toolMode: 'native' as const };
 const context: AgentContext = { toolPolicy: { publicWeb: 'allowed' }, toolsUsed: [] };
@@ -133,30 +131,6 @@ test('native request timeout does not retry or downgrade', async () => {
   assert.equal(requests, 1);
 });
 
-test('isolated task-resolution resolver works across native and CommandCode without leaking turn state', async () => {
-  const input: TaskChoiceInput = { localQuestion: '这个版本能跑多少任务？', conversation: { history: [] }, evidence: [{ id: 'e1', title: '手册', locator: '正文', text: '专业版12个。', kind: 'local' }] };
-  const ready = { needsClarification: false, task: 'current', question: '', options: [] };
-  const requests: any[] = [];
-  const responses = [
-    nativeResponse([{ id: 'main_search', name: 'local_search', input: { query: '手册' } }]),
-    nativeResponse([{ id: 'resolution', name: 'resolve_task', input: { needsClarification: true, task: 'current', question: '哪个版本？', options: ['入门', '专业'] } }]),
-    nativeResponse([{ id: 'main_finish', name: 'finish', input: { kind: 'unknown' } }]),
-  ];
-  const model = new OpenAIModel({ ...config, promptCache: 'explicit', promptCacheKey: 'MAIN_CACHE_CANARY' }, async (_u, init) => { requests.push(JSON.parse(String(init?.body))); return responses.shift()!; });
-  const turn = model.forTurn();
-  await turn.act('MAIN_TURN_CANARY', [], 1, context);
-  assert.deepEqual(await turn.resolveTask(input), { kind: 'clarify', task: 'current', text: '哪个版本？', options: ['入门', '专业'] });
-  await turn.act('MAIN_TURN_CANARY', [], 2, context);
-  assert.deepEqual(requests[1].tool_choice, { type: 'function', name: 'resolve_task' });
-  assert.equal(requests[1].max_output_tokens, 500);
-  assert.doesNotMatch(JSON.stringify(requests[1]), /MAIN_TURN_CANARY|main_search|MAIN_CACHE_CANARY|function_call_output/);
-  assert.equal(requests[2].input.filter((i: any) => i.type === 'function_call_output' && i.call_id === 'main_search').length, 1);
-  assert.throws(() => parseTaskChoice({ ...ready, question: 'FACT' }, input), ModelFailureError);
-  assert.throws(() => taskChoicePrompt({ ...input, localQuestion: 'x'.repeat(4001) }), ModelFailureError);
-  const cc = new CommandCodeModel(config, async () => Response.json({ choices: [{ message: { content: JSON.stringify(ready) }, finish_reason: 'stop' }] }));
-  assert.deepEqual(await cc.resolveTask(input), { kind: 'ready' });
-});
-
 test('context boundary excludes runtime identity from task data and discards pre-boundary cached context', async () => {
   const requests: any[] = [];
   const model = new OpenAIModel({ ...config, model: 'runtime-model-canary', toolMode: 'json' }, async (_u, init) => { requests.push(JSON.parse(String(init?.body))); return openaiResponse({ kind: 'unknown' }); });
@@ -176,7 +150,6 @@ test('evidence lifetime and memory boundaries keep recalled/preferences bounded 
   let turn = 1;
   const model = new OpenAIModel(config, async (_u, init) => {
     const wire = JSON.parse(String(init?.body));
-    if (isTaskChoiceRequest(wire)) return syntheticTaskChoiceResponse(wire);
     const blocks = wire.input.filter((i: any) => i.role === 'user').flatMap((i: any) => i.content.map((p: any) => JSON.parse(p.text)));
     reqs.push(blocks);
     const control = blocks.findLast((b: any) => b.kind === 'control');
@@ -203,7 +176,7 @@ test('system prompts use XML section tags, avoid single-line walls, and keep Man
   const json = agentInstructions();
   const grounded = groundedMessages('测试', [])[0].content;
 
-  for (const [label, prompt] of [['native', native], ['json', json], ['grounded', grounded], ['taskChoice', taskChoiceInstructions]] as const) {
+  for (const [label, prompt] of [['native', native], ['json', json], ['grounded', grounded]] as const) {
     assert.ok(prompt.includes('<role>') && prompt.includes('</role>'), `${label} missing <role>`);
     assert.ok(prompt.includes('\n'), `${label} must be structured multi-line text`);
   }
@@ -214,6 +187,5 @@ test('system prompts use XML section tags, avoid single-line walls, and keep Man
   assert.ok(json.includes('<protocol>') && !json.includes('<tools>'));
   assert.ok(native.length < 2600, `nativeAgentInstructions too large: ${native.length}`);
   assert.ok(json.length < 3000, `agentInstructions too large: ${json.length}`);
-  assert.ok(taskChoiceInstructions.length < 900, `taskChoiceInstructions too large: ${taskChoiceInstructions.length}`);
   assert.equal(native.includes('不能传空字符串'), false, 'wire empty-string check belongs in tool schema/feedback');
 });

@@ -39,9 +39,6 @@ export function validateTranscript(body: CaptureBody): void {
     if (entry.port === 'act') {
       if ((entry.result as { kind?: string })?.kind === 'invalid') z.object({ kind: z.literal('invalid'), failure: z.unknown().optional() }).strict().parse(entry.result);
       else agentActionSchema.parse(entry.result);
-    } else if (entry.port === 'resolve-task') {
-      if ((entry.result as { kind?: string })?.kind === 'ready') z.object({ kind: z.literal('ready') }).strict().parse(entry.result);
-      else if (agentActionSchema.parse(entry.result).kind !== 'clarify') throw new Error('Invalid captured task choice');
     } else if (entry.port === 'answer') modelResultSchema.parse(entry.result);
     else if (entry.port === 'retrieve') {
       if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'history-list') historyPageSchema.parse(entry.result);
@@ -96,7 +93,6 @@ export async function replayCapture(filename: string): Promise<{ status: 'matche
     const model: AnswerModel = body.agent ? { ...common,
       async answer(question, evidence) { return transcript.consume('answer', { question, evidence }); },
       async act(question, evidence, step, context) { return transcript.consume('act', { question, evidence, step, context }); },
-      async resolveTask(input) { return transcript.consume('resolve-task', input); },
     } : { ...common, async answer(question, evidence) { return transcript.consume('answer', { question, evidence }); } };
     const supplement: Supplement | undefined = body.supplement ? { async retrieve(question, proposedQuery) { return transcript.consume('supplement', { question, ...(proposedQuery !== undefined ? { proposedQuery } : {}) }); } } : undefined;
     const transport: Transport = { async send(question, text) { return transcript.consume('send', { question, text }); } };

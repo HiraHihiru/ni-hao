@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { OpenAIModel, CommandCodeModel } from '../src/model/model.ts';
+import { OpenAIModel, CommandCodeModel, agentInstructions, groundedMessages, nativeAgentInstructions } from '../src/model/model.ts';
 import { ModelFailureError } from '../src/model/model-failure.ts';
 import { managePreferenceInputSchema } from '../src/model/model-schema.ts';
 import { nativeToolIdentity } from '../src/model/model-tools.ts';
 import { modelRequestSettings } from '../src/model/model-settings.ts';
-import { parseTaskChoice, taskChoicePrompt } from '../src/agent/task-resolution.ts';
+import { parseTaskChoice, taskChoiceInstructions, taskChoicePrompt } from '../src/agent/task-resolution.ts';
 import { Assistant } from '../src/agent/assistant.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
 import { PromptTurn } from '../src/agent/prompt-context.ts';
@@ -196,4 +196,24 @@ test('evidence lifetime and memory boundaries keep recalled/preferences bounded 
     assert.equal(first2.filter(b => b.kind === 'evidence' && b.turn !== cur2.turn).length, 0);
     assert.ok(first2.some(b => b.kind === 'confirmed-reply'));
   } finally { store.close(); }
+});
+
+test('system prompts use XML section tags, avoid single-line walls, and keep ManagePreference wire rules in tool schema', () => {
+  const native = nativeAgentInstructions();
+  const json = agentInstructions();
+  const grounded = groundedMessages('测试', [])[0].content;
+
+  for (const [label, prompt] of [['native', native], ['json', json], ['grounded', grounded], ['taskChoice', taskChoiceInstructions]] as const) {
+    assert.ok(prompt.includes('<role>') && prompt.includes('</role>'), `${label} missing <role>`);
+    assert.ok(prompt.includes('\n'), `${label} must be structured multi-line text`);
+  }
+  for (const tag of ['<security>', '<grounding>', '<clarification>', '<output_format>']) {
+    assert.ok(native.includes(tag) && json.includes(tag), `Shared section ${tag} missing`);
+  }
+  assert.ok(native.includes('<tools>') && !native.includes('<protocol>'));
+  assert.ok(json.includes('<protocol>') && !json.includes('<tools>'));
+  assert.ok(native.length < 2600, `nativeAgentInstructions too large: ${native.length}`);
+  assert.ok(json.length < 3000, `agentInstructions too large: ${json.length}`);
+  assert.ok(taskChoiceInstructions.length < 900, `taskChoiceInstructions too large: ${taskChoiceInstructions.length}`);
+  assert.equal(native.includes('不能传空字符串'), false, 'wire empty-string check belongs in tool schema/feedback');
 });

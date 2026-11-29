@@ -131,13 +131,13 @@ test('the exact application-owned source footer is appended only once', async ()
   } finally { f.store.close(); }
 });
 
-test('escaped prose layout is repaired while literal code, quotes, and raw format are preserved', async () => {
+test('escaped prose layout is normalized while literal code, quotes, and raw format are preserved', async () => {
   const prose = actFixture((e, c) => !c.toolsUsed.length
     ? { kind: 'local-search', query: '测试项目' }
-    : { kind: 'answered', text: c.feedback ? '测试项目备份保留19天。\n\n恢复耗时未提及。' : '测试项目备份保留19天。\\n\\n恢复耗时未提及。', evidenceIds: e.map(x => x.id) });
+    : { kind: 'answered', text: '测试项目备份保留19天。\\n\\n恢复耗时未提及。', evidenceIds: e.map(x => x.id) });
   try {
     await prose.app.handle(msgEvent('测试项目备份保留多久？恢复要多久？'));
-    assert.ok(prose.contexts.some(c => c.feedback?.code === 'invalid-action'));
+    assert.equal(prose.contexts.filter(c => c.feedback?.code === 'invalid-action').length, 0);
     assert.doesNotMatch(prose.sent[0]!, /\\n/u);
     assert.match(prose.sent[0]!, /保留19天。\n\n恢复耗时未提及。/u);
   } finally { prose.store.close(); }

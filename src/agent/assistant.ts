@@ -102,12 +102,6 @@ function describeUrlReadFailure(code?: string): string {
   }
 }
 
-function escapedProseLayout(text: string, format?: ReplyFormat): boolean {
-  if (format === 'raw') return false;
-  const prose = text.replace(/```[\s\S]*?```|`[^`]*`|“[^”]*”|「[^」]*」|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/gu, '');
-  return !prose.includes('\n') && prose.includes('\\n\\n');
-}
-
 function mergeEvidence(current: readonly Evidence[], added: readonly Evidence[], budget: { count: number; chars: number } = { count: SEARCH_BUDGET.evidenceCount, chars: SEARCH_BUDGET.evidenceChars }): Evidence[] {
   const merged = new Map<string, Evidence>();
   let used = 0;
@@ -469,12 +463,6 @@ export class Assistant {
               finished = true; return { done: true };
             }
             if (action.kind === 'answered') {
-              if (escapedProseLayout(action.text, action.format)) {
-                if (repair('invalid-action', '事实正文把列表排版写成了字面量反斜线n。请重新生成正文，散文段落和列表使用真正换行；代码、JSON和原文引用保持原样，或仅在用户要求逐字输出时设format为raw。不要自写来源清单，来源由应用追加。')) return { done: false };
-                text = '回答排版未能通过检查，请重新提问。';
-                outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'budget' });
-                finished = true; return { done: true };
-              }
               const valid = hasValidAnswerEvidence(action.text, action.evidenceIds, evidence);
               if (!valid && repair('invalid-citation', '答案引用不合法。只通过evidenceIds引用本轮来源，正文不要写未在已引用来源中出现的链接、cite标记或内部handle；讨论先前回复用contextual conversation及当前replyId。外部事实仍须检索。')) return { done: false };
               if (valid && evidence.length) {

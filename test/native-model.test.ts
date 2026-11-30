@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { OpenAIModel, CommandCodeModel, agentInstructions, groundedMessages, nativeAgentInstructions } from '../src/model/model.ts';
 import { ModelFailureError } from '../src/model/model-failure.ts';
-import { managePreferenceInputSchema } from '../src/model/model-schema.ts';
+import { forgetPreferenceInputSchema, rememberPreferenceInputSchema, updatePreferenceInputSchema } from '../src/model/model-schema.ts';
 import { nativeToolIdentity } from '../src/model/model-tools.ts';
 import { modelRequestSettings } from '../src/model/model-settings.ts';
 import { Assistant } from '../src/agent/assistant.ts';
@@ -42,8 +42,8 @@ test('Assistant sends per-turn public web permission and self_info to native SDK
     assert.equal((await app.handle(msg(1, '/不联网 你好'))).kind, 'replied');
     assert.equal((await app.handle(msg(2, '请搜索，你好'))).kind, 'replied');
     assert.equal((await app.handle(msg(3, '你现在配置的模型是什么？'))).kind, 'replied');
-    assert.deepEqual(requests[0]!.tools.map((t: any) => t.name), ['local_search', 'history_search', 'history_read', 'self_info', 'source_list', 'manage_preference', 'reply_answer', 'reply_clarify', 'reply_chat', 'reply_unknown', 'reply_recalled', 'reply_contextual']);
-    assert.deepEqual(requests[1]!.tools.map((t: any) => t.name), ['local_search', 'public_search', 'history_search', 'history_read', 'read_url', 'self_info', 'source_list', 'manage_preference', 'reply_answer', 'reply_clarify', 'reply_chat', 'reply_unknown', 'reply_recalled', 'reply_contextual']);
+    assert.deepEqual(requests[0]!.tools.map((t: any) => t.name), ['local_search', 'history_search', 'history_read', 'self_info', 'source_list', 'remember_preference', 'update_preference', 'forget_preference', 'reply_answer', 'reply_clarify', 'reply_chat', 'reply_unknown', 'reply_recalled', 'reply_contextual']);
+    assert.deepEqual(requests[1]!.tools.map((t: any) => t.name), ['local_search', 'public_search', 'history_search', 'history_read', 'read_url', 'self_info', 'source_list', 'remember_preference', 'update_preference', 'forget_preference', 'reply_answer', 'reply_clarify', 'reply_chat', 'reply_unknown', 'reply_recalled', 'reply_contextual']);
     assert.deepEqual(requests[2]!.tools.find((t: any) => t.name === 'self_info').parameters.properties.topic.enum, ['runtime', 'preferences', 'capabilities']);
     assert.match(sent[2]!, /gpt-6-luna/);
   } finally { store.close(); }
@@ -104,21 +104,27 @@ test('native citations resolve only current scoped source IDs and avoid duplicat
 });
 
 test('native tool schemas export field descriptions and return targeted repair feedback', async () => {
-  const pref = nativeToolIdentity.find(e => e.name === 'manage_preference')!;
+  const rememberPref = nativeToolIdentity.find(e => e.name === 'remember_preference')!;
+  const updatePref = nativeToolIdentity.find(e => e.name === 'update_preference')!;
+  const forgetPref = nativeToolIdentity.find(e => e.name === 'forget_preference')!;
   const readUrl = nativeToolIdentity.find(e => e.name === 'read_url')!;
-  for (const field of ['operation', 'text', 'id', 'target']) assert.ok((pref.schema as any).properties[field]?.description?.length > 10);
+  assert.ok((rememberPref.schema as any).properties.text?.description?.length > 10);
+  for (const field of ['id', 'text']) assert.ok((updatePref.schema as any).properties[field]?.description?.length > 10);
+  assert.ok((forgetPref.schema as any).properties.target?.description?.length > 10);
   for (const field of ['url', 'offset', 'focus']) assert.ok((readUrl.schema as any).properties[field]?.description?.length > 10);
-  assert.equal(managePreferenceInputSchema.safeParse({ operation: 'remember', text: '使用要点列表' }).success, true);
-  assert.equal(managePreferenceInputSchema.safeParse({ operation: 'remember', text: '使用要点列表', id: '' }).success, false);
+  assert.equal(rememberPreferenceInputSchema.safeParse({ text: '使用要点列表' }).success, true);
+  assert.equal(rememberPreferenceInputSchema.safeParse({ text: '使用要点列表', id: '' }).success, false);
+  assert.equal(updatePreferenceInputSchema.safeParse({ id: 'p-1', text: '使用中文' }).success, true);
+  assert.equal(forgetPreferenceInputSchema.safeParse({ target: 'p-1' }).success, true);
   const { model, requests } = fixture([
-    nativeResponse([{ id: 'bad_pref', name: 'manage_preference', input: { operation: 'remember', text: '使用要点列表', id: '' } }]),
-    nativeResponse([{ id: 'ok_pref', name: 'manage_preference', input: { operation: 'remember', text: '使用要点列表' } }]),
+    nativeResponse([{ id: 'bad_pref', name: 'remember_preference', input: { text: '使用要点列表', id: '' } }]),
+    nativeResponse([{ id: 'ok_pref', name: 'remember_preference', input: { text: '使用要点列表' } }]),
   ]);
   const turn = model.forTurn();
   assert.equal((await turn.act!('以后用要点', [], 1, context)).kind, 'invalid');
   assert.deepEqual(await turn.act!('以后用要点', [], 2, { ...context, lastActionInvalid: true }), { kind: 'manage-preference', operation: 'remember', text: '使用要点列表' });
   const paired = requests[1]?.input.find((i: any) => i.type === 'function_call_output' && i.call_id === 'bad_pref');
-  assert.ok(paired?.output.includes('Invalid arguments for \\"manage_preference\\": id: too_small'));
+  assert.ok(paired?.output.includes('Invalid arguments for \\"remember_preference\\": input: unrecognized_keys'));
 });
 
 test('native request timeout does not retry or downgrade', async () => {
@@ -189,10 +195,12 @@ test('system prompts use XML section tags, avoid single-line walls, and keep Man
   assert.ok(json.length < 2400, `agentInstructions too large: ${json.length}`);
   assert.equal(native.includes('不能传空字符串'), false, 'wire empty-string check belongs in tool schema/feedback');
   assert.equal(native.includes('年假'), false, 'internal-policy examples belong in public_search tool description only');
+  assert.equal(native.includes('现有资料未给出能判定'), false, 'avoid hardcoding exact conflict rubric wording in prompt');
+  assert.equal(native.includes('顺带追问'), false, 'use general clarification principles rather than test-specific phrasing');
 });
 
 test('all native tools export flat object schemas without anyOf and emit safe field-level repair feedback', async () => {
-  assert.equal(nativeToolIdentity.length, 14);
+  assert.equal(nativeToolIdentity.length, 16);
   for (const entry of nativeToolIdentity) {
     assert.equal((entry.schema as any).type, 'object', `${entry.name} root must be object`);
     assert.equal(JSON.stringify(entry.schema).includes('"anyOf"'), false, `${entry.name} schema must not use anyOf`);
@@ -200,7 +208,7 @@ test('all native tools export flat object schemas without anyOf and emit safe fi
   const evidence = [{ id: 'source1', title: 'Fixture', locator: 'fixture', text: 'supported', kind: 'local' as const }];
   const scoped = { ...context, prompt: { turn: 'current', blocks: [{ json: JSON.stringify({ kind: 'control', turn: 'current', evidenceIds: ['current/source1'] }), checkpoint: false }] } };
   const { model, requests } = fixture([
-    nativeResponse([{ id: 'bad_pref', name: 'manage_preference', input: { operation: 'remember', text: 'SECRET_CANARY_TEXT', id: 'SECRET_PREF_CANARY' } }]),
+    nativeResponse([{ id: 'bad_pref', name: 'remember_preference', input: { text: '' } }]),
     nativeResponse([{ id: 'bad_clarify', name: 'reply_clarify', input: { task: 'current', text: 'SECRET_CLARIFY_TEXT', options: ['ONLY_ONE_CANARY'] } }]),
     nativeResponse([{ id: 'bad_handle', name: 'reply_answer', input: { text: 'supported', evidenceIds: ['old/CANARY_SRC'] } }]),
     nativeResponse([{ id: 'bad_tool', name: 'hallucinated_tool', input: { raw: 'SECRET_TOOL_INPUT' } }]),
@@ -218,7 +226,7 @@ test('all native tools export flat object schemas without anyOf and emit safe fi
   const handleOut = outFor('bad_handle');
   const toolOut = outFor('bad_tool');
 
-  assert.ok(prefOut.includes('manage_preference') && prefOut.includes('remember requires text only'));
+  assert.ok(prefOut.includes('remember_preference') && prefOut.includes('text: too_small'));
   assert.ok(clarifyOut.includes('reply_clarify') && clarifyOut.includes('options'));
   assert.ok(handleOut.includes('reply_answer evidenceIds'));
   assert.ok(toolOut.includes('Unknown tool') && toolOut.includes('hallucinated_tool'));

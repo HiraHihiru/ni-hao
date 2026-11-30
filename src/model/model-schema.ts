@@ -20,7 +20,7 @@ export const replyAnswerInputSchema = z.object({
 export const replyClarifyInputSchema = z.object({
   task: z.enum(['current', 'pending']).describe('current starts a new task; pending continues live conversation.pending. Runtime resolves ordinal choices.'),
   text: nonCitationText.describe('Short clarifying question or explanation. Never include URLs, paths, or candidate attribute values.'),
-  options: clarificationOptionsField.describe('Empty [] for open questions, or 2 to 5 distinct self-contained choices keeping version/year/plan numbers.'),
+  options: clarificationOptionsField.describe('Empty [] for open questions, or 2 to 5 distinct self-contained candidate names.'),
 }).strict();
 
 export const replyChatInputSchema = z.object({
@@ -67,16 +67,18 @@ const contextualSchema = z.discriminatedUnion('basis', [
   z.object({ kind: z.literal('contextual'), basis: z.literal('conversation'), replyId: z.string().min(1).max(100), quote: z.string().trim().min(1).max(500), text: z.string().trim().min(1).max(6000), format: replyFormatSchema }).strict(),
 ]);
 
-export const managePreferenceInputSchema = z.object({
-  operation: z.enum(['remember', 'update', 'forget']).describe('Action to perform: "remember" (save a new preference; pass text only), "update" (change an existing preference to a different rule; pass id and text only), or "forget" (delete/revoke/cancel an existing preference; pass target only).'),
-  text: z.string().trim().min(1).max(500).optional().describe('Preference text in the user’s original language. Required for operation="remember" and operation="update"; MUST be omitted for "forget".'),
-  id: z.string().trim().min(1).max(80).optional().describe('Existing preference ID to update. Required ONLY for operation="update"; MUST be omitted for "remember" and "forget".'),
-  target: z.string().trim().min(1).max(500).optional().describe('ID (preferred, from base.preferences) or exact text of the existing preference to remove/revoke. Required ONLY for operation="forget"; MUST be omitted for "remember" and "update".'),
-}).strict().superRefine((val, ctx) => {
-  if (val.operation === 'remember' && (!val.text || val.id || val.target)) ctx.addIssue({ code: 'custom', message: 'remember requires text only' });
-  if (val.operation === 'update' && (!val.id || !val.text || val.target)) ctx.addIssue({ code: 'custom', message: 'update requires id and text' });
-  if (val.operation === 'forget' && (!val.target || val.id || val.text)) ctx.addIssue({ code: 'custom', message: 'forget requires target only' });
-});
+export const rememberPreferenceInputSchema = z.object({
+  text: z.string().trim().min(1).max(500).describe('Expression preference text in the user’s original language.'),
+}).strict();
+
+export const updatePreferenceInputSchema = z.object({
+  id: z.string().trim().min(1).max(80).describe('Existing preference ID from base.preferences to modify.'),
+  text: z.string().trim().min(1).max(500).describe('Updated preference text in the user’s original language.'),
+}).strict();
+
+export const forgetPreferenceInputSchema = z.object({
+  target: z.string().trim().min(1).max(500).describe('Existing preference ID from base.preferences (preferred) or exact text to remove.'),
+}).strict();
 
 const managePreferenceSchema = z.discriminatedUnion('operation', [
   z.object({ kind: z.literal('manage-preference'), operation: z.literal('remember'), text: z.string().trim().min(1).max(500) }).strict(),

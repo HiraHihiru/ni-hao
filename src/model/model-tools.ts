@@ -3,13 +3,15 @@ import { z } from 'zod';
 import type { AgentAction, AgentContext, AgentToolPolicy, Evidence } from '../agent/domain.ts';
 import {
   agentActionSchema,
-  managePreferenceInputSchema,
+  forgetPreferenceInputSchema,
+  rememberPreferenceInputSchema,
   replyAnswerInputSchema,
   replyChatInputSchema,
   replyClarifyInputSchema,
   replyContextualInputSchema,
   replyRecalledInputSchema,
   replyUnknownInputSchema,
+  updatePreferenceInputSchema,
 } from './model-schema.ts';
 import { promptHandle } from '../agent/prompt-context.ts';
 
@@ -19,11 +21,13 @@ export const nativeTools = {
   history_search: tool({ description: 'Recall this user’s confirmed past interactions in the current group (optional epoch-ms after/before; empty query returns recent items). Never use public_search for private history.', inputSchema: z.object({ query: z.string().max(500), after: z.number().int().nonnegative().optional(), before: z.number().int().nonnegative().optional() }).strict(), strict: false }),
   history_read: tool({ description: 'Read full text of a current-turn history ID returned by history_search (keep the full turn prefix).', inputSchema: z.object({ id: z.string().min(1).max(100), offset: z.number().int().min(0).max(20000).optional() }).strict(), strict: false }),
   read_url: tool({ description: 'Read a public URL requested by the user or returned by a current source. To jump directly to a specific topic or section on a long page, pass short keywords or a section heading as focus and omit offset (focus only applies at offset=0). To continue reading sequentially or jump to a known section offset from prior feedback, pass offset and omit focus.', inputSchema: z.object({ url: z.string().min(1).max(2048).describe('Public HTTPS URL from the current user message or an acquired web result.'), offset: z.number().int().min(0).max(48000).optional().describe('Character offset for sequential pagination or jumping to a known section offset. Omit or set 0 when passing focus.'), focus: z.string().trim().min(1).max(200).optional().describe('Optional short keywords or section heading to jump to a specific topic on a long page (applies only when offset is omitted or 0); omit to read sequentially from offset.') }).strict(), strict: false }),
-  self_info: tool({ description: 'Read-only terminal reply for inspecting this assistant’s configured model, runtime metadata, capabilities, or listing saved user preferences. Ends the turn immediately; NEVER call when the user asks to save, update, or forget a preference (call manage_preference directly using IDs already in base.preferences), and NOT for external products, projects, versions, capacity, or concurrency limits.', inputSchema: z.object({ topic: z.enum(['runtime', 'preferences', 'capabilities']) }).strict(), strict: false }),
+  self_info: tool({ description: 'Read-only terminal reply for inspecting this assistant’s own configured model, runtime metadata, capabilities, or listing saved user preferences. Ends the turn immediately; never use for managing preferences (use remember_preference, update_preference, or forget_preference) or answering questions about external products or domain knowledge.', inputSchema: z.object({ topic: z.enum(['runtime', 'preferences', 'capabilities']) }).strict(), strict: false }),
   source_list: tool({ description: 'List the imported-source catalog of the current group only when the user requests that catalog. Does not read document contents or answer factual questions.', inputSchema: z.object({}).strict(), strict: false }),
-  manage_preference: tool({ description: 'Save, update, or forget an expression preference ONLY when the current user explicitly requests managing their own response preference (do not handle explicit preference requests with reply_chat). Preserve preference text in the user’s original language. When the user asks to forget, cancel, or remove a saved preference from base.preferences, call operation="forget" with target set to its id rather than "update". Omit unused fields and never pass empty strings. Never call for ordinary chat, factual questions, or unrequested auto-memory.', inputSchema: managePreferenceInputSchema, strict: false }),
-  reply_answer: tool({ description: 'Deliver a fact-grounded final answer citing current-turn evidenceIds. Only use when the target is unambiguous or explicitly compared; use reply_clarify instead when evidence splits across product versions/lines/plans/regions.', inputSchema: replyAnswerInputSchema, strict: false }),
-  reply_clarify: tool({ description: 'Ask a distinguishing clarifying question (preferred over reply_answer when target is missing/ambiguous or evidence splits across unchosen product versions/lines/plans/regions). Never reveal candidate attribute values in text or options.', inputSchema: replyClarifyInputSchema, strict: false }),
+  remember_preference: tool({ description: 'Save a new expression preference ONLY when the user explicitly asks to remember one. Preserve the user’s original language. Never call for ordinary chat, factual questions, or unrequested auto-memory.', inputSchema: rememberPreferenceInputSchema, strict: false }),
+  update_preference: tool({ description: 'Modify an existing expression preference from base.preferences ONLY when the user explicitly asks to change it. Never use to delete or forget a preference.', inputSchema: updatePreferenceInputSchema, strict: false }),
+  forget_preference: tool({ description: 'Delete or revoke an existing expression preference from base.preferences ONLY when the user explicitly asks to forget, cancel, or remove it (pass its id as target).', inputSchema: forgetPreferenceInputSchema, strict: false }),
+  reply_answer: tool({ description: 'Deliver a fact-grounded final answer citing current-turn evidenceIds when the target is unambiguous or explicitly compared.', inputSchema: replyAnswerInputSchema, strict: false }),
+  reply_clarify: tool({ description: 'Ask a distinguishing clarifying question when the target is ambiguous or splits across unchosen candidates; never reveal candidate attribute values.', inputSchema: replyClarifyInputSchema, strict: false }),
   reply_chat: tool({ description: 'Deliver a non-factual chat reply for greetings, slash-command help, or refusing cross-group/private-secret requests.', inputSchema: replyChatInputSchema, strict: false }),
   reply_unknown: tool({ description: 'End the turn cleanly when no supporting evidence was found or the request asks about an undocumented private team policy.', inputSchema: replyUnknownInputSchema, strict: false }),
   reply_recalled: tool({ description: 'Answer what this user discussed in confirmed prior turns, citing current-turn historyIds.', inputSchema: replyRecalledInputSchema, strict: false }),
@@ -45,7 +49,6 @@ const kinds = {
   read_url: 'read-url',
   self_info: 'self-info',
   source_list: 'source-list',
-  manage_preference: 'manage-preference',
   reply_answer: 'answered',
   reply_clarify: 'clarify',
   reply_chat: 'chat',
@@ -54,8 +57,18 @@ const kinds = {
   reply_contextual: 'contextual',
 } as const;
 
+const preferenceOps = {
+  remember_preference: 'remember',
+  update_preference: 'update',
+  forget_preference: 'forget',
+} as const;
+
 export function nativeAction(name: string, input: unknown): unknown {
-  if (!(name in kinds) || typeof input !== 'object' || input === null || Array.isArray(input)) return undefined;
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return undefined;
+  if (name in preferenceOps) {
+    return { ...input, kind: 'manage-preference', operation: preferenceOps[name as keyof typeof preferenceOps] };
+  }
+  if (!(name in kinds)) return undefined;
   return { ...input, kind: kinds[name as keyof typeof kinds] };
 }
 

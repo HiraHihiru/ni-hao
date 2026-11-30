@@ -139,7 +139,12 @@ export class KnowledgeStore {
 
   sourceCatalog(group: GroupScope): { total: number; titles: string[] } {
     const total = Number(this.db.prepare('SELECT count(*) AS total FROM sources WHERE scope=?').get(group)?.total ?? 0);
-    const titles = this.db.prepare('SELECT title FROM sources WHERE scope=? ORDER BY title,id LIMIT 20').all(group).map(row => String(row.title).replace(/(?:[A-Za-z]:[\\/]|\\\\)[^\s]*/gu, '(本地资料)').replace(/[\r\n\x00-\x1f\u202a-\u202e\u2066-\u2069]/gu, ' ').slice(0, 160));
+    const titles = this.db.prepare('SELECT title FROM sources WHERE scope=? ORDER BY title,id LIMIT 20').all(group).map(row => String(row.title)
+      .replace(/(?:https?|ftp|file):\/\/\S+|mailto:\S+/giu, '(链接已省略)')
+      .replace(/[\uE200-\uE202]|\b[a-f0-9]{16}\/[A-Za-z0-9:_-]+/gu, ' ')
+      .replace(/(?:[A-Za-z]:[\\/]|\\\\)[^\s]*/gu, '(本地资料)')
+      .replace(/[\r\n\x00-\x1f\u202a-\u202e\u2066-\u2069]/gu, ' ')
+      .slice(0, 160));
     return { total, titles };
   }
 

@@ -9,7 +9,7 @@ import type { AgentAction, AgentFeedback, AgentToolPolicy, AnswerModel, Evidence
 import { SEARCH_EXCERPT_LOCATOR } from './domain.ts';
 import { KnowledgeStore } from '../knowledge/store.ts';
 import { parseGroupEvent } from '../onebot/onebot.ts';
-import { hasValidAnswerEvidence, hasValidReferences } from './answer-evidence.ts';
+import { hasSafeContextualText, hasValidAnswerEvidence, hasValidReferences } from './answer-evidence.ts';
 import { memoryScope, memorySnapshotSchema, parseMemoryCommand, renderMemoryResult } from '../memory/memory.ts';
 import type { MemoryCommand, RecallHit } from '../memory/memory.ts';
 import { modelUsageContext } from '../model/model-usage.ts';
@@ -40,6 +40,7 @@ interface AssistantOptions {
   urlReader?: Pick<UrlReader, 'read'>;
   now?: () => number;
   timeZone?: string;
+  rateLimit?: { maxRequests: number; windowMs: number };
 }
 
 async function cancellable<T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -118,6 +119,7 @@ function mergeEvidence(current: readonly Evidence[], added: readonly Evidence[],
 export class Assistant {
   private options: AssistantOptions;
   private sessions = new Map<string, Promise<TurnResult>>();
+  private senderWindows = new Map<string, number[]>();
 
   constructor(options: AssistantOptions) {
     this.options = options;
@@ -127,11 +129,33 @@ export class Assistant {
     return this.options.now?.() ?? Date.now();
   }
 
+  private allowSender(question: Question, now: number): boolean {
+    const limit = this.options.rateLimit;
+    if (!limit || !question.senderId) return true;
+    if (limit.maxRequests <= 0 || limit.windowMs <= 0) return false;
+    const key = `${this.options.selfId}:${question.group}:${question.senderId}`;
+    const cutoff = now - limit.windowMs;
+    const recent = (this.senderWindows.get(key) ?? []).filter(ts => ts > cutoff);
+    if (recent.length >= limit.maxRequests) {
+      this.senderWindows.set(key, recent);
+      return false;
+    }
+    recent.push(now);
+    this.senderWindows.set(key, recent);
+    if (this.senderWindows.size > 1024) {
+      const oldest = this.senderWindows.keys().next().value;
+      if (oldest !== undefined) this.senderWindows.delete(oldest);
+    }
+    return true;
+  }
+
   async handle(raw: unknown, signal?: AbortSignal): Promise<TurnResult> {
     if (signal?.aborted) return { kind: 'ignored' };
     const question = parseGroupEvent(raw, this.options.groups, this.options.selfId);
     if (!question) return { kind: 'ignored' };
-    if (!this.options.store.claim(question, turnContext.getStore()?.body.memoryTime ?? this.clockNow())) return { kind: 'duplicate' };
+    const claimedAt = turnContext.getStore()?.body.memoryTime ?? this.clockNow();
+    if (!this.allowSender(question, claimedAt)) return { kind: 'ignored' };
+    if (!this.options.store.claim(question, claimedAt)) return { kind: 'duplicate' };
     return this.enqueue(question, signal, 'incoming');
   }
 
@@ -236,6 +260,7 @@ export class Assistant {
       commandText = '请在 /不联网 或 /本地 后输入具体问题。';
     }
     const effectiveText = webDirective?.question ? webDirective.question : question.text;
+    const publicWebForbidden = this.options.publicWeb === 'forbidden' || webDirective?.publicWeb === 'forbidden' || conversation.pending?.publicWeb === 'forbidden';
     const resolvedConversation = resolveConversation(effectiveText, conversation);
     const { localQuestion, publicOrigin } = resolvedConversation;
     if (!commandHandled && resolvedConversation.overflow) {
@@ -339,7 +364,7 @@ export class Assistant {
             : '公开检索服务暂时不可用，未取得可用公开资料。';
           return `${publicResult}${local}现有证据不足以回答，无法确认所问答案。`;
         };
-        const toolPolicy: AgentToolPolicy = { publicWeb: this.options.publicWeb === 'forbidden' || webDirective?.publicWeb === 'forbidden' ? 'forbidden' : 'allowed' };
+        const toolPolicy: AgentToolPolicy = { publicWeb: publicWebForbidden ? 'forbidden' : 'allowed' };
         let step = 0;
         let finished = false;
         let feedback: AgentFeedback | undefined;
@@ -431,7 +456,8 @@ export class Assistant {
               text = formatReplyText(action.text, action.kind === 'chat' ? action.format : 'plain');
               outcome({ semantic: action.kind, delivery: 'not-attempted', reason: action.kind === 'clarify' && publicSearchFailed ? 'supplement-error' : 'complete' });
               if (action.kind === 'clarify') {
-                pending = clarificationPending(effectiveText, conversation, resolvedConversation, { ...action, text: text.slice(0, 500) });
+                const keepOffline = this.options.publicWeb === 'forbidden' || webDirective?.publicWeb === 'forbidden' || (action.task === 'pending' && conversation.pending?.publicWeb === 'forbidden');
+                pending = clarificationPending(effectiveText, conversation, resolvedConversation, { ...action, text: text.slice(0, 500), ...(keepOffline ? { publicWeb: 'forbidden' as const } : {}) });
                 if (!pending) {
                   pendingCapacityExceeded = true;
                   text = '澄清内容已超过短会话容量，请重新完整说明问题和已选条件。';
@@ -481,9 +507,13 @@ export class Assistant {
             }
             if (action.kind === 'contextual') {
               const replyId = action.basis === 'conversation' ? action.replyId : undefined;
-              const allowed = action.basis === 'conversation' ? canDiscussReply(action.quote, replies.find(reply => reply.id === replyId), action.text) : action.basis === 'self' ? true : allowContextual(effectiveText, action.basis);
+              const allowed = action.basis === 'conversation'
+                ? canDiscussReply(action.quote, replies.find(reply => reply.id === replyId), action.text)
+                : action.basis === 'self' || action.basis === 'preferences'
+                  ? true
+                  : allowContextual(effectiveText, action.basis) && hasSafeContextualText(action.text, effectiveText);
               if (!allowed) {
-                if (repair('acquisition-required', action.basis === 'conversation' ? '先前回复引用无效或正文包含禁止语法、未在原回复中出现的链接。需要当前replies中的replyId及原文quote，且不得引用未出现过的链接。' : '本地文本来源无效。请按当前任务需求使用对应来源或先检索证据。')) return { done: false };
+                if (repair('acquisition-required', action.basis === 'conversation' ? '先前回复引用无效或正文包含禁止语法、未在原回复中出现的链接。需要当前replies中的replyId及原文quote，且不得引用未出现过的链接。' : '上下文回复无效或包含禁止语法、内部句柄或未在用户原文中出现的链接。请移除未核实链接与内部标记，或按当前任务先检索来源作答。')) return { done: false };
                 text = '无法确认这次回答的依据，请补充需要处理的文本或问题。';
                 outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'citation' });
               } else {
@@ -754,6 +784,11 @@ export class Assistant {
           }
         }
       } else if (answer.kind !== 'answered') {
+        if (publicWebForbidden) {
+          outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'public-policy' });
+          text = '按照你的要求未联网，现有知识不足以回答。';
+          semantic = false;
+        } else {
         outcome({ semantic: 'unknown', delivery: 'not-attempted', reason: supplement ? 'complete' : 'missing-service' });
         if (supplement) {
           started = performance.now();
@@ -783,6 +818,7 @@ export class Assistant {
             outcome({ semantic: answer.kind === 'answered' ? semantic ? 'answered' : 'failed' : 'unknown', delivery: 'not-attempted', reason: semantic ? 'complete' : 'citation' });
           }
         } else { text = `${unknownNotice(effectiveText)}联网补充尚未配置。`; semantic = true; }
+        }
       } else {
         text = render(formatReplyText(answer.text, answer.format), answer.evidenceIds, evidence);
         semantic = hasValidAnswerEvidence(answer.text, answer.evidenceIds, evidence);

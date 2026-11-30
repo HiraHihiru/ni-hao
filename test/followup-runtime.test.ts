@@ -268,3 +268,49 @@ test('canDiscussReply enforces reply, quote, and safe-text invariants without qu
   assert.equal(canDiscussReply('暂时没有更多内容', reply, '未出现链接 https://ungrounded.example/other'), false);
   assert.equal(canDiscussReply('暂时没有更多内容', reply, '内部引用 abcd1234abcd1234/local-1'), false);
 });
+
+test('/不联网 persists across clarify follow-ups (ordinal & natural language) and resets on resolved new turns', async () => {
+  for (const followUp of ['1', '选专业版']) {
+    let stepCalls = 0;
+    const f = fixture((q, e, _step, ctx) => {
+      stepCalls++;
+      if (stepCalls === 1) return { kind: 'clarify', task: 'current', text: '请选择版本。', options: ['专业版', '标准版'] };
+      if (stepCalls === 2) return { kind: 'local-search', query: '专业版' };
+      if (stepCalls === 3 && q.includes('专业版') && ctx.toolPolicy.publicWeb === 'forbidden') return { kind: 'search', query: 'should be blocked' };
+      if (stepCalls === 4) return { kind: 'answered', text: '专业版上限见本地手册。', evidenceIds: e.map(item => item.id) };
+      return { kind: 'unknown' };
+    }, { kind: 'evidence', evidence: [{ id: 'w1', title: 'W', locator: 'web', text: '不应该在禁止联网时拿到', kind: 'web', url: 'https://example.org' }] });
+    try {
+      f.store.importSource(group, { key: 'guide', title: '本地手册', kind: 'local', text: '专业版支持8个并发任务。' });
+      await f.app.handle(event(1, '/不联网 版本限制是多少？'));
+      assert.equal(f.calls[0]!.context.toolPolicy.publicWeb, 'forbidden');
+
+      await f.app.handle(event(2, followUp));
+      assert.equal(f.calls[1]!.context.toolPolicy.publicWeb, 'forbidden');
+      assert.equal(f.searches.length, 0);
+
+      await f.app.handle(event(3, '现在是另一个独立问题了'));
+      assert.equal(f.calls.at(-1)!.context.toolPolicy.publicWeb, 'allowed');
+    } finally { f.store.close(); }
+  }
+});
+
+test('legacy non-act path respects /不联网 and never invokes public supplement', async () => {
+  const store = new KnowledgeStore(':memory:');
+  const sent: string[] = [];
+  let supplementCalls = 0;
+  const app = new Assistant({
+    store,
+    groups: new Set([group]),
+    selfId: '42',
+    model: { async answer() { return { kind: 'unknown' }; } },
+    supplement: { async retrieve() { supplementCalls++; return { kind: 'empty' }; } },
+    transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: '1' }; } },
+  });
+  try {
+    const res = await app.handle(event(1, '/不联网 私有问题'));
+    assert.equal(res.kind, 'replied');
+    assert.equal(supplementCalls, 0);
+    assert.match(sent[0]!, /未联网/u);
+  } finally { store.close(); }
+});

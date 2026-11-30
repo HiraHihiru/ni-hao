@@ -9,6 +9,7 @@ import { KnowledgeStore } from '../src/knowledge/store.ts';
 import { groupScope } from '../src/agent/domain.ts';
 import type { ModelResult, Question, SendResult } from '../src/agent/domain.ts';
 import { DemoAgentModel } from '../src/model/model.ts';
+import { Assistant } from '../src/agent/assistant.ts';
 import { OneBotClient } from '../src/onebot/onebot-client.ts';
 import { startRuntime } from '../src/onebot/runtime.ts';
 
@@ -195,4 +196,108 @@ test('startRuntime shutdown cancels an in-flight answer before closing its datab
     assert.equal(actions, 0);
     assert(!statuses.includes('event-error'));
   } finally { modelAnswer.resolve({ kind: 'unknown' }); await runtime.close(); await f.close(); if (storeOpen) store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('OneBotClient drops queued events beyond maxQueuedEvents and expires stale queued events', async () => {
+  const f = await wsFixture();
+  const statuses: string[] = [];
+  const handled: number[] = [];
+  const blocker = deferred<void>();
+  const client = new OneBotClient({
+    url: f.url,
+    token,
+    maxQueuedEvents: 1,
+    maxEventAgeMs: 1000,
+    onStatus: s => statuses.push(s),
+    onEvent: async raw => {
+      const msg = raw as { message_id: number };
+      handled.push(msg.message_id);
+      if (msg.message_id === 1) await blocker.promise;
+    },
+  });
+  try {
+    await client.connect();
+    const socket = [...f.server.clients][0]!;
+    socket.send(JSON.stringify(mention(1)));
+    socket.send(JSON.stringify(mention(2)));
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.deepEqual(handled, [1]);
+    assert.ok(statuses.includes('event-dropped'));
+    blocker.resolve();
+    await new Promise(resolve => setTimeout(resolve, 40));
+  } finally {
+    blocker.resolve();
+    await client.close();
+    await f.close();
+  }
+
+  const f2 = await wsFixture();
+  const statuses2: string[] = [];
+  const handled2: number[] = [];
+  const blocker2 = deferred<void>();
+  const realDateNow = Date.now;
+  let now = 10_000;
+  Date.now = () => now;
+  const client2 = new OneBotClient({
+    url: f2.url,
+    token,
+    maxQueuedEvents: 4,
+    maxEventAgeMs: 1000,
+    onStatus: s => statuses2.push(s),
+    onEvent: async raw => {
+      const msg = raw as { message_id: number };
+      handled2.push(msg.message_id);
+      if (msg.message_id === 1) await blocker2.promise;
+    },
+  });
+  try {
+    await client2.connect();
+    const socket = [...f2.server.clients][0]!;
+    socket.send(JSON.stringify(mention(1)));
+    socket.send(JSON.stringify(mention(2)));
+    await new Promise(resolve => setTimeout(resolve, 30));
+    now += 2000;
+    blocker2.resolve();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.deepEqual(handled2, [1]);
+    assert.ok(statuses2.includes('event-expired'));
+  } finally {
+    Date.now = realDateNow;
+    blocker2.resolve();
+    await client2.close();
+    await f2.close();
+  }
+});
+
+test('Assistant enforces per-sender rateLimit without touching store or model when exceeded', async () => {
+  const store = new KnowledgeStore(':memory:');
+  let now = 10_000;
+  let modelCalls = 0;
+  const app = new Assistant({
+    store,
+    groups: new Set([groupScope('101')]),
+    selfId: '42',
+    now: () => now,
+    rateLimit: { maxRequests: 2, windowMs: 1000 },
+    model: {
+      async answer() { return { kind: 'unknown' }; },
+      async act() { modelCalls++; return { kind: 'chat', text: 'ok' }; },
+    },
+    transport: { async send() { return { kind: 'confirmed', messageId: 'm1' }; } },
+  });
+  const msgFrom = (user: number, id: number) => ({
+    post_type: 'message', message_type: 'group', self_id: 42, user_id: user, message_id: id, group_id: 101,
+    message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '你好' } }],
+  });
+  try {
+    assert.equal((await app.handle(msgFrom(7, 1))).kind, 'replied');
+    assert.equal((await app.handle(msgFrom(7, 2))).kind, 'replied');
+    assert.equal((await app.handle(msgFrom(7, 3))).kind, 'ignored');
+    assert.equal(store.state('42:101:3'), undefined);
+    assert.equal((await app.handle(msgFrom(8, 4))).kind, 'replied');
+    assert.equal(modelCalls, 3);
+    now += 1500;
+    assert.equal((await app.handle(msgFrom(7, 5))).kind, 'replied');
+    assert.equal(modelCalls, 4);
+  } finally { store.close(); }
 });

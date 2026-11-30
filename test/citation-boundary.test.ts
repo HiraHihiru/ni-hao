@@ -165,3 +165,43 @@ test('QQ prose formatting preserves quoted syntax, code, and model-requested raw
     assert.ok(f.sent[1]!.startsWith(body));
   } finally { f.store.close(); }
 });
+
+test('reply_contextual(creative|user-text) blocks ungrounded links, schemes, paths, markers, and handles', async () => {
+  for (const basis of ['creative', 'user-text'] as const) {
+    for (const unsafeText of [
+      '请看 https://evil.invalid/leak?x=1',
+      '路径 file:///etc/passwd',
+      '下载 ftp://files.invalid/a.zip',
+      '联系 mailto:ops@invalid.example',
+      '引用 \uE200turn0view0\uE201',
+      '句柄 abcd1234abcd1234/local-1',
+    ]) {
+      const f = actFixture(() => ({ kind: 'contextual', basis, text: unsafeText }));
+      try {
+        await f.app.handle(msgEvent('请帮我写一段简短说明'));
+        assert.equal(f.sent[0], '无法确认这次回答的依据，请补充需要处理的文本或问题。');
+        assert.ok(f.contexts.some(c => c.feedback?.code === 'acquisition-required'));
+      } finally { f.store.close(); }
+    }
+  }
+  const safe = actFixture(() => ({ kind: 'contextual', basis: 'user-text', text: '安全改写：说明文字已完成。' }));
+  try {
+    await safe.app.handle(msgEvent('请改写这段文字：今天下午开会。'));
+    assert.equal(safe.sent[0], '安全改写：说明文字已完成。');
+  } finally { safe.store.close(); }
+});
+
+test('sourceCatalog strips URLs, cite markers, and internal handles from titles', () => {
+  const store = new KnowledgeStore(':memory:');
+  try {
+    store.importSource(group, {
+      key: 's1',
+      title: '外部文档 https://evil.example/x file:///etc/a \uE200m0\uE201 abcd1234abcd1234/k1',
+      text: '正文内容。',
+      kind: 'local',
+    });
+    const catalog = store.sourceCatalog(group);
+    assert.equal(catalog.total, 1);
+    assert.doesNotMatch(catalog.titles[0]!, /https?:\/\/|file:\/\/|[\uE200-\uE202]|abcd1234abcd1234\/k1/i);
+  } finally { store.close(); }
+});

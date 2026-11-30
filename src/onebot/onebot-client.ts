@@ -9,6 +9,8 @@ export interface OneBotClientConfig {
   onStatus?: (status: string) => void;
   actionTimeoutMs?: number;
   reconnectMs?: number;
+  maxQueuedEvents?: number;
+  maxEventAgeMs?: number;
 }
 
 type PendingAction = {
@@ -49,11 +51,14 @@ export class OneBotClient implements Transport {
   private readonly onStatus?: (status: string) => void;
   private readonly actionTimeoutMs: number;
   private readonly reconnectMs: number;
+  private readonly maxQueuedEvents: number;
+  private readonly maxEventAgeMs: number;
   private readonly pending = new Map<string, PendingAction>();
   private socket: WebSocket | null = null;
   private attempt: Promise<void> | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private eventQueue: Promise<void> = Promise.resolve();
+  private queuedEvents = 0;
   private nextEcho = 0;
   private openedOnce = false;
   private closed = false;
@@ -63,12 +68,16 @@ export class OneBotClient implements Transport {
     if (!config.token.trim()) throw new Error('OneBot authentication token is required');
     if (config.actionTimeoutMs !== undefined && (!Number.isFinite(config.actionTimeoutMs) || config.actionTimeoutMs <= 0 || config.actionTimeoutMs > 30000)) throw new Error('actionTimeoutMs must be between 1 and 30000');
     if (config.reconnectMs !== undefined && (!Number.isFinite(config.reconnectMs) || config.reconnectMs <= 0 || config.reconnectMs > 60000)) throw new Error('reconnectMs must be between 1 and 60000');
+    if (config.maxQueuedEvents !== undefined && (!Number.isInteger(config.maxQueuedEvents) || config.maxQueuedEvents < 1 || config.maxQueuedEvents > 1000)) throw new Error('maxQueuedEvents must be an integer between 1 and 1000');
+    if (config.maxEventAgeMs !== undefined && (!Number.isFinite(config.maxEventAgeMs) || config.maxEventAgeMs < 1000 || config.maxEventAgeMs > 300000)) throw new Error('maxEventAgeMs must be between 1000 and 300000');
     this.url = checkedUrl(config.url);
     this.token = config.token;
     this.onEvent = config.onEvent;
     this.onStatus = config.onStatus;
     this.actionTimeoutMs = config.actionTimeoutMs ?? 10_000;
     this.reconnectMs = config.reconnectMs ?? 1_000;
+    this.maxQueuedEvents = config.maxQueuedEvents ?? 64;
+    this.maxEventAgeMs = config.maxEventAgeMs ?? 30_000;
   }
 
   connect(): Promise<void> {
@@ -214,7 +223,24 @@ export class OneBotClient implements Transport {
       }
       return;
     }
-    this.eventQueue = this.eventQueue.then(() => this.closed ? undefined : this.onEvent(raw, this.controller.signal)).catch(() => {
+    if (this.queuedEvents >= this.maxQueuedEvents) {
+      this.report('event-dropped');
+      return;
+    }
+    this.queuedEvents++;
+    const enqueuedAt = Date.now();
+    this.eventQueue = this.eventQueue.then(async () => {
+      try {
+        if (this.closed) return;
+        if (Date.now() - enqueuedAt > this.maxEventAgeMs) {
+          this.report('event-expired');
+          return;
+        }
+        await this.onEvent(raw, this.controller.signal);
+      } finally {
+        this.queuedEvents = Math.max(0, this.queuedEvents - 1);
+      }
+    }).catch(() => {
       this.report('event-error');
     });
   }

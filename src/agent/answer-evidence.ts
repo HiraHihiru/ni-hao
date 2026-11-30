@@ -1,6 +1,6 @@
 import type { Evidence } from './domain.ts';
 
-const FORBIDDEN_NON_URL_SYNTAX = /file:\/\/|(?<![A-Za-z0-9+.-])[A-Za-z]:[\\/]|\\\\|[\uE200-\uE202]|\b[a-f0-9]{16}\/[A-Za-z0-9:_-]+/i;
+const FORBIDDEN_NON_URL_SYNTAX = /file:\/\/|ftp:\/\/|mailto:|(?<![A-Za-z0-9+.-])[A-Za-z]:[\\/]|\\\\|[\uE200-\uE202]|\b[a-f0-9]{16}\/[A-Za-z0-9:_-]+/i;
 const RAW_URL = /https?:\/\/[^\s<>"'`，。！？；、（）【】「」《》]+/giu;
 
 function cleanUrl(raw: string): string {
@@ -44,10 +44,14 @@ export function hasValidReferences(text: string, ids: readonly string[], availab
   return ids.length > 0 && ids.every(id => available.has(id)) && !/https?:\/\/|file:\/\/|[A-Za-z]:[\\/]|\\\\|[\uE200-\uE202]|\b[a-f0-9]{16}\/[A-Za-z0-9:_-]+/i.test(text);
 }
 
-export function hasSafeConversationDiscussionText(text: string, replyText: string): boolean {
+export function hasSafeContextualText(text: string, sourceText: string): boolean {
   if (FORBIDDEN_NON_URL_SYNTAX.test(text)) return false;
   const urls = extractUrls(text);
   if (urls.length === 0) return true;
-  const grounded = new Set(extractUrls(replyText));
+  const grounded = new Set(extractUrls(sourceText));
   return urls.every(url => grounded.has(url));
+}
+
+export function hasSafeConversationDiscussionText(text: string, replyText: string): boolean {
+  return hasSafeContextualText(text, replyText);
 }

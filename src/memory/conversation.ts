@@ -7,7 +7,7 @@ export const CONVERSATION_TTL_MS = 15 * 60 * 1000;
 export const CONVERSATION_CAP = 256;
 export const CONVERSATION_CHARS = 8000;
 const pendingOptions = z.array(z.string().trim().min(1).max(160));
-const pendingSchema = z.object({ originalQuestion: z.string().min(1).max(4000), localTask: z.string().min(1).max(4000).optional(), prompt: z.string().min(1).max(500), options: z.union([pendingOptions.length(0), pendingOptions.min(2).max(5)]).refine(values => new Set(values).size === values.length) }).strict();
+const pendingSchema = z.object({ originalQuestion: z.string().min(1).max(4000), localTask: z.string().min(1).max(4000).optional(), prompt: z.string().min(1).max(500), options: z.union([pendingOptions.length(0), pendingOptions.min(2).max(5)]).refine(values => new Set(values).size === values.length), publicWeb: z.literal('forbidden').optional() }).strict();
 export const conversationSchema = z.object({
   history: z.array(z.object({ role: z.enum(['user', 'assistant']), text: z.string().max(6000) }).strict()).max(6),
   pending: pendingSchema.optional(),
@@ -49,9 +49,9 @@ export function resolveConversation(question: string, state: ConversationState):
   };
 }
 
-export function clarificationPending(question: string, state: ConversationState, resolved: ReturnType<typeof resolveConversation>, action: { task: 'current' | 'pending'; text: string; options: string[] }): PendingClarification | undefined {
+export function clarificationPending(question: string, state: ConversationState, resolved: ReturnType<typeof resolveConversation>, action: { task: 'current' | 'pending'; text: string; options: string[]; publicWeb?: 'forbidden' }): PendingClarification | undefined {
   const localTask = resolved.selected ? resolved.localQuestion : action.task === 'pending' && state.pending ? `${state.pending.localTask ?? state.pending.originalQuestion}\n用户补充：${question}` : question;
   if (resolved.overflow || localTask.length > 4000) return undefined;
-  const pending = { originalQuestion: resolved.originalQuestion, ...(localTask !== resolved.originalQuestion ? { localTask } : {}), prompt: action.text.slice(0, 500), options: [...action.options] };
+  const pending = { originalQuestion: resolved.originalQuestion, ...(localTask !== resolved.originalQuestion ? { localTask } : {}), prompt: action.text.slice(0, 500), options: [...action.options], ...(action.publicWeb === 'forbidden' ? { publicWeb: 'forbidden' as const } : {}) };
   return JSON.stringify({ history: [], pending, ...(state.browser ? { browser: state.browser } : {}) }).length <= CONVERSATION_CHARS ? pending : undefined;
 }

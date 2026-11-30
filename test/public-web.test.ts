@@ -244,3 +244,17 @@ test('UrlReader blocks SSRF/credentials, handles cancellation, and failure seria
   assert.doesNotMatch(failureReply(safe), /模型/u);
   assert.equal(sanitizeFailure({ kind: 'supplement', phase: 'unknown', code: 'timeout' }), undefined);
 });
+
+test('SafePublicQuery avoids generic-word and technical-digit false positives while enforcing real DLP', () => {
+  assert.equal(SafePublicQuery.fromProposal('密码是什么意思', '密码含义')?.value(), '密码含义');
+  assert.equal(SafePublicQuery.fromProposal('验证码是什么原理', '验证码原理')?.value(), '验证码原理');
+  assert.equal(SafePublicQuery.fromProposal('JWT token: how to refresh', 'JWT token refresh')?.value(), 'JWT token refresh');
+  assert.equal(SafePublicQuery.fromProposal('GB 50016-2014 防火规范', '建筑设计防火规范')?.value(), '建筑设计防火规范');
+  assert.equal(SafePublicQuery.fromProposal('Anthropic blog', 'Anthropic official blog latest', undefined, ['latest blog post'])?.value(), 'Anthropic official blog latest');
+  assert.equal(SafePublicQuery.fromProposal('Anthropic 博客', 'Anthropic agent 博客', undefined, ['内部博客规范'])?.value(), 'Anthropic agent 博客');
+
+  assert.equal(SafePublicQuery.fromProposal('我的密码 abcde，MCP是什么', 'MCP'), undefined);
+  assert.equal(SafePublicQuery.fromProposal('项目状态', 'api_key=secret'), undefined);
+  assert.equal(SafePublicQuery.fromProposal('Taylor Swift 的近况？', 'Taylor Swift secret_alpha', undefined, ['内部代号 secret_alpha']), undefined);
+  assert.equal(SafePublicQuery.fromProposal('今天天气怎么样', '内部商业机密详情', undefined, ['内部商业机密：暂不对外公布']), undefined);
+});

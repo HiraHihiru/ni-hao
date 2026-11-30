@@ -205,3 +205,9 @@ test('sourceCatalog strips URLs, cite markers, and internal handles from titles'
     assert.doesNotMatch(catalog.titles[0]!, /https?:\/\/|file:\/\/|[\uE200-\uE202]|abcd1234abcd1234\/k1/i);
   } finally { store.close(); }
 });
+
+test('hasValidAnswerEvidence allows verbatim Windows paths from cited evidence while blocking ungrounded paths', () => {
+  const doc: Evidence = { id: 'win1', title: 'Node 指南', locator: '安装章节', text: 'Windows 默认安装路径是 C:\\Program Files\\nodejs 。', kind: 'local' };
+  assert.equal(hasValidAnswerEvidence('Windows 默认路径 C:\\Program Files\\nodejs 。', ['win1'], [doc]), true);
+  assert.equal(hasValidAnswerEvidence('私有路径 C:\\private\\note.txt 。', ['win1'], [doc]), false);
+});

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { OpenAIModel, CommandCodeModel, agentInstructions, groundedMessages, nativeAgentInstructions } from '../src/model/model.ts';
 import { ModelFailureError } from '../src/model/model-failure.ts';
-import { forgetPreferenceInputSchema, rememberPreferenceInputSchema, updatePreferenceInputSchema } from '../src/model/model-schema.ts';
+import { forgetPreferenceInputSchema, rememberPreferenceInputSchema, replyChatInputSchema, updatePreferenceInputSchema } from '../src/model/model-schema.ts';
 import { nativeToolIdentity, normalizeAgentActionDetailed } from '../src/model/model-tools.ts';
 import { modelRequestSettings } from '../src/model/model-settings.ts';
 import { Assistant } from '../src/agent/assistant.ts';
@@ -387,4 +387,16 @@ test('local_search emits structured budget/dedup feedback while keeping intra-tu
     assert.equal(ctrl2.execution.remainingLocalSearches, 2);
     assert.equal(ctrl2.execution.remainingHistorySearches, 2);
   } finally { store.close(); }
+});
+
+test('reply_chat allows slash-command help and HTTP prose while blocking links, paths, and markers', () => {
+  for (const okText of ['请输入 /偏好 查看已保存条目。', 'HTTP: 无状态传输协议', 'HTTPS: 加密传输协议', '可用 /不联网 限制搜索。']) {
+    const parsed = replyChatInputSchema.safeParse({ text: okText });
+    assert.equal(parsed.success, true, okText);
+  }
+  for (const badText of ['请访问 https://evil.example', '参见 www.evil.example', '读取 /etc/passwd', '路径（/etc/passwd）', '密钥 ~/.ssh/id_rsa', 'cite \uE200m0\uE201']) {
+    const parsed = replyChatInputSchema.safeParse({ text: badText });
+    assert.equal(parsed.success, false, badText);
+    if (!parsed.success) assert.equal(parsed.error.issues[0]?.message, 'must not contain URLs, file paths, or internal markers');
+  }
 });

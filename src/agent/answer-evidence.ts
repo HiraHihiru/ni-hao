@@ -1,6 +1,7 @@
 import type { Evidence } from './domain.ts';
 
-const FORBIDDEN_NON_URL_SYNTAX = /file:\/\/|ftp:\/\/|mailto:|(?<![A-Za-z0-9+.-])[A-Za-z]:[\\/]|\\\\|[\uE200-\uE202]|\b[a-f0-9]{16}\/[A-Za-z0-9:_-]+/i;
+const ALWAYS_FORBIDDEN_SYNTAX = /file:\/\/|ftp:\/\/|mailto:|\\\\|[\uE200-\uE202]|\b[a-f0-9]{16}\/[A-Za-z0-9:_-]+/i;
+const WINDOWS_DRIVE_PATH = /(?<![A-Za-z0-9+.-])[A-Za-z]:[\\/][^\s<>"'`，。！？；、（）【】「」《》]*/gu;
 const RAW_URL = /https?:\/\/[^\s<>"'`，。！？；、（）【】「」《》]+/giu;
 
 function cleanUrl(raw: string): string {
@@ -25,9 +26,16 @@ function extractUrls(value: string): string[] {
   return (value.match(RAW_URL) ?? []).map(normalizeUrl);
 }
 
+function hasOnlyGroundedSyntax(text: string, citedTexts: readonly string[]): boolean {
+  if (ALWAYS_FORBIDDEN_SYNTAX.test(text)) return false;
+  const winPaths = text.match(WINDOWS_DRIVE_PATH) ?? [];
+  return winPaths.every(winPath => citedTexts.some(src => src.includes(winPath)));
+}
+
 export function hasValidAnswerEvidence(text: string, ids: readonly string[], evidence: readonly Evidence[]): boolean {
   const byId = new Map(evidence.map(item => [item.id, item]));
-  if (ids.length === 0 || !ids.every(id => byId.has(id)) || FORBIDDEN_NON_URL_SYNTAX.test(text)) return false;
+  if (ids.length === 0 || !ids.every(id => byId.has(id))) return false;
+  if (!hasOnlyGroundedSyntax(text, ids.map(id => byId.get(id)!.text))) return false;
   const textUrls = extractUrls(text);
   if (textUrls.length === 0) return true;
   const grounded = new Set<string>();
@@ -45,7 +53,7 @@ export function hasValidReferences(text: string, ids: readonly string[], availab
 }
 
 export function hasSafeContextualText(text: string, sourceText: string): boolean {
-  if (FORBIDDEN_NON_URL_SYNTAX.test(text)) return false;
+  if (!hasOnlyGroundedSyntax(text, [sourceText])) return false;
   const urls = extractUrls(text);
   if (urls.length === 0) return true;
   const grounded = new Set(extractUrls(sourceText));

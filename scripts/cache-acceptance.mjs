@@ -55,7 +55,8 @@ if (values.live && !process.env.OPENAI_API_KEY) {
           const legacy = blocks.at(-1);
           const ids = control ? control.evidenceIds : legacy.evidence.map(item => item.id);
           const action = ids.length ? { kind: 'answered', text: workload[turn].answer, evidenceIds: ids } : { kind: 'local-search', query: '青枫' };
-          response = wire.tools ? nativeResponse([{ id: `call_${requests.length}`, name: ids.length ? 'finish' : 'local_search', input: ids.length ? action : { query: '青枫' } }]) : openaiResponse(action);
+          const replyInput = { text: workload[turn].answer, evidenceIds: ids };
+          response = wire.tools ? nativeResponse([{ id: `call_${requests.length}`, name: ids.length ? 'reply_answer' : 'local_search', input: ids.length ? replyInput : { query: '青枫' } }]) : openaiResponse(action);
         }
         observation.httpStatus = response.status;
         const body = await response.clone().text();

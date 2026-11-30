@@ -31,8 +31,8 @@ function fixture(responses: Response[]) {
 
 test('Assistant sends per-turn public web permission and self_info to native SDK toolset', async () => {
   const { model, requests } = fixture([
-    nativeResponse([{ id: 'offline', name: 'finish', input: { kind: 'chat', text: '你好。' } }]),
-    nativeResponse([{ id: 'online', name: 'finish', input: { kind: 'chat', text: '你好。' } }]),
+    nativeResponse([{ id: 'offline', name: 'reply_chat', input: { text: '你好。' } }]),
+    nativeResponse([{ id: 'online', name: 'reply_chat', input: { text: '你好。' } }]),
     nativeResponse([{ id: 'self', name: 'self_info', input: { topic: 'runtime' } }]),
   ]);
   const store = new KnowledgeStore(':memory:');
@@ -42,8 +42,8 @@ test('Assistant sends per-turn public web permission and self_info to native SDK
     assert.equal((await app.handle(msg(1, '/不联网 你好'))).kind, 'replied');
     assert.equal((await app.handle(msg(2, '请搜索，你好'))).kind, 'replied');
     assert.equal((await app.handle(msg(3, '你现在配置的模型是什么？'))).kind, 'replied');
-    assert.deepEqual(requests[0]!.tools.map((t: any) => t.name), ['local_search', 'history_search', 'history_read', 'self_info', 'source_list', 'manage_preference', 'finish']);
-    assert.deepEqual(requests[1]!.tools.map((t: any) => t.name), ['local_search', 'public_search', 'history_search', 'history_read', 'read_url', 'self_info', 'source_list', 'manage_preference', 'finish']);
+    assert.deepEqual(requests[0]!.tools.map((t: any) => t.name), ['local_search', 'history_search', 'history_read', 'self_info', 'source_list', 'manage_preference', 'reply_answer', 'reply_clarify', 'reply_chat', 'reply_unknown', 'reply_recalled', 'reply_contextual']);
+    assert.deepEqual(requests[1]!.tools.map((t: any) => t.name), ['local_search', 'public_search', 'history_search', 'history_read', 'read_url', 'self_info', 'source_list', 'manage_preference', 'reply_answer', 'reply_clarify', 'reply_chat', 'reply_unknown', 'reply_recalled', 'reply_contextual']);
     assert.deepEqual(requests[2]!.tools.find((t: any) => t.name === 'self_info').parameters.properties.topic.enum, ['runtime', 'preferences', 'capabilities']);
     assert.match(sent[2]!, /gpt-6-luna/);
   } finally { store.close(); }
@@ -71,8 +71,8 @@ test('JSON SDK receives current policy on consecutive turns and stays distinct f
 test('native SDK pairs retrieval/repair call IDs, rejects multi-call batches, and isolates transcripts', async () => {
   const { model, requests } = fixture([
     nativeResponse([{ id: 'call_search', name: 'local_search', input: { query: 'fixture' } }]),
-    nativeResponse([{ id: 'bad_args', name: 'local_search', input: '{broken' }, { id: 'bad_batch', name: 'finish', input: { kind: 'unknown' } }]),
-    nativeResponse([{ id: 'call_repair', name: 'finish', input: { kind: 'unknown' } }]),
+    nativeResponse([{ id: 'bad_args', name: 'local_search', input: '{broken' }, { id: 'bad_batch', name: 'reply_unknown', input: {} }]),
+    nativeResponse([{ id: 'call_repair', name: 'reply_unknown', input: {} }]),
     nativeResponse([{ id: 'other_turn', name: 'self_info', input: { topic: 'runtime' } }]),
   ]);
   const turn = model.forTurn();
@@ -93,8 +93,8 @@ test('native citations resolve only current scoped source IDs and avoid duplicat
   const evidence = [{ id: 'source1', title: 'Fixture', locator: 'fixture', text: 'supported', kind: 'local' as const }];
   const scoped = { ...context, prompt: { turn: 'current', blocks: [{ json: JSON.stringify({ kind: 'control', turn: 'current', evidenceIds: ['current/source1'] }), checkpoint: false }] } };
   const { model, requests } = fixture([
-    nativeResponse([{ id: 'stale_finish', name: 'finish', input: { kind: 'answered', text: 'supported', evidenceIds: ['old/source1'] } }]),
-    nativeResponse([{ id: 'current_finish', name: 'finish', input: { kind: 'answered', text: 'supported', evidenceIds: ['current/source1'] } }]),
+    nativeResponse([{ id: 'stale_finish', name: 'reply_answer', input: { text: 'supported', evidenceIds: ['old/source1'] } }]),
+    nativeResponse([{ id: 'current_finish', name: 'reply_answer', input: { text: 'supported', evidenceIds: ['current/source1'] } }]),
   ]);
   const turn = model.forTurn();
   assert.equal((await turn.act!('question', evidence, 1, scoped)).kind, 'invalid');
@@ -118,7 +118,7 @@ test('native tool schemas export field descriptions and return targeted repair f
   assert.equal((await turn.act!('以后用要点', [], 1, context)).kind, 'invalid');
   assert.deepEqual(await turn.act!('以后用要点', [], 2, { ...context, lastActionInvalid: true }), { kind: 'manage-preference', operation: 'remember', text: '使用要点列表' });
   const paired = requests[1]?.input.find((i: any) => i.type === 'function_call_output' && i.call_id === 'bad_pref');
-  assert.ok(paired?.output.includes('Invalid manage_preference arguments'));
+  assert.ok(paired?.output.includes('Invalid arguments for \\"manage_preference\\": id: too_small'));
 });
 
 test('native request timeout does not retry or downgrade', async () => {
@@ -154,7 +154,7 @@ test('evidence lifetime and memory boundaries keep recalled/preferences bounded 
     reqs.push(blocks);
     const control = blocks.findLast((b: any) => b.kind === 'control');
     if (!control.evidenceIds.length) return nativeResponse([{ id: `s_${reqs.length}`, name: 'local_search', input: { query: '青枫' } }]);
-    return nativeResponse([{ id: `f_${reqs.length}`, name: 'finish', input: { kind: 'answered', text: '专业版支持8个并发任务。', evidenceIds: control.evidenceIds } }]);
+    return nativeResponse([{ id: `f_${reqs.length}`, name: 'reply_answer', input: { text: '专业版支持8个并发任务。', evidenceIds: control.evidenceIds } }]);
   });
   const app = new Assistant({ store, model, selfId: '42', groups: new Set([group]), transport: { async send() { return { kind: 'confirmed', messageId: `r-${turn}` }; } } });
   try {
@@ -185,7 +185,44 @@ test('system prompts use XML section tags, avoid single-line walls, and keep Man
   }
   assert.ok(native.includes('<tools>') && !native.includes('<protocol>'));
   assert.ok(json.includes('<protocol>') && !json.includes('<tools>'));
-  assert.ok(native.length < 2600, `nativeAgentInstructions too large: ${native.length}`);
-  assert.ok(json.length < 3000, `agentInstructions too large: ${json.length}`);
+  assert.ok(native.length < 2000, `nativeAgentInstructions too large: ${native.length}`);
+  assert.ok(json.length < 2400, `agentInstructions too large: ${json.length}`);
   assert.equal(native.includes('不能传空字符串'), false, 'wire empty-string check belongs in tool schema/feedback');
+  assert.equal(native.includes('年假'), false, 'internal-policy examples belong in public_search tool description only');
+});
+
+test('all native tools export flat object schemas without anyOf and emit safe field-level repair feedback', async () => {
+  assert.equal(nativeToolIdentity.length, 14);
+  for (const entry of nativeToolIdentity) {
+    assert.equal((entry.schema as any).type, 'object', `${entry.name} root must be object`);
+    assert.equal(JSON.stringify(entry.schema).includes('"anyOf"'), false, `${entry.name} schema must not use anyOf`);
+  }
+  const evidence = [{ id: 'source1', title: 'Fixture', locator: 'fixture', text: 'supported', kind: 'local' as const }];
+  const scoped = { ...context, prompt: { turn: 'current', blocks: [{ json: JSON.stringify({ kind: 'control', turn: 'current', evidenceIds: ['current/source1'] }), checkpoint: false }] } };
+  const { model, requests } = fixture([
+    nativeResponse([{ id: 'bad_pref', name: 'manage_preference', input: { operation: 'remember', text: 'SECRET_CANARY_TEXT', id: 'SECRET_PREF_CANARY' } }]),
+    nativeResponse([{ id: 'bad_clarify', name: 'reply_clarify', input: { task: 'current', text: 'SECRET_CLARIFY_TEXT', options: ['ONLY_ONE_CANARY'] } }]),
+    nativeResponse([{ id: 'bad_handle', name: 'reply_answer', input: { text: 'supported', evidenceIds: ['old/CANARY_SRC'] } }]),
+    nativeResponse([{ id: 'bad_tool', name: 'hallucinated_tool', input: { raw: 'SECRET_TOOL_INPUT' } }]),
+    nativeResponse([{ id: 'ok_end', name: 'reply_unknown', input: {} }]),
+  ]);
+  const turn = model.forTurn();
+  for (let s = 1; s <= 4; s++) {
+    assert.equal((await turn.act!('q', evidence, s, scoped)).kind, 'invalid');
+  }
+  assert.deepEqual(await turn.act!('q', evidence, 5, scoped), { kind: 'unknown' });
+
+  const outFor = (callId: string) => requests.slice(1).flatMap(r => r.input).find((i: any) => i.type === 'function_call_output' && i.call_id === callId)?.output as string;
+  const prefOut = outFor('bad_pref');
+  const clarifyOut = outFor('bad_clarify');
+  const handleOut = outFor('bad_handle');
+  const toolOut = outFor('bad_tool');
+
+  assert.ok(prefOut.includes('manage_preference') && prefOut.includes('remember requires text only'));
+  assert.ok(clarifyOut.includes('reply_clarify') && clarifyOut.includes('options'));
+  assert.ok(handleOut.includes('reply_answer evidenceIds'));
+  assert.ok(toolOut.includes('Unknown tool') && toolOut.includes('hallucinated_tool'));
+  for (const out of [prefOut, clarifyOut, handleOut, toolOut]) {
+    assert.doesNotMatch(out, /SECRET_CANARY_TEXT|SECRET_PREF_CANARY|SECRET_CLARIFY_TEXT|ONLY_ONE_CANARY|CANARY_SRC|SECRET_TOOL_INPUT/);
+  }
 });

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { OpenAIModel, CommandCodeModel, agentInstructions, groundedMessages, nativeAgentInstructions } from '../src/model/model.ts';
 import { ModelFailureError } from '../src/model/model-failure.ts';
 import { forgetPreferenceInputSchema, rememberPreferenceInputSchema, updatePreferenceInputSchema } from '../src/model/model-schema.ts';
-import { nativeToolIdentity } from '../src/model/model-tools.ts';
+import { nativeToolIdentity, normalizeAgentActionDetailed } from '../src/model/model-tools.ts';
 import { modelRequestSettings } from '../src/model/model-settings.ts';
 import { Assistant } from '../src/agent/assistant.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
@@ -284,20 +284,53 @@ test('PromptTurn emits every block path referenced by tool descriptions and prom
     path.split('.').reduce<any>((cur, key) => (cur != null && key in cur ? cur[key] : undefined), obj) !== undefined;
 
   for (const [kind, path] of [
-    ['base', 'preferences'],
-    ['round', 'question'],
-    ['round', 'pending'],
     ['context', 'replies'],
-    ['control', 'evidenceIds'],
-    ['control', 'historyIds'],
-    ['control', 'execution.toolPolicy.publicWeb'],
-    ['control', 'execution.currentDate'],
     ['control', 'execution.currentTime'],
     ['control', 'execution.maxSteps'],
     ['control', 'execution.remainingLocalSearches'],
     ['control', 'execution.remainingHistorySearches'],
   ] as const) {
     assert.ok(hasPath(byKind.get(kind), path), `Missing ${kind}.${path} in PromptTurn output`);
+  }
+
+  const hintContext: AgentContext = {
+    ...context,
+    recalled: [{ id: 'h1', question: '旧问', reply: '旧答', confirmedAt: 2, messageId: 'm1', replyMessageId: 'r1', evidenceIds: [], questionOffset: 0, replyOffset: 0 }],
+    prompt: { turn: 'current', blocks: [] },
+  };
+  const errorHints = [
+    normalizeAgentActionDetailed({ kind: 'history-read', id: 'bad/h1' }, [], hintContext).hint,
+    normalizeAgentActionDetailed({ kind: 'answered', text: 'x', evidenceIds: ['bad/e1'] }, [{ id: 'e1', title: 't', locator: 'l', text: 'x', kind: 'local' }], hintContext).hint,
+    normalizeAgentActionDetailed({ kind: 'recalled', text: 'x', historyIds: ['bad/h1'] }, [], hintContext).hint,
+  ];
+  for (const hint of errorHints) assert.equal(typeof hint, 'string');
+
+  const contractCorpus = [
+    nativeAgentInstructions(),
+    ...nativeToolIdentity.flatMap(entry => [entry.description, JSON.stringify(entry.schema)]),
+    ...errorHints.filter((h): h is string => Boolean(h)),
+  ].join('\n');
+  const extractedRefs = new Set<string>();
+  for (const match of contractCorpus.matchAll(/\b(base|round|context|control|conversation|execution)\.([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*)/g)) {
+    extractedRefs.add(`${match[1]}.${match[2]}`);
+  }
+  for (const anchor of [
+    'base.preferences',
+    'round.question',
+    'round.pending',
+    'control.evidenceIds',
+    'control.historyIds',
+    'execution.toolPolicy.publicWeb',
+    'execution.currentDate',
+  ]) {
+    assert.ok(extractedRefs.has(anchor), `Expected ${anchor} to be extracted from tool/prompt contract corpus`);
+  }
+  for (const ref of extractedRefs) {
+    const dot = ref.indexOf('.');
+    const root = ref.slice(0, dot);
+    const subpath = ref.slice(dot + 1);
+    const target = root === 'execution' ? byKind.get('control')?.execution : byKind.get(root);
+    assert.ok(hasPath(target, subpath), `Referenced block path "${ref}" does not exist in PromptTurn output`);
   }
 });
 

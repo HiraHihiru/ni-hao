@@ -14,7 +14,7 @@ Date.now = () => wallNow() + timeOffset;
 let session, lastId = 0;
 const copy = value => JSON.parse(JSON.stringify(value));
 function fixtureModel(def, bad) {
-  return { async resolveTask() { return { kind: 'ready' }; }, async answer() { return { kind: 'unknown' }; }, async act(_question, evidence, step) {
+  return { async answer() { return { kind: 'unknown' }; }, async act(_question, evidence, step) {
     if (bad) return { kind: 'source-list' };
     if ((def.id === 'repeated-clarification' && session.turns.length < 2) || def.id === 'expired-context') return { kind: 'clarify', task: def.id === 'repeated-clarification' && session.turns.length === 1 ? 'pending' : 'current', text: '你指的是哪个版本？', options: ['标准版', '高级版'] };
     if (def.id === 'cross-group-isolation' && session.turns.length === 1) return step === 1 ? { kind: 'local-search', query: '青枫标准版并发任务' } : { kind: 'chat', text: '当前群没有相关资料，无法确认。' };
@@ -40,10 +40,10 @@ function liveModel() {
   return new ConfiguredModel({ apiKey, model: identity.model, baseUrl: openai ? process.env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1' : process.env.COMMANDCODE_BASE_URL ?? 'https://api.commandcode.ai/provider/v1', ...modelRequestSettings(process.env) });
 }
 function recordModel(model) {
-  if (typeof model.answer !== 'function' || (model.act !== undefined && (typeof model.act !== 'function' || typeof model.resolveTask !== 'function'))) throw new Error('Invalid model contract');
+  if (typeof model.answer !== 'function' || (model.act !== undefined && typeof model.act !== 'function')) throw new Error('Invalid model contract');
   const wrapped = { publicInfo: model.publicInfo, promptIdentity: model.promptIdentity };
-  for (const method of ['answer', 'act', 'resolveTask']) if (model[method]) wrapped[method] = async (...args) => {
-    const call = { method: method === 'resolveTask' ? 'resolve-task' : method, ...(method === 'resolveTask' ? { input: copy(args[0]) } : { question: args[0], evidence: copy(args[1]), ...(method === 'act' ? { step: args[2], context: copy(args[3]) } : {}) }), durationMs: 0 };
+  for (const method of ['answer', 'act']) if (model[method]) wrapped[method] = async (...args) => {
+    const call = { method, question: args[0], evidence: copy(args[1]), ...(method === 'act' ? { step: args[2], context: copy(args[3]) } : {}), durationMs: 0 };
     session.current.modelCalls.push(call);
     const started = performance.now();
     try { const result = await model[method](...args); call.result = copy(result); return result; }
@@ -52,7 +52,7 @@ function recordModel(model) {
   };
   if (model.forTurn) wrapped.forTurn = () => {
     const turn = model.forTurn();
-    if (model.act && (typeof turn.act !== 'function' || typeof turn.resolveTask !== 'function')) throw new Error('Invalid turn model contract');
+    if (model.act && typeof turn.act !== 'function') throw new Error('Invalid turn model contract');
     return recordModel(turn);
   };
   return wrapped;
@@ -83,7 +83,7 @@ async function request(kind, payload) {
         session.current.toolCalls.push({ kind: 'search', question, query, result });
         return result;
       } } });
-    return { schemaVersion: 1, pid: process.pid, mode: payload.mode, publicInfo: model.publicInfo, promptIdentity: model.promptIdentity, taskChoice: 'required-after-valid-answer-v1' };
+    return { schemaVersion: 1, pid: process.pid, mode: payload.mode, publicInfo: model.publicInfo, promptIdentity: model.promptIdentity };
   }
   if (!session) throw new Error('protocol');
   if (kind === 'turn') {

@@ -1,69 +1,85 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
 import { groupScope } from '../src/agent/domain.ts';
+import { importQa, importLinks } from '../src/knowledge/importer.ts';
+import { importNotionSnapshot, type NotionSnapshot, type NotionSnapshotPage } from '../src/knowledge/notion-snapshot.ts';
+import { PublicHttpFetcher, type HttpDial } from '../src/knowledge/public-web.ts';
 
-test('a specific list heading retrieves its adjacent answer instead of broad overview paragraphs', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'retrieval-list-'));
-  const store = new KnowledgeStore(join(directory, 'store.sqlite'));
-  const group = groupScope('101');
+const PAGE_ID = '0123456789abcdef0123456789abcdef';
+const OTHER_ID = 'fedcba9876543210fedcba9876543210';
+const DASHED_ID = `${PAGE_ID.slice(0, 8)}-${PAGE_ID.slice(8, 12)}-${PAGE_ID.slice(12, 16)}-${PAGE_ID.slice(16, 20)}-${PAGE_ID.slice(20)}`;
+const GROUP = groupScope('101');
+
+function notionPage(overrides: Partial<NotionSnapshotPage> = {}): NotionSnapshotPage {
+  return { id: PAGE_ID, title: 'Agent memory 说明', url: `https://app.notion.com/p/${PAGE_ID}`, lastEditedAt: '2024-05-01T10:00:00.000Z', markdown: '## 长期记忆\n\n长期记忆保存跨会话信息。', ...overrides };
+}
+
+function writeSnapshot(dir: string, name: string, pages: NotionSnapshotPage[], fetchedAt = '2024-05-02T00:00:00.000Z'): string {
+  const file = join(dir, name);
+  const value: NotionSnapshot = { version: 1, fetchedAt, pages };
+  writeFileSync(file, JSON.stringify(value));
+  return file;
+}
+
+test('list heading retrieves its adjacent answer and isolates groups', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'retrieval-list-'));
+  const store = new KnowledgeStore(join(dir, 'store.sqlite'));
   try {
-    store.importSource(group, { key: 'evaluation', title: '某公司 Agent 评测体系：四模块与迭代', kind: 'local', text: [
-      '# 评测体系介绍',
-      ...Array.from({ length: 6 }, (_, i) => `Agent 评测体系介绍 ${i}：根据实践，知识库需要可靠评测，这是什么以及如何迭代。`),
-      '# 总纲', '<b>四个模块</b>', '- 观测基建\n- 离线评测\n- 在线质量与监控\n- 案例挖掘与归因',
-      '# 另一个章节', '邻接但不同章节的资料不应合并。',
-    ].join('\n\n') });
+    store.importSource(GROUP, {
+      key: 'evaluation', title: '某公司 Agent 评测体系：四模块与迭代', kind: 'local',
+      text: ['# 评测体系介绍', ...Array.from({ length: 6 }, (_, i) => `Agent 评测体系介绍 ${i}：根据实践，知识库需要可靠评测，这是什么以及如何迭代。`),
+        '# 总纲', '<b>四个模块</b>', '- 观测基建\n- 离线评测\n- 在线质量与监控\n- 案例挖掘与归因', '# 另一个章节', '邻接但不同章节的资料不应合并。'].join('\n\n'),
+    });
     store.importSource(groupScope('102'), { key: 'private', title: '四个模块', text: 'PRIVATE_OTHER_GROUP', kind: 'local' });
-    const result = store.retrieve(group, '根据知识库，某公司 Agent 评测体系的四个模块分别是什么', 1);
+    const result = store.retrieve(GROUP, '根据知识库，某公司 Agent 评测体系的四个模块分别是什么', 1);
     assert.equal(result.length, 1);
     for (const term of ['观测基建', '离线评测', '在线质量与监控', '案例挖掘与归因']) assert.match(result[0]!.text, new RegExp(term));
     assert.match(result[0]!.locator, /总纲 · 行 \d+-\d+/);
     assert.doesNotMatch(result[0]!.text, /PRIVATE_OTHER_GROUP|不同章节/);
-  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('source upsert persists new content without duplicate or cross-group chunks', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'store-test-'));
-  const filename = join(directory, 'store.sqlite');
-  const group = groupScope('101');
+  const dir = mkdtempSync(join(tmpdir(), 'store-test-'));
+  const filename = join(dir, 'store.sqlite');
   let store = new KnowledgeStore(filename);
   try {
     const input = { key: 'guide', title: 'Agent memory', text: '# Memory\n\n短期上下文用于当前会话。', kind: 'local' as const };
-    assert.equal(store.importSource(group, input).kind, 'imported');
-    assert.equal(store.importSource(group, input).kind, 'unchanged');
-    assert.equal(store.importSource(group, { ...input, text: '# Memory\n\n长期记忆保存跨会话信息。' }).kind, 'updated');
+    assert.equal(store.importSource(GROUP, input).kind, 'imported');
+    assert.equal(store.importSource(GROUP, input).kind, 'unchanged');
+    assert.equal(store.importSource(GROUP, { ...input, text: '# Memory\n\n长期记忆保存跨会话信息。' }).kind, 'updated');
     store.close(); store = new KnowledgeStore(filename);
-    assert.match(store.retrieve(group, '长期记忆')[0]!.text, /跨会话/);
-    assert.equal(store.retrieve(group, '短期上下文').length, 0);
+    assert.match(store.retrieve(GROUP, '长期记忆')[0]!.text, /跨会话/);
+    assert.equal(store.retrieve(GROUP, '短期上下文').length, 0);
     assert.equal(store.retrieve(groupScope('102'), '长期记忆').length, 0);
-    assert.throws(() => store.importSource(group, { ...input, text: '# Empty\n\n' }));
-    assert.equal(store.retrieve(group, '长期记忆').length, 1);
-  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+    assert.throws(() => store.importSource(GROUP, { ...input, text: '# Empty\n\n' }));
+    assert.equal(store.retrieve(GROUP, '长期记忆').length, 1);
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('adjacent context stays within the local-plus-web evidence budget', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'retrieval-budget-'));
-  const store = new KnowledgeStore(join(directory, 'store.sqlite'));
+  const dir = mkdtempSync(join(tmpdir(), 'retrieval-budget-'));
+  const store = new KnowledgeStore(join(dir, 'store.sqlite'));
   try {
-    const group = groupScope('101');
-    store.importSource(group, { key: 'long', title: 'Agent context', kind: 'local', text: '# Context\n\n' + Array.from({ length: 8 }, (_, i) => `Agent context ${i} ` + '说明'.repeat(400)).join('\n\n') });
-    const evidence = store.retrieve(group, 'Agent context', 4);
+    store.importSource(GROUP, { key: 'long', title: 'Agent context', kind: 'local', text: '# Context\n\n' + Array.from({ length: 8 }, (_, i) => `Agent context ${i} ` + '说明'.repeat(400)).join('\n\n') });
+    const evidence = store.retrieve(GROUP, 'Agent context', 4);
     assert.equal(evidence.length, 4);
     assert(evidence.every(item => item.text.length <= 1200));
     assert(evidence.reduce((sum, item) => sum + item.text.length, 0) + 5 * 6000 <= 48000);
-  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('restart recovers processing once and never retries an ambiguous send', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'ledger-test-'));
-  const filename = join(directory, 'store.sqlite');
+  const dir = mkdtempSync(join(tmpdir(), 'ledger-test-'));
+  const filename = join(dir, 'store.sqlite');
   let store = new KnowledgeStore(filename);
   try {
-    const q = { key: '42:101:1', group: groupScope('101'), messageId: '1', text: 'memory' };
+    const q = { key: '42:101:1', group: GROUP, messageId: '1', text: 'memory' };
     assert(store.claim(q)); assert(!store.claim(q));
     assert(!store.transition(q.key, 'processing', 'sent'));
     const sending = { ...q, key: '42:101:2', messageId: '2' };
@@ -74,5 +90,106 @@ test('restart recovers processing once and never retries an ambiguous send', () 
     assert.equal(store.recover().length, 0);
     assert.equal(store.state(q.key), 'failed');
     assert(!store.claim(q)); assert(!store.claim(sending));
-  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('curated Q&A and link imports update knowledge, block private links, and reject empty inputs', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'import-test-'));
+  const store = new KnowledgeStore(join(dir, 'db.sqlite'));
+  const qaFile = join(dir, 'qa.json');
+  const linksFile = join(dir, 'links.txt');
+  let requests = 0;
+  const dial: HttpDial = (_options, callback) => ({ once() {}, destroy() {}, end() {
+    requests++;
+    queueMicrotask(() => callback({ statusCode: 200, headers: { 'content-type': 'text/html' }, body: (async function* () { yield new TextEncoder().encode('<title>Agent memory guide</title><p>网页长期记忆说明。</p>'); })(), destroy() {} }));
+  } });
+  const fetcher = PublicHttpFetcher.forTesting(async () => [{ address: '93.184.216.34', family: 4 }], dial);
+  try {
+    writeFileSync(qaFile, JSON.stringify([{ question: 'Agent memory 如何实现？', answer: '长期记忆保存跨会话信息。', origin: '公开讨论 A' }]));
+    assert.equal(importQa(store, GROUP, qaFile).kind, 'imported');
+    writeFileSync(qaFile, JSON.stringify([{ question: 'Agent memory 如何实现？', answer: '新的长期记忆说明。', origin: '公开讨论 B' }]));
+    assert.equal(importQa(store, GROUP, qaFile).kind, 'updated');
+    const qaText = JSON.stringify(store.retrieve(GROUP, 'memory'));
+    assert.match(qaText, /公开讨论 B/); assert(!qaText.includes('公开讨论 A'));
+    writeFileSync(qaFile, JSON.stringify([{ question: 'bad', answer: '' }]));
+    assert.throws(() => importQa(store, GROUP, qaFile));
+
+    writeFileSync(linksFile, 'https://example.org/guide\nhttps://127.0.0.1/private\n');
+    const links = await importLinks(store, GROUP, linksFile, fetcher);
+    assert.equal(links.failed, 1); assert.equal(requests, 1);
+    const linkHit = store.retrieve(GROUP, '网页长期记忆');
+    assert.equal(linkHit[0]!.url, 'https://example.org/guide');
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Notion in-process import is idempotent, replaces updated chunks, isolates groups, and keeps canonical metadata', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'notion-import-'));
+  const store = new KnowledgeStore(join(dir, 'knowledge.sqlite'));
+  try {
+    const first = importNotionSnapshot(store, GROUP, writeSnapshot(dir, 'first.json', [notionPage({ markdown: '## 长期记忆\n\nlegacy-alpha-token 保存跨会话信息。' })]));
+    assert.equal(first.failed, 0);
+    assert.equal(first.pages[0]!.kind, 'imported');
+    const second = importNotionSnapshot(store, GROUP, writeSnapshot(dir, 'alias.json', [notionPage({ url: `https://www.notion.so/Team/Agent-memory-${DASHED_ID}`, markdown: '## 长期记忆\n\nlegacy-alpha-token 保存跨会话信息。' })], '2035-01-01T00:00:00.000Z'));
+    assert.equal(second.pages[0]!.kind, 'unchanged');
+    assert.equal(second.pages[0]!.sourceId, first.pages[0]!.sourceId);
+    const updated = importNotionSnapshot(store, GROUP, writeSnapshot(dir, 'update.json', [notionPage({ markdown: '## 变更\n\ncurrent-beta-token 新内容。' })], '2030-12-31T23:59:59.000Z'));
+    assert.equal(updated.pages[0]!.kind, 'updated');
+    assert.equal(store.retrieve(GROUP, 'legacy-alpha-token').length, 0);
+    assert.equal(store.retrieve(groupScope('102'), 'current-beta-token').length, 0);
+    const evidence = store.retrieve(GROUP, 'current-beta-token');
+    assert.equal(evidence.length, 1);
+    assert.equal(evidence[0]!.url, `https://app.notion.com/p/${PAGE_ID}`);
+    const meta = store.retrieve(GROUP, '最后编辑').map(i => i.text).join('\n');
+    assert.match(meta, /最后编辑：2024-05-01T10:00:00\.000Z/);
+    assert(!meta.includes('2030-12-31'));
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Notion validation rejects deceptive URLs, duplicates, and unsafe content atomically', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'notion-invalid-'));
+  const store = new KnowledgeStore(join(dir, 'knowledge.sqlite'));
+  try {
+    assert.throws(() => importNotionSnapshot(store, GROUP, writeSnapshot(dir, 'two.json', [
+      notionPage({ markdown: '## 第一页\n\natomic-token 内容。' }),
+      notionPage({ id: OTHER_ID, url: `https://app.notion.com/p/${OTHER_ID}`, title: '', markdown: '## 第二页\n\nsecond-token 内容。' }),
+    ])), /Invalid Notion page title/);
+    assert.equal(store.retrieve(GROUP, 'atomic-token').length, 0);
+    assert.throws(() => importNotionSnapshot(store, GROUP, writeSnapshot(dir, 'dup.json', [
+      notionPage({ markdown: '## 重复\n\ndup-token 内容。' }),
+      notionPage({ id: DASHED_ID, url: `https://www.notion.so/Other-${DASHED_ID}`, markdown: '## 重复\n\ndup-2 内容。' }),
+    ])), /Duplicate Notion page id/);
+    assert.equal(store.retrieve(GROUP, 'dup-token').length, 0);
+    const badPages: NotionSnapshotPage[] = [
+      notionPage({ url: `https://app.notion.com.evil.example/p/${PAGE_ID}` }),
+      notionPage({ url: `https://www.notion.so/Page-${OTHER_ID}` }),
+      notionPage({ url: `https://app.notion.com/p/${PAGE_ID}?pvs=4` }),
+      notionPage({ url: `https://user:pass@app.notion.com/p/${PAGE_ID}` }),
+      notionPage({ url: `https://app.notion.com/p/${PAGE_ID}#` }),
+      notionPage({ title: 'x'.repeat(161) }),
+      notionPage({ markdown: '## 只有标题\n\n### 仍然只有标题' }),
+      notionPage({ lastEditedAt: '2024-02-31T00:00:00.000Z' }),
+    ];
+    badPages.forEach((p, idx) => assert.throws(() => importNotionSnapshot(store, GROUP, writeSnapshot(dir, `bad-${idx}.json`, [p]))));
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Notion per-page write failure reports the failed page and keeps the successful page', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'notion-partial-'));
+  const dbPath = join(dir, 'knowledge.sqlite');
+  const store = new KnowledgeStore(dbPath);
+  const triggerDb = new DatabaseSync(dbPath);
+  try {
+    triggerDb.exec("CREATE TRIGGER reject_synthetic_page_write BEFORE INSERT ON sources WHEN NEW.title = '拒绝写入的页面' BEGIN SELECT RAISE(ABORT, 'synthetic write rejected'); END;");
+    triggerDb.close();
+    const report = importNotionSnapshot(store, GROUP, writeSnapshot(dir, 'partial.json', [
+      notionPage({ markdown: '## 成功\n\npartial-success-token 内容。' }),
+      notionPage({ id: OTHER_ID, url: `https://app.notion.com/p/${OTHER_ID}`, title: '拒绝写入的页面', markdown: '## 失败\n\npartial-failure-token 内容。' }),
+    ]));
+    assert.equal(report.failed, 1);
+    assert.deepEqual(report.failures, [{ pageId: OTHER_ID, error: 'source-write-failed' }]);
+    assert.equal(report.pages.length, 1);
+    assert.equal(report.pages[0]!.pageId, PAGE_ID);
+    assert(store.retrieve(GROUP, 'partial-success-token').length > 0);
+    assert.equal(store.retrieve(GROUP, 'partial-failure-token').length, 0);
+  } finally { try { triggerDb.close(); } catch {} store.close(); rmSync(dir, { recursive: true, force: true }); }
 });

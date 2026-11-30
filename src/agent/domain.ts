@@ -85,13 +85,6 @@ export interface AgentContext {
   replies?: readonly ConversationReply[];
 }
 
-export interface TaskChoiceInput {
-  localQuestion: string;
-  conversation: Pick<import('../memory/conversation.ts').ConversationState, 'history' | 'pending'>;
-  evidence: readonly Evidence[];
-}
-export type TaskChoice = { kind: 'ready' } | Extract<AgentAction, { kind: 'clarify' }>;
-
 interface ModelInfo {
   readonly promptIdentity?: string;
   readonly publicInfo?: PublicModelInfo;
@@ -100,12 +93,10 @@ interface ModelInfo {
 export interface AgentAnswerModel extends ModelInfo {
   forTurn?(): AgentAnswerModel;
   act(question: string, evidence: readonly Evidence[], step: number, context: AgentContext, signal?: AbortSignal): Promise<AgentAction>;
-  resolveTask(input: TaskChoiceInput, signal?: AbortSignal): Promise<TaskChoice>;
 }
 export interface LegacyAnswerModel extends ModelInfo {
   forTurn?(): LegacyAnswerModel;
   act?: never;
-  resolveTask?: never;
 }
 export type AnswerModel = AgentAnswerModel | LegacyAnswerModel;
 
@@ -131,7 +122,7 @@ export interface Supplement {
   retrieve(question: string, proposedQuery?: string, signal?: AbortSignal, seenCandidates?: Set<string>, publicContext?: readonly string[], privateContext?: readonly string[]): Promise<SupplementResult>;
 }
 
-export type TraceStage = 'retrieval' | 'model' | 'task-resolution' | 'supplement' | 'send';
+export type TraceStage = 'retrieval' | 'model' | 'supplement' | 'send';
 export type TraceResult = 'started' | 'ok' | 'empty' | 'denied' | 'invalid' | 'failed' | 'cancelled' | 'rejected' | 'confirmed' | 'uncertain' | 'answered' | 'need-more' | 'unknown';
 export type TraceErrorCategory = 'retrieval' | 'model' | 'supplement' | 'send' | 'citation' | 'cancelled';
 export interface TraceEvent {

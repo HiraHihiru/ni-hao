@@ -39,36 +39,29 @@ export function hasPrivateCredential(value: string): boolean {
   return /[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|\b(?:tvly|sk|key)[-_][A-Za-z0-9_-]{8,}\b|\b(?:api[_ -]?key|access[_ -]?token|token|password|secret|credential)\s*(?:is\s+|[:=]\s*)\S+|\b(?:token|password|secret|credential)\s+(?=[A-Za-z0-9_-]{8,}\b)(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]+|\bbearer\s+(?!token\b)[A-Za-z0-9._~+/-]{8,}|(?:密码|验证码|密钥|口令|令牌)(?:\s*(?:是|为|[:：=])\s*|\s+)\S+/iu.test(value);
 }
 
-const OVERLAP_STOPWORDS = new Set(["the", "and", "for", "with", "how", "what", "why", "who", "when", "where", "are", "is"]);
+const PRIVATE_ASCII_STOPWORDS = new Set(["the", "and", "for", "with", "how", "what", "why", "who", "when", "where", "are", "is"]);
 
-function proposalTokens(value: string): string[] {
-  return value
-    .toLocaleLowerCase()
-    .split(/[\s./\-_,，。！？；：、()（）[\]【】「」《》"'`]+/u)
-    .filter(Boolean);
-}
-
-function hasQuestionOverlap(tokens: readonly string[], normalizedQuestion: string): boolean {
-  const questionAscii = normalizedQuestion.match(/[a-z0-9]{2,}/gu) ?? [];
-  const asciiMatches = (token: string): boolean => {
-    if (OVERLAP_STOPWORDS.has(token)) return false;
-    if (normalizedQuestion.includes(token)) return true;
-    return token.length >= 4 && questionAscii.some(q => q.length >= 4 && (token.startsWith(q) || q.startsWith(token)));
-  };
-  for (const token of tokens) {
-    if (token.length < 2) continue;
-    if (/^[a-z0-9]+$/u.test(token)) {
-      if (asciiMatches(token)) return true;
-      continue;
-    }
-    for (const run of token.match(/\p{Script=Han}{2,}/gu) ?? []) {
-      if (normalizedQuestion.includes(run)) return true;
-      for (let i = 0; i <= run.length - 2; i++) {
-        if (normalizedQuestion.includes(run.slice(i, i + 2))) return true;
+function leaksPrivateContext(
+  query: string,
+  normalizedQuestionText: string,
+  publicContext: readonly string[] | undefined,
+  privateContext: readonly string[],
+): boolean {
+  const publicAllowLower = [normalizedQuestionText, ...(publicContext ?? [])].join("\n").toLocaleLowerCase();
+  const privateJoined = privateContext.join("\n").toLocaleLowerCase();
+  const privateOnlyAscii = new Set<string>();
+  for (const token of privateJoined.match(/[a-z0-9][a-z0-9_-]{2,}/giu) ?? []) {
+    if (!PRIVATE_ASCII_STOPWORDS.has(token) && !publicAllowLower.includes(token)) privateOnlyAscii.add(token);
+  }
+  const queryAscii = query.toLocaleLowerCase().match(/[a-z0-9][a-z0-9_-]{2,}/giu) ?? [];
+  if (queryAscii.some(token => privateOnlyAscii.has(token))) return true;
+  for (const han of query.match(/\p{Script=Han}{2,}/gu) ?? []) {
+    if (!publicAllowLower.includes(han) && privateJoined.includes(han)) return true;
+    if (han.length >= 4) {
+      for (let i = 0; i <= han.length - 3; i++) {
+        const tri = han.slice(i, i + 3);
+        if (!publicAllowLower.includes(tri) && privateJoined.includes(tri)) return true;
       }
-    }
-    for (const ascii of token.match(/[a-z0-9]{2,}/gu) ?? []) {
-      if (asciiMatches(ascii)) return true;
     }
   }
   return false;
@@ -104,10 +97,6 @@ export class SafePublicQuery {
     Object.freeze(this);
   }
 
-  static fromQuestion(question: string): SafePublicQuery | undefined {
-    return this.fromProposal(question, question);
-  }
-
   static fromProposal(
     question: string,
     proposal: string,
@@ -117,85 +106,16 @@ export class SafePublicQuery {
     if (typeof question !== "string" || typeof proposal !== "string") return undefined;
     if (hasPrivateCredential(question) || /\b\d{5,}\b/u.test(question)) return undefined;
     const query = proposal.replace(/\s+/gu, " ").trim();
-    if (!query.length || hasPrivateCredential(query) || /https?:\/\/|[A-Za-z]:[\\/]|\\\\|(?:\b\d{5,}\b)/iu.test(query)) return undefined;
+    if (!/[\p{L}\p{N}]/u.test(query) || hasPrivateCredential(query) || /https?:\/\/|[A-Za-z]:[\\/]|\\\\|(?:\b\d{5,}\b)/iu.test(query)) return undefined;
     const normalizedQuestionText = question.replace(/\s+/gu, " ").trim();
-    const normalizedQuestion = normalizedQuestionText.toLocaleLowerCase();
-    const tokens = proposalTokens(query);
-    if (!tokens.length) return undefined;
-
-    let hasLeak = false;
-    for (const canary of query.match(/\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/gu) ?? []) {
-      if (!normalizedQuestionText.includes(canary)) {
-        hasLeak = true;
-        break;
-      }
+    if ((query.match(/\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/gu) ?? []).some(canary => !normalizedQuestionText.includes(canary))) {
+      return undefined;
     }
-
-    const privateOnlyAscii = new Set<string>();
-    let publicAllowLower = "";
-    let privateJoined = "";
-    if (privateContext?.length) {
-      publicAllowLower = [normalizedQuestionText, ...(publicContext ?? [])].join("\n").toLocaleLowerCase();
-      privateJoined = privateContext.join("\n").toLocaleLowerCase();
-      for (const token of privateJoined.match(/[a-z0-9][a-z0-9_-]{2,}/giu) ?? []) {
-        if (!OVERLAP_STOPWORDS.has(token) && !publicAllowLower.includes(token)) privateOnlyAscii.add(token);
-      }
-      if (!hasLeak) {
-        const queryAscii = query.toLocaleLowerCase().match(/[a-z0-9][a-z0-9_-]{2,}/giu) ?? [];
-        if (queryAscii.some(token => privateOnlyAscii.has(token))) hasLeak = true;
-      }
-      if (!hasLeak) {
-        for (const han of query.match(/\p{Script=Han}{2,}/gu) ?? []) {
-          if (!publicAllowLower.includes(han) && privateJoined.includes(han)) {
-            hasLeak = true;
-            break;
-          }
-          if (han.length >= 4) {
-            for (let i = 0; i <= han.length - 3; i++) {
-              const tri = han.slice(i, i + 3);
-              if (!publicAllowLower.includes(tri) && privateJoined.includes(tri)) {
-                hasLeak = true;
-                break;
-              }
-            }
-            if (hasLeak) break;
-          }
-        }
-      }
+    if (privateContext?.length && leaksPrivateContext(query, normalizedQuestionText, publicContext, privateContext)) {
+      return undefined;
     }
-
-    const overlapsQuestion = hasQuestionOverlap(tokens, normalizedQuestion);
-    if (hasLeak) {
-      if (!overlapsQuestion) return undefined;
-      if (isSafeQuery(normalizedQuestionText)) return new SafePublicQuery(normalizedQuestionText, queryGuard);
-      const boundedQuestion = boundQuestionPrefix(normalizedQuestionText);
-      if (boundedQuestion && isSafeQuery(boundedQuestion)) return new SafePublicQuery(boundedQuestion, queryGuard);
-      const cleanParts = query.split(/\s+/u).filter(part => {
-        if (!isSafeQuery(part)) return false;
-        const canaries = part.match(/\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/gu) ?? [];
-        if (canaries.some(canary => !normalizedQuestionText.includes(canary))) return false;
-        if (privateOnlyAscii.size && (part.toLocaleLowerCase().match(/[a-z0-9][a-z0-9_-]{2,}/giu) ?? []).some(t => privateOnlyAscii.has(t))) return false;
-        if (privateJoined && (part.match(/\p{Script=Han}{2,}/gu) ?? []).some(h => !publicAllowLower.includes(h) && privateJoined.includes(h))) return false;
-        return hasQuestionOverlap(proposalTokens(part), normalizedQuestion);
-      });
-      if (!cleanParts.length) return undefined;
-      const filtered = boundQuestionPrefix(cleanParts.join(" "));
-      return filtered && isSafeQuery(filtered) ? new SafePublicQuery(filtered, queryGuard) : undefined;
-    }
-
-    if (publicContext?.length && !overlapsQuestion) return undefined;
-    const questionHasAsciiTerms = (normalizedQuestion.match(/[a-z0-9]{2,}/gu) ?? []).some(token => !OVERLAP_STOPWORDS.has(token));
-    const isCrossLingual = !questionHasAsciiTerms
-      && /\p{Script=Han}/u.test(normalizedQuestion)
-      && /^[a-z0-9\s.,:+/#@&()"'-]+$/iu.test(query)
-      && /[a-z]{2,}/iu.test(query);
-    if (!overlapsQuestion && !isCrossLingual) return undefined;
-
-    if (isSafeQuery(query)) return new SafePublicQuery(query, queryGuard);
-    const boundedProposal = boundQuestionPrefix(query);
-    if (boundedProposal && isSafeQuery(boundedProposal)) return new SafePublicQuery(boundedProposal, queryGuard);
-    const boundedQuestion = boundQuestionPrefix(normalizedQuestionText);
-    return boundedQuestion && isSafeQuery(boundedQuestion) ? new SafePublicQuery(boundedQuestion, queryGuard) : undefined;
+    const bounded = isSafeQuery(query) ? query : boundQuestionPrefix(query);
+    return bounded && isSafeQuery(bounded) ? new SafePublicQuery(bounded, queryGuard) : undefined;
   }
 }
 

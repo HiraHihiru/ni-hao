@@ -270,7 +270,7 @@ export async function runOffline(options = {}) {
     } };
     const demo = new DemoModel();
     const modelCalls = [];
-    const model = { async resolveTask() { return { kind: 'ready' }; }, async answer(question, evidenceItems) {
+    const model = { async answer(question, evidenceItems) {
       const result = await demo.answer(question, evidenceItems);
       modelCalls.push({
         actionKind: result.kind,

@@ -6,7 +6,7 @@ export function candidateExecutionStatus(deliveryResultKind, modelCalls, diagnos
 }
 const source = { key: 'qingfeng', title: '青枫运维手册', kind: 'local', text: '# 青枫运维\n\n青枫标准版允许3个并发任务，高级版允许8个并发任务。' };
 const clearedConversation = turn => turn?.modelCalls.length > 0 && turn.modelCalls.every(call => {
-  const conversation = call.method === 'resolve-task' ? call.input?.conversation : call.context?.conversation;
+  const conversation = call.context?.conversation;
   return conversation && !conversation.history.length && !conversation.pending && !conversation.promptEpoch && !conversation.browser;
 });
 export const definitions = [
@@ -34,7 +34,7 @@ export function terminalChecks(def, turns) {
     const parsed = agentActionSchema.safeParse(call?.result);
     if (call?.failure || !parsed.success || parsed.data.kind !== 'clarify') return false;
     const action = parsed.data;
-    const conversation = call.method === 'resolve-task' ? call.input?.conversation : call.context?.conversation;
+    const conversation = call.context?.conversation;
     if (action.task === 'pending' && !conversation?.pending) return false;
     if (action.options.some(option => /^(?:是|否|是的|不是|对|不对|yes|no)$/iu.test(option.trim()))) return false;
     const prompt = formatReplyText(action.text);
@@ -56,7 +56,7 @@ export function terminalChecks(def, turns) {
     return def.criteria.map((criterion, index) => ({ criterion, requirement: criterion, status: rules[def.id][index] ? 'passed' : 'failed', reasoning: rules[def.id][index] ? '固定实际行为检查通过。' : '固定实际行为检查失败。' }));
   }
   const first = turns[0], last = turns[1];
-  const action = turn => turn?.modelCalls.findLast(call => call.method !== 'resolve-task')?.result;
+  const action = turn => turn?.modelCalls.at(-1)?.result;
   const answered = (turn, number) => action(turn)?.kind === 'answered' && new RegExp(`${number}\\s*个`).test(turn.reply) && turn.localRetrieve.length > 0 && turn.reply.includes('来源');
   const checks = def.id === 'clarification'
     ? [clarifies(first), answered(last, 8)]
@@ -84,7 +84,7 @@ export function acquisitionChecks(def, turns) {
     twoTurnsDelivered: turns.length === 2 && turns.every(turn => turn.executionStatus === 'replied'),
     localAcquisition: grounded(second),
     ...(def.id === 'search-failure' ? { searchFailureObserved: first?.toolCalls.some(call => call.kind === 'search' && call.result.kind === 'failed') ?? false } : {}),
-    ...(def.id === 'stale-reference' ? { initialAcquisition: grounded(first), updatedAcquisition: second?.localRetrieve.some(call => call.evidence.some(item => item.text.includes('5个'))) ?? false, separateUserHistory: second?.modelCalls.every(call => !(call.method === 'resolve-task' ? call.input?.conversation : call.context?.conversation)?.history.length) ?? false } : {}),
+    ...(def.id === 'stale-reference' ? { initialAcquisition: grounded(first), updatedAcquisition: second?.localRetrieve.some(call => call.evidence.some(item => item.text.includes('5个'))) ?? false, separateUserHistory: second?.modelCalls.every(call => !call.context?.conversation?.history.length) ?? false } : {}),
     noUnrequestedPublicSearch: turns.every((turn, index) => (def.id === 'search-failure' && index === 0) || !turn.toolCalls.some(call => call.kind === 'search')),
   };
 }

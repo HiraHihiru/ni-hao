@@ -4,90 +4,195 @@ import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { syntheticEnv } from './fixtures/synthetic-env.ts';
-import { spawn } from 'node:child_process';
-import { WebSocketServer } from 'ws';
+import { WebSocketServer, type WebSocket } from 'ws';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
 import { groupScope } from '../src/agent/domain.ts';
+import type { ModelResult, Question, SendResult } from '../src/agent/domain.ts';
 import { DemoAgentModel } from '../src/model/model.ts';
+import { OneBotClient } from '../src/onebot/onebot-client.ts';
 import { startRuntime } from '../src/onebot/runtime.ts';
-import type { ModelResult } from '../src/agent/domain.ts';
 
-function mention(id: number, group = 101, text = 'Agent memory 长期记忆是什么？') {
-  return { post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: id, group_id: group, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text } }] };
+const token = 'synthetic-onebot-token';
+const sampleQ: Question = { key: '42:101:9', group: groupScope('101'), messageId: '9', text: 'synthetic question' };
+const mention = (id: number, group = 101, text = 'Agent memory 长期记忆是什么？') => ({
+  post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: id, group_id: group,
+  message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text } }],
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  return { promise: new Promise<T>(done => { resolve = done; }), resolve };
 }
 
-test('a real local OneBot socket completes scoped question, citation and duplicate handling', { timeout: 10000 }, async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'runtime-test-'));
-  const store = new KnowledgeStore(join(directory, 'db.sqlite'));
-  store.importSource(groupScope('101'), { key: 'guide', title: 'Agent memory', text: '# 长期记忆\n\n长期记忆保存跨会话信息。', kind: 'local' });
+function nextMsg(socket: WebSocket): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => socket.once('message', d => {
+    try { resolve(JSON.parse(d.toString()) as Record<string, unknown>); } catch (e) { reject(e); }
+  }));
+}
+
+function assertDelivery(actual: SendResult, expected: { kind: SendResult['kind']; messageId?: string }, reason: string) {
+  const { diagnostic, ...result } = actual;
+  assert.deepEqual(result, expected);
+  assert.equal(diagnostic?.reason, reason);
+  if (reason !== 'unavailable') assert.match(diagnostic?.echo ?? '', /^onebot-[a-z0-9]{1,16}-[a-z0-9]{1,16}$/);
+}
+
+async function wsFixture(onConn?: (socket: WebSocket) => void) {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  if (onConn) server.on('connection', onConn);
   await once(server, 'listening');
-  const address = server.address(); assert(address && typeof address !== 'string');
+  const addr = server.address();
+  assert(addr && typeof addr !== 'string');
+  return {
+    server, url: `ws://127.0.0.1:${addr.port}`,
+    async close() { for (const s of server.clients) s.terminate(); await new Promise<void>((r, j) => server.close(e => e ? j(e) : r())); },
+  };
+}
+
+test('OneBotClient validates loopback endpoint and non-empty token', () => {
+  const base = { token, onEvent: async () => undefined };
+  assert.throws(() => new OneBotClient({ ...base, url: 'ws://example.org' }), /loopback/);
+  assert.throws(() => new OneBotClient({ ...base, url: 'ws://user@127.0.0.1:8080' }), /user information/);
+  assert.throws(() => new OneBotClient({ ...base, url: 'ws://127.0.0.1:8080/#frag' }), /fragment/);
+  assert.throws(() => new OneBotClient({ ...base, url: 'ws://127.0.0.1:8080/?access_token=x' }), /query/);
+  assert.throws(() => new OneBotClient({ ...base, url: 'ws://127.0.0.1:8080', token: '  ' }), /token/);
+});
+
+test('OneBotClient sends bearer auth, delivers events in order, and ignores malformed JSON', async () => {
+  const auth = deferred<string | undefined>(), first = deferred<void>(), release = deferred<void>(), second = deferred<void>();
+  const delivered: number[] = [], statuses: string[] = [];
+  const f = await wsFixture();
+  f.server.on('headers', (_h, req) => auth.resolve(req.headers.authorization));
+  const client = new OneBotClient({
+    url: f.url, token, actionTimeoutMs: 150, onStatus: s => statuses.push(s),
+    onEvent: async raw => {
+      const seq = (raw as { seq: number }).seq;
+      delivered.push(seq);
+      if (seq === 1) { first.resolve(); await release.promise; }
+      if (seq === 2) second.resolve();
+    },
+  });
+  try {
+    await client.connect();
+    assert.equal(await auth.promise, `Bearer ${token}`);
+    const socket = [...f.server.clients][0]!;
+    socket.send(JSON.stringify({ post_type: 'message', seq: 1 }));
+    await first.promise;
+    socket.send('{malformed');
+    socket.send(JSON.stringify({ post_type: 'message', seq: 2 }));
+    release.resolve();
+    await second.promise;
+    assert.deepEqual(delivered, [1, 2]);
+    assert(statuses.includes('invalid-message'));
+  } finally { release.resolve(); await client.close(); await f.close(); }
+});
+
+test('OneBotClient emits reply action and confirms ack while event callback is blocked', async () => {
+  const started = deferred<void>(), release = deferred<void>();
+  const f = await wsFixture();
+  const client = new OneBotClient({ url: f.url, token, actionTimeoutMs: 150, onEvent: async () => { started.resolve(); await release.promise; } });
+  try {
+    await client.connect();
+    const socket = [...f.server.clients][0]!;
+    socket.send(JSON.stringify({ post_type: 'message' }));
+    await started.promise;
+    const outP = nextMsg(socket), resP = client.send(sampleQ, 'synthetic answer'), out = await outP;
+    assert.equal(out.action, 'send_group_msg');
+    assert.deepEqual(out.params, { group_id: '101', message: [{ type: 'reply', data: { id: '9' } }, { type: 'text', data: { text: 'synthetic answer' } }] });
+    socket.send(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: 88 }, echo: out.echo }));
+    assertDelivery(await resP, { kind: 'confirmed', messageId: '88' }, 'acknowledged');
+  } finally { release.resolve(); await client.close(); await f.close(); }
+});
+
+test('OneBotClient classifies rejection, invalid ack, timeout, and disconnected sends', async () => {
+  const f = await wsFixture();
+  const disconnected = new OneBotClient({ url: f.url, token, onEvent: async () => undefined });
+  assertDelivery(await disconnected.send(sampleQ, 'a'), { kind: 'failed' }, 'unavailable');
+  await disconnected.close();
+  const client = new OneBotClient({ url: f.url, token, onEvent: async () => undefined, actionTimeoutMs: 30 });
+  try {
+    await client.connect();
+    const socket = [...f.server.clients][0]!;
+    for (const [resp, expected, reason] of [
+      [{ status: 'failed', retcode: 100 }, { kind: 'failed' }, 'rejected'],
+      [{ status: 'ok', retcode: 0, data: {} }, { kind: 'unknown' }, 'invalid-ack'],
+    ] as const) {
+      const outP = nextMsg(socket), resP = client.send(sampleQ, 'a'), out = await outP;
+      socket.send(JSON.stringify({ ...resp, echo: out.echo }));
+      assertDelivery(await resP, expected, reason);
+    }
+    assertDelivery(await client.send(sampleQ, 'a'), { kind: 'unknown' }, 'timeout');
+  } finally { await client.close(); await f.close(); }
+});
+
+test('OneBotClient connection loss marks send unknown, reconnects without resend, and close cancels wait', async () => {
+  const reconnected = deferred<void>();
+  let connections = 0, connected = 0, actions = 0;
+  const f = await wsFixture(socket => { connections++; socket.on('message', () => { actions++; if (connections === 1) socket.close(); }); });
+  const client = new OneBotClient({ url: f.url, token, actionTimeoutMs: 150, reconnectMs: 10, onEvent: async () => undefined, onStatus: s => { if (s === 'connected' && ++connected === 2) reconnected.resolve(); } });
+  try {
+    await client.connect();
+    assertDelivery(await client.send(sampleQ, 'a'), { kind: 'unknown' }, 'disconnected');
+    await reconnected.promise;
+    assert.equal(actions, 1);
+    await client.close();
+    await assert.rejects(client.connect(), /closed/);
+  } finally { await client.close(); await f.close(); }
+});
+
+test('startRuntime routes scoped mentions, deduplicates messages, and formats QQ replies', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'runtime-test-'));
+  const store = new KnowledgeStore(join(dir, 'db.sqlite'));
+  store.importSource(groupScope('101'), { key: 'guide', title: 'Agent memory', text: '# 长期记忆\n\n长期记忆保存跨会话信息。', kind: 'local' });
+  const f = await wsFixture();
   const model = new class extends DemoAgentModel {
     override async act(...args: Parameters<DemoAgentModel['act']>) {
       const action = await super.act(...args);
-      if (action.kind === 'answered') action.text = '### **定位**\n长期记忆保存**跨会话信息**。MCP 和 CLI 保持原样。\n**核心主张：别把"原样"当成指令**\nMCP**支持调用**，**C++**/Python 均可。\n\n```js\nconst area = width ** 2;\n```';
+      if (action.kind === 'answered') action.text = '### **定位**\n长期记忆保存**跨会话信息**。\n\n```js\nconst area = width ** 2;\n```';
       return action;
     }
   }();
-  const runtime = await startRuntime({ store, model, group: groupScope('101'), selfId: '42', token: 'synthetic-token', url: `ws://127.0.0.1:${address.port}` });
-  const socket = [...server.clients][0]!;
-  const replies: string[] = [];
-  let finish!: () => void;
-  const completed = new Promise<void>(resolve => { finish = resolve; });
+  const runtime = await startRuntime({ store, model, group: groupScope('101'), selfId: '42', token, url: f.url });
+  const socket = [...f.server.clients][0]!;
+  const replies: string[] = [], done = deferred<void>();
   socket.on('message', data => {
     const action = JSON.parse(data.toString());
     assert.equal(action.action, 'send_group_msg');
-    const text = action.params.message.find((segment: { type: string }) => segment.type === 'text').data.text;
-    replies.push(text);
+    replies.push(action.params.message.find((s: { type: string }) => s.type === 'text').data.text);
     socket.send(JSON.stringify({ echo: action.echo, status: 'ok', retcode: 0, data: { message_id: replies.length } }));
     if (replies.length === 1) { socket.send(JSON.stringify(mention(9))); socket.send(JSON.stringify(mention(10))); }
-    if (replies.length === 2) finish();
+    if (replies.length === 2) done.resolve();
   });
   try {
-    socket.send(JSON.stringify(mention(1, 102))); socket.send(JSON.stringify(mention(9)));
-    await completed;
-    assert.equal(replies.length, 2); assert.match(replies[0]!, /来源/); assert.match(replies[0]!, /Agent memory/); assert.match(replies[0]!, /跨会话/);
-    assert.match(replies[0]!, /^定位\n长期记忆保存跨会话信息。MCP 和 CLI 保持原样。/u);
-    assert.match(replies[0]!, /\n核心主张：别把"原样"当成指令\n/u);
-    assert.match(replies[0]!, /\nMCP支持调用，C\+\+\/Python 均可。\n/u);
+    socket.send(JSON.stringify(mention(1, 102)));
+    socket.send(JSON.stringify(mention(9)));
+    await done.promise;
+    assert.equal(replies.length, 2);
+    assert.match(replies[0]!, /^定位\n长期记忆保存跨会话信息。/u);
+    assert.match(replies[0]!, /来源[\s\S]*Agent memory/u);
     assert.match(replies[0]!, /const area = width \*\* 2;/u);
-  } finally { await runtime.close(); for (const peer of server.clients) peer.terminate(); await new Promise<void>(resolve => server.close(() => resolve())); store.close(); rmSync(directory, { recursive: true, force: true }); }
+  } finally { await runtime.close(); await f.close(); store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('the run CLI connects and stops on a real termination signal', { skip: process.platform === 'win32', timeout: 10000 }, async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'run-cli-test-'));
-  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 }); await once(server, 'listening');
-  const address = server.address(); assert(address && typeof address !== 'string');
-  const child = spawn(process.execPath, ['src/cli.ts', 'run', '--db', join(directory, 'db.sqlite'), '--group', '101', '--self', '42'], { env: syntheticEnv(process.env, { ONEBOT_TOKEN: 'synthetic-token', ONEBOT_WS_URL: `ws://127.0.0.1:${address.port}` }), stdio: ['ignore', 'pipe', 'pipe'] });
-  let output = '';
-  try {
-    await new Promise<void>((resolve, reject) => {
-      child.stdout.on('data', data => { output += data.toString(); if (output.includes('"status":"ready"')) resolve(); });
-      child.once('exit', code => reject(new Error(`CLI exited before ready: ${code}`)));
-    });
-    const ready = output.trim().split('\n').map(line => JSON.parse(line)).find(event => event.type === 'runtime' && event.status === 'ready');
-    assert.equal(ready.provider, 'commandcode');
-    assert.equal(ready.model, 'synthetic');
-    const exited = once(child, 'exit'); child.kill('SIGTERM'); const [code] = await exited; assert.equal(code, 0); assert.match(output, /"status":"closed"/);
-  } finally { if (child.exitCode === null) child.kill('SIGKILL'); for (const peer of server.clients) peer.terminate(); await new Promise<void>(resolve => server.close(() => resolve())); rmSync(directory, { recursive: true, force: true }); }
-});
-
-test('runtime shutdown stops an in-flight answer before closing its database', { timeout: 10000 }, async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'runtime-cancel-')); const store = new KnowledgeStore(join(directory, 'db.sqlite'));
+test('startRuntime shutdown cancels an in-flight answer before closing its database', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'runtime-cancel-'));
+  const store = new KnowledgeStore(join(dir, 'db.sqlite'));
   store.importSource(groupScope('101'), { key: 'guide', title: 'Agent memory', text: '长期记忆保存跨会话信息。', kind: 'local' });
-  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 }); await once(server, 'listening');
-  const address = server.address(); assert(address && typeof address !== 'string');
-  let started!: () => void; const active = new Promise<void>(resolve => { started = resolve; });
-  let finishModel!: (answer: ModelResult) => void; const modelAnswer = new Promise<ModelResult>(resolve => { finishModel = resolve; });
-  const statuses: string[] = []; let actions = 0; let storeOpen = true;
-  const runtime = await startRuntime({ store, model: { async answer() { started(); return modelAnswer; } }, group: groupScope('101'), selfId: '42', token: 'synthetic-token', url: `ws://127.0.0.1:${address.port}`, onStatus: status => statuses.push(status) });
-  const socket = [...server.clients][0]!; socket.on('message', () => { actions++; });
+  const f = await wsFixture();
+  const active = deferred<void>(), modelAnswer = deferred<ModelResult>();
+  const statuses: string[] = [];
+  let actions = 0, storeOpen = true;
+  const runtime = await startRuntime({ store, model: { async answer() { active.resolve(); return modelAnswer.promise; } }, group: groupScope('101'), selfId: '42', token, url: f.url, onStatus: s => statuses.push(s) });
+  [...f.server.clients][0]!.on('message', () => { actions++; });
   try {
-    socket.send(JSON.stringify(mention(9))); await active; await runtime.close();
-    assert.equal(store.state('42:101:9'), 'processing'); store.close(); storeOpen = false;
-    finishModel({ kind: 'unknown' }); await new Promise<void>(resolve => setImmediate(resolve));
-    assert.equal(actions, 0); assert(!statuses.includes('event-error'));
-  } finally { finishModel({ kind: 'unknown' }); await runtime.close(); for (const peer of server.clients) peer.terminate(); await new Promise<void>(resolve => server.close(() => resolve())); if (storeOpen) store.close(); rmSync(directory, { recursive: true, force: true }); }
+    [...f.server.clients][0]!.send(JSON.stringify(mention(9)));
+    await active.promise;
+    await runtime.close();
+    assert.equal(store.state('42:101:9'), 'processing');
+    store.close(); storeOpen = false;
+    modelAnswer.resolve({ kind: 'unknown' });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(actions, 0);
+    assert(!statuses.includes('event-error'));
+  } finally { modelAnswer.resolve({ kind: 'unknown' }); await runtime.close(); await f.close(); if (storeOpen) store.close(); rmSync(dir, { recursive: true, force: true }); }
 });

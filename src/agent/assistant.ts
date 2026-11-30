@@ -5,7 +5,7 @@ import type { TurnCapture } from '../ops/turn-capture.ts';
 import { agentActionSchema } from '../model/model-schema.ts';
 import { boundedConversation, clarificationPending, conversationKey, confirmedConversation, resolveConversation } from '../memory/conversation.ts';
 import type { PendingClarification } from '../memory/conversation.ts';
-import type { AgentAction, AgentFeedback, AgentToolPolicy, AnswerModel, Evidence, GroupScope, Question, ReplyFormat, Supplement, TaskChoice, TaskChoiceInput, Transport, TraceEvent, TurnResult } from './domain.ts';
+import type { AgentAction, AgentFeedback, AgentToolPolicy, AnswerModel, Evidence, GroupScope, Question, ReplyFormat, Supplement, Transport, TraceEvent, TurnResult } from './domain.ts';
 import { SEARCH_EXCERPT_LOCATOR } from './domain.ts';
 import { KnowledgeStore } from '../knowledge/store.ts';
 import { parseGroupEvent } from '../onebot/onebot.ts';
@@ -26,7 +26,6 @@ import { UrlCoverage } from '../knowledge/url-coverage.ts';
 import { asSlashCommand, parseHelpCommand, parseWebDirective } from '../boundary/slash-command.ts';
 import { requestedUrls } from '../boundary/urls.ts';
 import { publicCapabilities, renderCapabilities, renderPublicInfo, renderPreferences, allowContextual, conversationReplies, canDiscussReply } from './task-context.ts';
-import { validateTaskChoice } from './task-resolution.ts';
 import { formatReplyText } from './reply-text.ts';
 
 interface AssistantOptions {
@@ -100,12 +99,6 @@ function describeUrlReadFailure(code?: string): string {
     case 'http-status': return '网页返回异常状态码（http-status）';
     default: return code ?? '没有可读正文';
   }
-}
-
-function escapedProseLayout(text: string, format?: ReplyFormat): boolean {
-  if (format === 'raw') return false;
-  const prose = text.replace(/```[\s\S]*?```|`[^`]*`|“[^”]*”|「[^」]*」|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/gu, '');
-  return !prose.includes('\n') && prose.includes('\\n\\n');
 }
 
 function mergeEvidence(current: readonly Evidence[], added: readonly Evidence[], budget: { count: number; chars: number } = { count: SEARCH_BUDGET.evidenceCount, chars: SEARCH_BUDGET.evidenceChars }): Evidence[] {
@@ -304,9 +297,9 @@ export class Assistant {
       } else {
       let started = performance.now();
       let evidence: Evidence[] = [];
-      if ((this.options.model.act && !model.act) || (model.act && typeof model.resolveTask !== 'function')) {
+      if (this.options.model.act && !model.act) {
         const detail = { kind: 'format' as const, code: 'invalid-action' as const };
-        trace('task-resolution', 'invalid', started, [], 'model', detail);
+        trace('model', 'invalid', started, [], 'model', detail);
         recordFailureNotice(detail);
         throw new ModelFailureError(detail);
       }
@@ -404,28 +397,6 @@ export class Assistant {
           if (detail) failureNotice = failureReply(detail);
           return action;
         };
-        const resolveTask = async (): Promise<TaskChoice> => {
-          step++;
-          const resolutionStarted = performance.now();
-          const input: TaskChoiceInput = { localQuestion, conversation: { history: structuredClone(conversation.history), ...(conversation.pending ? { pending: structuredClone(conversation.pending) } : {}) }, evidence: evidence.map(item => ({ ...item })) };
-          const ids = evidence.map(item => item.id);
-          trace('task-resolution', 'started', resolutionStarted, ids);
-          try {
-            assertCurrent();
-            if (typeof model.resolveTask !== 'function') throw new ModelFailureError({ kind: 'format', code: 'invalid-action' });
-            const raw = await cancellable(() => capturePort('resolve-task', input, () => model.resolveTask(structuredClone(input), deadlineSignal)), deadlineSignal);
-            assertCurrent();
-            const choice = validateTaskChoice(raw, input);
-            trace('task-resolution', 'ok', resolutionStarted, ids);
-            return choice;
-          } catch (error) {
-            const detail = classifyFailure(error);
-            const cancelled = detail.kind === 'cancelled' || (detail.kind === 'request' && detail.code === 'timeout');
-            trace('task-resolution', detail.kind === 'format' ? 'invalid' : cancelled ? 'cancelled' : 'failed', resolutionStarted, ids, cancelled ? 'cancelled' : 'model', detail);
-            recordFailureNotice(detail);
-            throw error;
-          }
-        };
         const executeAction = async (input: AgentAction, focus?: string): Promise<{ done: boolean; page?: UrlReadEvidence }> => {
           let action = input;
           try {
@@ -469,23 +440,8 @@ export class Assistant {
               finished = true; return { done: true };
             }
             if (action.kind === 'answered') {
-              if (escapedProseLayout(action.text, action.format)) {
-                if (repair('invalid-action', '事实正文把列表排版写成了字面量反斜线n。请重新生成正文，散文段落和列表使用真正换行；代码、JSON和原文引用保持原样，或仅在用户要求逐字输出时设format为raw。不要自写来源清单，来源由应用追加。')) return { done: false };
-                text = '回答排版未能通过检查，请重新提问。';
-                outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'budget' });
-                finished = true; return { done: true };
-              }
               const valid = hasValidAnswerEvidence(action.text, action.evidenceIds, evidence);
               if (!valid && repair('invalid-citation', '答案引用不合法。只通过evidenceIds引用本轮来源，正文不要写未在已引用来源中出现的链接、cite标记或内部handle；讨论先前回复用contextual conversation及当前replyId。外部事实仍须检索。')) return { done: false };
-              if (valid && evidence.length) {
-                if (step + bootstrapSteps >= SEARCH_BUDGET.steps) {
-                  text = '本次处理步数已用尽，尚未完成问题确认，请重新提问。';
-                  outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'budget' });
-                  finished = true; return { done: true };
-                }
-                const choice = await resolveTask();
-                if (choice.kind === 'clarify') return await executeAction(choice);
-              }
               outcome({ semantic: valid ? 'answered' : 'failed', delivery: 'not-attempted', reason: valid ? 'complete' : 'citation' });
               const partialPage = valid && urlCoverage.partial(evidence);
               text = render(formatReplyText(action.text, action.format), action.evidenceIds, evidence, publicPageIncomplete);
@@ -508,7 +464,7 @@ export class Assistant {
               finished = true; return { done: true };
             }
             if (action.kind === 'unknown' || action.kind === 'need-more') {
-              if (!toolsUsed.length && step + bootstrapSteps < SEARCH_BUDGET.steps) {
+              if (!toolsUsed.length && !publicSearchDenied && step + bootstrapSteps < SEARCH_BUDGET.steps) {
                 if (repair('acquisition-required', '尚未获取信息。知识问题请先使用允许的检索工具；私人历史使用历史工具；自身配置、偏好和用户文本使用对应 contextual 来源。')) return { done: false };
                 text = '尚未执行必要的信息获取，暂时无法可靠完成请求。';
                 outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'budget' });
@@ -687,14 +643,18 @@ export class Assistant {
             if (!plannedQuery) {
               lastToolResult = 'denied';
               publicSearchDenied = true;
-              consecutivePublicQueryDenials++;
-              if (evidence.length > 0 && consecutivePublicQueryDenials < 2 && step + bootstrapSteps < SEARCH_BUDGET.steps) {
-                feedback = { code: 'tool-result', message: '公开检索查询被边界拒绝，本次未执行新搜索。你已有本轮检索取得的公开证据，可调用 read-url 读取已返回结果中的链接正文，仅使用原问题或已取公开网页中的词重试，或直接依据已有证据通过 finish（answered/unknown）作答。' };
+              const exhausted = ++consecutivePublicQueryDenials >= 3;
+              if (!exhausted || evidence.length > 0) {
+                feedback = {
+                  code: 'tool-result',
+                  message: exhausted
+                    ? '公开检索查询连续被边界拒绝，不要再搜索。请依据已有证据通过 finish（answered/unknown）作答，或通过 clarify 请用户明确对象。'
+                    : '公开检索查询被边界拒绝，本次未执行搜索。查询不能包含私有知识、旧对话、凭据、链接或长数字ID。可改写公开查询、read-url 已返回链接、clarify 或 finish。',
+                };
                 return { done: false };
               }
-              if (repair('tool-result', '未执行公开检索。查询只能来自当前用户问题或已取得的公开网页结果，不能外发旧对话、私有知识或凭据。能力问题用self-info；解释先前回复用contextual conversation；只有代词时clarify请用户明确站名或链接。')) return { done: false };
               outcome({ semantic: 'failed', delivery: 'not-attempted', reason: publicSearchFailed ? 'supplement-error' : 'public-policy' });
-              text = publicSearchFailed || publicPageIncomplete ? publicFailureNotice() : '无法形成符合数据边界的查询。请明确搜索对象、站名或链接。';
+              text = publicSearchFailed || publicPageIncomplete ? publicFailureNotice() : publicDeniedNotice();
               semantic = false; finished = true; return { done: true };
             }
             const query = plannedQuery.value();

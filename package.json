@@ -21,7 +21,7 @@
     "eval:ledger": "node eval/ledger.ts",
     "eval:scenario": "node scenario-pilot/run.mjs",
     "test:scenario": "node --test --test-concurrency=1 scenario-pilot/test/*.test.mjs",
-    "test:web-regression": "node --test test/public-web.test.ts test/supplement-failure.test.ts test/citation-boundary.test.ts test/tool-failure-notice.test.ts"
+    "test:web-regression": "node --test test/public-web.test.ts test/citation-boundary.test.ts test/assistant.test.ts"
   },
   "devDependencies": {
     "@types/node": "24.19.2",

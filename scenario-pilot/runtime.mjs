@@ -44,7 +44,6 @@ export function candidateIdentity(env = process.env) {
   const settings = modelRequestSettings(env);
   const baseUrl = openai ? env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1' : env.COMMANDCODE_BASE_URL ?? 'https://api.commandcode.ai/provider/v1';
   return {
-    taskChoice: 'required-after-valid-answer-v1',
     ...candidateRequestSettings(provider, { baseUrl, ...settings }),
     provider, model: openai ? env.OPENAI_MODEL ?? 'gpt-6-luna' : env.COMMANDCODE_MODEL ?? 'z-ai/glm-5.3-flash', sdk: 'ai7', api: openai ? 'responses' : 'chat',
     endpointFingerprint: endpointFingerprint(baseUrl),

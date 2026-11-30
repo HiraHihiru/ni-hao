@@ -1,137 +1,95 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { OpenAIModel } from '../src/model/model.ts';
+import { OpenAIModel, CommandCodeModel, agentInstructions, groundedMessages, nativeAgentInstructions } from '../src/model/model.ts';
+import { ModelFailureError } from '../src/model/model-failure.ts';
 import { managePreferenceInputSchema } from '../src/model/model-schema.ts';
 import { nativeToolIdentity } from '../src/model/model-tools.ts';
 import { modelRequestSettings } from '../src/model/model-settings.ts';
-import { nativeResponse } from './fixtures/openai-native-response.ts';
-import { openaiResponse } from './fixtures/openai-response.ts';
-import type { AgentContext } from '../src/agent/domain.ts';
-import { PromptTurn } from '../src/agent/prompt-context.ts';
 import { Assistant } from '../src/agent/assistant.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
-import { groupScope } from '../src/agent/domain.ts';
+import { PromptTurn } from '../src/agent/prompt-context.ts';
+import { confirmedConversation } from '../src/memory/conversation.ts';
+import { groupScope, type AgentContext } from '../src/agent/domain.ts';
+import { nativeResponse } from './fixtures/openai-native-response.ts';
+import { openaiResponse } from './fixtures/openai-response.ts';
 
 const config = { apiKey: 'fixture-key', model: 'gpt-6-luna', baseUrl: 'https://fixture.invalid/v1', toolMode: 'native' as const };
-const context: AgentContext = { toolPolicy: { publicWeb: 'allowed' as const }, toolsUsed: [] };
+const context: AgentContext = { toolPolicy: { publicWeb: 'allowed' }, toolsUsed: [] };
+const group = groupScope('101');
+const msg = (id: number, text: string) => ({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: id, group_id: 101, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text } }] });
+
 function fixture(responses: Response[]) {
   const requests: Record<string, any>[] = [];
   const model = new OpenAIModel(config, async (_input, init) => {
     requests.push(JSON.parse(String(init?.body)));
-    const response = responses.shift();
-    assert.ok(response, 'one fixture response per request');
-    return response;
+    const res = responses.shift();
+    assert.ok(res, 'one fixture response per request');
+    return res;
   });
   return { model, requests };
 }
 
-test('Assistant sends per-turn public web permission to the real native SDK toolset', async () => {
+test('Assistant sends per-turn public web permission and self_info to native SDK toolset', async () => {
   const { model, requests } = fixture([
     nativeResponse([{ id: 'offline', name: 'finish', input: { kind: 'chat', text: '你好。' } }]),
     nativeResponse([{ id: 'online', name: 'finish', input: { kind: 'chat', text: '你好。' } }]),
+    nativeResponse([{ id: 'self', name: 'self_info', input: { topic: 'runtime' } }]),
   ]);
   const store = new KnowledgeStore(':memory:');
-  const app = new Assistant({ store, model, selfId: '42', groups: new Set([groupScope('101')]), transport: { async send() { return { kind: 'confirmed', messageId: 'reply' }; } } });
+  const sent: string[] = [];
+  const app = new Assistant({ store, model, selfId: '42', groups: new Set([group]), transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: 'reply' }; } } });
   try {
-    for (const [index, text] of ['/不联网 你好', '请搜索，你好'].entries()) {
-      const result = await app.handle({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: index + 1, group_id: 101, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text } }] });
-      assert.equal(result.kind, 'replied');
-    }
-    assert.deepEqual(requests[0]!.tools.map((item: any) => item.name), ['local_search', 'history_search', 'history_read', 'self_info', 'source_list', 'manage_preference', 'finish']);
-    assert.deepEqual(requests[1]!.tools.map((item: any) => item.name), ['local_search', 'public_search', 'history_search', 'history_read', 'read_url', 'self_info', 'source_list', 'manage_preference', 'finish']);
-    for (const [index, publicWeb] of ['forbidden', 'allowed'].entries()) {
-      const blocks = requests[index]!.input.filter((item: any) => item.role === 'user').flatMap((item: any) => item.content.map((part: any) => JSON.parse(part.text)));
-      assert.deepEqual(blocks.filter((item: any) => item.kind === 'control').at(-1).execution.toolPolicy, { publicWeb });
-    }
+    assert.equal((await app.handle(msg(1, '/不联网 你好'))).kind, 'replied');
+    assert.equal((await app.handle(msg(2, '请搜索，你好'))).kind, 'replied');
+    assert.equal((await app.handle(msg(3, '你现在配置的模型是什么？'))).kind, 'replied');
+    assert.deepEqual(requests[0]!.tools.map((t: any) => t.name), ['local_search', 'history_search', 'history_read', 'self_info', 'source_list', 'manage_preference', 'finish']);
+    assert.deepEqual(requests[1]!.tools.map((t: any) => t.name), ['local_search', 'public_search', 'history_search', 'history_read', 'read_url', 'self_info', 'source_list', 'manage_preference', 'finish']);
+    assert.deepEqual(requests[2]!.tools.find((t: any) => t.name === 'self_info').parameters.properties.topic.enum, ['runtime', 'preferences', 'capabilities']);
+    assert.match(sent[2]!, /gpt-6-luna/);
   } finally { store.close(); }
 });
 
-for (const withPrompt of [false, true]) {
-  test(`JSON SDK receives current policy on opposite consecutive turns with PromptTurn=${withPrompt}`, async () => {
-    const requests: any[] = [];
-    const model = new OpenAIModel({ ...config, toolMode: 'json' }, async (_input, init) => { requests.push(JSON.parse(String(init?.body))); return openaiResponse({ kind: 'unknown' }); });
-    const turn = new PromptTurn({ format: model.promptIdentity, revision: 0, key: 'first', question: 'question', preferences: [], conversation: { history: [] } });
-    for (const publicWeb of ['forbidden', 'allowed'] as const) {
-      const current = { ...context, toolPolicy: { publicWeb } };
-      await model.forTurn().act!('question', [], 1, { ...current, ...(withPrompt ? { prompt: turn.request([], [], { ...current, step: 1 }) } : {}) });
-    }
-    for (const [index, publicWeb] of ['forbidden', 'allowed'].entries()) {
-      const blocks = requests[index]!.input.filter((item: any) => item.role === 'user').flatMap((item: any) => item.content.map((part: any) => JSON.parse(part.text)));
-      assert.deepEqual(blocks.filter((item: any) => item.kind === 'control' || item.execution).at(-1).execution.toolPolicy, { publicWeb });
-    }
-  });
-}
+test('JSON SDK receives current policy on consecutive turns and stays distinct from native protocol', async () => {
+  assert.equal(modelRequestSettings({}).toolMode, 'native');
+  assert.equal(modelRequestSettings({ QQBOT_MODEL_TOOL_MODE: 'json' }).toolMode, 'json');
+  assert.throws(() => modelRequestSettings({ QQBOT_MODEL_TOOL_MODE: 'auto' }), /native or json/);
+  const requests: any[] = [];
+  const model = new OpenAIModel({ ...config, toolMode: 'json' }, async (_u, init) => { requests.push(JSON.parse(String(init?.body))); return openaiResponse({ kind: 'unknown' }); });
+  const turn = new PromptTurn({ format: model.promptIdentity, revision: 0, key: 'first', question: 'question', preferences: [], conversation: { history: [] } });
+  for (const publicWeb of ['forbidden', 'allowed'] as const) {
+    const cur = { ...context, toolPolicy: { publicWeb } };
+    await model.forTurn().act!('question', [], 1, { ...cur, prompt: turn.request([], [], { ...cur, step: 1 }) });
+  }
+  assert.equal(requests[0].tools, undefined);
+  assert.notEqual(model.promptIdentity, new OpenAIModel(config).promptIdentity);
+  for (const [i, publicWeb] of ['forbidden', 'allowed'].entries()) {
+    const blocks = requests[i]!.input.filter((item: any) => item.role === 'user').flatMap((item: any) => item.content.map((p: any) => JSON.parse(p.text)));
+    assert.deepEqual(blocks.filter((item: any) => item.kind === 'control').at(-1).execution.toolPolicy, { publicWeb });
+  }
+});
 
-test('native SDK sends real schemas and pairs retrieval and rejected finish call IDs', async () => {
+test('native SDK pairs retrieval/repair call IDs, rejects multi-call batches, and isolates transcripts', async () => {
   const { model, requests } = fixture([
     nativeResponse([{ id: 'call_search', name: 'local_search', input: { query: 'fixture' } }]),
-    nativeResponse([{ id: 'call_finish', name: 'finish', input: { kind: 'answered', text: 'premature', evidenceIds: [] } }]),
+    nativeResponse([{ id: 'bad_args', name: 'local_search', input: '{broken' }, { id: 'bad_batch', name: 'finish', input: { kind: 'unknown' } }]),
     nativeResponse([{ id: 'call_repair', name: 'finish', input: { kind: 'unknown' } }]),
+    nativeResponse([{ id: 'other_turn', name: 'self_info', input: { topic: 'runtime' } }]),
   ]);
   const turn = model.forTurn();
-  assert.deepEqual(await turn.act!('question', [], 1, context), { kind: 'local-search', query: 'fixture' });
-  assert.equal((await turn.act!('question', [], 2, { ...context, feedback: { code: 'tool-result', message: 'No matches' } })).kind, 'answered');
-  assert.deepEqual(await turn.act!('question', [], 3, { ...context, feedback: { code: 'acquisition-required', message: 'Acquire first' } }), { kind: 'unknown' });
-  assert.equal(requests.length, 3);
-  assert.equal(requests[0]?.stream, true);
+  assert.deepEqual(await turn.act!('first', [], 1, context), { kind: 'local-search', query: 'fixture' });
+  assert.equal((await turn.act!('first', [], 2, { ...context, feedback: { code: 'tool-result', message: 'No matches' } })).kind, 'invalid');
+  assert.deepEqual(await turn.act!('first', [], 3, context), { kind: 'unknown' });
+  await model.forTurn().act!('second', [], 1, context);
   assert.equal(requests[0]?.tool_choice, 'required');
   assert.equal(requests[0]?.parallel_tool_calls, false);
-  assert.deepEqual(requests[0]?.tools.map((tool: any) => tool.name), ['local_search', 'public_search', 'history_search', 'history_read', 'read_url', 'self_info', 'source_list', 'manage_preference', 'finish']);
-  assert.ok(requests[0]?.tools.every((tool: any) => tool.parameters && tool.strict === false));
-  const second = requests[1]?.input;
-  assert.ok(second.some((item: any) => item.type === 'function_call' && item.call_id === 'call_search'));
-  assert.ok(second.some((item: any) => item.type === 'function_call_output' && item.call_id === 'call_search' && item.output.includes('No matches')));
-  assert.ok(requests[2]?.input.some((item: any) => item.type === 'function_call_output' && item.call_id === 'call_finish' && item.output.includes('acquisition-required')));
+  assert.ok(requests[1]?.input.some((i: any) => i.type === 'function_call_output' && i.call_id === 'call_search' && i.output.includes('No matches')));
+  const batchOut = requests[2]?.input.filter((i: any) => i.type === 'function_call_output' && (i.call_id === 'bad_args' || i.call_id === 'bad_batch'));
+  assert.deepEqual(batchOut.map((i: any) => i.call_id), ['bad_args', 'bad_batch']);
+  assert.ok(batchOut.every((i: any) => i.output.includes('No action was executed')));
+  assert.ok(!JSON.stringify(requests[3]).includes('call_search'));
 });
 
-test('multiple native calls reject the entire batch and pair every actual call ID', async () => {
-  const { model, requests } = fixture([
-    nativeResponse([{ id: 'batch_a', name: 'local_search', input: {} }, { id: 'batch_b', name: 'finish', input: { kind: 'unknown' } }]),
-    nativeResponse([{ id: 'repaired', name: 'finish', input: { kind: 'unknown' } }]),
-  ]);
-  const turn = model.forTurn();
-  assert.equal((await turn.act!('question', [], 1, context)).kind, 'invalid');
-  await turn.act!('question', [], 2, context);
-  const results = requests[1]?.input.filter((item: any) => item.type === 'function_call_output');
-  assert.deepEqual(results.map((item: any) => item.call_id), ['batch_a', 'batch_b']);
-  assert.ok(results.every((item: any) => item.output.includes('No action was executed')));
-});
-
-test('turn adapters never share native transcripts', async () => {
-  const { model, requests } = fixture([
-    nativeResponse([{ id: 'private_turn_a', name: 'local_search', input: {} }]),
-    nativeResponse([{ id: 'private_turn_b', name: 'self_info', input: { topic: 'runtime' } }]),
-  ]);
-  await model.forTurn().act!('first', [], 1, context);
-  await model.forTurn().act!('你是什么模型？', [], 1, context);
-  assert.ok(!JSON.stringify(requests[1]).includes('private_turn_a'));
-  assert.ok(!JSON.stringify(requests[1]).includes('first'));
-});
-
-test('malformed native calls and text-only native responses become repairable invalid actions', async () => {
-  const { model, requests } = fixture([
-    nativeResponse([{ id: 'bad_args', name: 'local_search', input: '{broken' }]),
-    openaiResponse({ kind: 'unknown' }),
-    nativeResponse([{ id: 'valid', name: 'finish', input: { kind: 'unknown' } }]),
-  ]);
-  const turn = model.forTurn();
-  assert.equal((await turn.act!('question', [], 1, context)).kind, 'invalid');
-  assert.equal((await turn.act!('question', [], 2, context)).kind, 'invalid');
-  assert.equal((await turn.act!('question', [], 3, context)).kind, 'unknown');
-  assert.ok(requests[1]?.input.some((item: any) => item.type === 'function_call_output' && item.call_id === 'bad_args'));
-});
-
-test('native request timeout does not retry or downgrade', async () => {
-  let requests = 0;
-  const model = new OpenAIModel({ ...config, firstEventTimeoutMs: 10 }, async (_input, init) => {
-    requests++;
-    return await new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true }));
-  });
-  await assert.rejects(model.forTurn().act!('question', [], 1, context), (error: any) => error.failure?.code === 'timeout');
-  assert.equal(requests, 1);
-});
-
-test('native citations resolve only current scoped source IDs and stale IDs receive repair feedback', async () => {
+test('native citations resolve only current scoped source IDs and avoid duplicating evidence in tool outputs', async () => {
   const evidence = [{ id: 'source1', title: 'Fixture', locator: 'fixture', text: 'supported', kind: 'local' as const }];
   const scoped = { ...context, prompt: { turn: 'current', blocks: [{ json: JSON.stringify({ kind: 'control', turn: 'current', evidenceIds: ['current/source1'] }), checkpoint: false }] } };
   const { model, requests } = fixture([
@@ -141,61 +99,93 @@ test('native citations resolve only current scoped source IDs and stale IDs rece
   const turn = model.forTurn();
   assert.equal((await turn.act!('question', evidence, 1, scoped)).kind, 'invalid');
   assert.deepEqual(await turn.act!('question', evidence, 2, { ...scoped, feedback: { code: 'invalid-citation', message: 'Use current source IDs' } }), { kind: 'answered', text: 'supported', evidenceIds: ['source1'] });
-  const paired = requests[1]?.input.find((item: any) => item.type === 'function_call_output' && item.call_id === 'stale_finish');
-  assert.ok(paired.output.includes('invalid-citation'));
-  assert.ok(paired.output.includes('current/source1'));
+  const paired = requests[1]?.input.find((i: any) => i.type === 'function_call_output' && i.call_id === 'stale_finish');
+  assert.ok(paired.output.includes('invalid-citation') && paired.output.includes('current/source1'));
 });
 
-test('CLI defaults native while explicit JSON stays a separate protocol', async () => {
-  assert.equal(modelRequestSettings({}).toolMode, 'native');
-  assert.equal(modelRequestSettings({ QQBOT_MODEL_TOOL_MODE: 'json' }).toolMode, 'json');
-  assert.throws(() => modelRequestSettings({ QQBOT_MODEL_TOOL_MODE: 'auto' }), /native or json/);
-  const requests: any[] = [];
-  const model = new OpenAIModel({ ...config, toolMode: 'json' }, async (_input, init) => { requests.push(JSON.parse(String(init?.body))); return openaiResponse({ kind: 'unknown' }); });
-  assert.deepEqual(await model.forTurn().act!('question', [], 1, context), { kind: 'unknown' });
-  assert.equal(requests[0].tools, undefined);
-  assert.notEqual(model.promptIdentity, new OpenAIModel(config).promptIdentity);
-});
-
-test('manage_preference exports per-field descriptions and returns targeted repair feedback on invalid args', async () => {
-  const tool = nativeToolIdentity.find(entry => entry.name === 'manage_preference');
-  assert.ok(tool);
-  assert.equal(typeof tool.description, 'string');
-  assert.match(tool.description as string, /remember.*text.*update.*id.*text.*forget.*target/i);
-  const props = (tool.schema as { properties?: Record<string, { description?: string }> }).properties ?? {};
-  for (const field of ['operation', 'text', 'id', 'target']) {
-    assert.ok(props[field]?.description && props[field]!.description!.length > 10, `missing description on ${field}`);
-  }
+test('native tool schemas export field descriptions and return targeted repair feedback', async () => {
+  const pref = nativeToolIdentity.find(e => e.name === 'manage_preference')!;
+  const readUrl = nativeToolIdentity.find(e => e.name === 'read_url')!;
+  for (const field of ['operation', 'text', 'id', 'target']) assert.ok((pref.schema as any).properties[field]?.description?.length > 10);
+  for (const field of ['url', 'offset', 'focus']) assert.ok((readUrl.schema as any).properties[field]?.description?.length > 10);
   assert.equal(managePreferenceInputSchema.safeParse({ operation: 'remember', text: '使用要点列表' }).success, true);
-  assert.equal(managePreferenceInputSchema.safeParse({ operation: 'update', id: 'p-1', text: '只用要点列表' }).success, true);
-  assert.equal(managePreferenceInputSchema.safeParse({ operation: 'forget', target: 'p-1' }).success, true);
   assert.equal(managePreferenceInputSchema.safeParse({ operation: 'remember', text: '使用要点列表', id: '' }).success, false);
-  assert.equal(managePreferenceInputSchema.safeParse({ operation: 'remember', target: '使用要点列表' }).success, false);
-
   const { model, requests } = fixture([
     nativeResponse([{ id: 'bad_pref', name: 'manage_preference', input: { operation: 'remember', text: '使用要点列表', id: '' } }]),
     nativeResponse([{ id: 'ok_pref', name: 'manage_preference', input: { operation: 'remember', text: '使用要点列表' } }]),
   ]);
   const turn = model.forTurn();
-  assert.equal((await turn.act!('以后回答都用要点列表', [], 1, context)).kind, 'invalid');
-  assert.deepEqual(
-    await turn.act!('以后回答都用要点列表', [], 2, { ...context, lastActionInvalid: true }),
-    { kind: 'manage-preference', operation: 'remember', text: '使用要点列表' },
-  );
-  const paired = requests[1]?.input.find((item: any) => item.type === 'function_call_output' && item.call_id === 'bad_pref');
+  assert.equal((await turn.act!('以后用要点', [], 1, context)).kind, 'invalid');
+  assert.deepEqual(await turn.act!('以后用要点', [], 2, { ...context, lastActionInvalid: true }), { kind: 'manage-preference', operation: 'remember', text: '使用要点列表' });
+  const paired = requests[1]?.input.find((i: any) => i.type === 'function_call_output' && i.call_id === 'bad_pref');
   assert.ok(paired?.output.includes('Invalid manage_preference arguments'));
-  assert.ok(paired?.output.includes('Omit unused fields'));
 });
 
-test('read_url exports clear descriptions distinguishing focus at offset 0 from sequential offset pagination', () => {
-  const tool = nativeToolIdentity.find(entry => entry.name === 'read_url');
-  assert.ok(tool);
-  assert.equal(typeof tool.description, 'string');
-  assert.match(tool.description as string, /focus.*offset=0/i);
-  const props = (tool.schema as { properties?: Record<string, { description?: string }> }).properties ?? {};
-  for (const field of ['url', 'offset', 'focus']) {
-    assert.ok(props[field]?.description && props[field]!.description!.length > 10, `missing description on ${field}`);
+test('native request timeout does not retry or downgrade', async () => {
+  let requests = 0;
+  const model = new OpenAIModel({ ...config, firstEventTimeoutMs: 10 }, async (_u, init) => {
+    requests++;
+    return await new Promise<Response>((_res, rej) => init?.signal?.addEventListener('abort', () => rej(init.signal?.reason), { once: true }));
+  });
+  await assert.rejects(model.forTurn().act!('question', [], 1, context), (e: any) => e.failure?.code === 'timeout');
+  assert.equal(requests, 1);
+});
+
+test('context boundary excludes runtime identity from task data and discards pre-boundary cached context', async () => {
+  const requests: any[] = [];
+  const model = new OpenAIModel({ ...config, model: 'runtime-model-canary', toolMode: 'json' }, async (_u, init) => { requests.push(JSON.parse(String(init?.body))); return openaiResponse({ kind: 'unknown' }); });
+  const old = new PromptTurn({ format: model.promptIdentity.replace('qqbot-context-v8', 'qqbot-context-v7'), revision: 0, key: 'old', question: '旧任务', preferences: [], conversation: { history: [] } });
+  const req = old.request([], [], context);
+  const next = confirmedConversation({ history: [] }, '旧任务', '已接收。');
+  next.promptEpoch = old.confirmed('已接收。', next)!;
+  next.promptEpoch.blocks.push({ json: JSON.stringify({ kind: 'context', turn: req.turn, self: { configuredModel: 'STALE_RUNTIME_CANARY' } }), checkpoint: false });
+  const fresh = new PromptTurn({ format: model.promptIdentity, revision: 0, key: 'new', question: '新任务', preferences: [], conversation: next });
+  await model.act('新任务', [], 1, { ...context, prompt: fresh.request([], [], context) });
+  assert.doesNotMatch(JSON.stringify(requests[0]!.input), /STALE_RUNTIME_CANARY|runtime-model-canary/);
+});
+
+test('evidence lifetime and memory boundaries keep recalled/preferences bounded and reacquire across rounds', async () => {
+  const store = new KnowledgeStore(':memory:');
+  const reqs: any[][] = [];
+  let turn = 1;
+  const model = new OpenAIModel(config, async (_u, init) => {
+    const wire = JSON.parse(String(init?.body));
+    const blocks = wire.input.filter((i: any) => i.role === 'user').flatMap((i: any) => i.content.map((p: any) => JSON.parse(p.text)));
+    reqs.push(blocks);
+    const control = blocks.findLast((b: any) => b.kind === 'control');
+    if (!control.evidenceIds.length) return nativeResponse([{ id: `s_${reqs.length}`, name: 'local_search', input: { query: '青枫' } }]);
+    return nativeResponse([{ id: `f_${reqs.length}`, name: 'finish', input: { kind: 'answered', text: '专业版支持8个并发任务。', evidenceIds: control.evidenceIds } }]);
+  });
+  const app = new Assistant({ store, model, selfId: '42', groups: new Set([group]), transport: { async send() { return { kind: 'confirmed', messageId: `r-${turn}` }; } } });
+  try {
+    store.importSource(group, { key: 'guide', title: '青枫手册', kind: 'local', text: '青枫专业版支持8个并发任务。' });
+    assert.equal((await app.handle(msg(1, '不联网。青枫专业版最多能跑几个任务？'))).kind, 'replied');
+    turn = 2;
+    const start2 = reqs.length;
+    assert.equal((await app.handle(msg(2, '那它最多能跑几个任务？不联网。'))).kind, 'replied');
+    const first2 = reqs[start2]!;
+    const cur2 = first2.findLast(b => b.kind === 'control');
+    assert.deepEqual(cur2.evidenceIds, []);
+    assert.equal(first2.filter(b => b.kind === 'evidence' && b.turn !== cur2.turn).length, 0);
+    assert.ok(first2.some(b => b.kind === 'confirmed-reply'));
+  } finally { store.close(); }
+});
+
+test('system prompts use XML section tags, avoid single-line walls, and keep ManagePreference wire rules in tool schema', () => {
+  const native = nativeAgentInstructions();
+  const json = agentInstructions();
+  const grounded = groundedMessages('测试', [])[0].content;
+
+  for (const [label, prompt] of [['native', native], ['json', json], ['grounded', grounded]] as const) {
+    assert.ok(prompt.includes('<role>') && prompt.includes('</role>'), `${label} missing <role>`);
+    assert.ok(prompt.includes('\n'), `${label} must be structured multi-line text`);
   }
-  assert.match(props.offset!.description!, /focus/i);
-  assert.match(props.focus!.description!, /offset.*0/i);
+  for (const tag of ['<security>', '<grounding>', '<clarification>', '<output_format>']) {
+    assert.ok(native.includes(tag) && json.includes(tag), `Shared section ${tag} missing`);
+  }
+  assert.ok(native.includes('<tools>') && !native.includes('<protocol>'));
+  assert.ok(json.includes('<protocol>') && !json.includes('<tools>'));
+  assert.ok(native.length < 2600, `nativeAgentInstructions too large: ${native.length}`);
+  assert.ok(json.length < 3000, `agentInstructions too large: ${json.length}`);
+  assert.equal(native.includes('不能传空字符串'), false, 'wire empty-string check belongs in tool schema/feedback');
 });

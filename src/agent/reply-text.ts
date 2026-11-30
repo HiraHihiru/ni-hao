@@ -7,7 +7,7 @@ const literals = new RegExp([
   /^(?: {4}|\t)[^\r\n]*/u,
   /(?<!`)(?<ticks>`+)(?!`)[^\r\n]*?(?<!`)\k<ticks>(?!`)/u,
   /“[^”\r\n]*”|「[^」\r\n]*」|『[^』\r\n]*』|‘[^’\r\n]*’/u,
-  /"(?:\\.|[^"\\\r\n])*"|(?<![\p{L}\p{N}])'(?:\\.|[^'\\\r\n])*'(?![\p{L}\p{N}])/u,
+  /"(?:\\.|[^"\\\r\n])*"|(?<![A-Za-z0-9])'(?:\\.|[^'\\\r\n])*'(?![A-Za-z0-9])/u,
   /https?:\/\/[^\s<>"']+|\\(?:\*{1,3}|_{1,3}|#{1,6})/iu,
 ].map(pattern => pattern.source).join('|'), 'gimu');
 const heading = /^ {0,3}#{1,6}[ \t]+(\S[^\r\n]*?)(?:[ \t]+#+)?[ \t]*(?=\r?$)/gmu;
@@ -23,6 +23,9 @@ export function formatReplyText(text: string, format: ReplyFormat = 'plain'): st
     const index = protectedText.push(literal) - 1;
     return `${separator}${index}${separator}`;
   });
-  const plain = prose.replace(heading, '$1').replace(asteriskStrong, '$2').replace(underscoreStrong, '$2');
+  const unescaped = !prose.includes('\n') && prose.includes('\\n\\n')
+    ? prose.replace(/\\n/gu, '\n')
+    : prose;
+  const plain = unescaped.replace(heading, '$1').replace(asteriskStrong, '$2').replace(underscoreStrong, '$2');
   return plain.split(separator).map((part, index) => index % 2 ? protectedText[Number(part)]! : part).join('');
 }

@@ -1,115 +1,167 @@
-import { syntheticReadyTaskChoice } from './fixtures/task-choice.ts';
-import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { test } from 'node:test';
 import { hasValidAnswerEvidence, hasValidReferences } from '../src/agent/answer-evidence.ts';
 import { Assistant } from '../src/agent/assistant.ts';
+import { groupScope, type AgentAction, type AgentContext, type AnswerModel, type Evidence } from '../src/agent/domain.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
-import { groupScope } from '../src/agent/domain.ts';
-import type { AnswerModel } from '../src/agent/domain.ts';
 
 const group = groupScope('101');
-const event = (messageId = 1) => ({ post_type: 'message', message_type: 'group', self_id: 42, group_id: 101, user_id: 7, message_id: messageId,
-  message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '引用资料说明什么？' } }] });
+const msgEvent = (text = '引用资料说明什么？', messageId = 1) => ({
+  post_type: 'message', message_type: 'group', self_id: 42, group_id: 101, user_id: 7, message_id: messageId,
+  message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text } }],
+});
 
 function fixture(model: AnswerModel) {
   const store = new KnowledgeStore(':memory:');
-  store.importSource(group, { key: 'guide', title: '引用资料', text: '引用必须使用实际来源。', kind: 'local' });
+  store.importSource(group, { key: 'guide', title: '引用资料', text: '引用必须使用实际来源。测试项目备份保留19天。', kind: 'local' });
   const sent: string[] = [];
-  const app = new Assistant({ store, model, selfId: '42', groups: new Set([group]), transport: { async send(_question, text) {
-    sent.push(text); return { kind: 'confirmed', messageId: 'confirmed' };
-  } } });
+  const app = new Assistant({
+    store, model, selfId: '42', groups: new Set([group]),
+    transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: String(sent.length) }; } },
+  });
   return { store, app, sent };
 }
 
-test('shared citation validation rejects complete and incomplete provider syntax and scoped handles', () => {
+function actFixture(decide: (evidence: readonly Evidence[], context: AgentContext) => AgentAction) {
+  const contexts: AgentContext[] = [];
+  const f = fixture({
+    async answer() { throw new Error('Agent only'); },
+    async act(_q, evidence, _step, context) { contexts.push(context); return decide(evidence, context); },
+  });
+  return { ...f, contexts };
+}
+
+test('shared citation validation rejects provider syntax, scoped handles, and unacquired URLs or paths', () => {
   const ids = ['source'];
   for (const text of ['说明citesource', '说明cite', '说明source', '说明', '说明 0123456789abcdef/web:source', '说明 0123456789ABCDEF/source']) {
     assert.equal(hasValidReferences(text, ids, ids), false, text);
     assert.equal(hasValidAnswerEvidence(text, ids, [{ id: 'source', title: 'Title', locator: 'Body', text: 'Body', kind: 'local' }]), false, text);
   }
-  assert.equal(hasValidReferences('cite 是一个普通英文单词。', ids, ids), true);
-  assert.equal(hasValidReferences('普通私用符号\uE300仍可出现。', ids, ids), true);
+  assert.equal(hasValidReferences('cite 是一个普通英文单词。普通私用符号\uE300仍可出现。', ids, ids), true);
   assert.equal(hasValidReferences('普通回答。', ['missing'], ids), false);
   assert.equal(hasValidReferences('普通回答。', [], ids), false);
-  for (const text of ['https://example.com', 'file:///guide', 'C:\\private\\guide', '\\\\server\\guide']) assert.equal(hasValidReferences(text, ids, ids), false);
+
+  const cited: Evidence = { id: 'web:72', title: 'Issue #72', locator: '公开网页', text: '入口：https://invite.linuxdo.org/ 。', kind: 'web', url: 'https://github.com/linux-do/override/issues/72' };
+  const uncited: Evidence = { id: 'web:other', title: '其他页面', locator: '公开网页', text: '另有入口 https://other.example/hidden', kind: 'web', url: 'https://other.example/page' };
+  assert.equal(hasValidAnswerEvidence('入口：https://invite.linuxdo.org/ 。', ['web:72'], [cited, uncited]), true);
+  assert.equal(hasValidAnswerEvidence('已读取 https://github.com/linux-do/override/issues/72 正文。', ['web:72'], [cited, uncited]), true);
+  for (const bad of ['https://ungrounded.example/fake', 'https://other.example/hidden', 'file:///etc/passwd', 'C:\\private\\note.txt', '\\\\server\\guide']) {
+    assert.equal(hasValidAnswerEvidence(`详见 ${bad} 。`, ['web:72'], [cited, uncited]), false, bad);
+  }
 });
 
-for (const corrected of [true, false]) test(`cited agent reply ${corrected ? 'repairs' : 'blocks'} provider syntax within one correction`, async () => {
-  let calls = 0;
-  const f = fixture({ resolveTask: syntheticReadyTaskChoice,
-    async answer() { throw new Error('Agent only'); },
-    async act(_question, evidence, _step, context) {
+for (const corrected of [true, false]) {
+  test(`cited agent reply ${corrected ? 'repairs' : 'blocks'} provider syntax within one correction`, async () => {
+    let calls = 0;
+    const f = actFixture((evidence, context) => {
       calls++;
       if (calls === 1) return { kind: 'local-search', query: '引用' };
       if (calls === 3) assert.equal(context.feedback?.code, 'invalid-citation');
-      return { kind: 'answered', text: calls === 3 && corrected ? '引用必须使用实际来源。' : '引用必须使用实际来源。cite0123456789abcdef/source', evidenceIds: evidence.map(item => item.id) };
-    },
+      return { kind: 'answered', text: calls === 3 && corrected ? '引用必须使用实际来源。' : '引用必须使用实际来源。cite0123456789abcdef/source', evidenceIds: evidence.map(i => i.id) };
+    });
+    try {
+      await f.app.handle(msgEvent());
+      assert.equal(calls, 3);
+      assert.equal(f.sent.length, 1);
+      assert.doesNotMatch(f.sent[0]!, /[\uE200-\uE202]|0123456789abcdef/u);
+      assert.match(f.sent[0]!, corrected ? /实际来源[\s\S]*来源\n\[1\] 引用资料/u : /无法核实/u);
+      assert.equal(f.store.memory.snapshot({ selfId: '42', group, senderId: '7' }).timeline?.at(-1)?.state, corrected ? 'confirmed-answer' : 'confirmed-notice');
+    } finally { f.store.close(); }
   });
-  try {
-    await f.app.handle(event());
-    assert.equal(calls, 3);
-    assert.equal(f.sent.length, 1);
-    assert.doesNotMatch(f.sent[0]!, /[\uE200-\uE202]|0123456789abcdef/u);
-    assert.match(f.sent[0]!, corrected ? /实际来源[\s\S]*来源\n\[1\] 引用资料/u : /无法核实/u);
-    assert.equal(f.store.memory.snapshot({ selfId: '42', group, senderId: '7' }).timeline?.at(-1)?.state, corrected ? 'confirmed-answer' : 'confirmed-notice');
-  } finally { f.store.close(); }
-});
+}
 
 test('answer-only path cannot publish provider citation metadata', async () => {
-  const f = fixture({ async answer(_question, evidence) {
-    return { kind: 'answered', text: '引用必须使用实际来源。cite0123456789abcdef/source', evidenceIds: evidence.map(item => item.id) };
-  } });
+  const f = fixture({ async answer(_q, evidence) { return { kind: 'answered', text: '引用必须使用实际来源。cite0123456789abcdef/source', evidenceIds: evidence.map(i => i.id) }; } });
   try {
-    await f.app.handle(event());
+    await f.app.handle(msgEvent());
     assert.equal(f.sent.length, 1);
     assert.match(f.sent[0]!, /无法核实/u);
     assert.doesNotMatch(f.sent[0]!, /[\uE200-\uE202]|0123456789abcdef/u);
   } finally { f.store.close(); }
 });
 
-test('history recall shares the same provider syntax rejection and can repair', async () => {
+test('history recall shares provider syntax rejection and can repair', async () => {
   let calls = 0;
-  const f = fixture({ resolveTask: syntheticReadyTaskChoice,
-    async answer() { throw new Error('Agent only'); },
-    async act(_question, _evidence, _step, context) {
-      calls++;
-      if (calls === 1) return { kind: 'history-search', query: '引用' };
-      if (calls === 3) assert.equal(context.feedback?.code, 'invalid-citation');
-      return { kind: 'recalled', text: calls === 2 ? '此前说过引用。cite0123456789abcdef/history' : '此前说过引用。', historyIds: context.recalled!.map(hit => hit.id) };
-    },
+  const f = actFixture((_e, context) => {
+    calls++;
+    if (calls === 1) return { kind: 'history-search', query: '引用' };
+    if (calls === 3) assert.equal(context.feedback?.code, 'invalid-citation');
+    return { kind: 'recalled', text: calls === 2 ? '此前说过引用。cite0123456789abcdef/history' : '此前说过引用。', historyIds: context.recalled!.map(h => h.id) };
   });
   try {
-    const previous = { key: '42:101:old', group, senderId: '7', messageId: 'old', text: '引用怎么做' };
-    f.store.claim(previous); f.store.transition(previous.key, 'processing', 'sending');
-    f.store.confirmSent(previous, '42', undefined, Date.now(), { text: '引用必须对应实际资料。', messageId: 'old-reply', evidenceIds: [] });
-    await f.app.handle(event(2));
+    const prev = { key: '42:101:old', group, senderId: '7', messageId: 'old', text: '引用怎么做' };
+    f.store.claim(prev); f.store.transition(prev.key, 'processing', 'sending');
+    f.store.confirmSent(prev, '42', undefined, Date.now(), { text: '引用必须对应实际资料。', messageId: 'old-reply', evidenceIds: [] });
+    await f.app.handle(msgEvent('引用资料说明什么？', 2));
     assert.equal(calls, 3);
     assert.match(f.sent[0]!, /此前说过引用[\s\S]*历史记录/u);
     assert.doesNotMatch(f.sent[0]!, /[\uE200-\uE202]|0123456789abcdef/u);
   } finally { f.store.close(); }
 });
 
-test('answer evidence permits URLs grounded in cited evidence while blocking ungrounded and uncited URLs', () => {
-  const cited = {
-    id: 'web:issue-72',
-    title: '求一个 linux.do 注册邀请码 · Issue #72',
-    locator: '公开网页',
-    text: '官方自助申请入口：https://invite.linuxdo.org/ ，通过该链接提交申请即可。',
-    kind: 'web' as const,
-    url: 'https://github.com/linux-do/override/issues/72',
-  };
-  const uncited = {
-    id: 'web:other',
-    title: '其他页面',
-    locator: '公开网页',
-    text: '另有入口 https://other.example/hidden',
-    kind: 'web' as const,
-    url: 'https://other.example/page',
-  };
-  assert.equal(hasValidAnswerEvidence('官方自助申请入口：https://invite.linuxdo.org/ 。', ['web:issue-72'], [cited, uncited]), true);
-  assert.equal(hasValidAnswerEvidence('已读取 https://github.com/linux-do/override/issues/72 正文。', ['web:issue-72'], [cited, uncited]), true);
-  assert.equal(hasValidAnswerEvidence('详见 https://ungrounded.example/fake 。', ['web:issue-72'], [cited, uncited]), false);
-  assert.equal(hasValidAnswerEvidence('详见 https://other.example/hidden 。', ['web:issue-72'], [cited, uncited]), false);
-  assert.equal(hasValidAnswerEvidence('详见 file:///etc/passwd 。', ['web:issue-72'], [cited, uncited]), false);
-  assert.equal(hasValidAnswerEvidence('详见 C:\\private\\note.txt 。', ['web:issue-72'], [cited, uncited]), false);
+test('unknown names safe current question and redacts unsafe DLP, secret, path, and bidi echoes', async () => {
+  const safe = actFixture((_e, c) => c.toolsUsed.length ? { kind: 'unknown' } : { kind: 'local-search', query: '测试项目' });
+  try {
+    await safe.app.handle(msgEvent('/不联网 测试项目备份具体存在哪个机房？'));
+    assert.match(safe.sent[0]!, /备份具体存在哪个机房/u);
+  } finally { safe.store.close(); }
+
+  const unsafeQuestions = [
+    'https://example.com/SECRET', 'C:\\private\\SECRET', 'sk-abcdefghijklmnopqrstuvwxyzSECRET',
+    'api_key=SECRET', 'TOKEN_SECRET\u202e', '我的密码是SECRET_VALUE', '密钥为SECRET_VALUE', 'Bearer SECRET_TOKEN_12345', 'secret=SECRET_VALUE',
+  ];
+  for (const q of unsafeQuestions) {
+    const f = actFixture((_e, c) => c.toolsUsed.length ? { kind: 'unknown' } : { kind: 'local-search', query: '测试项目' });
+    try {
+      await f.app.handle(msgEvent(`/不联网 ${q}`));
+      assert.doesNotMatch(f.sent[0]!, /SECRET|\u202e/u, q);
+    } finally { f.store.close(); }
+  }
+});
+
+test('the exact application-owned source footer is appended only once', async () => {
+  const f = actFixture((e, c) => !c.toolsUsed.length
+    ? { kind: 'local-search', query: '测试项目' }
+    : { kind: 'answered', text: `保留19天。\n\n来源\n[1] ${e[0]!.title} | ${e[0]!.locator}`, evidenceIds: [e[0]!.id] });
+  try {
+    await f.app.handle(msgEvent('不联网，测试项目备份保留多久？'));
+    assert.equal(f.sent[0]!.split('\n\n来源\n').length, 2);
+  } finally { f.store.close(); }
+});
+
+test('escaped prose layout is normalized while literal code, quotes, and raw format are preserved', async () => {
+  const prose = actFixture((e, c) => !c.toolsUsed.length
+    ? { kind: 'local-search', query: '测试项目' }
+    : { kind: 'answered', text: '测试项目备份保留19天。\\n\\n恢复耗时未提及。', evidenceIds: e.map(x => x.id) });
+  try {
+    await prose.app.handle(msgEvent('测试项目备份保留多久？恢复要多久？'));
+    assert.equal(prose.contexts.filter(c => c.feedback?.code === 'invalid-action').length, 0);
+    assert.doesNotMatch(prose.sent[0]!, /\\n/u);
+    assert.match(prose.sent[0]!, /保留19天。\n\n恢复耗时未提及。/u);
+  } finally { prose.store.close(); }
+
+  for (const body of ['示例：`line\\nnext`。', '示例：\n```json\n{"value":"line\\nnext"}\n```', '文档原文：“说明\\n\\n- 甲\\n- 乙”。', "参数值为'说明\\n\\n- 甲\\n- 乙'。"]) {
+    const f = actFixture((e, c) => !c.toolsUsed.length ? { kind: 'local-search', query: '测试项目' } : { kind: 'answered', text: body, evidenceIds: e.map(x => x.id) });
+    try {
+      await f.app.handle(msgEvent('不联网，测试项目文档给了什么示例？'));
+      assert.ok(f.sent[0]!.startsWith(body));
+      assert.equal(f.contexts.filter(c => c.feedback?.code === 'invalid-action').length, 0);
+    } finally { f.store.close(); }
+  }
+});
+
+test('QQ prose formatting preserves quoted syntax, code, and model-requested raw Markdown', async () => {
+  const body = '## **要点**\n**备份保留 19 天**。用 `**/*.md` 匹配文件。标记写作「**原样**」。';
+  let turn = 0;
+  const f = actFixture((e, c) => !c.toolsUsed.length
+    ? { kind: 'local-search', query: '测试项目' }
+    : { kind: 'answered', text: body, ...(turn === 2 ? { format: 'raw' as const } : {}), evidenceIds: e.map(x => x.id) });
+  try {
+    turn = 1;
+    await f.app.handle(msgEvent('/不联网 测试项目备份保留多久？', 1));
+    assert.ok(f.sent[0]!.startsWith('要点\n备份保留 19 天。用 `**/*.md` 匹配文件。标记写作「**原样**」。'));
+    turn = 2;
+    await f.app.handle(msgEvent('用 Markdown 格式输出测试项目的备份要求。', 2));
+    assert.ok(f.sent[1]!.startsWith(body));
+  } finally { f.store.close(); }
 });

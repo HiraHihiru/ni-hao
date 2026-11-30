@@ -10,7 +10,6 @@ import { groupScope } from '../src/agent/domain.ts';
 import { PROMPT_FORMAT } from '../src/agent/prompt-context.ts';
 import { nativeResponse } from '../test/fixtures/openai-native-response.ts';
 import { openaiResponse } from '../test/fixtures/openai-response.ts';
-import { isTaskChoiceRequest, syntheticTaskChoiceResponse } from '../test/fixtures/task-choice-wire.ts';
 
 const { values } = parseArgs({ options: { live: { type: 'boolean' }, pairs: { type: 'string', default: '5' }, out: { type: 'string' }, prices: { type: 'string' } }, strict: true });
 const pairs = Number(values.pairs);
@@ -50,7 +49,6 @@ if (values.live && !process.env.OPENAI_API_KEY) {
       try {
         let response;
         if (values.live) response = await fetch(url, init);
-        else if (isTaskChoiceRequest(wire)) response = syntheticTaskChoiceResponse(wire);
         else {
           const blocks = wire.input.filter(item => item.role === 'user').flatMap(item => Array.isArray(item.content) ? item.content.map(part => JSON.parse(part.text)) : [JSON.parse(item.content)]);
           const control = blocks.findLast(item => item.kind === 'control');
@@ -77,7 +75,7 @@ if (values.live && !process.env.OPENAI_API_KEY) {
       }
     };
     const actual = new OpenAIModel({ apiKey: values.live ? process.env.OPENAI_API_KEY : 'synthetic', model: modelId, baseUrl: (values.live ? process.env.OPENAI_BASE_URL : undefined) ?? 'https://api.openai.com/v1', ...modelRequestSettings(values.live ? process.env : {}), promptCache: arm === 'baseline' ? 'implicit' : 'auto', promptCacheKey: `${PROMPT_FORMAT}:acceptance:${arm}` }, request);
-    const model = arm === 'candidate' ? actual : { answer: actual.answer.bind(actual), act: actual.act.bind(actual), resolveTask: actual.resolveTask.bind(actual), forTurn() { const turnModel = actual.forTurn(); return { answer: turnModel.answer, act: turnModel.act, resolveTask: turnModel.resolveTask }; } };
+    const model = arm === 'candidate' ? actual : { answer: actual.answer.bind(actual), act: actual.act.bind(actual), forTurn() { const turnModel = actual.forTurn(); return { answer: turnModel.answer, act: turnModel.act }; } };
     const store = new KnowledgeStore(':memory:');
     const sends = [];
     try {
@@ -104,7 +102,7 @@ if (values.live && !process.env.OPENAI_API_KEY) {
         rows.push({ pair: pair + 1, arm, turn: turn + 1, success: Boolean(checks && Object.values(checks).every(Boolean)), checks, error, result, sends: sends.slice(firstSend), requests: requests.slice(firstRequest), usage, ...(values.live ? { durationMs: performance.now() - started } : {}) });
       }
       if (arm === 'candidate') {
-        const actions = requests.filter(item => !isTaskChoiceRequest(item.wire));
+        const actions = requests;
         for (let index = 1; index < actions.length; index++) {
           const previous = actions[index - 1].wire.input;
           const current = actions[index].wire.input;

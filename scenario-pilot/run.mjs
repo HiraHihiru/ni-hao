@@ -25,7 +25,7 @@ export async function main(args = process.argv.slice(2)) {
   const before = sourceIdentity();
   const calibrationSet = options.calibrate ? await calibrationData(set) : null;
   const roles = {
-    candidate: options.calibrate ? null : options.live ? candidateIdentity() : { mode: 'fixture', model: 'synthetic-offline', provider: 'fixture', api: null, endpointFingerprint: null, settings: {}, taskChoice: 'synthetic-ready-only' },
+    candidate: options.calibrate ? null : options.live ? candidateIdentity() : { mode: 'fixture', model: 'synthetic-offline', provider: 'fixture', api: null, endpointFingerprint: null, settings: {} },
     judge: options.live ? roleIdentity('judge') : null,
     simulator: options.simulate && selected.some(item => item.id === 'clarification') ? roleIdentity('simulator') : null,
   };

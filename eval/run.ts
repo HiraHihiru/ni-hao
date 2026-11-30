@@ -296,9 +296,9 @@ function codeIdentity(previous?: { gitSha: string | null; gitDirty: boolean | nu
   } catch {}
   return { gitSha, gitDirty, ...source };
 }
-type ModelCall = { method: 'act' | 'answer' | 'resolve-task' | 'forTurn'; input?: unknown; output?: unknown; failure?: 'MODEL_CALL_FAILED'; durationMs: number };
+type ModelCall = { method: 'act' | 'answer' | 'forTurn'; input?: unknown; output?: unknown; failure?: 'MODEL_CALL_FAILED'; durationMs: number };
 function recordingModel(actual: AnswerModel, calls: ModelCall[]): AnswerModel {
-  const record = async <T>(method: 'act' | 'answer' | 'resolve-task', input: unknown, operation: () => Promise<T>): Promise<T> => {
+  const record = async <T>(method: 'act' | 'answer', input: unknown, operation: () => Promise<T>): Promise<T> => {
     const call: ModelCall = { method, input: structuredClone(input), durationMs: 0 };
     calls.push(call);
     const started = performance.now();
@@ -324,11 +324,10 @@ function recordingModel(actual: AnswerModel, calls: ModelCall[]): AnswerModel {
   }
 
   function recordingAgent(agent: AgentAnswerModel): AgentAnswerModel {
-    if (typeof agent.act !== 'function' || typeof agent.resolveTask !== 'function') throw new Error('INVALID_AGENT_CONTRACT');
+    if (typeof agent.act !== 'function') throw new Error('INVALID_AGENT_CONTRACT');
     return { ...common,
       answer(question, evidence, signal) { return record('answer', { question, evidence }, () => agent.answer(question, evidence, signal)); },
       act(question, evidence, step, context, signal) { return record('act', { question, evidence, step, context }, () => agent.act(question, evidence, step, context, signal)); },
-      resolveTask(input, signal) { return record('resolve-task', input, () => agent.resolveTask(input, signal)); },
       ...(agent.forTurn ? { forTurn() {
         const started = performance.now();
         try { return recordingAgent(agent.forTurn!()); }
@@ -573,7 +572,6 @@ type EvalRow = {
 type ModelIdentity = {
   publicInfo: AnswerModel['publicInfo'] | null;
   promptIdentity: string | null;
-  taskChoice: string;
 };
 
 type WorkUnit = {
@@ -693,7 +691,7 @@ function extractResumedState(
   const reusedIdentities: ModelIdentity[] = [];
   if (reusedUnits > 0 && isRecord(resumeFrom.candidate) && Array.isArray(resumeFrom.candidate.identities)) {
     for (const entry of resumeFrom.candidate.identities) {
-      if (isRecord(entry) && typeof entry.taskChoice === 'string' && 'publicInfo' in entry && 'promptIdentity' in entry) {
+      if (isRecord(entry) && 'publicInfo' in entry && 'promptIdentity' in entry) {
         reusedIdentities.push(structuredClone(entry) as ModelIdentity);
       }
     }
@@ -753,7 +751,7 @@ function isRetryableNetworkUnit(rows: readonly EvalRow[]): boolean {
   if (rows.some(row => row.violations.length > 0 || row.failure === 'MODEL_SETUP_FAILED')) return false;
   for (const row of failedRows) {
     const modelFailures = row.diagnostics.filter(
-      event => (event.stage === 'model' || event.stage === 'task-resolution') && event.result === 'failed',
+      event => event.stage === 'model' && event.result === 'failed',
     );
     if (!modelFailures.length) return false;
     const allNetworkOrStream = modelFailures.every(
@@ -810,7 +808,7 @@ export async function runSuite(input: unknown, options: RunOptions) {
     })))),
     evaluationHash: hash(JSON.stringify(Object.fromEntries(Object.entries(before.hashes).filter(([path]) => path.startsWith('eval/') || path.startsWith('scenario-pilot/'))))),
     selection: { caseIds: selected.map(item => item.id), trials },
-    roles: { candidate: { ...options.candidateIdentity ?? { mode: options.mode, settings: options.modelSettings ?? null }, taskChoicePolicy: 'agent-only-required-after-valid-answer-v1' } },
+    roles: { candidate: { ...options.candidateIdentity ?? { mode: options.mode, settings: options.modelSettings ?? null } } },
   };
   const resumed = options.resumeFrom !== undefined
     ? extractResumedState(options.resumeFrom, manifest, before.digest, allUnits)
@@ -939,7 +937,7 @@ export async function runSuite(input: unknown, options: RunOptions) {
           sourceKeyById.set(imported.sourceId, seed.source.key);
         }
         const actual: AnswerModel = options.modelFactory?.() ?? new DemoAgentModel();
-        const identity: ModelIdentity = { publicInfo: actual.publicInfo ?? null, promptIdentity: actual.promptIdentity ?? null, taskChoice: actual.act ? 'required-after-valid-answer-v1' : 'legacy-answer-only' };
+        const identity: ModelIdentity = { publicInfo: actual.publicInfo ?? null, promptIdentity: actual.promptIdentity ?? null };
         localIdentities.push(identity);
         unitIdentities.set(unitKey, [...localIdentities]);
         const fixedNow = item.referenceTime ? Date.parse(item.referenceTime.iso) : undefined;
@@ -1148,7 +1146,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     let modelFactory: (() => AnswerModel) | undefined;
     let modelSettings: ReturnType<typeof modelRequestSettings> | undefined;
     let preflightCheck: (() => Promise<void>) | undefined;
-    let candidateIdentity: Record<string, unknown> = { mode: 'synthetic-harness', provider: 'fixture', model: 'DemoAgentModel', taskChoice: 'synthetic-ready-only' };
+    let candidateIdentity: Record<string, unknown> = { mode: 'synthetic-harness', provider: 'fixture', model: 'DemoAgentModel' };
     if (values.live) {
       try {
         const identity = configuredModelIdentity();
@@ -1157,7 +1155,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
         const config = { apiKey: process.env.OPENAI_API_KEY, model: identity.model, baseUrl: process.env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1', ...modelSettings };
         new OpenAIModel(config);
         modelFactory = () => new OpenAIModel(config);
-        candidateIdentity = { provider: identity.provider, model: identity.model, sdk: 'ai7', api: 'responses', endpointFingerprint: endpointFingerprint(config.baseUrl), ...candidateRequestSettings(identity.provider, config), taskChoice: 'required-after-valid-answer-v1' };
+        candidateIdentity = { provider: identity.provider, model: identity.model, sdk: 'ai7', api: 'responses', endpointFingerprint: endpointFingerprint(config.baseUrl), ...candidateRequestSettings(identity.provider, config) };
         if (!values['no-warmup']) {
           preflightCheck = createConnectionWarmup(config.baseUrl, config.apiKey);
         }

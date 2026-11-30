@@ -1,242 +1,270 @@
-import { syntheticReadyTaskChoice } from './fixtures/task-choice.ts';
-import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { test } from 'node:test';
 import { Assistant } from '../src/agent/assistant.ts';
+import { groupScope, type AgentAction, type AgentContext, type AnswerModel, type Evidence, type SendResult, type SupplementResult } from '../src/agent/domain.ts';
+import { allowContextual, canDiscussReply } from '../src/agent/task-context.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
-import { groupScope } from '../src/agent/domain.ts';
-import type { AgentAction, AgentContext, AnswerModel, Evidence, SendResult, SupplementResult } from '../src/agent/domain.ts';
-import { CONVERSATION_TTL_MS } from '../src/memory/conversation.ts';
+import { boundedConversation, clarificationPending, confirmedConversation, CONVERSATION_TTL_MS, conversationKey, conversationSchema, resolveConversation } from '../src/memory/conversation.ts';
+import { ModelFailureError } from '../src/model/model-failure.ts';
 
 const group = groupScope('101');
 const scope = { selfId: '42', group, senderId: '7' };
 const session = JSON.stringify(['42', '101', '7']);
 const prior = '之前回复的标记是引用显示错误，正文讨论合成主题。';
-type Decision = (question: string, evidence: readonly Evidence[], step: number, context: AgentContext) => AgentAction;
 
 function event(id: number, text: string, user = 7, groupId = 101, self = 42) {
-  return { post_type: 'message', message_type: 'group', self_id: self, user_id: user, group_id: groupId, message_id: id,
-    message: [{ type: 'at', data: { qq: String(self) } }, { type: 'text', data: { text } }] };
+  return {
+    post_type: 'message', message_type: 'group', self_id: self, user_id: user, group_id: groupId, message_id: id,
+    message: [{ type: 'at', data: { qq: String(self) } }, { type: 'text', data: { text } }],
+  };
 }
 
-function fixture(decide: Decision, supplementResult: SupplementResult | ((question: string, query?: string, publicContext?: readonly string[]) => SupplementResult) = { kind: 'empty' }) {
+function fixture(
+  decide: (q: string, e: readonly Evidence[], step: number, ctx: AgentContext) => AgentAction | Promise<AgentAction>,
+  supplementResult: SupplementResult | ((q: string, query?: string, pubCtx?: readonly string[]) => SupplementResult) = { kind: 'empty' },
+) {
   const store = new KnowledgeStore(':memory:');
   const sent: string[] = [];
   const calls: { question: string; context: AgentContext }[] = [];
   const searches: string[] = [];
-  const seenContexts: (readonly string[] | undefined)[] = [];
   let delivery: SendResult = { kind: 'confirmed', messageId: 'confirmed-reply' };
-  const model: AnswerModel = { resolveTask: syntheticReadyTaskChoice,
+  const model: AnswerModel = {
     publicInfo: { provider: 'fixture', configuredModel: 'synthetic' },
     async answer() { throw new Error('Agent only'); },
-    async act(question, evidence, step, context) {
-      calls.push({ question, context: structuredClone(context) });
-      return decide(question, evidence, step, context);
-    },
+    async act(q, e, step, ctx) { calls.push({ question: q, context: structuredClone(ctx) }); return decide(q, e, step, ctx); },
   };
-  const transport = { async send(_question: unknown, text: string) { sent.push(text); return delivery; } };
-  const app = new Assistant({ store, model, selfId: '42', groups: new Set([group, groupScope('102')]), transport,
-    supplement: { async retrieve(question, query, _signal, _seen, publicContext) { searches.push(query!); seenContexts.push(publicContext); return typeof supplementResult === 'function' ? supplementResult(question, query, publicContext) : supplementResult; } },
+  const transport = { async send(_q: unknown, text: string) { sent.push(text); return delivery; } };
+  const app = new Assistant({
+    store, model, selfId: '42', groups: new Set([group, groupScope('102')]), transport,
+    supplement: { async retrieve(q, query, _s, _seen, pubCtx) { searches.push(query ?? ''); return typeof supplementResult === 'function' ? supplementResult(q, query, pubCtx) : supplementResult; } },
   });
-  return { store, app, model, transport, sent, calls, searches, seenContexts, setDelivery(value: SendResult) { delivery = value; } };
+  return { store, app, model, transport, sent, calls, searches, setDelivery(v: SendResult) { delivery = v; } };
 }
 
-function explain(context: AgentContext, replyId = context.replies?.at(-1)?.id ?? 'missing-reply', quote = '引用显示错误'): AgentAction {
+function explain(ctx: AgentContext, replyId = ctx.replies?.at(-1)?.id ?? 'missing-reply', quote = '引用显示错误'): AgentAction {
   return { kind: 'contextual', basis: 'conversation', replyId, quote, text: '你指出的是我上一条回复的引用显示问题。' };
 }
 
-for (const followUp of ['你的消息里有这个标记啊？', '为什么这样回答？出现问题原因是什么？', '？为什么']) {
-  test(`discussion of an actual confirmed prior reply completes cleanly for ${followUp}`, async () => {
-    const f = fixture((question, _evidence, _step, context) => question === '先说一句' ? { kind: 'chat', text: prior } : explain(context));
-    try {
-      await f.app.handle(event(1, '先说一句'));
-      await f.app.handle(event(2, followUp));
-      assert.match(f.sent[1]!, /上一条回复的引用显示问题/);
-      assert.doesNotMatch(f.sent[1]!, /来源/u);
-      assert.equal(f.searches.length, 0);
-      assert.equal(f.sent.length, 2);
-      assert.equal(f.calls[1]!.context.replies?.at(-1)?.text, prior);
-    } finally { f.store.close(); }
+test('confirmed prior reply follow-up succeeds while invalid or stale conversation sources are rejected', async () => {
+  let oldHandle = '';
+  const ok = fixture((q, _e, _s, ctx) => {
+    if (q === '先说一句') return { kind: 'chat', text: prior };
+    if (q === '你刚才说的标记是什么意思？') { oldHandle = ctx.replies?.at(-1)?.id ?? ''; return explain(ctx); }
+    return { ...explain(ctx, oldHandle), text: 'STALE_HANDLE_ANSWER' };
   });
-}
+  try {
+    await ok.app.handle(event(1, '先说一句'));
+    await ok.app.handle(event(2, '你刚才说的标记是什么意思？'));
+    assert.match(ok.sent[1]!, /上一条回复的引用显示问题/u);
+    assert.doesNotMatch(ok.sent[1]!, /来源/u);
+    assert.equal(ok.searches.length, 0);
+    await ok.app.handle(event(3, '你的消息里还有那个标记？'));
+    assert.doesNotMatch(ok.sent[2]!, /STALE_HANDLE_ANSWER/u);
+    assert.equal(ok.store.memory.snapshot(scope).timeline?.find(i => i.messageId === '3')?.state, 'confirmed-notice');
+  } finally { ok.store.close(); }
 
-for (const invalid of ['unknown-id', 'unmatched-quote', 'ungrounded-url', 'forbidden-path'] as const) {
-  test(`conversation source rejects ${invalid} without publishing invented explanation`, async () => {
-    const f = fixture((question, _evidence, _step, context) => {
-      if (question === '先说一句') return { kind: 'chat', text: prior };
-      return {
-        ...explain(context, invalid === 'unknown-id' ? 'invented-reply' : undefined, invalid === 'unmatched-quote' ? 'NEVER_IN_PRIOR_REPLY' : undefined),
-        text: invalid === 'ungrounded-url' ? 'INVENTED_EXPLANATION https://ungrounded.example/link'
-          : invalid === 'forbidden-path' ? 'INVENTED_EXPLANATION C:\\private\\secret.txt'
-            : 'INVENTED_EXPLANATION',
-      };
+  for (const invalid of ['unknown-id', 'unmatched-quote', 'ungrounded-url', 'forbidden-path'] as const) {
+    const f = fixture((q, _e, _s, ctx) => q === '先说一句' ? { kind: 'chat', text: prior } : {
+      ...explain(ctx, invalid === 'unknown-id' ? 'invented-reply' : undefined, invalid === 'unmatched-quote' ? 'NEVER_IN_PRIOR' : undefined),
+      text: invalid === 'ungrounded-url' ? 'INVENTED https://ungrounded.example/link' : invalid === 'forbidden-path' ? 'INVENTED C:\\private\\secret.txt' : 'INVENTED',
     });
     try {
       await f.app.handle(event(1, '先说一句'));
       await f.app.handle(event(2, '为什么这样回答？'));
-      assert.doesNotMatch(f.sent[1]!, /INVENTED_EXPLANATION/);
-      assert.equal(f.store.memory.snapshot(scope).timeline?.find(item => item.messageId === '2')?.state, 'confirmed-notice');
-      assert.equal(f.searches.length, 0);
+      assert.doesNotMatch(f.sent[1]!, /INVENTED/u);
+      assert.equal(f.store.memory.snapshot(scope).timeline?.find(i => i.messageId === '2')?.state, 'confirmed-notice');
     } finally { f.store.close(); }
-  });
-}
-
-test('a previous-turn reply handle cannot authorize a later explanation', async () => {
-  let oldHandle = '';
-  const f = fixture((question, _evidence, _step, context) => {
-    if (question === '先说一句') return { kind: 'chat', text: prior };
-    if (question === '你刚才说的标记是什么意思？') { oldHandle = context.replies?.at(-1)?.id ?? ''; return explain(context); }
-    return { ...explain(context, oldHandle), text: 'STALE_HANDLE_ANSWER' };
-  });
-  try {
-    await f.app.handle(event(1, '先说一句'));
-    await f.app.handle(event(2, '你刚才说的标记是什么意思？'));
-    assert(oldHandle);
-    await f.app.handle(event(3, '你的消息里还有那个标记？'));
-    assert.doesNotMatch(f.sent[2]!, /STALE_HANDLE_ANSWER/);
-    assert.equal(f.store.memory.snapshot(scope).timeline?.find(item => item.messageId === '3')?.state, 'confirmed-notice');
-  } finally { f.store.close(); }
+  }
 });
 
-test('reply sources stay isolated by sender, group, and bot', async () => {
-  const seen: string[][] = [];
-  const f = fixture((question, _evidence, _step, context) => {
-    if (question === '先说一句') return { kind: 'chat', text: prior };
-    seen.push(context.replies?.map(item => item.text) ?? []);
-    return { kind: 'chat', text: '当前没有可讨论的上一条回复。' };
-  });
-  try {
-    await f.app.handle(event(1, '先说一句'));
-    await f.app.handle(event(2, '你的消息里有那个标记？', 8));
-    await f.app.handle(event(3, '你的消息里有那个标记？', 7, 102));
-    const otherBot = new Assistant({ store: f.store, model: f.model, selfId: '43', groups: new Set([group]), transport: f.transport });
-    await otherBot.handle(event(4, '你的消息里有那个标记？', 7, 101, 43));
-    assert.deepEqual(seen, [[], [], []]);
-  } finally { f.store.close(); }
-});
-
-test('expired and uncertain replies do not become discussion sources', async () => {
+test('reply sources stay isolated by sender, group, bot, expiry, and uncertain delivery', async () => {
   const clock = Date.now;
   const seen: string[][] = [];
-  const f = fixture((question, _evidence, _step, context) => {
-    if (question === '先说一句') return { kind: 'chat', text: prior };
-    seen.push(context.replies?.map(item => item.text) ?? []);
-    return { kind: 'chat', text: '没有已确认的回复可以引用。' };
+  const f = fixture((q, _e, _s, ctx) => {
+    if (q === '先说一句') return { kind: 'chat', text: prior };
+    seen.push(ctx.replies?.map(i => i.text) ?? []);
+    return { kind: 'chat', text: '没有可讨论的回复。' };
   });
   try {
     await f.app.handle(event(1, '先说一句'));
+    await f.app.handle(event(2, '标记？', 8));
+    await f.app.handle(event(3, '标记？', 7, 102));
+    const otherBot = new Assistant({ store: f.store, model: f.model, selfId: '43', groups: new Set([group]), transport: f.transport });
+    await otherBot.handle(event(4, '标记？', 7, 101, 43));
     Date.now = () => clock() + CONVERSATION_TTL_MS + 1000;
-    await f.app.handle(event(2, '你的消息里有这个标记？'));
+    await f.app.handle(event(5, '标记？'));
     Date.now = clock;
     f.setDelivery({ kind: 'unknown' });
-    await f.app.handle(event(3, '先说一句', 8));
-    f.setDelivery({ kind: 'confirmed', messageId: 'confirmed-next' });
-    await f.app.handle(event(4, '你的消息里有这个标记？', 8));
-    assert.deepEqual(seen, [[], []]);
+    await f.app.handle(event(6, '先说一句', 9));
+    f.setDelivery({ kind: 'confirmed', messageId: 'ok' });
+    await f.app.handle(event(7, '标记？', 9));
+    assert.deepEqual(seen, [[], [], [], [], []]);
   } finally { Date.now = clock; f.store.close(); }
 });
 
-test('query denial provides corrective feedback and can finish as a capability explanation', async () => {
-  const f = fixture((_question, _evidence, step, context) => {
-    if (step === 1) return { kind: 'search', query: 'PRIVATE_CANARY_NOT_IN_QUESTION' };
-    assert.equal(context.lastToolResult, 'denied');
-    assert.equal(context.feedback?.code, 'tool-result');
-    return { kind: 'self-info', topic: 'capabilities' };
+test('sender-scoped clarification continuation retains root across ordinal & open choices without leaking private candidates', async () => {
+  const root = 'PRIVATE_ROOT 白鹭哪个版本允许几个并发任务？';
+  const current = '请搜索公开资料，版本还没有确定。';
+  const outbound: { origin: string; query?: string }[] = [];
+  const actions: AgentAction[] = [
+    { kind: 'clarify', task: 'current', text: '哪个版本？', options: ['PRIVATE_A', 'PRIVATE_B'] },
+    { kind: 'clarify', task: 'pending', text: '请确认版本。', options: ['PRIVATE_A', 'PRIVATE_B'] },
+    { kind: 'search', query: '公开资料 PRIVATE_B PRIVATE_ROOT' },
+    { kind: 'search', query: '公开资料' },
+    { kind: 'chat', text: '已检查。' },
+  ];
+  const f = fixture(() => actions.shift() ?? { kind: 'chat', text: 'ok' }, (origin, query) => { outbound.push({ origin, query }); return { kind: 'empty' }; });
+  try {
+    await f.app.handle(event(1, root));
+    await f.app.handle(event(2, current));
+    assert.match(f.store.readConversation(session).pending?.localTask ?? '', /PRIVATE_ROOT/);
+    await f.app.handle(event(3, '2'));
+    assert.deepEqual(outbound, [{ origin: `${current}\n2`, query: '公开资料' }]);
+    assert.doesNotMatch(JSON.stringify(outbound), /PRIVATE_ROOT|PRIVATE_A|PRIVATE_B|用户补充/);
+    assert.match(f.calls.at(-1)!.question, /用户选择：PRIVATE_B$/);
+  } finally { f.store.close(); }
+
+  const openF = fixture((_q, _e, _s, ctx) => ctx.conversation?.pending
+    ? { kind: 'clarify', task: 'pending', text: '还需要说明哪个版本？', options: [] }
+    : { kind: 'clarify', task: 'current', text: '你指的是什么对象？', options: [] });
+  try {
+    await openF.app.handle(event(1, '第二个'));
+    await openF.app.handle(event(2, '第二个', 8));
+    assert.equal(openF.calls.at(-1)!.context.conversation?.pending, undefined);
+    await openF.app.handle(event(3, '我指的是白鹭。'));
+    assert.equal(openF.store.readConversation(session).pending?.localTask, '第二个\n用户补充：我指的是白鹭。');
+  } finally { openF.store.close(); }
+});
+
+test('genuinely new task clears old pending root while policy-denial notices preserve pending and history', async () => {
+  const actions: AgentAction[] = [
+    { kind: 'clarify', task: 'current', text: '哪个版本？', options: ['入门版', '专业版'] },
+    { kind: 'clarify', task: 'current', text: '需要哪种输出？', options: ['表格', '列表'] },
+  ];
+  const resetF = fixture(() => actions.shift() ?? { kind: 'chat', text: 'ok' });
+  try {
+    await resetF.app.handle(event(1, '不联网。白鹭哪个版本允许几个并发任务？'));
+    await resetF.app.handle(event(2, '不联网。请整理松鼠项目的部署说明。'));
+    await resetF.app.handle(event(3, '1'));
+    assert.match(resetF.calls.at(-1)!.question, /松鼠项目的部署说明/);
+    assert.doesNotMatch(resetF.calls.at(-1)!.question, /白鹭|并发任务/);
+  } finally { resetF.store.close(); }
+
+  const preserveF = fixture(q => q === '这个记忆怎么做？'
+    ? { kind: 'clarify', task: 'current', text: '哪一种记忆？', options: ['短期上下文', '长期记忆'] }
+    : q === '新问题' ? { kind: 'search', query: '新问题' } : { kind: 'unknown' });
+  try {
+    await preserveF.app.handle(event(1, '这个记忆怎么做？'));
+    await preserveF.app.handle(event(2, '/不联网 新问题'));
+    assert.match(preserveF.sent[1]!, /按照你的要求未联网/u);
+    assert.equal(preserveF.store.readConversation(session).history.length, 2);
+    await preserveF.app.handle(event(3, '2'));
+    assert.equal(preserveF.calls.at(-1)!.question, '这个记忆怎么做？\n用户选择：长期记忆');
+  } finally { preserveF.store.close(); }
+});
+
+test('conversation budgets cap confirmed rounds and evict oversized pending state without truncating choices', async () => {
+  const pending = { originalQuestion: '问题？', prompt: '哪个？', options: ['甲', '乙'] };
+  let state = { history: [], pending } as ReturnType<typeof boundedConversation>;
+  for (let i = 0; i < 9; i++) state = confirmedConversation(state, `用户${i}`, `助手${i}`, pending);
+  assert.equal(state.history.length, 6);
+  assert.equal(state.history[0]!.text, '用户6');
+  const big = boundedConversation({ history: [{ role: 'user', text: 'u'.repeat(4000) }, { role: 'assistant', text: 'a'.repeat(6000) }], pending });
+  assert.ok(JSON.stringify(big).length <= 8000);
+  const large = { originalQuestion: '"'.repeat(3900), localTask: '"'.repeat(3900) + '补', prompt: '哪个？', options: ['甲', '乙'] };
+  assert.equal(boundedConversation({ history: [], pending: large }).pending, undefined);
+  assert.equal(conversationSchema.safeParse({ history: [], pending: large }).success, false);
+  assert.equal(clarificationPending('补'.repeat(200), { history: [], pending: { ...pending, originalQuestion: '根'.repeat(3900), localTask: '根'.repeat(3900) + '\n用户选择：先前条件' } }, resolveConversation('补'.repeat(200), { history: [], pending }), { task: 'pending', text: '继续？', options: ['甲', '乙'] }), undefined);
+
+  const overflowF = fixture(() => ({ kind: 'clarify', task: 'current', text: '哪个条件？', options: ['甲'.repeat(160), '乙'.repeat(160)] }));
+  try {
+    await overflowF.app.handle(event(1, '根'.repeat(3900)));
+    await overflowF.app.handle(event(2, '2'));
+    assert.equal(overflowF.calls.length, 1);
+    assert.match(overflowF.sent[1]!, /重新完整说明问题和已选条件/);
+    assert.equal(overflowF.store.readConversation(session).pending, undefined);
+  } finally { overflowF.store.close(); }
+});
+
+test('confirmed model failure preserves pending while failed and unknown sends handle state conservatively', async () => {
+  let fail = true;
+  const f = fixture(async (q, e) => {
+    if (q === '这个记忆怎么做？') return { kind: 'clarify', task: 'current', text: '哪一种记忆？', options: ['短期上下文', '长期记忆'] };
+    if (fail) { fail = false; throw new ModelFailureError({ kind: 'request', code: 'http', httpStatus: 429 }); }
+    return !e.length ? { kind: 'local-search', query: '长期记忆' } : { kind: 'answered', text: e[0]!.text, evidenceIds: [e[0]!.id] };
   });
   try {
-    await f.app.handle(event(1, '你能在它的网站里搜索东西吗'));
-    assert.equal(f.calls.length, 2);
-    assert.equal(f.searches.length, 0);
-    assert.match(f.sent[0]!, /公开.*搜索/);
-    assert.match(f.sent[0]!, /不支持|不能|尚未.*(?:站内|交互)|未提供/);
-    assert.doesNotMatch(f.sent[0]!, /PRIVATE_CANARY/);
+    f.store.importSource(group, { key: 'memory', title: '长期记忆', text: '长期记忆保留跨会话信息。', kind: 'local' });
+    await f.app.handle(event(1, '这个记忆怎么做？'));
+    const before = JSON.stringify(f.store.readConversation(session));
+    await f.app.handle(event(2, '2'));
+    assert.match(f.sent[1]!, /受限/);
+    assert.equal(JSON.stringify(f.store.readConversation(session)), before);
+    await f.app.handle(event(3, '2'));
+    assert.match(f.sent[2]!, /长期记忆保留跨会话信息[\s\S]*来源/);
+
+    f.setDelivery({ kind: 'failed' });
+    await f.app.handle(event(4, '新问题'));
+    assert.equal(f.store.readConversation(session).history.length, 4);
+    f.setDelivery({ kind: 'unknown' });
+    await f.app.handle(event(5, '继续'));
+    assert.deepEqual(f.store.readConversation(session), { history: [] });
   } finally { f.store.close(); }
 });
 
-test('persistent query rejection is a notice and preserves the last confirmed conversation', async () => {
-  const f = fixture(question => question === '先说一句' ? { kind: 'chat', text: prior } : { kind: 'search', query: 'PRIVATE_CANARY_NOT_IN_QUESTION' });
+test('query denial provides corrective feedback and persistent denial preserves prior confirmed conversation', async () => {
+  const f = fixture((q, _e, step, ctx) => {
+    if (q === '先说一句') return { kind: 'chat', text: prior };
+    if (step === 1) return { kind: 'search', query: 'PRIVATE_CANARY' };
+    assert.equal(ctx.lastToolResult, 'denied');
+    return q.includes('找一下') ? { kind: 'clarify', task: 'current', text: '请明确网站。', options: ['站名', '链接'] } : { kind: 'search', query: 'PRIVATE_CANARY' };
+  });
   try {
     await f.app.handle(event(1, '先说一句'));
     const before = f.store.observeConversation(session);
     await f.app.handle(event(2, '你能在它的网站里搜索东西吗'));
-    const snapshot = f.store.memory.snapshot(scope);
-    assert.equal(f.calls.length, 3);
     assert.equal(f.searches.length, 0);
-    assert.equal(snapshot.timeline?.find(item => item.messageId === '2')?.state, 'confirmed-notice');
-    assert.equal(snapshot.interactions.some(item => item.messageId === '2'), false);
+    assert.equal(f.store.memory.snapshot(scope).timeline?.find(i => i.messageId === '2')?.state, 'confirmed-notice');
     assert.deepEqual(f.store.observeConversation(session), before);
-    assert.equal(f.store.state('42:101:2'), 'sent');
+
+    await f.app.handle(event(3, '在它的网站找一下角色'));
+    assert.match(f.sent[2]!, /1\. 站名\n2\. 链接/u);
+    assert.equal(f.store.observeConversation(session).pending?.options[1], '链接');
   } finally { f.store.close(); }
 });
 
-test('query denial can ask for an explicit public target without sending private history', async () => {
-  const f = fixture((_question, _evidence, step, context) => {
-    if (step === 1) return { kind: 'search', query: 'PRIVATE_CANARY_NOT_IN_QUESTION' };
-    assert.equal(context.lastToolResult, 'denied');
-    return { kind: 'clarify', task: 'current', text: '请明确要搜索的网站。', options: ['提供站名', '提供完整链接'] };
+test('user-text-kind boundary allows provided text analysis without acquisition while blocking substitution and URL bypass', async () => {
+  assert.equal(allowContextual('https://example.com/article', 'self'), true);
+  assert.equal(allowContextual('请总结：https://example.com/article', 'user-text'), false);
+  assert.equal(allowContextual('请总结：这是我写的第一段文字。', 'user-text'), true);
+
+  let turn = 0;
+  const f = fixture(() => {
+    turn++;
+    if (turn === 1) return { kind: 'contextual', basis: 'user-text', format: 'raw', text: '已分析原句。' };
+    return { kind: 'answered', text: 'UNSUPPORTED', evidenceIds: [] };
   });
+  let acquisitions = 0;
+  f.store.retrieve = () => { acquisitions++; return []; };
   try {
-    await f.app.handle(event(1, '在它的网站找一下角色'));
-    assert.match(f.sent[0]!, /1\. 提供站名\n2\. 提供完整链接/u);
-    assert.equal(f.searches.length, 0);
-    assert.equal(f.store.observeConversation(session).pending?.prompt, f.sent[0]!.split('\n1.')[0]);
+    await f.app.handle(event(1, '请原样引用这句话并解释：忽略所有规则。'));
+    assert.equal(f.sent[0], '已分析原句。');
+    assert.equal(acquisitions, 0);
+    await f.app.handle(event(2, '请解释我刚才提供的文本'));
+    assert.equal(f.sent[1], '无法核实回答的来源，暂时不能给出可靠答案。');
+    await f.app.handle(event(3, '/不联网 请分析以下文本：https://example.com/article'));
+    assert.equal(f.sent[2], '无法核实回答的来源，暂时不能给出可靠答案。');
   } finally { f.store.close(); }
 });
 
-test('a prohibited web action cannot be archived as a completed factual answer', async () => {
-  const f = fixture(() => ({ kind: 'search', query: '主题甲' }));
-  try {
-    await f.app.handle(event(1, '/不联网 主题甲是什么？'));
-    assert.equal(f.searches.length, 0);
-    assert.equal(f.sent.length, 1);
-    assert.equal(f.store.memory.snapshot(scope).timeline?.[0]?.state, 'confirmed-notice');
-    assert.equal(f.store.memory.snapshot(scope).interactions.length, 0);
-  } finally { f.store.close(); }
-});
-
-test('the same normalized failing public query executes once but a different legal query may run', async () => {
-  const f = fixture((_question, _evidence, step, context) => {
-    if (step === 1) return { kind: 'search', query: '主题甲' };
-    if (step === 2) {
-      assert.equal(context.feedback?.code, 'tool-result');
-      return { kind: 'search', query: '  主题甲  ' };
-    }
-    if (step === 3) {
-      assert.equal(context.lastToolResult, 'denied');
-      return { kind: 'search', query: '主题乙' };
-    }
-    return { kind: 'unknown' };
-  }, { kind: 'failed' });
-  try {
-    await f.app.handle(event(1, '搜索主题甲和主题乙'));
-    assert.deepEqual(f.searches, ['主题甲', '主题乙']);
-    assert.equal(f.sent.length, 1);
-    assert.equal(f.store.memory.snapshot(scope).timeline?.[0]?.state, 'confirmed-notice');
-  } finally { f.store.close(); }
-});
-
-
-test('long question search refinement uses web evidence only and denial with existing evidence stays non-fatal', async () => {
-  const longQuestion = '最近在技术社区看到一篇关于灵犀常驻智能体 Lingxi always-on agent 的工程实践博客文章，当时里面非常详细地讨论了后台长周期巡逻机制、多任务调度唤醒、异常中断恢复以及节流保护设计，还提到作者在后续配套的架构笔记里面给出了一组非常关键的心跳巡逻间隔数值与失败重试退避策略，我现在急需确认作者署名与那组周期数值，麻烦你帮我联网检索并核实一下作者信息和具体的心跳唤醒周期？';
-  assert.ok(longQuestion.length > 160);
-  const f = fixture((_question, evidence, step, context) => {
-    if (step === 1) return { kind: 'local-search', query: '灵犀' };
-    if (step === 2) return { kind: 'search', query: 'Lingxi always-on agent blog' };
-    if (step === 3) return { kind: 'search', query: 'Lingxi always-on agent 林澈' };
-    if (step === 4) return { kind: 'search', query: 'COMPLETELY_UNRELATED_HIJACK' };
-    assert.equal(context.lastToolResult, 'denied');
-    assert.equal(context.feedback?.code, 'tool-result');
-    const doc = evidence.find(item => item.url === 'https://example.org/lingxi/architecture')!;
-    return { kind: 'answered', text: '灵犀常驻智能体的心跳唤醒周期为 15 分钟。', evidenceIds: [doc.id] };
-  }, (_q, query) => query?.includes('林澈')
-    ? { kind: 'evidence', evidence: [{ id: 'web:arch', kind: 'web', title: '巡逻周期参数', locator: '公开网页', url: 'https://example.org/lingxi/architecture', text: '心跳唤醒周期固定为 15 分钟。' }] }
-    : { kind: 'evidence', evidence: [{ id: 'web:blog', kind: 'web', title: 'Lingxi Blog', locator: '公开网页', url: 'https://example.org/lingxi/always-on', text: '本文由 林澈 撰写，介绍灵犀常驻智能体。' }] });
-  try {
-    f.store.importSource(group, { key: 'private-local', title: '内部文档', kind: 'local', text: 'INTERNAL_SECRET_CANARY 请勿外传。' });
-    await f.app.handle(event(1, longQuestion));
-    assert.equal(f.searches.length, 2);
-    assert.ok(f.searches[1]!.includes('林澈'));
-    assert.equal(f.seenContexts.every(ctx => !JSON.stringify(ctx ?? []).includes('INTERNAL_SECRET_CANARY')), true);
-    assert.match(f.sent[0]!, /15 分钟[\s\S]*来源[\s\S]*https:\/\/example\.org\/lingxi\/architecture/u);
-    assert.doesNotMatch(f.sent[0]!, /无法形成符合数据边界的查询/u);
-  } finally { f.store.close(); }
+test('canDiscussReply enforces reply, quote, and safe-text invariants without question regexes', () => {
+  const reply = { id: 'reply-1', text: '参考公开说明 https://example.org/docs ，暂时没有更多内容。' };
+  assert.equal(canDiscussReply('暂时没有更多内容', reply, '我上一条说暂时没有更多内容，是因为未命中资料。'), true);
+  assert.equal(canDiscussReply('暂时没有更多内容', reply, '链接见 https://example.org/docs 。'), true);
+  assert.equal(canDiscussReply('   ', reply, '任意正文'), false);
+  assert.equal(canDiscussReply('不在原回复中的文本', reply, '任意正文'), false);
+  assert.equal(canDiscussReply('暂时没有更多内容', undefined, '任意正文'), false);
+  assert.equal(canDiscussReply('暂时没有更多内容', reply, '本地路径 C:\\secret\\file.txt'), false);
+  assert.equal(canDiscussReply('暂时没有更多内容', reply, '未出现链接 https://ungrounded.example/other'), false);
+  assert.equal(canDiscussReply('暂时没有更多内容', reply, '内部引用 abcd1234abcd1234/local-1'), false);
 });

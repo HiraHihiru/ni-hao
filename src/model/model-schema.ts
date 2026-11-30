@@ -18,7 +18,7 @@ export const replyAnswerInputSchema = z.object({
 }).strict();
 
 export const replyClarifyInputSchema = z.object({
-  task: z.enum(['current', 'pending']).describe('current starts a new task; pending continues live conversation.pending. Runtime resolves ordinal choices.'),
+  task: z.enum(['current', 'pending']).describe('current starts a new task; pending continues live round.pending. Runtime resolves ordinal choices.'),
   text: nonCitationText.describe('Short clarifying question or explanation. Never include URLs, paths, or candidate attribute values.'),
   options: clarificationOptionsField.describe('Empty [] for open questions, or 2 to 5 distinct self-contained candidate names grounded in acquired evidence or conversation context (never invent choices).'),
 }).strict();

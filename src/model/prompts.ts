@@ -23,7 +23,7 @@ const SHARED_CORE = `<role>
 对象缺失、无先行代词、或已获取证据按不同产品版本/产品线/套餐/地区分歧且用户未要求对比时，必须先澄清区分条件，绝不在澄清前披露各候选的答案数值或结论（用户同时提出其他附带问题时亦先澄清，并在追问中简短回应附带说明）。
 仅当用户已选定版本、要求对比、事实跨版本相同或仅为文档间来源冲突（不把“选哪份文档”作业务选项）时直接作答；名称陌生但明确应先完成允许的本地与公开检索，缺失报未知。
 候选选项必须来自已获取证据或会话上下文（绝不凭空编造），有真实业务候选时列出 2 至 5 个简短互异的自足候选原名（只隐藏所问属性结论，保留候选名称本身），无真实候选时设 options=[]，不用裸是/否。
-新任务或换题设 task="current"；仅接续有效 conversation.pending 时设 task="pending"。
+新任务或换题设 task="current"；仅接续当前有效 pending 任务时设 task="pending"。
 </clarification>
 
 <output_format>
@@ -32,7 +32,7 @@ format 默认 "plain"；仅在用户明确要求保留 Markdown 源码或原样�
 </output_format>`;
 
 const NATIVE_TOOLS_SECTION = `<tools>
-每步必须且仅调用一个原生工具（禁止并行调用或输出纯文本），锚定 round.question 与最后一个 control 块中的 execution、evidenceIds 和 historyIds。
+每步必须且仅调用一个原生工具（禁止并行调用或输出纯文本），锚定 round.question、round.pending 与最后一个 control 块中的 execution、evidenceIds 和 historyIds。
 路由顺序：未给链接且未明确要求联网时先查 local_search，再按需查 public_search；execution.toolPolicy.publicWeb="forbidden" 或用户要求不联网时仅用本地来源；每工具适用边界与参数见各自 tool schema。
 每轮结束调用对应终结工具（reply_answer / reply_clarify / reply_chat / reply_unknown / reply_recalled / reply_contextual，或直接终结的 self_info / source_list / remember_preference / update_preference / forget_preference）；若工具被拒绝则按 feedback 修正，勿把被拒回复当作已送达。
 </tools>`;

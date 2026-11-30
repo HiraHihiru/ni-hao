@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { OpenAIModel, CommandCodeModel, agentInstructions, groundedMessages, nativeAgentInstructions } from '../src/model/model.ts';
 import { ModelFailureError } from '../src/model/model-failure.ts';
 import { forgetPreferenceInputSchema, rememberPreferenceInputSchema, updatePreferenceInputSchema } from '../src/model/model-schema.ts';
-import { nativeToolIdentity } from '../src/model/model-tools.ts';
+import { nativeToolIdentity, normalizeAgentActionDetailed } from '../src/model/model-tools.ts';
 import { modelRequestSettings } from '../src/model/model-settings.ts';
 import { Assistant } from '../src/agent/assistant.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
@@ -233,4 +233,158 @@ test('all native tools export flat object schemas without anyOf and emit safe fi
   for (const out of [prefOut, clarifyOut, handleOut, toolOut]) {
     assert.doesNotMatch(out, /SECRET_CANARY_TEXT|SECRET_PREF_CANARY|SECRET_CLARIFY_TEXT|ONLY_ONE_CANARY|CANARY_SRC|SECRET_TOOL_INPUT/);
   }
+});
+
+test('all native tool parameters have non-empty field descriptions', () => {
+  for (const entry of nativeToolIdentity) {
+    const props = ((entry.schema as any).properties ?? {}) as Record<string, { description?: unknown }>;
+    for (const [field, schema] of Object.entries(props)) {
+      assert.equal(typeof schema.description, 'string', `${entry.name}.${field} missing description`);
+      assert.ok((schema.description as string).trim().length > 0, `${entry.name}.${field} empty description`);
+    }
+  }
+});
+
+test('PromptTurn emits every block path referenced by tool descriptions and prompts', () => {
+  const promptTurn = new PromptTurn({
+    format: 'v1',
+    revision: 1,
+    key: '101:7:1',
+    question: '之前我问过什么？',
+    preferences: [{ id: 'p1', text: '简洁回答' }],
+    conversation: confirmedConversation(
+      { history: [] },
+      '上一问',
+      '上一答',
+      { originalQuestion: '之前我问过什么？', localTask: 'task1', prompt: '请选择', options: ['选项A', '选项B'] },
+    ),
+  });
+  const req = promptTurn.request(
+    [{ id: 'e1', title: '手册', locator: 'loc', text: '内容', kind: 'local' }],
+    [{ id: 'h1', question: '旧问', reply: '旧答', confirmedAt: 2, messageId: 'm1', replyMessageId: 'r1', evidenceIds: [], questionOffset: 0, replyOffset: 0 }],
+    {
+      toolPolicy: { publicWeb: 'allowed' },
+      step: 2,
+      maxSteps: 8,
+      remainingLocalSearches: 2,
+      remainingHistorySearches: 1,
+      now: 1700000000000,
+      timeZone: 'Asia/Shanghai',
+      toolsUsed: ['local-search'],
+      lastToolResult: 'evidence',
+      feedback: { code: 'tool-result', message: '{}' },
+      replies: [{ id: 'r1', text: '上一条回复' }],
+    },
+  );
+  const byKind = new Map(req.blocks.map(b => {
+    const parsed = JSON.parse(b.json) as Record<string, any>;
+    return [parsed.kind as string, parsed];
+  }));
+  const hasPath = (obj: Record<string, any> | undefined, path: string): boolean =>
+    path.split('.').reduce<any>((cur, key) => (cur != null && key in cur ? cur[key] : undefined), obj) !== undefined;
+
+  for (const [kind, path] of [
+    ['context', 'replies'],
+    ['control', 'execution.currentTime'],
+    ['control', 'execution.maxSteps'],
+    ['control', 'execution.remainingLocalSearches'],
+    ['control', 'execution.remainingHistorySearches'],
+  ] as const) {
+    assert.ok(hasPath(byKind.get(kind), path), `Missing ${kind}.${path} in PromptTurn output`);
+  }
+
+  const hintContext: AgentContext = {
+    ...context,
+    recalled: [{ id: 'h1', question: '旧问', reply: '旧答', confirmedAt: 2, messageId: 'm1', replyMessageId: 'r1', evidenceIds: [], questionOffset: 0, replyOffset: 0 }],
+    prompt: { turn: 'current', blocks: [] },
+  };
+  const errorHints = [
+    normalizeAgentActionDetailed({ kind: 'history-read', id: 'bad/h1' }, [], hintContext).hint,
+    normalizeAgentActionDetailed({ kind: 'answered', text: 'x', evidenceIds: ['bad/e1'] }, [{ id: 'e1', title: 't', locator: 'l', text: 'x', kind: 'local' }], hintContext).hint,
+    normalizeAgentActionDetailed({ kind: 'recalled', text: 'x', historyIds: ['bad/h1'] }, [], hintContext).hint,
+  ];
+  for (const hint of errorHints) assert.equal(typeof hint, 'string');
+
+  const contractCorpus = [
+    nativeAgentInstructions(),
+    ...nativeToolIdentity.flatMap(entry => [entry.description, JSON.stringify(entry.schema)]),
+    ...errorHints.filter((h): h is string => Boolean(h)),
+  ].join('\n');
+  const extractedRefs = new Set<string>();
+  for (const match of contractCorpus.matchAll(/\b(base|round|context|control|conversation|execution)\.([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*)/g)) {
+    extractedRefs.add(`${match[1]}.${match[2]}`);
+  }
+  for (const anchor of [
+    'base.preferences',
+    'round.question',
+    'round.pending',
+    'control.evidenceIds',
+    'control.historyIds',
+    'execution.toolPolicy.publicWeb',
+    'execution.currentDate',
+  ]) {
+    assert.ok(extractedRefs.has(anchor), `Expected ${anchor} to be extracted from tool/prompt contract corpus`);
+  }
+  for (const ref of extractedRefs) {
+    const dot = ref.indexOf('.');
+    const root = ref.slice(0, dot);
+    const subpath = ref.slice(dot + 1);
+    const target = root === 'execution' ? byKind.get('control')?.execution : byKind.get(root);
+    assert.ok(hasPath(target, subpath), `Referenced block path "${ref}" does not exist in PromptTurn output`);
+  }
+});
+
+test('local_search emits structured budget/dedup feedback while keeping intra-turn tools static', async () => {
+  const store = new KnowledgeStore(':memory:');
+  const reqs: Record<string, any>[] = [];
+  const userBlocks = (body: Record<string, any>) =>
+    (body.input as Array<{ role?: string; content?: Array<{ text: string }> }>)
+      .filter(i => i.role === 'user')
+      .flatMap(i => (i.content ?? []).map(p => JSON.parse(p.text)));
+  const model = new OpenAIModel(config, async (_input, init) => {
+    const body = JSON.parse(String(init?.body));
+    reqs.push(body);
+    if (reqs.length === 1) return nativeResponse([{ id: 'ls_1', name: 'local_search', input: { query: '不存在的词条' } }]);
+    if (reqs.length === 2) return nativeResponse([{ id: 'ls_2', name: 'local_search', input: { query: '青枫' } }]);
+    const control = userBlocks(body).findLast((b: any) => b.kind === 'control');
+    return nativeResponse([{ id: 'ans_1', name: 'reply_answer', input: { text: '支持8个并发任务。', evidenceIds: control.evidenceIds } }]);
+  });
+  const app = new Assistant({ store, model, selfId: '42', groups: new Set([group]), transport: { async send() { return { kind: 'confirmed', messageId: 'r-1' }; } } });
+  try {
+    store.importSource(group, { key: 'guide', title: '青枫手册', kind: 'local', text: '青枫专业版支持8个并发任务。' });
+    const res = await app.handle(msg(1, '不联网。青枫专业版最多跑几个任务？'));
+    assert.equal(res.kind, 'replied');
+    assert.equal(reqs.length, 3);
+    assert.equal(JSON.stringify(reqs[0]!.tools), JSON.stringify(reqs[1]!.tools));
+    assert.equal(JSON.stringify(reqs[1]!.tools), JSON.stringify(reqs[2]!.tools));
+
+    const toolOutput = (callId: string, reqIdx: number) => {
+      const raw = reqs[reqIdx]!.input.find((i: any) => i.type === 'function_call_output' && i.call_id === callId)?.output;
+      assert.equal(typeof raw, 'string');
+      return JSON.parse(raw);
+    };
+    const out1 = toolOutput('ls_1', 1);
+    assert.deepEqual(JSON.parse(out1.feedback.message), {
+      status: 'empty',
+      matched: 0,
+      newlyAdded: 0,
+      totalEvidence: 0,
+      remainingLocalSearches: 2,
+      consecutiveEmpty: 1,
+    });
+    const out2 = toolOutput('ls_2', 2);
+    assert.deepEqual(JSON.parse(out2.feedback.message), {
+      status: 'ok',
+      matched: 1,
+      newlyAdded: 1,
+      totalEvidence: 1,
+      remainingLocalSearches: 1,
+      consecutiveEmpty: 0,
+    });
+
+    const ctrl2 = userBlocks(reqs[1]!).findLast((b: any) => b.kind === 'control');
+    assert.equal(ctrl2.execution.maxSteps, 8);
+    assert.equal(ctrl2.execution.remainingLocalSearches, 2);
+    assert.equal(ctrl2.execution.remainingHistorySearches, 2);
+  } finally { store.close(); }
 });

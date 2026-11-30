@@ -78,6 +78,9 @@ export interface AgentContext {
   lastToolResult?: 'evidence' | 'empty' | 'denied' | 'failed' | 'budget-exhausted';
   lastActionInvalid?: boolean;
   step?: number;
+  maxSteps?: number;
+  remainingLocalSearches?: number;
+  remainingHistorySearches?: number;
   now?: number;
   timeZone?: string;
   prompt?: import('./prompt-context.ts').PromptRequest;

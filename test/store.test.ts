@@ -193,3 +193,52 @@ test('Notion per-page write failure reports the failed page and keeps the succes
     assert.equal(store.retrieve(GROUP, 'partial-failure-token').length, 0);
   } finally { try { triggerDb.close(); } catch {} store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('store.retrieve matches trailing-period ASCII tokens and standalone numeric tokens', () => {
+  const store = new KnowledgeStore(':memory:');
+  try {
+    store.importSource(GROUP, {
+      key: 'ops-faq',
+      title: '运维手册',
+      kind: 'local',
+      text: '缓存组件使用 redis. 请假制度规定年假5天，2024 年起适用。',
+    });
+    assert.equal(store.retrieve(GROUP, 'redis').length, 1);
+    assert.equal(store.retrieve(GROUP, '5').length, 1);
+    assert.equal(store.retrieve(GROUP, '2024').length, 1);
+  } finally { store.close(); }
+});
+
+test('KnowledgeStore and SessionMemory prune terminal message ledger, audit children, admissions, and operations beyond caps', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'prune-cap-'));
+  const dbPath = join(dir, 'knowledge.sqlite');
+  const store = new KnowledgeStore(dbPath, { messageLedgerCap: 2, admissionCap: 2, operationCap: 2 });
+  const db = new DatabaseSync(dbPath);
+  const scope = { selfId: '42', group: GROUP, senderId: '7' };
+  try {
+    for (let i = 1; i <= 4; i++) {
+      const q = { key: `42:101:${i}`, group: GROUP, senderId: '7', messageId: String(i), text: `消息${i}` };
+      assert.equal(store.claim(q, i * 1000), true);
+      store.recordTrace(q.key, { stage: 'model', result: 'ok', durationMs: 10, evidenceIds: [] });
+      store.recordModelUsage(q.key, { provider: 'openai', durationMs: 5, inputTokens: 1, outputTokens: 1, cachedInputTokens: 0 });
+      store.recordModelProgress(q.key, { provider: 'openai', startedAt: i * 1000, durationMs: 5, endReason: 'success' });
+      assert.equal(store.transition(q.key, 'processing', 'sending', i * 1000), true);
+      assert.equal(store.confirmSent(q, '42', undefined, i * 1000 + 1), true);
+
+      const opKey = `42:101:op-${i}`;
+      store.memory.admit(scope, opKey);
+      store.memory.execute(scope, opKey, { kind: 'list' }, i * 1000);
+    }
+    store.claim({ key: '42:101:active', group: GROUP, senderId: '7', messageId: 'active', text: '处理中消息' }, 5000);
+    store.memory.prune(5000 + 31 * 24 * 60 * 60 * 1000);
+
+    const msgKeys = db.prepare('SELECT key FROM messages ORDER BY rowid').all().map(r => String(r.key));
+    assert.ok(msgKeys.includes('42:101:active'));
+    assert.equal(msgKeys.length <= 3, true);
+    assert.equal(Number(db.prepare('SELECT count(*) AS c FROM message_diagnostics').get()!.c) <= 2, true);
+    assert.equal(Number(db.prepare('SELECT count(*) AS c FROM model_usage').get()!.c) <= 2, true);
+    assert.equal(Number(db.prepare('SELECT count(*) AS c FROM model_progress').get()!.c) <= 2, true);
+    assert.equal(Number(db.prepare('SELECT count(*) AS c FROM memory_admissions').get()!.c), 2);
+    assert.equal(Number(db.prepare('SELECT count(*) AS c FROM memory_operations').get()!.c), 2);
+  } finally { db.close(); store.close(); rmSync(dir, { recursive: true, force: true }); }
+});

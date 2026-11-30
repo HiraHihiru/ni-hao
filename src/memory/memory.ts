@@ -106,10 +106,14 @@ export class SessionMemory {
   private db: DatabaseSync;
   private readonlyMode: boolean;
   private available: boolean;
+  private admissionCap: number;
+  private operationCap: number;
 
-  constructor(db: DatabaseSync, options: { readonly?: boolean } = {}) {
+  constructor(db: DatabaseSync, options: { readonly?: boolean; admissionCap?: number; operationCap?: number } = {}) {
     this.db = db;
     this.readonlyMode = options.readonly ?? false;
+    this.admissionCap = Math.max(1, Math.trunc(options.admissionCap ?? 1_000));
+    this.operationCap = Math.max(1, Math.trunc(options.operationCap ?? 1_000));
     if (!this.readonlyMode) this.transaction(() => {
       this.db.exec(`
         CREATE TABLE IF NOT EXISTS memory_scopes(scope TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0, admission_counter INTEGER NOT NULL DEFAULT 0, last_mutation_order INTEGER NOT NULL DEFAULT 0, history_revision INTEGER NOT NULL DEFAULT 0);
@@ -407,6 +411,14 @@ export class SessionMemory {
         this.db.prepare('DELETE FROM conversations WHERE key=?').run(key);
         this.db.prepare('DELETE FROM history_cursors WHERE scope=?').run(key);
       }
+      this.db.prepare(`DELETE FROM memory_admissions WHERE rowid IN (
+        SELECT rowid FROM (SELECT rowid,scope,operation_id,row_number() OVER(PARTITION BY scope ORDER BY admission_order DESC) AS pos FROM memory_admissions) ranked
+        WHERE pos>? AND NOT EXISTS (SELECT 1 FROM history_entries h WHERE h.scope=ranked.scope AND h.operation_id=ranked.operation_id)
+      )`).run(this.admissionCap);
+      this.db.prepare(`DELETE FROM memory_operations WHERE rowid IN (
+        SELECT rowid FROM (SELECT rowid,scope,operation_id,row_number() OVER(PARTITION BY scope ORDER BY rowid DESC) AS pos FROM memory_operations) ranked
+        WHERE pos>? AND NOT EXISTS (SELECT 1 FROM memory_admissions a WHERE a.scope=ranked.scope AND a.operation_id=ranked.operation_id)
+      )`).run(this.operationCap);
     });
   }
 

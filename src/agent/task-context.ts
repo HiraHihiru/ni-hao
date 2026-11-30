@@ -23,11 +23,6 @@ export function renderPreferences(preferences: readonly Preference[]): string {
   return preferences.length ? `你在当前群为本人保存的显式偏好：\n${preferences.map(item => `- ${item.text}`).join('\n')}` : '你在当前群尚未为本人保存显式偏好。';
 }
 
-export function allowContextual(question: string, basis: 'self' | 'preferences' | 'user-text' | 'creative'): boolean {
-  if (basis === 'self' || basis === 'preferences') return true;
-  return requestedUrls(question).length === 0;
-}
-
 export function conversationReplies(key: string, conversation: ConversationState): ConversationReply[] {
   return conversation.history.flatMap((item, index) => item.role !== 'assistant' ? [] : [{
     id: `reply-${createHash('sha256').update(JSON.stringify([key, index, item.text])).digest('hex').slice(0, 32)}`,
@@ -35,7 +30,10 @@ export function conversationReplies(key: string, conversation: ConversationState
   }]);
 }
 
+const normalizeQuote = (value: string) => value.normalize('NFKC').replace(/\s+/gu, ' ').trim();
+
 export function canDiscussReply(quote: string, reply: ConversationReply | undefined, text?: string): boolean {
-  if (!reply || !quote.trim() || !reply.text.includes(quote)) return false;
+  const normalizedQuote = normalizeQuote(quote);
+  if (!reply || !normalizedQuote || !normalizeQuote(reply.text).includes(normalizedQuote)) return false;
   return text === undefined || hasSafeConversationDiscussionText(text, reply.text);
 }

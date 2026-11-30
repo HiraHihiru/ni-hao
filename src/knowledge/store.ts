@@ -66,7 +66,12 @@ export function finalizeStoppedRuntime(database: string, expected: StoppedRuntim
 
 function terms(text: string): Set<string> {
   const value = text.normalize('NFKC').toLowerCase();
-  const result = new Set(value.match(/[a-z][a-z0-9_+#.-]*/g) ?? []);
+  const result = new Set<string>();
+  for (const raw of value.match(/[a-z][a-z0-9_+#.-]*/g) ?? []) {
+    const clean = raw.replace(/^[.-]+|[.-]+$/g, '');
+    if (clean) result.add(clean);
+  }
+  for (const num of value.match(/\d+/g) ?? []) result.add(num);
   for (const run of value.match(/[\p{Script=Han}]+/gu) ?? []) {
     if (run.length === 1) result.add(run);
     for (let index = 0; index < run.length - 1; index++) result.add(run.slice(index, index + 2));
@@ -102,10 +107,12 @@ function chunks(text: string): { text: string; locator: string }[] {
 export class KnowledgeStore {
   private db: DatabaseSync;
   private filename: string;
+  private messageLedgerCap: number;
   readonly memory: SessionMemory;
 
-  constructor(filename: string, options: { readonly?: boolean } = {}) {
+  constructor(filename: string, options: { readonly?: boolean; messageLedgerCap?: number; admissionCap?: number; operationCap?: number } = {}) {
     this.filename = filename;
+    this.messageLedgerCap = Math.max(1, Math.trunc(options.messageLedgerCap ?? 20_000));
     if (options.readonly && !existsSync(filename)) throw new Error('Database not found');
     this.db = new DatabaseSync(filename, options.readonly ? { readOnly: true } : {});
     try {
@@ -394,6 +401,7 @@ export class KnowledgeStore {
       }
       const confirmed = delivery ?? (archive ? { text: archive.text, messageId: archive.messageId, semantic: !parseMemoryCommand(question.text), evidenceIds: archive.evidenceIds } : undefined);
       if (scope && confirmed) this.memory.settle(scope, question, confirmed.semantic ? 'confirmed-answer' : 'confirmed-notice', confirmed, now);
+      this.db.prepare("DELETE FROM messages WHERE state IN ('sent','failed','uncertain') AND rowid NOT IN (SELECT rowid FROM messages ORDER BY rowid DESC LIMIT ?)").run(this.messageLedgerCap);
       this.db.exec('COMMIT');
       return true;
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }

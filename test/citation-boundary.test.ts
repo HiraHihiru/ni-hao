@@ -211,3 +211,33 @@ test('hasValidAnswerEvidence allows verbatim Windows paths from cited evidence w
   assert.equal(hasValidAnswerEvidence('Windows 默认路径 C:\\Program Files\\nodejs 。', ['win1'], [doc]), true);
   assert.equal(hasValidAnswerEvidence('私有路径 C:\\private\\note.txt 。', ['win1'], [doc]), false);
 });
+
+test('outbound DLP and POSIX path checks block AWS/GitHub/JWT/email credentials and POSIX paths across terminal replies', async () => {
+  const doc: Evidence = { id: 'src1', title: 'Doc', locator: 'sec', text: '普通文档。', kind: 'local' };
+  const fakeJwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'].join('.');
+  const sensitiveSamples = [
+    'AKIAIOSFODNN7EXAMPLE',
+    'ghp_1234567890abcdefghij',
+    fakeJwt,
+    'leak@example.com',
+    '/etc/passwd',
+    '路径（/etc/passwd）',
+    '~/.ssh/id_rsa',
+  ];
+  for (const sample of sensitiveSamples) {
+    assert.equal(hasValidAnswerEvidence(`内容 ${sample}`, ['src1'], [doc]), false, sample);
+    assert.equal(hasValidReferences(`回忆 ${sample}`, ['h1'], ['h1']), false, sample);
+  }
+  const blockedActions: AgentAction[] = [
+    { kind: 'chat', text: '密钥 ghp_1234567890abcdefghij' },
+    { kind: 'clarify', task: 'current', text: '请确认 leak@example.com 的设置', options: [] },
+    { kind: 'contextual', basis: 'creative', text: `令牌 ${fakeJwt}` },
+  ];
+  for (const action of blockedActions) {
+    const f = actFixture(() => action);
+    try {
+      await f.app.handle(msgEvent('请回复一段文字'));
+      assert.doesNotMatch(f.sent[0]!, /ghp_|leak@example\.com|eyJhbGci/u);
+    } finally { f.store.close(); }
+  }
+});

@@ -258,3 +258,15 @@ test('SafePublicQuery avoids generic-word and technical-digit false positives wh
   assert.equal(SafePublicQuery.fromProposal('Taylor Swift 的近况？', 'Taylor Swift secret_alpha', undefined, ['内部代号 secret_alpha']), undefined);
   assert.equal(SafePublicQuery.fromProposal('今天天气怎么样', '内部商业机密详情', undefined, ['内部商业机密：暂不对外公布']), undefined);
 });
+
+test('UrlReader focus supports 2-character technical ASCII terms like go and ai', async () => {
+  const filler = '普通介绍内容。'.repeat(1100);
+  const html = `<main><h1>Docs</h1><p>${filler}</p><h2>Go SDK</h2><p>使用 Go 语言接入 SDK 时请调用 client.connect()。</p><p>${filler}</p><h2>AI Agent</h2><p>配置 AI Agent 预算。</p></main>`;
+  const reader = new UrlReader(harness([{ chunks: [html] }]).fetcher);
+  const res = await reader.read('https://example.com/sdk', 0, undefined, 'go');
+  assert.equal(res.kind, 'evidence');
+  if (res.kind === 'evidence') {
+    assert.match(res.evidence.text, /Go SDK[\s\S]*client\.connect/u);
+    assert.ok(res.offset > 0);
+  }
+});

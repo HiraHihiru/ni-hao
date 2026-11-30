@@ -36,7 +36,7 @@ const queryGuard = Symbol("SafePublicQuery");
 
 export function hasPrivateCredential(value: string): boolean {
   // boundary-ok(security-dlp): credential and secret leak detection regex | owner: qqbot
-  return /[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|\b(?:tvly|sk|key)[-_][A-Za-z0-9_-]{8,}\b|\b(?:api[_ -]?key|access[_ -]?token|token|password|secret|credential)\s*(?:is\s+|[:=]\s*)(?=[A-Za-z0-9._~+/=-]{5,})[A-Za-z0-9._~+/=-]+|\b(?:token|password|secret|credential)\s+(?=[A-Za-z0-9_-]{8,}\b)(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]+|\bbearer\s+(?!token\b)[A-Za-z0-9._~+/-]{8,}|(?:密码|验证码|密钥|口令|令牌)(?:\s*(?:是|为|[:：=])\s*|\s+)[A-Za-z0-9._~+/=-]{4,}/iu.test(value);
+  return /[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{20,}\b|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b|\b(?:tvly|sk|key)[-_][A-Za-z0-9_-]{8,}\b|\b(?:api[_ -]?key|access[_ -]?token|token|password|secret|credential)\s*(?:is\s+|[:=]\s*)(?=[A-Za-z0-9._~+/=-]{5,})[A-Za-z0-9._~+/=-]+|\b(?:token|password|secret|credential)\s+(?=[A-Za-z0-9_-]{8,}\b)(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]+|\bbearer\s+(?!token\b)[A-Za-z0-9._~+/-]{8,}|(?:密码|验证码|密钥|口令|令牌)(?:\s*(?:是|为|[:：=])\s*|\s+)[A-Za-z0-9._~+/=-]{4,}/iu.test(value);
 }
 
 const PRIVATE_ASCII_STOPWORDS = new Set(["the", "and", "for", "with", "how", "what", "why", "who", "when", "where", "are", "is"]);

@@ -1,6 +1,7 @@
 import type { Evidence } from './domain.ts';
+import { hasPrivateCredential } from '../knowledge/public-web.ts';
 
-const ALWAYS_FORBIDDEN_SYNTAX = /file:\/\/|ftp:\/\/|mailto:|\\\\|[\uE200-\uE202]|\b[a-f0-9]{16}\/[A-Za-z0-9:_-]+/i;
+const ALWAYS_FORBIDDEN_SYNTAX = /file:\/\/|ftp:\/\/|mailto:|\\\\|~\/[^\s<>"'`，。！？；、（）【】「」《》]+|(?:^|[\s（(【「])\/(?:etc|home|root|var|tmp|Users|proc|sys|mnt)\/[^\s<>"'`，。！？；、（）【】「」《》]+|[\uE200-\uE202]|\b[a-f0-9]{16}\/[A-Za-z0-9:_-]+/i;
 const WINDOWS_DRIVE_PATH = /(?<![A-Za-z0-9+.-])[A-Za-z]:[\\/][^\s<>"'`，。！？；、（）【】「」《》]*/gu;
 const RAW_URL = /https?:\/\/[^\s<>"'`，。！？；、（）【】「」《》]+/giu;
 
@@ -27,7 +28,7 @@ function extractUrls(value: string): string[] {
 }
 
 function hasOnlyGroundedSyntax(text: string, citedTexts: readonly string[]): boolean {
-  if (ALWAYS_FORBIDDEN_SYNTAX.test(text)) return false;
+  if (ALWAYS_FORBIDDEN_SYNTAX.test(text) || hasPrivateCredential(text)) return false;
   const winPaths = text.match(WINDOWS_DRIVE_PATH) ?? [];
   return winPaths.every(winPath => citedTexts.some(src => src.includes(winPath)));
 }
@@ -49,7 +50,7 @@ export function hasValidAnswerEvidence(text: string, ids: readonly string[], evi
 
 export function hasValidReferences(text: string, ids: readonly string[], availableIds: readonly string[]): boolean {
   const available = new Set(availableIds);
-  return ids.length > 0 && ids.every(id => available.has(id)) && !/https?:\/\/|file:\/\/|[A-Za-z]:[\\/]|\\\\|[\uE200-\uE202]|\b[a-f0-9]{16}\/[A-Za-z0-9:_-]+/i.test(text);
+  return ids.length > 0 && ids.every(id => available.has(id)) && !hasPrivateCredential(text) && !ALWAYS_FORBIDDEN_SYNTAX.test(text) && !/https?:\/\/|[A-Za-z]:[\\/]/i.test(text);
 }
 
 export function hasSafeContextualText(text: string, sourceText: string): boolean {

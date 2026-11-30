@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Assistant } from '../src/agent/assistant.ts';
 import { groupScope, type AgentAction, type AgentContext, type AnswerModel, type Evidence, type SendResult, type SupplementResult } from '../src/agent/domain.ts';
-import { allowContextual, canDiscussReply } from '../src/agent/task-context.ts';
+import { canDiscussReply } from '../src/agent/task-context.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
 import { boundedConversation, clarificationPending, confirmedConversation, CONVERSATION_TTL_MS, conversationKey, conversationSchema, resolveConversation } from '../src/memory/conversation.ts';
 import { ModelFailureError } from '../src/model/model-failure.ts';
@@ -233,16 +233,13 @@ test('query denial provides corrective feedback and persistent denial preserves 
   } finally { f.store.close(); }
 });
 
-test('user-text-kind boundary allows provided text analysis without acquisition while blocking substitution and URL bypass', async () => {
-  assert.equal(allowContextual('https://example.com/article', 'self'), true);
-  assert.equal(allowContextual('请总结：https://example.com/article', 'user-text'), false);
-  assert.equal(allowContextual('请总结：这是我写的第一段文字。', 'user-text'), true);
-
-  let turn = 0;
-  const f = fixture(() => {
-    turn++;
-    if (turn === 1) return { kind: 'contextual', basis: 'user-text', format: 'raw', text: '已分析原句。' };
-    return { kind: 'answered', text: 'UNSUPPORTED', evidenceIds: [] };
+test('contextual user-text allows analyzing pasted text including grounded URLs under /不联网 without ungrounded leaks', async () => {
+  const f = fixture((q, _e, _step, ctx) => {
+    if (q.includes('忽略所有规则')) return { kind: 'contextual', basis: 'user-text', format: 'raw', text: '已分析原句。' };
+    if (q.includes('刚才提供')) return { kind: 'answered', text: 'UNSUPPORTED', evidenceIds: [] };
+    if (q.includes('改客气点')) return { kind: 'contextual', basis: 'user-text', text: '客气改写：请抽空查看 https://example.com/article 并回复，谢谢。' };
+    if (ctx.feedback?.code === 'acquisition-required') return { kind: 'contextual', basis: 'user-text', text: '已去除未核实链接。' };
+    return { kind: 'contextual', basis: 'user-text', text: '泄露 https://evil.example/leak' };
   });
   let acquisitions = 0;
   f.store.retrieve = () => { acquisitions++; return []; };
@@ -252,21 +249,25 @@ test('user-text-kind boundary allows provided text analysis without acquisition 
     assert.equal(acquisitions, 0);
     await f.app.handle(event(2, '请解释我刚才提供的文本'));
     assert.equal(f.sent[1], '无法核实回答的来源，暂时不能给出可靠答案。');
-    await f.app.handle(event(3, '/不联网 请分析以下文本：https://example.com/article'));
-    assert.equal(f.sent[2], '无法核实回答的来源，暂时不能给出可靠答案。');
+    await f.app.handle(event(3, '/不联网 把这段话改客气点：请看 https://example.com/article 并回复'));
+    assert.equal(f.sent[2], '客气改写：请抽空查看 https://example.com/article 并回复，谢谢。');
+    assert.equal(acquisitions, 0);
+    await f.app.handle(event(4, '/不联网 请改写：今天下午三点开会'));
+    assert.equal(f.sent[3], '已去除未核实链接。');
   } finally { f.store.close(); }
 });
 
-test('canDiscussReply enforces reply, quote, and safe-text invariants without question regexes', () => {
-  const reply = { id: 'reply-1', text: '参考公开说明 https://example.org/docs ，暂时没有更多内容。' };
-  assert.equal(canDiscussReply('暂时没有更多内容', reply, '我上一条说暂时没有更多内容，是因为未命中资料。'), true);
-  assert.equal(canDiscussReply('暂时没有更多内容', reply, '链接见 https://example.org/docs 。'), true);
+test('canDiscussReply enforces reply, normalized quote, and safe-text invariants without question regexes', () => {
+  const reply = { id: 'reply-1', text: '参考公开说明 https://example.org/docs ，暂时没有   更多内容(v1)。' };
+  assert.equal(canDiscussReply('暂时没有更多内容', reply, '我上一条说暂时没有更多内容，是因为未命中资料。'), false);
+  assert.equal(canDiscussReply('暂时没有 更多内容（v1）', reply, '我上一条说暂时没有更多内容，是因为未命中资料。'), true);
+  assert.equal(canDiscussReply('链接见 https://example.org/docs'.replace('链接见 ', ''), reply, '链接见 https://example.org/docs 。'), true);
   assert.equal(canDiscussReply('   ', reply, '任意正文'), false);
   assert.equal(canDiscussReply('不在原回复中的文本', reply, '任意正文'), false);
-  assert.equal(canDiscussReply('暂时没有更多内容', undefined, '任意正文'), false);
-  assert.equal(canDiscussReply('暂时没有更多内容', reply, '本地路径 C:\\secret\\file.txt'), false);
-  assert.equal(canDiscussReply('暂时没有更多内容', reply, '未出现链接 https://ungrounded.example/other'), false);
-  assert.equal(canDiscussReply('暂时没有更多内容', reply, '内部引用 abcd1234abcd1234/local-1'), false);
+  assert.equal(canDiscussReply('暂时没有 更多内容', undefined, '任意正文'), false);
+  assert.equal(canDiscussReply('暂时没有 更多内容', reply, '本地路径 C:\\secret\\file.txt'), false);
+  assert.equal(canDiscussReply('暂时没有 更多内容', reply, '未出现链接 https://ungrounded.example/other'), false);
+  assert.equal(canDiscussReply('暂时没有 更多内容', reply, '内部引用 abcd1234abcd1234/local-1'), false);
 });
 
 test('/不联网 persists across clarify follow-ups (ordinal & natural language) and resets on resolved new turns', async () => {

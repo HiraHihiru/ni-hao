@@ -25,7 +25,7 @@ import type { UrlReadEvidence } from '../knowledge/url-reader.ts';
 import { UrlCoverage } from '../knowledge/url-coverage.ts';
 import { asSlashCommand, parseHelpCommand, parseWebDirective } from '../boundary/slash-command.ts';
 import { requestedUrls } from '../boundary/urls.ts';
-import { publicCapabilities, renderCapabilities, renderPublicInfo, renderPreferences, allowContextual, conversationReplies, canDiscussReply } from './task-context.ts';
+import { publicCapabilities, renderCapabilities, renderPublicInfo, renderPreferences, conversationReplies, canDiscussReply } from './task-context.ts';
 import { formatReplyText } from './reply-text.ts';
 
 interface AssistantOptions {
@@ -452,6 +452,12 @@ export class Assistant {
                 }
                 action = { ...action, options };
               }
+              if (hasPrivateCredential(action.text) || (action.kind === 'clarify' && action.options.some(option => hasPrivateCredential(option)))) {
+                if (repair('invalid-citation', '回复不能包含邮箱、密钥、令牌、口令等敏感凭据，请脱敏后重试。')) return { done: false };
+                text = '回复包含敏感凭据，已阻止发送。';
+                outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'citation' });
+                finished = true; return { done: true };
+              }
               if (action.kind === 'clarify' && (publicSearchFailed || (publicPageIncomplete && !evidence.some(item => item.kind === 'web')))) {
                 action = { ...action, text: `${publicFailureNotice()}\n\n${action.text}` };
               }
@@ -513,7 +519,7 @@ export class Assistant {
                 ? canDiscussReply(action.quote, replies.find(reply => reply.id === replyId), action.text)
                 : action.basis === 'self' || action.basis === 'preferences'
                   ? true
-                  : allowContextual(effectiveText, action.basis) && hasSafeContextualText(action.text, effectiveText);
+                  : !evidence.some(item => item.kind === 'web') && hasSafeContextualText(action.text, effectiveText);
               if (!allowed) {
                 if (repair('acquisition-required', action.basis === 'conversation' ? '先前回复引用无效或正文包含禁止语法、未在原回复中出现的链接。需要当前replies中的replyId及原文quote，且不得引用未出现过的链接。' : '上下文回复无效或包含禁止语法、内部句柄或未在用户原文中出现的链接。请移除未核实链接与内部标记，或按当前任务先检索来源作答。')) return { done: false };
                 text = '无法确认这次回答的依据，请补充需要处理的文本或问题。';

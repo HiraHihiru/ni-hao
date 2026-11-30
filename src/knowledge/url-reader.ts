@@ -40,7 +40,7 @@ function focusedPassage(page: PageData, focus: string): { offset: number; headin
   const { text, sections } = page;
   if (text.length <= SEGMENT_CHARS) return { offset: 0 };
   const query = focus.slice(0, 500).normalize('NFKC').toLocaleLowerCase();
-  const terms = new Set((query.match(/[a-z][a-z0-9-]{2,}|\d+|[\p{Script=Han}]{2,}/gu) ?? []).slice(0, 24));
+  const terms = new Set((query.match(/[a-z][a-z0-9+#-]{1,}|\d+|[\p{Script=Han}]{2,}/gu) ?? []).slice(0, 24));
   for (const term of [...terms]) {
     if (!/^\p{Script=Han}{3,}$/u.test(term)) continue;
     for (let index = 0; terms.size < 48 && index < term.length - 1; index++) terms.add(term.slice(index, index + 2));

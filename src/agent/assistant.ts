@@ -329,6 +329,7 @@ export class Assistant {
         let publicPageIncomplete = false;
         let publicSearchDenied = false;
         let consecutivePublicQueryDenials = 0;
+        let consecutiveEmptyLocalSearches = 0;
         let historySearchFailed = false;
         const publicFailureNotice = () => {
           const local = toolsUsed.includes('local-search') ? evidence.some(item => item.kind === 'local')
@@ -369,7 +370,10 @@ export class Assistant {
           trace('model', 'started', modelStarted, evidence.map(item => item.id));
           let action: AgentAction;
           try {
-            const context = { toolPolicy, toolsUsed: [...toolsUsed], conversation: structuredClone(conversation), ...(preferences.length ? { preferences: structuredClone(preferences) } : {}), ...(recalled.length ? { recalled: structuredClone(recalled) } : {}), ...(replies.length ? { replies } : {}), ...(feedback ? { feedback } : {}), now: memoryNow, ...(this.options.timeZone ? { timeZone: this.options.timeZone } : {}), ...(lastToolResult ? { lastToolResult } : {}), ...(lastActionInvalid ? { lastActionInvalid: true } : {}) };
+            const remainingLocalSearches = Math.max(0, SEARCH_BUDGET.localSearches - localQueries.size);
+            const remainingHistorySearches = Math.max(0, SEARCH_BUDGET.historySearches - historyQueries.size);
+            const maxSteps = Math.max(1, SEARCH_BUDGET.steps - bootstrapSteps);
+            const context = { toolPolicy, toolsUsed: [...toolsUsed], maxSteps, remainingLocalSearches, remainingHistorySearches, conversation: structuredClone(conversation), ...(preferences.length ? { preferences: structuredClone(preferences) } : {}), ...(recalled.length ? { recalled: structuredClone(recalled) } : {}), ...(replies.length ? { replies } : {}), ...(feedback ? { feedback } : {}), now: memoryNow, ...(this.options.timeZone ? { timeZone: this.options.timeZone } : {}), ...(lastToolResult ? { lastToolResult } : {}), ...(lastActionInvalid ? { lastActionInvalid: true } : {}) };
             if (scope && (store.memory.revision(scope) !== memoryRevision || store.memory.isStale(scope, question.key))) throw new Error('Memory changed during turn');
             const prompt = promptTurn?.request(evidence, recalled, { ...context, step });
             const modelContext = { ...context, ...(prompt ? { prompt } : {}) };
@@ -565,6 +569,7 @@ export class Assistant {
               started = performance.now();
               trace('retrieval', 'started', started);
               let localEvidence: Evidence[];
+              const beforeIds = new Set(evidence.map(item => item.id));
               try { localEvidence = captureRetrieve({ group: question.group, question: query, limit: 4 }, () => store.retrieve(question.group, query, 4)); evidence = addEvidence(localEvidence); }
               catch (error) {
                 const detail = classifyFailure(error);
@@ -573,8 +578,12 @@ export class Assistant {
                 recordSuppressedFailure(error, '知识库检索失败，请稍后重试。', '知识库检索超时，请稍后重试。');
                 throw error;
               }
+              const newlyAdded = evidence.filter(item => !beforeIds.has(item.id)).length;
+              consecutiveEmptyLocalSearches = localEvidence.length > 0 ? 0 : consecutiveEmptyLocalSearches + 1;
+              const remainingLocalSearches = Math.max(0, SEARCH_BUDGET.localSearches - localQueries.size);
               trace('retrieval', localEvidence.length ? 'ok' : 'empty', started, localEvidence.map(item => item.id));
               lastToolResult = localEvidence.length ? 'evidence' : 'empty';
+              feedback = { code: 'tool-result', message: JSON.stringify({ status: localEvidence.length ? 'ok' : 'empty', matched: localEvidence.length, newlyAdded, totalEvidence: evidence.length, remainingLocalSearches, consecutiveEmpty: consecutiveEmptyLocalSearches }) };
               return { done: false };
             }
             if (action.kind === 'history-read') {
@@ -598,15 +607,16 @@ export class Assistant {
             if (action.kind === 'history-search') {
               const request = action;
               const queryKey = JSON.stringify([action.query, action.after, action.before]);
-              if (!scope) { lastToolResult = 'denied'; return { done: false }; }
-              if (historyQueries.size >= SEARCH_BUDGET.historySearches) { lastToolResult = 'budget-exhausted'; return { done: false }; }
-              if (historyQueries.has(queryKey) || (action.after !== undefined && action.before !== undefined && action.after > action.before)) { lastToolResult = 'denied'; return { done: false }; }
+              if (!scope) { lastToolResult = 'denied'; feedback = { code: 'tool-result', message: '当前会话不支持历史检索。' }; return { done: false }; }
+              if (historyQueries.size >= SEARCH_BUDGET.historySearches) { lastToolResult = 'budget-exhausted'; feedback = { code: 'tool-result', message: '历史检索次数已达上限，请依据已有证据或对话记录作答。' }; return { done: false }; }
+              if (historyQueries.has(queryKey) || (action.after !== undefined && action.before !== undefined && action.after > action.before)) { lastToolResult = 'denied'; feedback = { code: 'tool-result', message: '该历史查询已执行或时间范围无效，请更换查询条件或依据已有记录作答。' }; return { done: false }; }
               historyQueries.add(queryKey);
               if (!toolsUsed.includes('history-search')) toolsUsed.push('history-search');
               started = performance.now();
               trace('retrieval', 'started', started);
               try {
                 const hits = captureRetrieve({ target: 'history', scope, query: request.query, ...(request.after !== undefined ? { after: request.after } : {}), ...(request.before !== undefined ? { before: request.before } : {}) }, () => store.memory.search(scope, request.query, { after: request.after, before: request.before, limit: SEARCH_BUDGET.recalledCount }, memoryNow));
+                const beforeIds = new Set(recalled.map(item => item.id));
                 const merged = new Map(recalled.map(item => [item.id, item]));
                 for (const hit of hits) {
                   if (merged.size >= Math.min(SEARCH_BUDGET.recalledCount, SEARCH_BUDGET.evidenceCount - evidence.length)) break;
@@ -615,9 +625,12 @@ export class Assistant {
                 let used = 0;
                 const room = Math.min(SEARCH_BUDGET.recalledChars, SEARCH_BUDGET.evidenceChars - evidence.reduce((size, item) => size + item.text.length, 0));
                 recalled = [...merged.values()].filter(hit => { used += hit.question.length + hit.reply.length; return used <= room; });
+                const newlyAdded = recalled.filter(item => !beforeIds.has(item.id)).length;
+                const remainingHistorySearches = Math.max(0, SEARCH_BUDGET.historySearches - historyQueries.size);
                 lastToolResult = hits.length ? 'evidence' : 'empty';
+                feedback = { code: 'tool-result', message: JSON.stringify({ status: hits.length ? 'ok' : 'empty', matched: hits.length, newlyAdded, totalRecalled: recalled.length, remainingHistorySearches }) };
                 trace('retrieval', hits.length ? 'ok' : 'empty', started, hits.map(item => item.id));
-              } catch { historySearchFailed = true; lastToolResult = 'failed'; trace('retrieval', 'failed', started, [], 'retrieval'); }
+              } catch { historySearchFailed = true; lastToolResult = 'failed'; feedback = { code: 'tool-result', message: JSON.stringify({ status: 'failed', next: '历史检索暂时不可用，请依据已有记录作答或说明无法可靠回忆。' }) }; trace('retrieval', 'failed', started, [], 'retrieval'); }
               return { done: false };
             }
             if (toolPolicy.publicWeb === 'forbidden') {
@@ -685,11 +698,21 @@ export class Assistant {
             if (result.kind !== 'evidence') return { done: false };
             publicSearchDenied = false;
             consecutivePublicQueryDenials = 0;
+            const beforeIds = new Set(evidence.map(item => item.id));
             evidence = addEvidence(result.evidence);
             if (step === SEARCH_BUDGET.steps) { text = publicSearchFailed || publicPageIncomplete ? publicFailureNotice() : '证据不足或已达到检索步数上限，暂时不知道。'; finished = true; return { done: true }; }
-            if (result.evidence.some(item => item.url && item.locator !== SEARCH_EXCERPT_LOCATOR)) {
-              feedback = { code: 'tool-result', message: '公开检索已返回网页节选，可能不包含目标页面全部章节。若所需章节、参数或数值未出现在当前节选中，请对该结果中的 url 调用 read-url（可传 focus 关键词或小节标题直达目标段落，或传 offset 分页）读取完整正文后再作答。' };
-            }
+            const newlyAdded = evidence.filter(item => !beforeIds.has(item.id)).length;
+            const hasReadableWebUrl = result.evidence.some(item => item.url && item.locator !== SEARCH_EXCERPT_LOCATOR);
+            feedback = {
+              code: 'tool-result',
+              message: JSON.stringify({
+                status: 'ok',
+                matched: result.evidence.length,
+                newlyAdded,
+                totalEvidence: evidence.length,
+                ...(hasReadableWebUrl ? { hint: '公开检索已返回网页节选，可能不包含目标页面全部章节。若所需章节、参数或数值未出现在当前节选中，请对该结果中的 url 调用 read-url（可传 focus 关键词或小节标题直达目标段落，或传 offset 分页）读取完整正文后再作答。' } : {}),
+              }),
+            };
             return { done: false };
           } catch (error) {
             toolFailure = { error }; finished = true;

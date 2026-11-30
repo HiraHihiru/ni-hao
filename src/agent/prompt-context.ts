@@ -65,6 +65,22 @@ export function formatExecutionTime(now: number, timeZone?: string): ExecutionTi
   return { currentDate, currentTime: `${currentDate}T${hour}:${minute}:${second}${offset}`, timeZone: tz };
 }
 
+type PromptExecution = Pick<
+  AgentContext,
+  | 'toolPolicy'
+  | 'step'
+  | 'maxSteps'
+  | 'remainingLocalSearches'
+  | 'remainingHistorySearches'
+  | 'now'
+  | 'timeZone'
+  | 'toolsUsed'
+  | 'lastToolResult'
+  | 'lastActionInvalid'
+  | 'feedback'
+  | 'replies'
+>;
+
 export class PromptTurn {
   private blocks: PromptBlock[];
   private seen = new Set<string>();
@@ -91,7 +107,7 @@ export class PromptTurn {
     this.blocks.push({ json: JSON.stringify(value), checkpoint });
   }
 
-  request(evidence: readonly Evidence[], recalled: readonly RecallHit[], execution: Pick<AgentContext, 'toolPolicy' | 'step' | 'now' | 'timeZone' | 'toolsUsed' | 'lastToolResult' | 'lastActionInvalid' | 'feedback' | 'replies'>): PromptRequest {
+  request(evidence: readonly Evidence[], recalled: readonly RecallHit[], execution: PromptExecution): PromptRequest {
     this.appendCurrent(evidence, recalled, execution);
     let serialized = JSON.stringify(this.blocks);
     if (this.blocks.length > 128 || serialized.length > PROMPT_REQUEST_CHARS || Buffer.byteLength(serialized) > PROMPT_REQUEST_BYTES) {
@@ -104,7 +120,7 @@ export class PromptTurn {
     return { turn: this.turn, blocks: this.blocks.map(item => ({ ...item })) };
   }
 
-  private appendCurrent(evidence: readonly Evidence[], recalled: readonly RecallHit[], execution: Pick<AgentContext, 'toolPolicy' | 'step' | 'now' | 'timeZone' | 'toolsUsed' | 'lastToolResult' | 'lastActionInvalid' | 'feedback' | 'replies'>): void {
+  private appendCurrent(evidence: readonly Evidence[], recalled: readonly RecallHit[], execution: PromptExecution): void {
     for (const [kind, items] of [['evidence', evidence], ['recalled', recalled]] as const) {
       const added = items.filter(item => {
         const key = JSON.stringify([kind, item]);
@@ -118,7 +134,17 @@ export class PromptTurn {
     const timing = typeof execution.now === 'number' && Number.isFinite(execution.now)
       ? { now: execution.now, ...formatExecutionTime(execution.now, execution.timeZone) }
       : { ...(execution.timeZone ? { timeZone: execution.timeZone } : {}) };
-    const status = { toolPolicy: execution.toolPolicy, step: execution.step, ...timing, toolsUsed: [...execution.toolsUsed], lastToolResult: execution.lastToolResult, lastActionInvalid: execution.lastActionInvalid };
+    const status = {
+      toolPolicy: execution.toolPolicy,
+      step: execution.step,
+      ...(execution.maxSteps !== undefined ? { maxSteps: execution.maxSteps } : {}),
+      ...(execution.remainingLocalSearches !== undefined ? { remainingLocalSearches: execution.remainingLocalSearches } : {}),
+      ...(execution.remainingHistorySearches !== undefined ? { remainingHistorySearches: execution.remainingHistorySearches } : {}),
+      ...timing,
+      toolsUsed: [...execution.toolsUsed],
+      lastToolResult: execution.lastToolResult,
+      lastActionInvalid: execution.lastActionInvalid,
+    };
     this.append({ kind: 'control', turn: this.turn, execution: status, evidenceIds: evidence.map(item => promptHandle(this.turn, item.id)), historyIds: recalled.map(item => promptHandle(this.turn, item.id)) }, false);
   }
 

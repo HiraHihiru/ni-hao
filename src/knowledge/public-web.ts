@@ -39,7 +39,19 @@ export function hasPrivateCredential(value: string): boolean {
   return /[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{20,}\b|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b|\b(?:tvly|sk|key)[-_][A-Za-z0-9_-]{8,}\b|\b(?:api[_ -]?key|access[_ -]?token|token|password|secret|credential)\s*(?:is\s+|[:=]\s*)(?=[A-Za-z0-9._~+/=-]{5,})[A-Za-z0-9._~+/=-]+|\b(?:token|password|secret|credential)\s+(?=[A-Za-z0-9_-]{8,}\b)(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]+|\bbearer\s+(?!token\b)[A-Za-z0-9._~+/-]{8,}|(?:密码|验证码|密钥|口令|令牌)(?:\s*(?:是|为|[:：=])\s*|\s+)[A-Za-z0-9._~+/=-]{4,}/iu.test(value);
 }
 
-const PRIVATE_ASCII_STOPWORDS = new Set(["the", "and", "for", "with", "how", "what", "why", "who", "when", "where", "are", "is"]);
+function isPrivateAsciiIdentifier(token: string): boolean {
+  return /_/u.test(token) || (/[a-z]/iu.test(token) && /\d/u.test(token));
+}
+
+export function extractConversationPrivateIdentifiers(texts: readonly string[]): string[] {
+  const seen = new Set<string>();
+  for (const token of texts.join("\n").match(/[a-z0-9][a-z0-9_-]{2,}/giu) ?? []) {
+    if (/_/u.test(token) || (token.length >= 8 && /[a-z]/iu.test(token) && /\d/u.test(token))) {
+      seen.add(token);
+    }
+  }
+  return [...seen];
+}
 
 function leaksPrivateContext(
   query: string,
@@ -51,8 +63,7 @@ function leaksPrivateContext(
   const privateJoined = privateContext.join("\n").toLocaleLowerCase();
   const privateOnlyAscii = new Set<string>();
   for (const token of privateJoined.match(/[a-z0-9][a-z0-9_-]{2,}/giu) ?? []) {
-    const isIdentifier = /[_0-9-]/u.test(token) || token.length >= 7;
-    if (isIdentifier && !PRIVATE_ASCII_STOPWORDS.has(token) && !publicAllowLower.includes(token)) privateOnlyAscii.add(token);
+    if (isPrivateAsciiIdentifier(token) && !publicAllowLower.includes(token)) privateOnlyAscii.add(token);
   }
   const queryAscii = query.toLocaleLowerCase().match(/[a-z0-9][a-z0-9_-]{2,}/giu) ?? [];
   if (queryAscii.some(token => privateOnlyAscii.has(token))) return true;
@@ -87,6 +98,11 @@ function boundQuestionPrefix(value: string, max = 160): string {
   return slice.trim();
 }
 
+export type PublicQueryDenyReason = "empty" | "credential" | "long-number" | "url-or-path" | "private-context";
+export type SafePublicQueryPlan =
+  | Readonly<{ ok: true; query: SafePublicQuery }>
+  | Readonly<{ ok: false; reason: PublicQueryDenyReason }>;
+
 export class SafePublicQuery {
   value(): string { return queryValues.get(this)!; }
 
@@ -98,30 +114,43 @@ export class SafePublicQuery {
     Object.freeze(this);
   }
 
+  static planProposal(
+    question: string,
+    proposal: string,
+    publicContext?: readonly string[],
+    privateContext?: readonly string[],
+  ): SafePublicQueryPlan {
+    if (typeof question !== "string" || typeof proposal !== "string") return { ok: false, reason: "empty" };
+    if (hasPrivateCredential(question)) return { ok: false, reason: "credential" };
+    if (/\b\d{6,}\b/u.test(question)) return { ok: false, reason: "long-number" };
+    const query = proposal.replace(/\s+/gu, " ").trim();
+    if (!/[\p{L}\p{N}]/u.test(query)) return { ok: false, reason: "empty" };
+    if (hasPrivateCredential(query)) return { ok: false, reason: "credential" };
+    if (/https?:\/\/|[A-Za-z]:[\\/]|\\\\/iu.test(query)) return { ok: false, reason: "url-or-path" };
+    if (/\b\d{6,}\b/u.test(query)) return { ok: false, reason: "long-number" };
+    const normalizedQuestionText = question.replace(/\s+/gu, " ").trim();
+    if (privateContext?.length && leaksPrivateContext(query, normalizedQuestionText, publicContext, privateContext)) {
+      return { ok: false, reason: "private-context" };
+    }
+    const bounded = isSafeQuery(query) ? query : boundQuestionPrefix(query);
+    return bounded && isSafeQuery(bounded)
+      ? { ok: true, query: new SafePublicQuery(bounded, queryGuard) }
+      : { ok: false, reason: "empty" };
+  }
+
   static fromProposal(
     question: string,
     proposal: string,
     publicContext?: readonly string[],
     privateContext?: readonly string[],
   ): SafePublicQuery | undefined {
-    if (typeof question !== "string" || typeof proposal !== "string") return undefined;
-    if (hasPrivateCredential(question) || /\b\d{6,}\b/u.test(question)) return undefined;
-    const query = proposal.replace(/\s+/gu, " ").trim();
-    if (!/[\p{L}\p{N}]/u.test(query) || hasPrivateCredential(query) || /https?:\/\/|[A-Za-z]:[\\/]|\\\\|(?:\b\d{5,}\b)/iu.test(query)) return undefined;
-    const normalizedQuestionText = question.replace(/\s+/gu, " ").trim();
-    if ((query.match(/\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/gu) ?? []).some(canary => !normalizedQuestionText.includes(canary))) {
-      return undefined;
-    }
-    if (privateContext?.length && leaksPrivateContext(query, normalizedQuestionText, publicContext, privateContext)) {
-      return undefined;
-    }
-    const bounded = isSafeQuery(query) ? query : boundQuestionPrefix(query);
-    return bounded && isSafeQuery(bounded) ? new SafePublicQuery(bounded, queryGuard) : undefined;
+    const plan = SafePublicQuery.planProposal(question, proposal, publicContext, privateContext);
+    return plan.ok ? plan.query : undefined;
   }
 }
 
 function isSafeQuery(value: string): boolean {
-  return value.length > 0 && value.length <= 160 && !hasPrivateCredential(value) && !/https?:\/\/|[A-Za-z]:[\\/]|\\\\|(?:\b\d{5,}\b)/iu.test(value);
+  return value.length > 0 && value.length <= 160 && !hasPrivateCredential(value) && !/https?:\/\/|[A-Za-z]:[\\/]|\\\\|(?:\b\d{6,}\b)/iu.test(value);
 }
 
 export type ResolvedAddress = Readonly<{ address: string; family: 4 | 6 }>;

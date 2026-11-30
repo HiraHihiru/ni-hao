@@ -34,7 +34,7 @@ format 默认 "plain"；仅在用户明确要求保留 Markdown 源码或原样�
 const NATIVE_TOOLS_SECTION = `<tools>
 每步必须且仅调用一个原生工具（禁止并行调用或输出纯文本），锚定 round.question 与最后一个 control 块中的 execution、evidenceIds 和 historyIds。
 路由顺序：未给链接且未明确要求联网时先查 local_search，再按需查 public_search；execution.toolPolicy.publicWeb="forbidden" 或用户要求不联网时仅用本地来源；每工具适用边界与参数见各自 tool schema。
-每轮结束调用对应 reply_* 终结工具（reply_answer / reply_clarify / reply_chat / reply_unknown / reply_recalled / reply_contextual）；若工具被拒绝则按 feedback 修正，勿把被拒回复当作已送达。
+每轮结束调用对应终结工具（reply_answer / reply_clarify / reply_chat / reply_unknown / reply_recalled / reply_contextual，或直接终结的 self_info / source_list / remember_preference / update_preference / forget_preference）；若工具被拒绝则按 feedback 修正，勿把被拒回复当作已送达。
 </tools>`;
 
 const JSON_PROTOCOL_SECTION = `<protocol>

@@ -68,12 +68,12 @@ const contextualSchema = z.discriminatedUnion('basis', [
 ]);
 
 export const rememberPreferenceInputSchema = z.object({
-  text: z.string().trim().min(1).max(500).describe('Expression preference text in the user’s original language.'),
+  text: z.string().trim().min(1).max(500).describe('Exact expression preference text in the user’s original language (do not translate).'),
 }).strict();
 
 export const updatePreferenceInputSchema = z.object({
   id: z.string().trim().min(1).max(80).describe('Existing preference ID from base.preferences to modify.'),
-  text: z.string().trim().min(1).max(500).describe('Updated preference text in the user’s original language.'),
+  text: z.string().trim().min(1).max(500).describe('Updated preference text in the user’s original language (do not translate).'),
 }).strict();
 
 export const forgetPreferenceInputSchema = z.object({

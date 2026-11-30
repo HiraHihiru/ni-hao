@@ -8,7 +8,7 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { LanguageModelV4 } from '@ai-sdk/provider';
 import { z } from 'zod';
 import { agentActionSchema, modelResultSchema } from './model-schema.ts';
-import { nativeToolsFor, nativeToolIdentity, nativeAction, normalizeAgentAction } from './model-tools.ts';
+import { nativeToolsFor, nativeToolIdentity, nativeAction, normalizeAgentAction, normalizeAgentActionDetailed, formatToolCallError } from './model-tools.ts';
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
 import { agentInstructions, groundedSystemInstructions, nativeAgentInstructions } from './prompts.ts';
 export { agentInstructions, nativeAgentInstructions };
@@ -119,7 +119,7 @@ interface NativeTurn {
   blocks: Set<string>;
   pending: { toolCallId: string; toolName: string }[];
   rejectedBatch: boolean;
-  invalidTool?: string;
+  invalidFeedback?: string;
 }
 
 export class OpenAIModel implements AgentAnswerModel {
@@ -222,8 +222,8 @@ export class OpenAIModel implements AgentAnswerModel {
     if (state.pending.length) {
       const feedback = state.rejectedBatch
         ? { code: 'invalid-action', message: 'Multiple tool calls were rejected. No action was executed. Call exactly one tool.' }
-        : state.invalidTool === 'manage_preference'
-          ? { code: 'invalid-action', message: 'Invalid manage_preference arguments. Omit unused fields and never pass empty strings: remember requires {operation:"remember", text}; update requires {operation:"update", id, text}; forget requires {operation:"forget", target}.' }
+        : state.invalidFeedback && (!context.feedback || context.feedback.code === 'invalid-action')
+          ? { code: 'invalid-action', message: state.invalidFeedback }
           : context.feedback ?? { code: 'tool-result', message: context.lastToolResult ?? 'Action processed.' };
       const value = context.prompt
         ? {
@@ -241,7 +241,7 @@ export class OpenAIModel implements AgentAnswerModel {
       state.messages.push({ role: 'tool', content: state.pending.map(call => ({ type: 'tool-result' as const, ...call, output: { type: 'text' as const, value: JSON.stringify(value) } })) });
       state.pending = [];
       state.rejectedBatch = false;
-      state.invalidTool = undefined;
+      state.invalidFeedback = undefined;
     }
     if (Buffer.byteLength(JSON.stringify(state.messages)) > 192000) {
       state.messages = [];
@@ -279,12 +279,14 @@ export class OpenAIModel implements AgentAnswerModel {
       if (finishReason !== 'tool-calls' && finishReason !== 'stop') throw new ModelFailureError({ kind: 'request', code: 'stream' });
       const call = calls[0];
       if (calls.length !== 1 || state.pending.length !== 1 || !call || ('invalid' in call && call.invalid)) {
-        state.invalidTool = calls.length === 1 && state.pending.length === 1 ? call?.toolName : undefined;
+        state.invalidFeedback = !state.rejectedBatch
+          ? (call && 'invalid' in call && call.invalid ? formatToolCallError(call.toolName, call.error) : 'Call exactly one declared tool per step; do not reply with plain text.')
+          : undefined;
         return { kind: 'invalid', failure: { kind: 'format', code: 'invalid-action' } };
       }
-      const action = normalizeAgentAction(nativeAction(call.toolName, call.input), evidence, context);
-      state.invalidTool = action.kind === 'invalid' ? call.toolName : undefined;
-      return action;
+      const detailed = normalizeAgentActionDetailed(nativeAction(call.toolName, call.input), evidence, context);
+      state.invalidFeedback = detailed.action.kind === 'invalid' ? detailed.hint : undefined;
+      return detailed.action;
     } catch (caught) {
       if (activeModelRequest.getStore()?.timeoutReason) throw new ModelFailureError({ kind: 'request', code: 'timeout' });
       if (signal.aborted) throw new ModelFailureError({ kind: 'cancelled', code: 'cancelled' });

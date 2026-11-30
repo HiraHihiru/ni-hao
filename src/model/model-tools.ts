@@ -1,19 +1,37 @@
-import { tool } from 'ai';
+import { InvalidToolInputError, JSONParseError, NoSuchToolError, TypeValidationError, tool } from 'ai';
 import { z } from 'zod';
 import type { AgentAction, AgentContext, AgentToolPolicy, Evidence } from '../agent/domain.ts';
-import { agentActionSchema, agentTerminalSchema, managePreferenceInputSchema } from './model-schema.ts';
+import {
+  agentActionSchema,
+  forgetPreferenceInputSchema,
+  rememberPreferenceInputSchema,
+  replyAnswerInputSchema,
+  replyChatInputSchema,
+  replyClarifyInputSchema,
+  replyContextualInputSchema,
+  replyRecalledInputSchema,
+  replyUnknownInputSchema,
+  updatePreferenceInputSchema,
+} from './model-schema.ts';
 import { promptHandle } from '../agent/prompt-context.ts';
 
 export const nativeTools = {
   local_search: tool({ description: 'Search the current group knowledge base first for factual questions (up to 3 distinct queries per turn; stop if a retry with different keywords is still empty).', inputSchema: z.object({ query: z.string().trim().min(1).max(500).optional() }).strict(), strict: false }),
-  public_search: tool({ description: 'Search public web information using only the current user request when local knowledge lacks the answer and public web is allowed. Use only for clearly public products, standards, or external facts; never call for private team policies (HR, leave, reimbursement, attendance, approvals, internal permissions) or include private context or credentials.', inputSchema: z.object({ query: z.string().max(160) }).strict(), strict: false }),
+  public_search: tool({ description: 'Search public web information using only the current user request when local knowledge lacks the answer and public web is allowed. Cross-lingual or rephrased short queries are allowed; never include private context, credentials, URLs, or 5+ digit IDs. Use only for clearly public products, standards, or external facts; never call for private company/team policies (HR, leave, reimbursement, attendance, approvals, internal permissions).', inputSchema: z.object({ query: z.string().max(160) }).strict(), strict: false }),
   history_search: tool({ description: 'Recall this user’s confirmed past interactions in the current group (optional epoch-ms after/before; empty query returns recent items). Never use public_search for private history.', inputSchema: z.object({ query: z.string().max(500), after: z.number().int().nonnegative().optional(), before: z.number().int().nonnegative().optional() }).strict(), strict: false }),
   history_read: tool({ description: 'Read full text of a current-turn history ID returned by history_search (keep the full turn prefix).', inputSchema: z.object({ id: z.string().min(1).max(100), offset: z.number().int().min(0).max(20000).optional() }).strict(), strict: false }),
   read_url: tool({ description: 'Read a public URL requested by the user or returned by a current source. To jump directly to a specific topic or section on a long page, pass short keywords or a section heading as focus and omit offset (focus only applies at offset=0). To continue reading sequentially or jump to a known section offset from prior feedback, pass offset and omit focus.', inputSchema: z.object({ url: z.string().min(1).max(2048).describe('Public HTTPS URL from the current user message or an acquired web result.'), offset: z.number().int().min(0).max(48000).optional().describe('Character offset for sequential pagination or jumping to a known section offset. Omit or set 0 when passing focus.'), focus: z.string().trim().min(1).max(200).optional().describe('Optional short keywords or section heading to jump to a specific topic on a long page (applies only when offset is omitted or 0); omit to read sequentially from offset.') }).strict(), strict: false }),
-  self_info: tool({ description: 'Inspect the configured model, runtime metadata, or available functions of this assistant, or saved expression preferences of the current user. Not for external products, projects, versions, capacity, or concurrency limits.', inputSchema: z.object({ topic: z.enum(['runtime', 'preferences', 'capabilities']) }).strict(), strict: false }),
+  self_info: tool({ description: 'Read-only terminal reply for inspecting this assistant’s own configured model, runtime metadata, capabilities, or listing saved user preferences. Ends the turn immediately; never use for managing preferences (use remember_preference, update_preference, or forget_preference) or answering questions about external products or domain knowledge.', inputSchema: z.object({ topic: z.enum(['runtime', 'preferences', 'capabilities']) }).strict(), strict: false }),
   source_list: tool({ description: 'List the imported-source catalog of the current group only when the user requests that catalog. Does not read document contents or answer factual questions.', inputSchema: z.object({}).strict(), strict: false }),
-  manage_preference: tool({ description: 'Save, update, or forget an expression preference ONLY when the current user explicitly requests managing their own response preference. Omit unused fields and never pass empty strings: operation="remember" takes {operation:"remember", text}; operation="update" takes {operation:"update", id, text}; operation="forget" takes {operation:"forget", target}. Never call for ordinary chat, factual questions, or unrequested auto-memory.', inputSchema: managePreferenceInputSchema, strict: false }),
-  finish: tool({ description: 'Deliver the final turn outcome. Use kind="clarify" FIRST (instead of "answered") when the target is ambiguous or evidence splits the answer across distinct product versions/lines/plans the user has not chosen or asked to compare (never leak candidate attribute values in text or options). Use kind="answered" (requires current evidenceIds) when the target is unambiguous or explicitly compared; "chat" (greeting, cross-group refusal, or slash command help); "unknown" (no supporting evidence); "recalled" (requires current historyIds); or "contextual" (self, preferences, user-text, creative, or conversation).', inputSchema: agentTerminalSchema, strict: false }),
+  remember_preference: tool({ description: 'Save a new expression preference ONLY when the user explicitly asks to remember one. Keep the preference text verbatim in the user’s original language (do not translate). Never call for ordinary chat, factual questions, or unrequested auto-memory.', inputSchema: rememberPreferenceInputSchema, strict: false }),
+  update_preference: tool({ description: 'Modify an existing expression preference from base.preferences ONLY when the user explicitly asks to change it. Never use to delete or forget a preference.', inputSchema: updatePreferenceInputSchema, strict: false }),
+  forget_preference: tool({ description: 'Delete or revoke an existing expression preference in base.preferences ONLY when the user explicitly asks to forget, cancel, or stop using it (pass its id as target). Check base.preferences before treating a forget/cancel message as casual chat; always call this tool instead of reply_chat or update_preference.', inputSchema: forgetPreferenceInputSchema, strict: false }),
+  reply_answer: tool({ description: 'Deliver a fact-grounded final answer citing current-turn evidenceIds ONLY when the target and scope are already settled or explicitly compared. Do NOT use reply_answer when the user still needs to pick between distinct candidates (call reply_clarify instead).', inputSchema: replyAnswerInputSchema, strict: false }),
+  reply_clarify: tool({ description: 'Preferred over reply_answer whenever the target is ambiguous or evidence splits across unchosen candidates: ask a distinguishing clarifying question without revealing candidate attribute values.', inputSchema: replyClarifyInputSchema, strict: false }),
+  reply_chat: tool({ description: 'Deliver a non-factual chat reply for greetings, slash-command help, or refusing cross-group/private-secret requests. Never use reply_chat to save, update, forget, or verbally acknowledge changes to user preferences.', inputSchema: replyChatInputSchema, strict: false }),
+  reply_unknown: tool({ description: 'End the turn cleanly when no supporting evidence was found or the request asks about an undocumented private team policy.', inputSchema: replyUnknownInputSchema, strict: false }),
+  reply_recalled: tool({ description: 'Answer what this user discussed in confirmed prior turns, citing current-turn historyIds.', inputSchema: replyRecalledInputSchema, strict: false }),
+  reply_contextual: tool({ description: 'Deliver a reply based on conversation history (basis="conversation" with replyId and quote), user-provided text/creative prompt (basis="user-text"|"creative"), or assistant self/preferences context.', inputSchema: replyContextualInputSchema, strict: false }),
 };
 
 export const nativeToolIdentity = Object.entries(nativeTools).map(([name, definition]) => ({ name, description: definition.description, strict: definition.strict, schema: z.toJSONSchema(definition.inputSchema as z.ZodType) }));
@@ -23,29 +41,93 @@ export function nativeToolsFor(policy: AgentToolPolicy) {
     policy.publicWeb === 'allowed' || (name !== 'public_search' && name !== 'read_url')));
 }
 
-const kinds = { local_search: 'local-search', public_search: 'search', history_search: 'history-search', history_read: 'history-read', read_url: 'read-url', self_info: 'self-info', source_list: 'source-list', manage_preference: 'manage-preference' } as const;
+const kinds = {
+  local_search: 'local-search',
+  public_search: 'search',
+  history_search: 'history-search',
+  history_read: 'history-read',
+  read_url: 'read-url',
+  self_info: 'self-info',
+  source_list: 'source-list',
+  reply_answer: 'answered',
+  reply_clarify: 'clarify',
+  reply_chat: 'chat',
+  reply_unknown: 'unknown',
+  reply_recalled: 'recalled',
+  reply_contextual: 'contextual',
+} as const;
+
+const preferenceOps = {
+  remember_preference: 'remember',
+  update_preference: 'update',
+  forget_preference: 'forget',
+} as const;
+
 export function nativeAction(name: string, input: unknown): unknown {
-  if (name === 'finish') return input;
-  if (!(name in kinds) || typeof input !== 'object' || input === null || Array.isArray(input)) return undefined;
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return undefined;
+  if (name in preferenceOps) {
+    return { ...input, kind: 'manage-preference', operation: preferenceOps[name as keyof typeof preferenceOps] };
+  }
+  if (!(name in kinds)) return undefined;
   return { ...input, kind: kinds[name as keyof typeof kinds] };
 }
 
-export function normalizeAgentAction(value: unknown, evidence: readonly Evidence[], context?: AgentContext): AgentAction {
+function safeToolName(name: string | undefined): string {
+  return name && /^[A-Za-z0-9_.-]{1,40}$/u.test(name) ? name : 'unknown';
+}
+
+export function formatZodIssues(issues: readonly z.core.$ZodIssue[]): string {
+  const parts = issues.slice(0, 3).map(issue => {
+    const path = issue.path.length ? issue.path.join('.') : 'input';
+    const detail = issue.code === 'custom' && issue.message ? issue.message : issue.code;
+    return `${path}: ${detail}`;
+  });
+  return (parts.join('; ') || 'schema mismatch').slice(0, 200);
+}
+
+export function formatToolCallError(toolName: string | undefined, error: unknown): string {
+  const safeName = safeToolName(toolName);
+  if (NoSuchToolError.isInstance(error)) {
+    return `Unknown tool "${safeName}". Call one of the declared tools.`;
+  }
+  if (InvalidToolInputError.isInstance(error)) {
+    if (JSONParseError.isInstance(error.cause)) {
+      return `Malformed JSON arguments for "${safeName}".`;
+    }
+    if (TypeValidationError.isInstance(error.cause) && error.cause.cause instanceof z.ZodError) {
+      return `Invalid arguments for "${safeName}": ${formatZodIssues(error.cause.cause.issues)}.`.slice(0, 240);
+    }
+  }
+  return `Invalid tool call for "${safeName}". Check schema and required fields.`;
+}
+
+export function normalizeAgentActionDetailed(value: unknown, evidence: readonly Evidence[], context?: AgentContext): { action: AgentAction; hint?: string } {
   const parsed = agentActionSchema.safeParse(value);
-  const invalid: AgentAction = { kind: 'invalid', failure: { kind: 'format', code: 'invalid-action' } };
-  if (!parsed.success) return invalid;
+  const invalid = (hint: string): { action: AgentAction; hint: string } => ({
+    action: { kind: 'invalid', failure: { kind: 'format', code: 'invalid-action' } },
+    hint,
+  });
+  if (!parsed.success) return invalid(`Invalid action fields: ${formatZodIssues(parsed.error.issues)}.`);
   const answer = parsed.data;
-  if (!context?.prompt) return answer;
+  if (!context?.prompt) return { action: answer };
   const turn = context.prompt.turn;
   if (answer.kind === 'history-read') {
     const item = context.recalled?.find(hit => promptHandle(turn, hit.id) === answer.id);
-    return item ? { ...answer, id: item.id } : invalid;
+    return item ? { action: { ...answer, id: item.id } } : invalid('Invalid history_read id: must match a current-turn handle from control.historyIds (keep turn prefix).');
   }
-  if (answer.kind !== 'answered' && answer.kind !== 'recalled') return answer;
+  if (answer.kind !== 'answered' && answer.kind !== 'recalled') return { action: answer };
   const current = answer.kind === 'answered' ? evidence : context.recalled ?? [];
   const byHandle = new Map(current.map(item => [promptHandle(turn, item.id), item.id]));
   const ids = answer.kind === 'answered' ? answer.evidenceIds : answer.historyIds;
-  if (ids.some(id => !byHandle.has(id))) return invalid;
+  if (ids.some(id => !byHandle.has(id))) {
+    return answer.kind === 'answered'
+      ? invalid('Invalid reply_answer evidenceIds: every ID must match a current-turn handle from control.evidenceIds (keep turn prefix).')
+      : invalid('Invalid reply_recalled historyIds: every ID must match a current-turn handle from control.historyIds (keep turn prefix).');
+  }
   const resolved = ids.map(id => byHandle.get(id)!);
-  return answer.kind === 'answered' ? { ...answer, evidenceIds: resolved } : { ...answer, historyIds: resolved };
+  return { action: answer.kind === 'answered' ? { ...answer, evidenceIds: resolved } : { ...answer, historyIds: resolved } };
+}
+
+export function normalizeAgentAction(value: unknown, evidence: readonly Evidence[], context?: AgentContext): AgentAction {
+  return normalizeAgentActionDetailed(value, evidence, context).action;
 }

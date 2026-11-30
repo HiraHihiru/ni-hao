@@ -470,10 +470,6 @@ export class Assistant {
                 outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'budget' });
                 finished = true; return { done: true };
               }
-              if (step < 3 && toolPolicy.publicWeb === 'allowed' && supplement && !evidence.length && toolsUsed.includes('local-search') && !toolsUsed.includes('public-search')) {
-                feedback = { code: 'tool-result', message: '本地检索未命中。若用户未禁止联网且所问属于明确公开产品、公开标准或外部事实，可尝试公开搜索；若用户要求不联网或属于本公司、团队或群内私有制度与内部流程（如年假、报销、考勤、审批、排班、内部权限等），切勿公开搜索，请直接再次输出 unknown。' };
-                return { done: false };
-              }
               text = publicSearchFailed || publicPageIncomplete ? publicFailureNotice() : historySearchFailed ? '历史检索暂时不可用，暂时不能可靠回忆。' : publicSearchDenied ? publicDeniedNotice() : unknownNotice(effectiveText);
               semantic = !publicSearchFailed && !historySearchFailed && !publicSearchDenied;
               outcome({ semantic: semantic ? 'unknown' : 'failed', delivery: 'not-attempted', reason: publicSearchFailed ? 'supplement-error' : historySearchFailed ? 'retrieval-error' : publicSearchDenied ? 'public-policy' : 'complete' });
@@ -648,8 +644,8 @@ export class Assistant {
                 feedback = {
                   code: 'tool-result',
                   message: exhausted
-                    ? '公开检索查询连续被边界拒绝，不要再搜索。请依据已有证据通过 finish（answered/unknown）作答，或通过 clarify 请用户明确对象。'
-                    : '公开检索查询被边界拒绝，本次未执行搜索。查询不能包含私有知识、旧对话、凭据、链接或长数字ID。可改写公开查询、read-url 已返回链接、clarify 或 finish。',
+                    ? '公开检索查询连续被边界拒绝，不要再搜索。请依据已有证据作答、说明未知或请用户澄清。'
+                    : '公开检索查询被边界拒绝，本次未执行搜索。查询不能包含私有知识、旧对话、凭据、链接或长数字ID。可改写公开查询、read-url 已返回链接、澄清或直接回复。',
                 };
                 return { done: false };
               }

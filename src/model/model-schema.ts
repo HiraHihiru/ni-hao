@@ -3,9 +3,9 @@ import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
 
 const replyFormatSchema = z.enum(['plain', 'raw']).optional().describe('plain (default) strips decorative Markdown headings and bold for QQ chat; set raw only when the user explicitly requests raw Markdown or verbatim literal output.');
 
-const noLinksOrPaths = (value: string) => !/\b[a-z][a-z0-9+.-]*:\/\/|https?:|www\.|(?:[A-Za-z]:[\\/]|\\\\)|(?:^|\s)\/[^\s]+/i.test(value);
-const nonCitationText = z.string().trim().min(1).max(500).refine(noLinksOrPaths);
-const clarificationOptions = z.array(z.string().trim().min(1).max(160).refine(noLinksOrPaths));
+const noLinksOrPaths = (value: string) => !/\b[a-z][a-z0-9+.-]*:\/\/|mailto:|www\.|(?:[A-Za-z]:[\\/]|\\\\)|~\/[^\s]+|(?:^|[\s（(【「])\/[A-Za-z0-9._-]+\/[A-Za-z0-9._/-]+|[\uE200-\uE202]|\b[a-f0-9]{16}\/[A-Za-z0-9:_-]+/i.test(value);
+const nonCitationText = z.string().trim().min(1).max(500).refine(noLinksOrPaths, { message: 'must not contain URLs, file paths, or internal markers' });
+const clarificationOptions = z.array(z.string().trim().min(1).max(160).refine(noLinksOrPaths, { message: 'must not contain URLs, file paths, or internal markers' }));
 const clarificationOptionsField = clarificationOptions.max(5).superRefine((values, ctx) => {
   if (values.length === 1) ctx.addIssue({ code: 'custom', message: 'options must be empty or 2 to 5 items' });
   if (new Set(values).size !== values.length) ctx.addIssue({ code: 'custom', message: 'options must be distinct' });

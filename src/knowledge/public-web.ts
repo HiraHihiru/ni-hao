@@ -36,7 +36,7 @@ const queryGuard = Symbol("SafePublicQuery");
 
 export function hasPrivateCredential(value: string): boolean {
   // boundary-ok(security-dlp): credential and secret leak detection regex | owner: qqbot
-  return /[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|\b(?:tvly|sk|key)[-_][A-Za-z0-9_-]{8,}\b|\b(?:api[_ -]?key|access[_ -]?token|token|password|secret|credential)\s*(?:is\s+|[:=]\s*)\S+|\b(?:token|password|secret|credential)\s+(?=[A-Za-z0-9_-]{8,}\b)(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]+|\bbearer\s+(?!token\b)[A-Za-z0-9._~+/-]{8,}|(?:密码|验证码|密钥|口令|令牌)(?:\s*(?:是|为|[:：=])\s*|\s+)\S+/iu.test(value);
+  return /[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|\b(?:tvly|sk|key)[-_][A-Za-z0-9_-]{8,}\b|\b(?:api[_ -]?key|access[_ -]?token|token|password|secret|credential)\s*(?:is\s+|[:=]\s*)(?=[A-Za-z0-9._~+/=-]{5,})[A-Za-z0-9._~+/=-]+|\b(?:token|password|secret|credential)\s+(?=[A-Za-z0-9_-]{8,}\b)(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]+|\bbearer\s+(?!token\b)[A-Za-z0-9._~+/-]{8,}|(?:密码|验证码|密钥|口令|令牌)(?:\s*(?:是|为|[:：=])\s*|\s+)[A-Za-z0-9._~+/=-]{4,}/iu.test(value);
 }
 
 const PRIVATE_ASCII_STOPWORDS = new Set(["the", "and", "for", "with", "how", "what", "why", "who", "when", "where", "are", "is"]);
@@ -51,16 +51,17 @@ function leaksPrivateContext(
   const privateJoined = privateContext.join("\n").toLocaleLowerCase();
   const privateOnlyAscii = new Set<string>();
   for (const token of privateJoined.match(/[a-z0-9][a-z0-9_-]{2,}/giu) ?? []) {
-    if (!PRIVATE_ASCII_STOPWORDS.has(token) && !publicAllowLower.includes(token)) privateOnlyAscii.add(token);
+    const isIdentifier = /[_0-9-]/u.test(token) || token.length >= 7;
+    if (isIdentifier && !PRIVATE_ASCII_STOPWORDS.has(token) && !publicAllowLower.includes(token)) privateOnlyAscii.add(token);
   }
   const queryAscii = query.toLocaleLowerCase().match(/[a-z0-9][a-z0-9_-]{2,}/giu) ?? [];
   if (queryAscii.some(token => privateOnlyAscii.has(token))) return true;
-  for (const han of query.match(/\p{Script=Han}{2,}/gu) ?? []) {
+  for (const han of query.match(/\p{Script=Han}{3,}/gu) ?? []) {
     if (!publicAllowLower.includes(han) && privateJoined.includes(han)) return true;
     if (han.length >= 4) {
-      for (let i = 0; i <= han.length - 3; i++) {
-        const tri = han.slice(i, i + 3);
-        if (!publicAllowLower.includes(tri) && privateJoined.includes(tri)) return true;
+      for (let i = 0; i <= han.length - 4; i++) {
+        const quad = han.slice(i, i + 4);
+        if (!publicAllowLower.includes(quad) && privateJoined.includes(quad)) return true;
       }
     }
   }
@@ -104,7 +105,7 @@ export class SafePublicQuery {
     privateContext?: readonly string[],
   ): SafePublicQuery | undefined {
     if (typeof question !== "string" || typeof proposal !== "string") return undefined;
-    if (hasPrivateCredential(question) || /\b\d{5,}\b/u.test(question)) return undefined;
+    if (hasPrivateCredential(question) || /\b\d{6,}\b/u.test(question)) return undefined;
     const query = proposal.replace(/\s+/gu, " ").trim();
     if (!/[\p{L}\p{N}]/u.test(query) || hasPrivateCredential(query) || /https?:\/\/|[A-Za-z]:[\\/]|\\\\|(?:\b\d{5,}\b)/iu.test(query)) return undefined;
     const normalizedQuestionText = question.replace(/\s+/gu, " ").trim();

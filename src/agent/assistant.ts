@@ -452,7 +452,9 @@ export class Assistant {
                 }
                 action = { ...action, options };
               }
-              if (action.kind === 'clarify' && (publicSearchFailed || (publicPageIncomplete && !action.options.length))) action = { ...action, text: `${publicFailureNotice()}\n\n${action.options.length ? action.text : '请补充需要查证的具体对象名称或官网链接。'}` };
+              if (action.kind === 'clarify' && (publicSearchFailed || (publicPageIncomplete && !evidence.some(item => item.kind === 'web')))) {
+                action = { ...action, text: `${publicFailureNotice()}\n\n${action.text}` };
+              }
               text = formatReplyText(action.text, action.kind === 'chat' ? action.format : 'plain');
               outcome({ semantic: action.kind, delivery: 'not-attempted', reason: action.kind === 'clarify' && publicSearchFailed ? 'supplement-error' : 'complete' });
               if (action.kind === 'clarify') {
@@ -564,7 +566,11 @@ export class Assistant {
               const allowed = urls.includes(url) || evidence.some(item => item.kind === 'web' && item.locator !== SEARCH_EXCERPT_LOCATOR && item.url?.split('#', 1)[0] === url);
               const effectiveFocus = focus ?? action.focus;
               const key = JSON.stringify(effectiveFocus ? [url, action.offset ?? 0, 'focus', effectiveFocus] : [url, action.offset ?? 0]);
-              if (toolPolicy.publicWeb === 'forbidden' || !allowed || urlReads.has(key) || urlReadCount >= 4) {
+              if (urlReadCount >= 4) {
+                lastToolResult = 'budget-exhausted'; feedback = { code: 'tool-result', message: '本轮网页读取次数已达上限（4 次），请依据已读取内容作答或澄清。' };
+                return { done: false };
+              }
+              if (toolPolicy.publicWeb === 'forbidden' || !allowed || urlReads.has(key)) {
                 lastToolResult = 'denied'; feedback = { code: 'tool-result', message: '网页读取被拒绝：只允许本轮用户给出的链接或本轮已成功读取的公开检索链接，且不得重复同一段。' };
                 return { done: false };
               }
@@ -584,7 +590,7 @@ export class Assistant {
                 feedback = { code: 'tool-result', message: JSON.stringify({ status: 'read', requestedUrl: result.requestedUrl, finalUrl: result.finalUrl, offset: result.offset, nextOffset: result.nextOffset, textLength: result.textLength, truncated: result.truncated, partial: urlCoverage.partial(evidence), sections: result.sections?.slice(0, 12) }) };
                 return { done: false, page: result };
               } else {
-                urlReadFailure = result.code;
+                if (result.code !== 'offset-out-of-range') urlReadFailure = result.code;
                 feedback = { code: 'tool-result', message: `网页读取结果：${result.kind}，原因：${result.code}。不能声称已经读到原文。` };
               }
               return { done: false };
@@ -727,6 +733,8 @@ export class Assistant {
             if (result.kind === 'empty' && step === SEARCH_BUDGET.steps && !publicSearchFailed) { text = publicPageIncomplete ? publicFailureNotice() : '公开检索未取得可用资料，现有证据不足以回答。'; finished = true; return { done: true }; }
             if (result.kind !== 'evidence') return { done: false };
             publicSearchDenied = false;
+            publicSearchFailed = false;
+            if (!pageFailures) publicPageIncomplete = false;
             consecutivePublicQueryDenials = 0;
             const beforeIds = new Set(evidence.map(item => item.id));
             evidence = addEvidence(result.evidence);
@@ -755,7 +763,7 @@ export class Assistant {
           const { page } = await executeAction({ kind: 'read-url', url });
           if (finished) break;
           if (page) {
-            for (const offset of overviewOffsets(page, Math.floor(4 / urls.length))) {
+            for (const offset of overviewOffsets(page, Math.floor(2 / urls.length))) {
               bootstrapSteps++;
               await executeAction({ kind: 'read-url', url, offset });
               if (finished) break;

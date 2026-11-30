@@ -40,7 +40,7 @@ const NATIVE_TOOLS_SECTION = `<tools>
 const JSON_PROTOCOL_SECTION = `<protocol>
 最多 ${SEARCH_BUDGET.steps} 步；每步仅输出单个 JSON 对象（不输出纯文本）。若 lastActionInvalid=true 按 schema 修正。
 动作：{"kind":"local-search"|"search"|"read-url"|"history-search"|"history-read"|"self-info"|"source-list"|"manage-preference"}；终结：{"kind":"answered"|"clarify"|"chat"|"unknown"|"recalled"|"contextual"}（禁输出 need-more）。
-路由同上：未给链接且未明确联网先 local-search；publicWeb="forbidden" 禁用联网；私有制度无依据直接 unknown；禁将私有内容或凭据放入公开查询；勿重复无效动作。
+路由同上：未给链接且未明确联网先 local-search；publicWeb="forbidden" 禁用联网；私有制度须先经允许的本地检索确认无依据后再 unknown；禁将私有内容或凭据放入公开查询；勿重复无效动作。
 </protocol>`;
 
 const GROUNDED_WIRE_SECTION = `<protocol>

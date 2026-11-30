@@ -298,3 +298,53 @@ test('premature unknown receives acquisition feedback and invalid actions retry 
     assert.match(f.sent[0]!, /长期记忆保留跨会话信息/u);
   } finally { f.store.close(); }
 });
+
+test('clarify text is preserved, transient search flags reset on clean hit, and read_url budget/EOF stay accurate', async () => {
+  let supCalls = 0;
+  const fReset = fixture({
+    act: (_q, e, step) => step === 1 ? { kind: 'search', query: '青枫' } : step === 2 ? { kind: 'search', query: '青枫 官网' } : { kind: 'answered', text: '青枫支持单机部署。', evidenceIds: e.map(i => i.id) },
+    supplement: {
+      async retrieve() {
+        supCalls++;
+        if (supCalls === 1) return { kind: 'failed', failure: { kind: 'supplement', phase: 'search', code: 'network' } };
+        return { kind: 'evidence', evidence: [{ id: 'w1', title: '青枫官网', locator: '概述', text: '青枫支持单机部署。', kind: 'web', url: 'https://example.org/qf' }] };
+      },
+    },
+  });
+  try {
+    await fReset.app.handle(event('联网查青枫部署方式'));
+    assert.match(fReset.sent[0]!, /^青枫支持单机部署。/u);
+    assert.doesNotMatch(fReset.sent[0]!, /公开检索暂时不可用/u);
+  } finally { fReset.store.close(); }
+
+  const fClarify = fixture({
+    act: (_q, _e, step) => step === 1 ? { kind: 'search', query: '青枫' } : { kind: 'clarify', task: 'current', text: '你具体想查哪一个发行版本？', options: [] },
+    supplement: { async retrieve() { return { kind: 'failed', failure: { kind: 'supplement', phase: 'page', code: 'network' } }; } },
+  });
+  try {
+    await fClarify.app.handle(event('联网查青枫'));
+    assert.match(fClarify.sent[0]!, /你具体想查哪一个发行版本？/u);
+    assert.doesNotMatch(fClarify.sent[0]!, /请补充需要查证的具体对象名称或官网链接/u);
+  } finally { fClarify.store.close(); }
+
+  const seenResults: Array<{ lastToolResult?: string; feedback?: string }> = [];
+  const fRead = fixture({
+    act: (_q, e, step, ctx) => {
+      seenResults.push({ lastToolResult: ctx.lastToolResult, feedback: ctx.feedback?.message });
+      if (step <= 4) return { kind: 'read-url', url, offset: step * 100 };
+      return { kind: 'answered', text: '已读取完毕。', evidenceIds: e.map(i => i.id) };
+    },
+    urlReader: {
+      async read(target, offset = 0) {
+        if (offset >= 100) return { kind: 'empty', code: 'offset-out-of-range' };
+        return { kind: 'evidence', requestedUrl: target, finalUrl: target, offset, nextOffset: undefined, textLength: 50, truncated: false, sections: [], evidence: { id: `u:${offset}`, title: 'Doc', locator: 'body', text: '正文', kind: 'web', url: target } };
+      },
+    },
+  });
+  try {
+    await fRead.app.handle(event(`查看 ${url}`));
+    assert.equal(seenResults.at(-1)?.lastToolResult, 'budget-exhausted');
+    assert.match(seenResults.at(-1)?.feedback ?? '', /上限（4 次）/u);
+    assert.doesNotMatch(fRead.sent[0]!, /部分指定网页未能读取/u);
+  } finally { fRead.store.close(); }
+});

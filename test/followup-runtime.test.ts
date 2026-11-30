@@ -214,7 +214,7 @@ test('confirmed model failure preserves pending while failed and unknown sends h
 
 test('query denial provides corrective feedback and persistent denial preserves prior confirmed conversation', async () => {
   const f = fixture((q, _e, step, ctx) => {
-    if (q === '先说一句') return { kind: 'chat', text: prior };
+    if (q === '先说一句') return { kind: 'chat', text: `${prior}（内部代号 PRIVATE_CANARY）` };
     if (step === 1) return { kind: 'search', query: 'PRIVATE_CANARY' };
     assert.equal(ctx.lastToolResult, 'denied');
     return q.includes('找一下') ? { kind: 'clarify', task: 'current', text: '请明确网站。', options: ['站名', '链接'] } : { kind: 'search', query: 'PRIVATE_CANARY' };

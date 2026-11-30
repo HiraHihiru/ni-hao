@@ -348,3 +348,52 @@ test('clarify text is preserved, transient search flags reset on clean hit, and 
     assert.doesNotMatch(fRead.sent[0]!, /部分指定网页未能读取/u);
   } finally { fRead.store.close(); }
 });
+
+test('multi-turn Assistant allows public pronoun resolution while blocking prior-turn codenames and giving typed denial feedback', async () => {
+  const searched: string[] = [];
+  let turn = 0;
+  let followStep = 0;
+  const f = fixture({
+    act(q, evidence, step, ctx) {
+      if (turn === 1) return { kind: 'chat', text: '刚才我们聊了 Postgres、人工智能安全，以及内部代号 secret_alpha。' };
+      if (turn === 2) {
+        if (step === 1) return { kind: 'search', query: 'Postgres 最新版本' };
+        return { kind: 'answered', text: 'Postgres 最新大版本已在公开更新日志中发布。', evidenceIds: evidence.map(i => i.id) };
+      }
+      if (turn === 3) {
+        if (step === 1) return { kind: 'search', query: '人工智能安全 最新国际会议' };
+        return { kind: 'answered', text: '近期人工智能安全国际会议持续聚焦模型评测。', evidenceIds: evidence.map(i => i.id) };
+      }
+      followStep++;
+      if (followStep === 1) return { kind: 'search', query: 'PRIVATE_ROOT secret_alpha' };
+      if (followStep === 2) {
+        assert.match(ctx.feedback?.message ?? '', /私有文档内容、内部标识/);
+        return { kind: 'search', query: '123456 编号' };
+      }
+      assert.match(ctx.feedback?.message ?? '', /6 位及以上长数字/);
+      return { kind: 'unknown' };
+    },
+    supplement: {
+      async retrieve(_q, query = '') {
+        searched.push(query);
+        return {
+          kind: 'evidence',
+          evidence: [{ id: `w:${searched.length}`, title: '公开资料', locator: '正文', text: `${query} 公开参考正文。`, kind: 'web', url: `https://example.org/${searched.length}` }],
+        };
+      },
+    },
+  });
+  try {
+    turn = 1;
+    await f.app.handle(event('先记录下我们在讨论 Postgres、人工智能安全 和 PRIVATE_ROOT secret_alpha', 1));
+    turn = 2;
+    await f.app.handle(event('它最新版本是多少', 2));
+    turn = 3;
+    await f.app.handle(event('这个方向最新进展是什么', 3));
+    turn = 4;
+    await f.app.handle(event('再搜一下那个代号', 4));
+    assert.deepEqual(searched, ['Postgres 最新版本', '人工智能安全 最新国际会议']);
+    assert.match(f.sent[1]!, /Postgres 最新大版本/);
+    assert.match(f.sent[2]!, /人工智能安全国际会议/);
+  } finally { f.store.close(); }
+});

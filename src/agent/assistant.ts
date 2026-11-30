@@ -16,7 +16,8 @@ import { modelUsageContext } from '../model/model-usage.ts';
 import { modelProgressContext } from '../model/model-progress.ts';
 import { routeHistory } from '../memory/history-browser.ts';
 import { PromptTurn } from './prompt-context.ts';
-import { hasPrivateCredential, SafePublicQuery } from '../knowledge/public-web.ts';
+import { extractConversationPrivateIdentifiers, hasPrivateCredential, SafePublicQuery } from '../knowledge/public-web.ts';
+import type { PublicQueryDenyReason } from '../knowledge/public-web.ts';
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
 import { failureReply, ModelFailureError, sanitizeFailure, sanitizePageFailures } from '../model/model-failure.ts';
 import type { FailureDetail } from '../model/model-failure.ts';
@@ -53,6 +54,21 @@ async function cancellable<T>(operation: () => Promise<T>, signal?: AbortSignal)
     if (signal.aborted) stop();
     promise.then(value => { signal.removeEventListener('abort', stop); resolve(value); }, error => { signal.removeEventListener('abort', stop); reject(error); });
   });
+}
+
+function describePublicQueryDenial(reason: PublicQueryDenyReason): string {
+  switch (reason) {
+    case 'credential':
+      return '公开检索查询或原问题包含敏感凭据（密钥、口令、邮箱或令牌），本次未执行搜索。请脱敏后仅保留公开技术关键词再试，或改为澄清/直接回复。';
+    case 'long-number':
+      return '公开检索查询或原问题包含 6 位及以上长数字标识（如账号、手机号或隐私编号），本次未执行搜索。请去掉长数字后改写公开查询，或澄清/直接回复。';
+    case 'url-or-path':
+      return '公开检索查询不能包含 URL 或本地文件路径，本次未执行搜索。请改用主题关键词搜索，或直接用 read-url 读取已提供的链接。';
+    case 'private-context':
+      return '公开检索查询疑似包含私有文档内容、内部标识、用户偏好或待澄清私有信息，本次未执行搜索。请移除私有词句后只搜索公开技术概念，或改用 local-search / 澄清。';
+    case 'empty':
+      return '公开检索查询不能为空，本次未执行搜索。请提供有效的公开检索关键词、read-url 或直接回复。';
+  }
 }
 
 function render(text: string, ids: readonly string[], evidence: readonly Evidence[], publicPageIncomplete = false): string {
@@ -686,12 +702,14 @@ export class Assistant {
               ...evidence.filter(item => item.kind !== 'web').flatMap(item => [item.title, item.text]),
               ...recalled.flatMap(item => [item.question, item.reply]),
               ...preferences.map(item => item.text),
-              ...conversation.history.map(turn => turn.text),
               ...(conversation.pending ? [conversation.pending.localTask ?? '', conversation.pending.prompt, ...conversation.pending.options].filter(Boolean) : []),
-              ...replies.map(item => item.text),
+              ...extractConversationPrivateIdentifiers([
+                ...conversation.history.map(turn => turn.text),
+                ...replies.map(item => item.text),
+              ]),
             ];
-            const plannedQuery = SafePublicQuery.fromProposal(publicOrigin, action.query, publicContext, privateContext);
-            if (!plannedQuery) {
+            const plannedQuery = SafePublicQuery.planProposal(publicOrigin, action.query, publicContext, privateContext);
+            if (!plannedQuery.ok) {
               lastToolResult = 'denied';
               publicSearchDenied = true;
               const exhausted = ++consecutivePublicQueryDenials >= 3;
@@ -700,7 +718,7 @@ export class Assistant {
                   code: 'tool-result',
                   message: exhausted
                     ? '公开检索查询连续被边界拒绝，不要再搜索。请依据已有证据作答、说明未知或请用户澄清。'
-                    : '公开检索查询被边界拒绝，本次未执行搜索。查询不能包含私有知识、旧对话、凭据、链接或长数字ID。可改写公开查询、read-url 已返回链接、澄清或直接回复。',
+                    : describePublicQueryDenial(plannedQuery.reason),
                 };
                 return { done: false };
               }
@@ -708,7 +726,7 @@ export class Assistant {
               text = publicSearchFailed || publicPageIncomplete ? publicFailureNotice() : publicDeniedNotice();
               semantic = false; finished = true; return { done: true };
             }
-            const query = plannedQuery.value();
+            const query = plannedQuery.query.value();
             const queryKey = query.toLocaleLowerCase().replace(/[\s，。！？；：、,!?]+/gu, ' ').trim();
             if (publicQueries.has(queryKey)) { lastToolResult = 'denied'; feedback = { code: 'tool-result', message: '该公开查询已执行，不能重复同一请求。请换合法查询、使用已有资料或说明限制。' }; return { done: false }; }
             publicQueries.add(queryKey);

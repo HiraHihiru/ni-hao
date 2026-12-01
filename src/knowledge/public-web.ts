@@ -46,7 +46,7 @@ function isPrivateAsciiIdentifier(token: string): boolean {
 export function extractConversationPrivateIdentifiers(texts: readonly string[]): string[] {
   const seen = new Set<string>();
   for (const token of texts.join("\n").match(/[a-z0-9][a-z0-9_-]{2,}/giu) ?? []) {
-    if (/_/u.test(token) || (token.length >= 8 && /[a-z]/iu.test(token) && /\d/u.test(token))) {
+    if (/_/u.test(token)) {
       seen.add(token);
     }
   }

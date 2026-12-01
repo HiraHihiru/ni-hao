@@ -277,22 +277,29 @@ test('UrlReader focus supports 2-character technical ASCII terms like go and ai'
 
 test('SafePublicQuery supports multi-turn topics, >=7-char tech terms, 5-digit standards, and UPPER_SNAKE while blocking real leaks with typed reasons', () => {
   const historyPrivate = extractConversationPrivateIdentifiers([
-    '用户: Redis、Postgres、Kubernetes、k8s、IPv6 和 人工智能安全 有哪些最近更新？',
-    '内部任务 PRIVATE_ROOT，代号 secret_alpha，租户 tenant2026。',
+    '用户: Redis、Postgres、Kubernetes、k8s、IPv6、PG17、GPT-4、CVE-2024-12345 和 人工智能安全 有哪些最近更新？',
+    '内部任务 PRIVATE_ROOT，代号 secret_alpha。',
   ]);
   for (const [q, prop] of [
     ['它最新版本是多少', 'Redis 最新版本'],
     ['它最新版本是多少', 'Postgres 最新版本'],
     ['它最新版本是多少', 'Kubernetes 最新版本'],
     ['这个集群工具有什么变化', 'k8s IPv6 release notes'],
+    ['它怎么优化的？', 'PG17 并行查询'],
+    ['它有哪些变更？', 'GPT-4o capabilities'],
+    ['它影响了哪些版本？', 'CVE-2024-12345 affected versions'],
     ['它最近有什么进展', '人工智能安全 最新国际会议'],
   ] as const) {
     const plan = SafePublicQuery.planProposal(q, prop, undefined, historyPrivate);
     assert.equal(plan.ok, true, `expected allowed for ${prop}`);
   }
-  for (const leaked of ['PRIVATE_ROOT 最新版本', 'secret_alpha progress', 'tenant2026 quota']) {
+  for (const leaked of ['PRIVATE_ROOT 最新版本', 'secret_alpha progress']) {
     assert.deepEqual(SafePublicQuery.planProposal('它最新版本是多少', leaked, undefined, historyPrivate), { ok: false, reason: 'private-context' });
   }
+  assert.deepEqual(
+    SafePublicQuery.planProposal('它最新版本是多少', 'tenant2026 quota', undefined, ['受污点标记的历史：租户 tenant2026 配额说明']),
+    { ok: false, reason: 'private-context' },
+  );
 
   const localDocs = ['本地运维记录：当前内部版本 version 为 2025，网关 timeout 配置 504，内部 database migration documentation；内部项目 p01，代号 secret_alpha，内部代号 INTERNAL_NOTE，内部商业机密不对外公开。'];
   for (const [q, prop] of [

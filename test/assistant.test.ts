@@ -4,6 +4,7 @@ import { Assistant } from '../src/agent/assistant.ts';
 import { groupScope, type AgentAction, type AgentContext, type AnswerModel, type Evidence, type Supplement, type Transport } from '../src/agent/domain.ts';
 import { SEARCH_BUDGET } from '../src/knowledge/search-budget.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { conversationSchema } from '../src/memory/conversation.ts';
 import type { ReadUrlResult, UrlReader } from '../src/knowledge/url-reader.ts';
 import { ModelFailureError } from '../src/model/model-failure.ts';
 
@@ -395,5 +396,93 @@ test('multi-turn Assistant allows public pronoun resolution while blocking prior
     assert.deepEqual(searched, ['Postgres 最新版本', '人工智能安全 最新国际会议']);
     assert.match(f.sent[1]!, /Postgres 最新大版本/);
     assert.match(f.sent[2]!, /人工智能安全国际会议/);
+  } finally { f.store.close(); }
+});
+
+test('conversation taint tracking prevents over-tainting web answers, propagates through conversation paraphrases, and conservatively guards clarify/chat', async () => {
+  const searched: string[] = [];
+  let turn = 0;
+  const f = fixture({
+    act(_q, evidence, step, ctx) {
+      if (turn === 1) {
+        if (step === 1) return { kind: 'local-search', query: '鸿蒙' };
+        if (step === 2) return { kind: 'search', query: '鸿蒙系统 5.0' };
+        const webOnly = evidence.filter(i => i.kind === 'web').map(i => i.id);
+        return { kind: 'answered', text: '公开官网介绍：包含并行查询与流式读写特性（PG17 亦可参考 CVE-2024-12345）。', evidenceIds: webOnly };
+      }
+      if (turn === 2) {
+        if (step === 1) return { kind: 'search', query: '鸿蒙系统 兼容应用' };
+        if (step === 2) return { kind: 'search', query: 'Postgres 17 并行查询' };
+        if (step === 3) return { kind: 'search', query: 'PG17 并行查询' };
+        if (step === 4) return { kind: 'search', query: 'CVE-2024-12345 affected versions' };
+        return { kind: 'answered', text: '公开兼容说明已确认。', evidenceIds: evidence.filter(i => i.kind === 'web').map(i => i.id) };
+      }
+      if (turn === 3) {
+        if (step === 1) return { kind: 'local-search', query: '星火计划' };
+        const localOnly = evidence.filter(i => i.kind === 'local').map(i => i.id);
+        return { kind: 'answered', text: '内部星火计划采用双主热备架构与灰度发布流程。', evidenceIds: localOnly };
+      }
+      if (turn === 4) {
+        if (step === 1) return { kind: 'search', query: '星火计划 双主热备' };
+        assert.match(ctx.feedback?.message ?? '', /私有文档内容/);
+        const lastReply = ctx.replies?.at(-1);
+        assert.equal(lastReply?.taint, 'private');
+        return { kind: 'contextual', basis: 'conversation', replyId: lastReply!.id, quote: '双主热备架构', text: '就是两套主库同时承载读写并实时互备。' };
+      }
+      if (turn === 5) {
+        if (step === 1) return { kind: 'search', query: '两套主库 实时互备' };
+        assert.match(ctx.feedback?.message ?? '', /私有文档内容/);
+        return { kind: 'chat', text: '已确认，改用纯本地说明。' };
+      }
+      if (turn === 6) {
+        if (step === 1) return { kind: 'local-search', query: '星火计划' };
+        return { kind: 'clarify', task: 'current', text: '想了解哪个内部模块？', options: ['热备网关', '调度节点'] };
+      }
+      if (step === 1) return { kind: 'local-search', query: '星火计划' };
+      return { kind: 'chat', text: '这是关于星火模块的简短确认。' };
+    },
+    supplement: {
+      async retrieve(_q, query = '') {
+        searched.push(query);
+        return {
+          kind: 'evidence',
+          evidence: [{ id: `web:${searched.length}`, title: '公开官网', locator: '正文', text: `${query} 公开资料内容。`, kind: 'web', url: `https://example.org/p/${searched.length}` }],
+        };
+      },
+    },
+  });
+  f.store.importSource(group, { key: 'hm-test', title: '鸿蒙测试机', text: '鸿蒙测试机借用登记与星火计划说明：星火计划采用双主热备架构与灰度发布流程。', kind: 'local' });
+  try {
+    turn = 1;
+    await f.app.handle(event('鸿蒙系统 5.0 与 PG17、CVE-2024-12345 有什么关联？', 1));
+    assert.equal(f.store.readConversation(session).history.at(-1)?.taint, undefined);
+
+    turn = 2;
+    await f.app.handle(event('它怎么兼容应用？第一点怎么优化的？', 2));
+    assert.deepEqual(searched, ['鸿蒙系统 5.0', '鸿蒙系统 兼容应用', 'Postgres 17 并行查询', 'PG17 并行查询', 'CVE-2024-12345 affected versions']);
+
+    turn = 3;
+    await f.app.handle(event('星火计划内部架构是什么？', 3));
+    assert.equal(f.store.readConversation(session).history.at(-1)?.taint, 'private');
+
+    turn = 4;
+    await f.app.handle(event('刚才那句能展开说说吗？', 4));
+    assert.equal(f.store.readConversation(session).history.at(-1)?.taint, 'private');
+    assert.match(f.sent[3]!, /实时互备/);
+    assert.equal(searched.includes('星火计划 双主热备'), false);
+
+    turn = 5;
+    await f.app.handle(event('联网查查这个方案', 5));
+    assert.equal(searched.includes('两套主库 实时互备'), false);
+
+    turn = 6;
+    await f.app.handle(event('查一下星火详情', 6));
+    assert.equal(f.store.readConversation(session).pending?.taint, 'private');
+    assert.equal(f.store.readConversation(session).history.at(-1)?.taint, 'private');
+
+    turn = 7;
+    await f.app.handle(event('先总结一句', 7));
+    assert.equal(f.store.readConversation(session).history.at(-1)?.taint, 'private');
+    assert.equal(conversationSchema.safeParse({ history: [{ role: 'user', text: '旧问句' }, { role: 'assistant', text: '旧答复' }] }).success, true);
   } finally { f.store.close(); }
 });

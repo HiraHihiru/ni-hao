@@ -66,7 +66,7 @@ export type AgentAction =
   | { kind: 'manage-preference'; operation: 'forget'; target: string }
   | { kind: 'invalid'; failure?: FormatFailureDetail };
 export interface PublicModelInfo { provider: string; configuredModel: string }
-export interface ConversationReply { id: string; text: string }
+export interface ConversationReply { id: string; text: string; taint?: 'private' }
 export interface AgentFeedback { code: 'invalid-action' | 'invalid-citation' | 'acquisition-required' | 'tool-result'; message: string }
 export interface AgentToolPolicy { publicWeb: 'allowed' | 'forbidden' }
 export interface AgentContext {

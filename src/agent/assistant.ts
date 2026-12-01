@@ -292,6 +292,8 @@ export class Assistant {
     let failureNotice: string | undefined;
     let semantic = false;
     let recalledAnswer = false;
+    let turnTainted = false;
+    const carriedPendingTaint = conversation.pending?.taint === 'private';
     let usedEvidenceIds: string[] = [];
     let failureReason: 'model-error' | 'retrieval-error' | 'supplement-error' = 'model-error';
     const classifyFailure = (error: unknown): FailureDetail => {
@@ -393,6 +395,7 @@ export class Assistant {
         const urlReads = new Set<string>();
         let urlReadCount = 0;
         const replies = conversationReplies(question.key, conversation);
+        const loadedPrivateContext = () => evidence.some(item => item.kind === 'local') || recalled.length > 0;
         const self = model.publicInfo ? { ...model.publicInfo, capabilities: publicCapabilities(Boolean(supplement)) } : undefined;
         const assertCurrent = () => {
           deadlineSignal.throwIfAborted();
@@ -481,7 +484,8 @@ export class Assistant {
               outcome({ semantic: action.kind, delivery: 'not-attempted', reason: action.kind === 'clarify' && publicSearchFailed ? 'supplement-error' : 'complete' });
               if (action.kind === 'clarify') {
                 const keepOffline = this.options.publicWeb === 'forbidden' || webDirective?.publicWeb === 'forbidden' || (action.task === 'pending' && conversation.pending?.publicWeb === 'forbidden');
-                pending = clarificationPending(effectiveText, conversation, resolvedConversation, { ...action, text: text.slice(0, 500), ...(keepOffline ? { publicWeb: 'forbidden' as const } : {}) });
+                const clarifyTainted = publicWebForbidden || ((resolvedConversation.selected || action.task === 'pending') && carriedPendingTaint) || loadedPrivateContext();
+                pending = clarificationPending(effectiveText, conversation, resolvedConversation, { ...action, text: text.slice(0, 500), ...(keepOffline ? { publicWeb: 'forbidden' as const } : {}), ...(clarifyTainted ? { taint: 'private' as const } : {}) });
                 if (!pending) {
                   pendingCapacityExceeded = true;
                   text = '澄清内容已超过短会话容量，请重新完整说明问题和已选条件。';
@@ -489,6 +493,9 @@ export class Assistant {
                   finished = true; return { done: true };
                 }
                 if (action.options.length) text += '\n' + action.options.map((option, index) => `${index + 1}. ${option}`).join('\n');
+                turnTainted = clarifyTainted;
+              } else {
+                turnTainted = publicWebForbidden || (resolvedConversation.selected && carriedPendingTaint) || loadedPrivateContext();
               }
               semantic = true;
               finished = true; return { done: true };
@@ -503,7 +510,10 @@ export class Assistant {
               if (valid && urlReadFailure) text += `\n\n部分指定网页未能读取：${describeUrlReadFailure(urlReadFailure)}。`;
               if (publicSearchFailed && !publicPageIncomplete && valid) text += '\n\n公开检索暂时不可用，以上仅回答已有依据的部分。';
               semantic = valid;
-              if (valid) usedEvidenceIds = [...action.evidenceIds];
+              if (valid) {
+                usedEvidenceIds = [...action.evidenceIds];
+                turnTainted = publicWebForbidden || (resolvedConversation.selected && carriedPendingTaint) || usedEvidenceIds.some(id => evidence.find(item => item.id === id)?.kind === 'local');
+              }
               finished = true; return { done: true };
             }
             if (action.kind === 'recalled') {
@@ -514,6 +524,7 @@ export class Assistant {
               text = valid ? `${formatReplyText(action.text, action.format).trim()}\n\n历史记录\n${selected.map((item, index) => `[${index + 1}] ${new Date(item.confirmedAt).toISOString()} | 用户消息 ${item.messageId} | 已确认回复 ${item.replyMessageId} | 摘录位置 ${item.questionOffset}/${item.replyOffset}`).join('\n')}` : '无法核实历史记录，暂时不能可靠回忆。';
               semantic = valid;
               recalledAnswer = valid;
+              if (valid) turnTainted = true;
               outcome({ semantic: valid ? 'answered' : 'failed', delivery: 'not-attempted', reason: valid ? 'complete' : 'citation' });
               finished = true; return { done: true };
             }
@@ -526,13 +537,15 @@ export class Assistant {
               }
               text = publicSearchFailed || publicPageIncomplete ? publicFailureNotice() : historySearchFailed ? '历史检索暂时不可用，暂时不能可靠回忆。' : publicSearchDenied ? publicDeniedNotice() : unknownNotice(effectiveText);
               semantic = !publicSearchFailed && !historySearchFailed && !publicSearchDenied;
+              turnTainted = publicWebForbidden || (resolvedConversation.selected && carriedPendingTaint) || loadedPrivateContext();
               outcome({ semantic: semantic ? 'unknown' : 'failed', delivery: 'not-attempted', reason: publicSearchFailed ? 'supplement-error' : historySearchFailed ? 'retrieval-error' : publicSearchDenied ? 'public-policy' : 'complete' });
               finished = true; return { done: true };
             }
             if (action.kind === 'contextual') {
               const replyId = action.basis === 'conversation' ? action.replyId : undefined;
+              const discussedReply = action.basis === 'conversation' ? replies.find(reply => reply.id === replyId) : undefined;
               const allowed = action.basis === 'conversation'
-                ? canDiscussReply(action.quote, replies.find(reply => reply.id === replyId), action.text)
+                ? canDiscussReply(action.quote, discussedReply, action.text)
                 : action.basis === 'self' || action.basis === 'preferences'
                   ? true
                   : !evidence.some(item => item.kind === 'web') && hasSafeContextualText(action.text, effectiveText);
@@ -544,6 +557,13 @@ export class Assistant {
                 text = action.basis === 'preferences' ? renderPreferences(preferences) : action.basis === 'self' ? self ? renderPublicInfo(self) : '当前会话没有可公开的模型配置。'
                   : formatReplyText(action.text, action.format);
                 semantic = true;
+                turnTainted = action.basis === 'preferences'
+                  ? true
+                  : action.basis === 'self'
+                    ? false
+                    : action.basis === 'conversation'
+                      ? publicWebForbidden || (resolvedConversation.selected && carriedPendingTaint) || discussedReply?.taint === 'private'
+                      : publicWebForbidden || (resolvedConversation.selected && carriedPendingTaint) || loadedPrivateContext();
                 outcome({ semantic: 'chat', delivery: 'not-attempted', reason: 'complete' });
               }
               finished = true; return { done: true };
@@ -551,6 +571,7 @@ export class Assistant {
             if (action.kind === 'self-info') {
               text = action.topic === 'preferences' ? renderPreferences(preferences) : action.topic === 'capabilities' ? renderCapabilities(Boolean(supplement)) : self ? renderPublicInfo(self) : '当前会话没有可公开的模型配置。';
               semantic = true;
+              turnTainted = action.topic === 'preferences';
               outcome({ semantic: 'chat', delivery: 'not-attempted', reason: 'complete' });
               finished = true; return { done: true };
             }
@@ -578,6 +599,7 @@ export class Assistant {
               const catalog = captureRetrieve({ target: 'source-list', group: question.group }, () => store.sourceCatalog(question.group));
               text = catalog.total ? `当前群可用的知识资料共 ${catalog.total} 项：\n${catalog.titles.map(title => `- ${title}`).join('\n')}${catalog.total > catalog.titles.length ? '\n这里只列出前 20 项。' : ''}` : '当前群还没有导入知识资料。';
               semantic = true;
+              turnTainted = true;
               outcome({ semantic: 'chat', delivery: 'not-attempted', reason: 'complete' });
               finished = true; return { done: true };
             }
@@ -698,15 +720,15 @@ export class Assistant {
             }
             if (!supplement) { outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'missing-service' }); text = '公开检索尚未配置，现有证据不足以回答。'; finished = true; return { done: true }; }
             const publicContext = evidence.filter(item => item.kind === 'web').flatMap(item => [item.title, item.text]);
+            const taintedHistory = conversation.history.filter(turn => turn.taint === 'private').map(turn => turn.text);
+            const untaintedHistory = conversation.history.filter(turn => turn.taint !== 'private').map(turn => turn.text);
             const privateContext: string[] = [
               ...evidence.filter(item => item.kind !== 'web').flatMap(item => [item.title, item.text]),
               ...recalled.flatMap(item => [item.question, item.reply]),
               ...preferences.map(item => item.text),
               ...(conversation.pending ? [conversation.pending.localTask ?? '', conversation.pending.prompt, ...conversation.pending.options].filter(Boolean) : []),
-              ...extractConversationPrivateIdentifiers([
-                ...conversation.history.map(turn => turn.text),
-                ...replies.map(item => item.text),
-              ]),
+              ...taintedHistory,
+              ...extractConversationPrivateIdentifiers(untaintedHistory),
             ];
             const plannedQuery = SafePublicQuery.planProposal(publicOrigin, action.query, publicContext, privateContext);
             if (!plannedQuery.ok) {
@@ -840,21 +862,29 @@ export class Assistant {
           if (result.kind === 'failed') { failureReason = 'supplement-error'; failureNotice = detail ? failureReply(detail) : '公开检索服务暂时不可用，请稍后重试。'; throw new Error('Web supplement returned a failure'); }
           const insufficientNotice = pageFailures ? '公开搜索找到了结果，但有原网页未能读取。现有证据不足以回答。' : unknownNotice(effectiveText);
           if (result.kind === 'denied') { outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'public-policy' }); text = '现有知识不足，而且无法形成符合数据边界的联网查询。暂时不知道。'; semantic = false; }
-          else if (result.kind === 'empty') { text = insufficientNotice; semantic = true; }
+          else if (result.kind === 'empty') { text = insufficientNotice; semantic = true; turnTainted = publicWebForbidden || (resolvedConversation.selected && carriedPendingTaint) || evidence.some(item => item.kind === 'local'); }
           else {
             evidence = mergeEvidence(evidence, result.evidence);
             answer = await askModel(evidence);
             text = answer.kind === 'answered' ? render(formatReplyText(answer.text, answer.format), answer.evidenceIds, evidence, Boolean(pageFailures)) : insufficientNotice;
             semantic = answer.kind !== 'answered' || hasValidAnswerEvidence(answer.text, answer.evidenceIds, evidence);
-            if (answer.kind === 'answered' && semantic) usedEvidenceIds = [...answer.evidenceIds];
+            if (answer.kind === 'answered' && semantic) {
+              usedEvidenceIds = [...answer.evidenceIds];
+              turnTainted = publicWebForbidden || (resolvedConversation.selected && carriedPendingTaint) || usedEvidenceIds.some(id => evidence.find(item => item.id === id)?.kind === 'local');
+            } else if (semantic) {
+              turnTainted = publicWebForbidden || (resolvedConversation.selected && carriedPendingTaint) || evidence.some(item => item.kind === 'local');
+            }
             outcome({ semantic: answer.kind === 'answered' ? semantic ? 'answered' : 'failed' : 'unknown', delivery: 'not-attempted', reason: semantic ? 'complete' : 'citation' });
           }
-        } else { text = `${unknownNotice(effectiveText)}联网补充尚未配置。`; semantic = true; }
+        } else { text = `${unknownNotice(effectiveText)}联网补充尚未配置。`; semantic = true; turnTainted = publicWebForbidden || (resolvedConversation.selected && carriedPendingTaint) || evidence.some(item => item.kind === 'local'); }
         }
       } else {
         text = render(formatReplyText(answer.text, answer.format), answer.evidenceIds, evidence);
         semantic = hasValidAnswerEvidence(answer.text, answer.evidenceIds, evidence);
-        if (semantic) usedEvidenceIds = [...answer.evidenceIds];
+        if (semantic) {
+          usedEvidenceIds = [...answer.evidenceIds];
+          turnTainted = publicWebForbidden || (resolvedConversation.selected && carriedPendingTaint) || usedEvidenceIds.some(id => evidence.find(item => item.id === id)?.kind === 'local');
+        }
         outcome({ semantic: semantic ? 'answered' : 'failed', delivery: 'not-attempted', reason: semantic ? 'complete' : 'citation' });
       }
       }
@@ -882,7 +912,7 @@ export class Assistant {
       if (result.kind === 'confirmed') {
         trace('send', 'confirmed', sendStarted, [], undefined, undefined, result.diagnostic);
 
-        const nextConversation = historyReply ? boundedConversation({ history: [], ...(historyReply.browser ? { browser: historyReply.browser } : {}) }) : resolvedConversation.overflow || pendingCapacityExceeded ? boundedConversation({ history: conversation.history, ...(conversation.browser ? { browser: conversation.browser } : {}) }) : semantic ? confirmedConversation(conversation, effectiveText, text, pending) : undefined;
+        const nextConversation = historyReply ? boundedConversation({ history: [], ...(historyReply.browser ? { browser: historyReply.browser } : {}) }) : resolvedConversation.overflow || pendingCapacityExceeded ? boundedConversation({ history: conversation.history, ...(conversation.browser ? { browser: conversation.browser } : {}) }) : semantic ? confirmedConversation(conversation, effectiveText, text, pending, turnTainted ? 'private' : undefined) : undefined;
         const epoch = nextConversation && promptTurn?.confirmed(text, nextConversation);
         if (nextConversation && epoch) nextConversation.promptEpoch = epoch;
         if (!store.confirmSent(question, this.options.selfId, nextConversation, commitTime, semantic && !recalledAnswer ? { text, messageId: result.messageId, evidenceIds: usedEvidenceIds, revision: memoryRevision } : undefined, memoryRevision, { text, messageId: result.messageId, semantic: semantic && !recalledAnswer, evidenceIds: usedEvidenceIds })) { store.markUncertain(question, this.options.selfId, capture?.body.commitTime ?? memoryNow); return { kind: 'uncertain' }; }

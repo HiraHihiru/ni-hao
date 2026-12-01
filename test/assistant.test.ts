@@ -486,3 +486,52 @@ test('conversation taint tracking prevents over-tainting web answers, propagates
     assert.equal(conversationSchema.safeParse({ history: [{ role: 'user', text: '旧问句' }, { role: 'assistant', text: '旧答复' }] }).success, true);
   } finally { f.store.close(); }
 });
+
+test('semanticRepairs tracks per feedback code, allows cross-category recovery, and caps at 1 per code and 2 total', async () => {
+  const cross = fixture({
+    act(_q, evidence, step, ctx) {
+      if (step === 1) return { kind: 'search', query: '长期记忆' };
+      if (step === 2) {
+        assert.equal(ctx.feedback?.code, 'tool-result');
+        return { kind: 'local-search', query: 'memory' };
+      }
+      if (step === 3) return { kind: 'answered', text: '见 https://ungrounded.example/leak', evidenceIds: evidence.map(i => i.id) };
+      assert.equal(ctx.feedback?.code, 'invalid-citation');
+      return { kind: 'answered', text: '长期记忆保留跨会话信息。', evidenceIds: evidence.map(i => i.id) };
+    },
+  });
+  try {
+    await cross.app.handle(event('/不联网 长期记忆怎么做？', 1));
+    assert.match(cross.sent[0]!, /长期记忆保留跨会话信息/);
+  } finally { cross.store.close(); }
+
+  let sameSteps = 0;
+  const sameCode = fixture({
+    act(_q, evidence, step) {
+      sameSteps = step;
+      if (step === 1) return { kind: 'local-search', query: 'memory' };
+      return { kind: 'answered', text: 'https://ungrounded.example/leak', evidenceIds: evidence.map(i => i.id) };
+    },
+  });
+  try {
+    await sameCode.app.handle(event('长期记忆怎么做？', 2));
+    assert.equal(sameSteps, 3);
+    assert.equal(sameCode.sent[0], '无法核实回答的来源，暂时不能给出可靠答案。');
+  } finally { sameCode.store.close(); }
+
+  let capSteps = 0;
+  const capped = fixture({
+    act(_q, evidence, step) {
+      capSteps = step;
+      if (step === 1) return { kind: 'search', query: '长期记忆' };
+      if (step === 2) return { kind: 'clarify', task: 'pending', text: '哪个？', options: [] };
+      if (step === 3) return { kind: 'local-search', query: 'memory' };
+      return { kind: 'answered', text: 'https://ungrounded.example/leak', evidenceIds: evidence.map(i => i.id) };
+    },
+  });
+  try {
+    await capped.app.handle(event('/不联网 长期记忆怎么做？', 3));
+    assert.equal(capSteps, 4);
+    assert.equal(capped.sent[0], '无法核实回答的来源，暂时不能给出可靠答案。');
+  } finally { capped.store.close(); }
+});

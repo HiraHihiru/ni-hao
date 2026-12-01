@@ -27,6 +27,7 @@ export function conversationReplies(key: string, conversation: ConversationState
   return conversation.history.flatMap((item, index) => item.role !== 'assistant' ? [] : [{
     id: `reply-${createHash('sha256').update(JSON.stringify([key, index, item.text])).digest('hex').slice(0, 32)}`,
     text: item.text,
+    ...(item.taint === 'private' ? { taint: 'private' as const } : {}),
   }]);
 }
 

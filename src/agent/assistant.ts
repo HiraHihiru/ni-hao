@@ -386,7 +386,7 @@ export class Assistant {
         let step = 0;
         let finished = false;
         let feedback: AgentFeedback | undefined;
-        let semanticRepairs = 0;
+        const semanticRepairs = new Set<AgentFeedback['code']>();
         let bootstrapSteps = 0;
         let urlReadFailure: string | undefined;
         const urlCoverage = new UrlCoverage();
@@ -402,8 +402,8 @@ export class Assistant {
           if (scope && (store.memory.revision(scope) !== memoryRevision || store.memory.isStale(scope, question.key))) throw new Error('Memory changed during turn');
         };
         const repair = (code: AgentFeedback['code'], message: string): boolean => {
-          if (semanticRepairs >= 1 || step + bootstrapSteps >= SEARCH_BUDGET.steps) return false;
-          semanticRepairs++;
+          if (semanticRepairs.has(code) || semanticRepairs.size >= 2 || step + bootstrapSteps >= SEARCH_BUDGET.steps) return false;
+          semanticRepairs.add(code);
           feedback = { code, message };
           return true;
         };

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { Assistant } from '../src/agent/assistant.ts';
 import { groupScope } from '../src/agent/domain.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
-import { PublicHttpFetcher, PublicWebError, SafePublicQuery, TavilySearch, extractConversationPrivateIdentifiers, isUnusableWebPage, type DnsResolver, type HttpDial } from '../src/knowledge/public-web.ts';
+import { PublicHttpFetcher, PublicWebError, SafePublicQuery, TavilySearch, extractConversationPrivateIdentifiers, hasPrivateCredential, isUnusableWebPage, type DnsResolver, type HttpDial } from '../src/knowledge/public-web.ts';
 import { PublicSupplement } from '../src/knowledge/supplement.ts';
 import { UrlReader, readUrlResultSchema } from '../src/knowledge/url-reader.ts';
 import { SEARCH_BUDGET } from '../src/knowledge/search-budget.ts';
@@ -301,9 +301,10 @@ test('SafePublicQuery supports multi-turn topics, >=7-char tech terms, 5-digit s
     { ok: false, reason: 'private-context' },
   );
 
-  const localDocs = ['本地运维记录：当前内部版本 version 为 2025，网关 timeout 配置 504，内部 database migration documentation；内部项目 p01，代号 secret_alpha，内部代号 INTERNAL_NOTE，内部商业机密不对外公开。'];
+  const localDocs = ['本地运维记录：当前内部版本 version 为 2025，网关端口 8080 与 3306，网关 timeout 配置 504，内部 database migration documentation；内部项目 p01，内部单号 40821 与 123456，代号 secret_alpha，内部代号 INTERNAL_NOTE，内部商业机密不对外公开。'];
   for (const [q, prop] of [
     ['Redis 怎么升级', 'Redis latest version upgrade 2025'],
+    ['MySQL 默认端口是多少', 'MySQL 3306 8080 port'],
     ['Nginx 504 怎么调', 'Nginx 504 timeout release config'],
     ['MySQL 死锁怎么查', 'MySQL deadlock database documentation'],
   ] as const) {
@@ -311,6 +312,8 @@ test('SafePublicQuery supports multi-turn topics, >=7-char tech terms, 5-digit s
   }
   for (const [q, prop] of [
     ['今天天气怎么样', 'p01 进度'],
+    ['今天天气怎么样', '40821 状态'],
+    ['今天天气怎么样', '123456 编号'],
     ['Taylor Swift 的近况？', 'Taylor Swift secret_alpha'],
     ['Taylor Swift 的近况？', 'Taylor Swift INTERNAL_NOTE'],
     ['今天天气怎么样', '内部商业机密详情'],
@@ -322,16 +325,22 @@ test('SafePublicQuery supports multi-turn topics, >=7-char tech terms, 5-digit s
     ['ISO 27001 是什么标准', 'ISO 27001 标准'],
     ['GB 50016-2014 防火规范是什么', 'GB 50016-2014 防火规范'],
     ['CVE-2024-12345 影响范围', 'CVE-2024-12345 影响范围'],
+    ['CVE-2024-123456 影响范围', 'CVE-2024-123456 影响范围'],
+    ['600519 是什么代码', '600519 行情'],
+    ['20261201 发布日志', '20261201 release'],
+    ['Linux uid 1000 权限问题', 'Linux uid 1000 permission'],
     ['Why is port 10000 used by webmin', 'port 10000 webmin'],
   ] as const) {
     const plan = SafePublicQuery.planProposal(q, prop);
     assert.equal(plan.ok, true, `expected allowed for ${prop}`);
   }
   for (const [q, prop] of [
-    ['查一下编号 123456', '123456 编号'],
+    ['工号 4021 是谁', '工号 4021 信息'],
+    ['查一下 QQ 123456', 'QQ 123456'],
+    ['查一下 uid 12345', 'uid 12345 资料'],
+    ['查一下编号 12345678', '12345678 编号'],
     ['QQ 123456789的问题', 'QQ 123456789'],
     ['手机号 13800138000', '13800138000'],
-    ['证件号 110101199001011234', '110101199001011234'],
   ] as const) {
     assert.deepEqual(SafePublicQuery.planProposal(q, prop), { ok: false, reason: 'long-number' });
   }
@@ -351,8 +360,18 @@ test('SafePublicQuery supports multi-turn topics, >=7-char tech terms, 5-digit s
     ['查 jwt', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.signature123456'],
     ['项目状态', 'api_key=secret'],
     ['我的密码 abcde，MCP是什么', 'MCP'],
+    ['帮我查一下 password 884210', 'MCP'],
+    ['帮我查一下 otp 123456', 'MCP'],
+    ['验证码123456 怎么用', 'MCP'],
+    ['密码884210 是啥', 'MCP'],
+    ['证件号 110101199001011234', '110101199001011234'],
+    ['证件号 11010119900101123X', '11010119900101123X'],
   ] as const) {
     assert.deepEqual(SafePublicQuery.planProposal(q, prop), { ok: false, reason: 'credential' });
+  }
+  assert.equal(hasPrivateCredential('值班人工号 4021，联系 QQ 123456'), false);
+  for (const leaked of ['110101199001011234', '11010119900101123X', '验证码123456', '密码884210', 'password 884210', 'otp 123456']) {
+    assert.equal(hasPrivateCredential(leaked), true, `expected hasPrivateCredential true for ${leaked}`);
   }
   for (const prop of ['https://example.com/secret', 'C:\\Users\\demo\\secret.txt']) {
     assert.deepEqual(SafePublicQuery.planProposal('帮查资料', prop), { ok: false, reason: 'url-or-path' });

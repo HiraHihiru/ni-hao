@@ -369,9 +369,9 @@ test('multi-turn Assistant allows public pronoun resolution while blocking prior
       if (followStep === 1) return { kind: 'search', query: 'PRIVATE_ROOT secret_alpha' };
       if (followStep === 2) {
         assert.match(ctx.feedback?.message ?? '', /私有文档内容、内部标识/);
-        return { kind: 'search', query: '123456 编号' };
+        return { kind: 'search', query: 'QQ 123456 编号' };
       }
-      assert.match(ctx.feedback?.message ?? '', /6 位及以上长数字/);
+      assert.match(ctx.feedback?.message ?? '', /账号前缀数字或 8 位及以上长数字/);
       return { kind: 'unknown' };
     },
     supplement: {

@@ -220,6 +220,8 @@ test('outbound DLP and POSIX path checks block AWS/GitHub/JWT/email credentials 
     'ghp_1234567890abcdefghij',
     fakeJwt,
     'leak@example.com',
+    '11010119900101123X',
+    '验证码123456',
     '/etc/passwd',
     '路径（/etc/passwd）',
     '~/.ssh/id_rsa',
@@ -228,6 +230,7 @@ test('outbound DLP and POSIX path checks block AWS/GitHub/JWT/email credentials 
     assert.equal(hasValidAnswerEvidence(`内容 ${sample}`, ['src1'], [doc]), false, sample);
     assert.equal(hasValidReferences(`回忆 ${sample}`, ['h1'], ['h1']), false, sample);
   }
+  assert.equal(hasValidAnswerEvidence('值班人工号 4021，联系 QQ 123456。', ['src1'], [doc]), true);
   const blockedActions: AgentAction[] = [
     { kind: 'chat', text: '密钥 ghp_1234567890abcdefghij' },
     { kind: 'clarify', task: 'current', text: '请确认 leak@example.com 的设置', options: [] },

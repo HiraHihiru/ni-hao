@@ -36,7 +36,7 @@ const queryGuard = Symbol("SafePublicQuery");
 
 export function hasPrivateCredential(value: string): boolean {
   // boundary-ok(security-dlp): credential and secret leak detection regex | owner: qqbot
-  return /[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{20,}\b|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b|\b(?:tvly|sk|key)[-_][A-Za-z0-9_-]{8,}\b|\b(?:api[_ -]?key|access[_ -]?token|token|password|secret|credential)\s*(?:is\s+|[:=]\s*)(?=[A-Za-z0-9._~+/=-]{5,})[A-Za-z0-9._~+/=-]+|\b(?:token|password|secret|credential)\s+(?=[A-Za-z0-9_-]{8,}\b)(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]+|\bbearer\s+(?!token\b)[A-Za-z0-9._~+/-]{8,}|(?:密码|验证码|密钥|口令|令牌)(?:\s*(?:是|为|[:：=])\s*|\s+)[A-Za-z0-9._~+/=-]{4,}/iu.test(value);
+  return /[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{20,}\b|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b|\b(?:tvly|sk|key)[-_][A-Za-z0-9_-]{8,}\b|\b(?:api[_ -]?key|access[_ -]?token|token|password|secret|credential)\s*(?:is\s+|[:=]\s*)(?=[A-Za-z0-9._~+/=-]{5,})[A-Za-z0-9._~+/=-]+|\b(?:token|password|secret|credential)\s+(?=[A-Za-z0-9_-]{8,}\b)(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]+|\b(?:token|password|secret|credential|otp|pin)\s+\d{4,}\b|\bbearer\s+(?!token\b)[A-Za-z0-9._~+/-]{8,}|(?:密码|验证码|密钥|口令|令牌)(?:\s*(?:是|为|[:：=])\s*|\s+)[A-Za-z0-9._~+/=-]{4,}|(?:密码|验证码|密钥|口令|令牌)\d{4,}|(?<!\d)[1-9]\d{16}[0-9Xx](?!\w)/iu.test(value);
 }
 
 function isPrivateAsciiIdentifier(token: string): boolean {
@@ -67,6 +67,13 @@ function leaksPrivateContext(
   }
   const queryAscii = query.toLocaleLowerCase().match(/[a-z0-9][a-z0-9_-]{2,}/giu) ?? [];
   if (queryAscii.some(token => privateOnlyAscii.has(token))) return true;
+  const publicNumberSet = new Set(publicAllowLower.match(/(?<!\d)\d{5,7}(?!\d)/gu) ?? []);
+  const privateOnlyNumbers = new Set<string>();
+  for (const num of privateJoined.match(/(?<!\d)\d{5,7}(?!\d)/gu) ?? []) {
+    if (!publicNumberSet.has(num)) privateOnlyNumbers.add(num);
+  }
+  const queryNumbers = query.match(/(?<!\d)\d{5,7}(?!\d)/gu) ?? [];
+  if (queryNumbers.some(num => privateOnlyNumbers.has(num))) return true;
   for (const han of query.match(/\p{Script=Han}{3,}/gu) ?? []) {
     if (!publicAllowLower.includes(han) && privateJoined.includes(han)) return true;
     if (han.length >= 4) {
@@ -103,6 +110,17 @@ export type SafePublicQueryPlan =
   | Readonly<{ ok: true; query: SafePublicQuery }>
   | Readonly<{ ok: false; reason: PublicQueryDenyReason }>;
 
+function hasPublicSearchSensitiveNumber(value: string): boolean {
+  // boundary-ok(security-dlp): account prefix numeric DLP for public search | owner: qqbot
+  if (/(?<![A-Za-z])(?:qq|wxid|账号|工号|手机|电话|卡号|身份证)\s*[:：=#]?\s*\d{4,}(?!\d)/iu.test(value)) return true;
+  if (/\buid\s*[:：=#]?\s*\d{5,}(?!\d)/iu.test(value)) return true;
+  const stripped = value.replace(/\bCVE-\d{4}-\d{4,7}\b/giu, " ");
+  for (const token of stripped.match(/(?<!\d)\d{8,}(?!\d)/gu) ?? []) {
+    if (!/^(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/u.test(token)) return true;
+  }
+  return false;
+}
+
 export class SafePublicQuery {
   value(): string { return queryValues.get(this)!; }
 
@@ -122,12 +140,12 @@ export class SafePublicQuery {
   ): SafePublicQueryPlan {
     if (typeof question !== "string" || typeof proposal !== "string") return { ok: false, reason: "empty" };
     if (hasPrivateCredential(question)) return { ok: false, reason: "credential" };
-    if (/\b\d{6,}\b/u.test(question)) return { ok: false, reason: "long-number" };
+    if (hasPublicSearchSensitiveNumber(question)) return { ok: false, reason: "long-number" };
     const query = proposal.replace(/\s+/gu, " ").trim();
     if (!/[\p{L}\p{N}]/u.test(query)) return { ok: false, reason: "empty" };
     if (hasPrivateCredential(query)) return { ok: false, reason: "credential" };
     if (/https?:\/\/|[A-Za-z]:[\\/]|\\\\/iu.test(query)) return { ok: false, reason: "url-or-path" };
-    if (/\b\d{6,}\b/u.test(query)) return { ok: false, reason: "long-number" };
+    if (hasPublicSearchSensitiveNumber(query)) return { ok: false, reason: "long-number" };
     const normalizedQuestionText = question.replace(/\s+/gu, " ").trim();
     if (privateContext?.length && leaksPrivateContext(query, normalizedQuestionText, publicContext, privateContext)) {
       return { ok: false, reason: "private-context" };
@@ -150,7 +168,7 @@ export class SafePublicQuery {
 }
 
 function isSafeQuery(value: string): boolean {
-  return value.length > 0 && value.length <= 160 && !hasPrivateCredential(value) && !/https?:\/\/|[A-Za-z]:[\\/]|\\\\|(?:\b\d{6,}\b)/iu.test(value);
+  return value.length > 0 && value.length <= 160 && !hasPrivateCredential(value) && !/https?:\/\/|[A-Za-z]:[\\/]|\\\\/iu.test(value) && !hasPublicSearchSensitiveNumber(value);
 }
 
 export type ResolvedAddress = Readonly<{ address: string; family: 4 | 6 }>;

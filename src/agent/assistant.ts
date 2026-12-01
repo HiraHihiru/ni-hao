@@ -61,7 +61,7 @@ function describePublicQueryDenial(reason: PublicQueryDenyReason): string {
     case 'credential':
       return '公开检索查询或原问题包含敏感凭据（密钥、口令、邮箱或令牌），本次未执行搜索。请脱敏后仅保留公开技术关键词再试，或改为澄清/直接回复。';
     case 'long-number':
-      return '公开检索查询或原问题包含 6 位及以上长数字标识（如账号、手机号或隐私编号），本次未执行搜索。请去掉长数字后改写公开查询，或澄清/直接回复。';
+      return '公开检索查询或原问题包含账号前缀数字或 8 位及以上长数字标识（如账号、手机号或隐私编号），本次未执行搜索。请去掉敏感编号后改写公开查询，或澄清/直接回复。';
     case 'url-or-path':
       return '公开检索查询不能包含 URL 或本地文件路径，本次未执行搜索。请改用主题关键词搜索，或直接用 read-url 读取已提供的链接。';
     case 'private-context':

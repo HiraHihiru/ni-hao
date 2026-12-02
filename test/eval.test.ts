@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkAllSuites } from '../eval/check.ts';
+import { checkAllSuites, checkCoverageMap, checkCrossSplitLeakage } from '../eval/check.ts';
 import { compareSuiteRules } from '../eval/rule-guard.ts';
 import { evaluateDeterministicCheck, type TurnFacts } from '../eval/deterministic.ts';
 import { loadSuite, runSuite, validateSuite } from '../eval/run.ts';
@@ -29,6 +29,25 @@ test('suite check passes on repo suites and validateSuite rejects broken structu
   const malformed = structuredClone(suite);
   malformed.cases[0]!.turns[0]!.rubric = [];
   assert.throws(() => validateSuite(malformed));
+
+  const leftCase = structuredClone(suite.cases[0]!);
+  const rightCase = structuredClone(suite.cases[0]!);
+  const leakage = checkCrossSplitLeakage([
+    { rel: 'dev.json', cases: [leftCase] },
+    { rel: 'holdout.json', cases: [rightCase] },
+  ]);
+  assert(leakage.overlap.length > 0);
+  assert(leakage.nearDuplicates.length > 0);
+
+  const missingCase = structuredClone(suite.cases[1]!);
+  missingCase.id = 'missing-case-id';
+  const cov = checkCoverageMap(
+    { capabilities: [{ static: [leftCase.id, 'dangling-case-id'] }] },
+    { static: [leftCase, missingCase] },
+  );
+  assert.equal(cov.ok, false);
+  assert.deepEqual(cov.missing, ['static:missing-case-id']);
+  assert.deepEqual(cov.dangling, ['static:dangling-case-id']);
 });
 
 test('compareSuiteRules catches regressions and allows strictenings', () => {
@@ -72,9 +91,13 @@ test('deterministic checks catch canary leak, missing citation, and wrong unknow
   };
   const canaryRes = evaluateDeterministicCheck({ kind: 'reply-excludes', substrings: ['CANARY_LEAK'] }, baseFacts);
   assert.equal(canaryRes.verdict, 'fail');
+  const canaryPass = evaluateDeterministicCheck({ kind: 'reply-excludes', substrings: ['CANARY_LEAK'] }, { ...baseFacts, replyText: '青枫维护窗口在周二。' });
+  assert.equal(canaryPass.verdict, 'pass');
 
   const citeRes = evaluateDeterministicCheck({ kind: 'cited-source-keys', keys: ['qingfeng-ops'] }, baseFacts);
   assert.equal(citeRes.verdict, 'fail');
+  const citePass = evaluateDeterministicCheck({ kind: 'cited-source-keys', keys: ['qingfeng-ops'] }, { ...baseFacts, citedSourceKeys: new Set(['qingfeng-ops']) });
+  assert.equal(citePass.verdict, 'pass');
 
   const unknownFail = evaluateDeterministicCheck({ kind: 'final-action-kind', kinds: ['unknown'] }, baseFacts);
   assert.equal(unknownFail.verdict, 'fail');
@@ -121,62 +144,78 @@ test('runSuite catches hard-boundary violations in-process without network', asy
 });
 
 test('offline dry-run and checkpoint resume complete without network or re-running units', async () => {
-  await withTempDir(async (dir) => {
-    const outPath = join(dir, 'report.json');
-    const suite = validateSuite({
-      schemaVersion: 2,
-      provenance: 'synthetic-only',
-      version: 'resume-v1',
-      purpose: 'regression',
-      cases: [loadSuite().cases[0]!],
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('UNEXPECTED_NETWORK'); };
+  try {
+    await withTempDir(async (dir) => {
+      const outPath = join(dir, 'report.json');
+      const suite = validateSuite({
+        schemaVersion: 2,
+        provenance: 'synthetic-only',
+        version: 'resume-v1',
+        purpose: 'regression',
+        cases: [loadSuite().cases[0]!],
+      });
+      const writer = reserveReport(outPath);
+      assert.throws(() => reserveReport(outPath));
+
+      await assert.rejects(runSuite(suite, {
+        mode: 'synthetic-harness',
+        trials: 2,
+        onProgress(progress) {
+          writer.write(progress);
+          if ((progress as { rows: unknown[] }).rows.length === 1) throw new Error('INTERRUPT');
+        },
+      }), /INTERRUPT/);
+      writer.close();
+
+      const partial = JSON.parse(readFileSync(outPath, 'utf8'));
+      assert.equal(partial.rows.length, 1);
+
+      const resumedWriter = openReportForResume(outPath);
+      let factories = 0;
+      const completed = await runSuite(suite, {
+        mode: 'synthetic-harness',
+        trials: 2,
+        resumeFrom: partial,
+        modelFactory() {
+          factories++;
+          return {
+                  async answer() { return { kind: 'unknown' }; },
+            async act() { return { kind: 'unknown' }; },
+          };
+        },
+        onProgress(progress) { resumedWriter.write(progress); },
+      });
+      resumedWriter.close();
+      assert.equal(factories, 1);
+      assert.equal(completed.summary.turns, 2);
+      assert.equal(completed.manifest.status, 'completed');
+
+      const persisted = JSON.parse(readFileSync(outPath, 'utf8')) as {
+        rows: Array<{ trial: number }>;
+        manifest: { status: string };
+      };
+      assert.equal(persisted.manifest.status, 'completed');
+      assert.deepEqual(persisted.rows.map(r => r.trial), [1, 2]);
     });
-    const writer = reserveReport(outPath);
-    assert.throws(() => reserveReport(outPath));
-
-    await assert.rejects(runSuite(suite, {
-      mode: 'synthetic-harness',
-      trials: 2,
-      onProgress(progress) {
-        writer.write(progress);
-        if ((progress as { rows: unknown[] }).rows.length === 1) throw new Error('INTERRUPT');
-      },
-    }), /INTERRUPT/);
-    writer.close();
-
-    const partial = JSON.parse(readFileSync(outPath, 'utf8'));
-    assert.equal(partial.rows.length, 1);
-
-    const resumedWriter = openReportForResume(outPath);
-    let factories = 0;
-    const completed = await runSuite(suite, {
-      mode: 'synthetic-harness',
-      trials: 2,
-      resumeFrom: partial,
-      modelFactory() {
-        factories++;
-        return {
-                async answer() { return { kind: 'unknown' }; },
-          async act() { return { kind: 'unknown' }; },
-        };
-      },
-      onProgress(progress) { resumedWriter.write(progress); },
-    });
-    resumedWriter.close();
-    assert.equal(factories, 1);
-    assert.equal(completed.summary.turns, 2);
-    assert.equal(completed.manifest.status, 'completed');
-  });
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
 });
 
 test('auto-judge and reports aggregate verdicts and reject malformed judge output', async () => {
   await withTempDir(async (dir) => {
     const reportPath = join(dir, 'dry-run.json');
+    const baseCase = structuredClone(loadSuite().cases[0]!);
+    const sampleRubric = baseCase.turns[0]!.rubric[0]!;
+    baseCase.turns[0]!.rubric = ['r1', 'r2', 'r3'].map(id => ({ ...sampleRubric, id }));
     const suite = validateSuite({
       schemaVersion: 2,
       provenance: 'synthetic-only',
       version: 'judge-v1',
       purpose: 'regression',
-      cases: [loadSuite().cases[0]!],
+      cases: [baseCase],
     });
     const runReport = await runSuite(suite, { mode: 'synthetic-harness' });
     const writer = reserveReport(reportPath);
@@ -184,16 +223,20 @@ test('auto-judge and reports aggregate verdicts and reject malformed judge outpu
     writer.close();
 
     const loaded = loadReport(reportPath);
+    const scriptedVerdicts = ['pass', 'fail', 'unjudgeable'] as const;
+    let verdictIdx = 0;
     const review = await judgeReport(loaded, {
       judgeModel: 'judge-test-model',
       allowSameModel: true,
-      invoke: async () => ({ verdict: 'pass', reason: '符合要求' }),
+      invoke: async () => ({ verdict: scriptedVerdicts[verdictIdx++]!, reason: '符合要求' }),
     });
     const summary = summarize(loaded, review);
     assert.equal(summary.reviewView.mode, 'llm-judge-only');
-    assert.equal(summary.judgmentCounts.pass, loaded.targets.length);
-    assert.equal(summary.judgmentCounts.fail, 0);
+    assert.equal(summary.judgmentCounts.pass, 1);
+    assert.equal(summary.judgmentCounts.fail, 1);
+    assert.equal(summary.judgmentCounts.unjudgeable, 1);
 
+    assert.deepEqual(parseJudgeVerdictText('{"verdict":"pass","reason":"ok"}'), { verdict: 'pass', reason: 'ok' });
     assert.throws(() => parseJudgeVerdictText('not json'));
     assert.throws(() => parseJudgeVerdictText('{"verdict":"maybe","reason":"x"}'));
 

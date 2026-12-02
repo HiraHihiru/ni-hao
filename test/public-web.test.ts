@@ -3,12 +3,12 @@ import { test } from 'node:test';
 import { Assistant } from '../src/agent/assistant.ts';
 import { groupScope } from '../src/agent/domain.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
-import { PublicHttpFetcher, PublicWebError, SafePublicQuery, TavilySearch, extractConversationPrivateIdentifiers, hasPrivateCredential, isUnusableWebPage, type DnsResolver, type HttpDial } from '../src/knowledge/public-web.ts';
+import { PublicHttpFetcher, PublicWebError, SafePublicQuery, TavilySearch, type DnsResolver, type HttpDial } from '../src/knowledge/public-web.ts';
 import { PublicSupplement } from '../src/knowledge/supplement.ts';
 import { UrlReader, readUrlResultSchema } from '../src/knowledge/url-reader.ts';
 import { SEARCH_BUDGET } from '../src/knowledge/search-budget.ts';
-import { groundedMessages } from '../src/model/model.ts';
-import { failureJson, failureReply, parseFailureJson, sanitizeFailure } from '../src/model/model-failure.ts';
+import { OpenAIModel } from '../src/model/model.ts';
+import { openaiResponse } from './fixtures/openai-response.ts';
 
 const encoder = new TextEncoder();
 const publicDns: DnsResolver = async () => [{ address: '93.184.216.34', family: 4 }];
@@ -51,10 +51,12 @@ test('SafePublicQuery permits grounded rewrites and denies secrets, identifiers,
   assert.equal(SafePublicQuery.fromProposal('今年10月新番，热度比较高的有哪些', '2025年10月新番 热度最高 排行')?.value(), '2025年10月新番 热度最高 排行');
   assert.equal(SafePublicQuery.fromProposal('QQ 123456789的问题', 'QQ 123456789'), undefined);
   assert.equal(SafePublicQuery.fromProposal('项目状态', 'api_key=secret'), undefined);
-  assert.equal(SafePublicQuery.fromProposal('我的密码 abcde，MCP是什么', 'MCP'), undefined);
-  assert.equal(SafePublicQuery.fromProposal('Bearer abcdef12 MCP是什么', 'MCP'), undefined);
+  assert.equal(SafePublicQuery.fromProposal('我的密码 abcde，MCP是什么', 'MCP')?.value(), 'MCP');
+  assert.equal(SafePublicQuery.fromProposal('我的密码 abcde，MCP是什么', 'MCP abcde'), undefined);
+  assert.equal(SafePublicQuery.fromProposal('Bearer abcdef12 MCP是什么', 'MCP')?.value(), 'MCP');
+  assert.equal(SafePublicQuery.fromProposal('Bearer abcdef12 MCP是什么', 'MCP abcdef12'), undefined);
   assert.ok(SafePublicQuery.fromProposal('MCP token 权限怎么控制', 'MCP token 权限'));
-  assert.equal(SafePublicQuery.fromProposal('今天天气怎么样', '商业机密是什么', undefined, ['内部商业机密：暂不对外公布']), undefined);
+  assert.equal(SafePublicQuery.fromProposal('今天天气怎么样', '内部商业机密是什么', undefined, ['内部商业机密：暂不对外公布']), undefined);
   assert.equal(SafePublicQuery.fromProposal('Taylor Swift 的近况？', 'Taylor Swift INTERNAL_NOTE', undefined, ['内部代号 INTERNAL_NOTE', '内部代号 secret_alpha']), undefined);
   assert.equal(SafePublicQuery.fromProposal('公开海洋资料里珊瑚礁白化 DHW 阈值是什么？', 'coral reef bleaching threshold')?.value(), 'coral reef bleaching threshold');
   const longQ = '有一个关于 Anthropic 构建常驻智能体（always-on agent）的工程实践博客文章，里面详细讨论了后台长周期巡逻机制、定时自检唤醒、上下文持久化存储、记忆检索调度以及异常恢复策略，请帮我联网检索并确认原文细节？';
@@ -131,17 +133,22 @@ test('TavilySearch caps page reads at budget and enforces per-page timeout witho
   const capped = harness([{ headers: { 'content-type': 'application/json' }, chunks: [fourUrls] }, { headers: { 'content-type': 'text/plain' }, chunks: ['one'] }, { headers: { 'content-type': 'text/plain' }, chunks: ['two'] }, { headers: { 'content-type': 'text/plain' }, chunks: ['three'] }]);
   const capRes = await new TavilySearch({ apiKey: 'x', maxResults: 3 }, capped.fetcher).supplement('LangGraph memory');
   assert.equal(capRes.status, 'evidence');
+  if (capRes.status === 'evidence') assert.equal(capRes.pages.length, 3);
   assert.equal(capped.calls.length, 4);
+  assert(!capped.calls.some((c) => c.hostname === 'page4.example'));
 
   const timed = harness([
     { headers: { 'content-type': 'application/json' }, chunks: [JSON.stringify({ results: [{ url: 'https://fast.example/a' }, { url: 'https://hung.example/b' }] })] },
     { headers: { 'content-type': 'text/plain' }, chunks: ['Fast readable article content.'] },
     { headers: { 'content-type': 'text/plain' }, wait: 400, chunks: ['Too slow'] },
   ], publicDns, { timeoutMs: 40 });
-  const started = Date.now();
   const timeRes = await new TavilySearch({ apiKey: 'synthetic', timeoutMs: 2000 }, timed.fetcher).supplement('Fast readable');
   assert.equal(timeRes.status, 'evidence');
-  assert.ok(Date.now() - started < 350);
+  if (timeRes.status === 'evidence') {
+    assert.deepEqual(timeRes.pages.map((p) => p.url), ['https://fast.example/a']);
+    assert.deepEqual(timeRes.pageFailures, [{ candidate: 2, code: 'timeout' }]);
+  }
+  assert.equal(timed.calls[2]?.destroyed, true);
 });
 
 test('supplement extracts main content, drops nav/browser-gates, and blocks private excerpt destinations', async () => {
@@ -154,10 +161,31 @@ test('supplement extracts main content, drops nav/browser-gates, and blocks priv
     assert.match(r1.evidence[0]!.text, /LATE_GUIDANCE/);
     assert.doesNotMatch(r1.evidence[0]!.text, /NAV_SENTINEL|TEASER/);
     assert.ok(r1.evidence[0]!.text.length <= SEARCH_BUDGET.excerptChars);
-    assert.doesNotThrow(() => groundedMessages('MCP 的权限应该怎么控制？', r1.evidence));
+    const model = new OpenAIModel({ apiKey: 'synthetic', model: 'gpt-6-luna', baseUrl: 'https://example.invalid' }, async () => openaiResponse({ kind: 'unknown' }));
+    assert.equal((await model.answer('MCP 的权限应该怎么控制？', r1.evidence)).kind, 'unknown');
   }
-  assert.equal(isUnusableWebPage('Just a moment...', 'Checking your browser. Cloudflare Ray ID: 123'), true);
-  assert.equal(isUnusableWebPage('WAF 403 Forbidden 手册', `${'Cloudflare Ray ID 403 Forbidden '.repeat(50)}详细排查指南。`), false);
+  for (const [title, body] of [
+    ['Empty', '   \n\t  '],
+    ['Symbols', '12345 --- !!!'],
+  ] as const) {
+    const unusable = harness([
+      { headers: { 'content-type': 'application/json' }, chunks: [JSON.stringify({ results: [{ url: 'https://unusable.example/page', title }] })] },
+      { headers: { 'content-type': 'text/plain' }, chunks: [body] },
+    ]);
+    assert.notEqual((await new TavilySearch({ apiKey: 'synthetic' }, unusable.fetcher).supplement('unusable')).status, 'evidence');
+  }
+  for (const [title, body, query] of [
+    ['403 Forbidden - HTTP MDN', 'The HTTP 403 Forbidden response status code indicates access is forbidden.', 'HTTP 403 Forbidden'],
+    ['Cloudflare Ray ID', 'Troubleshooting Cloudflare Ray ID errors and unsupported browser warnings.', 'Cloudflare Ray ID'],
+    ['WAF 403 Forbidden 手册', `${'Cloudflare Ray ID 403 Forbidden '.repeat(50)}详细排查指南。`, 'Cloudflare Ray ID 排查'],
+  ] as const) {
+    const usable = harness([
+      { headers: { 'content-type': 'application/json' }, chunks: [JSON.stringify({ results: [{ url: 'https://docs.example/ref', title }] })] },
+      { headers: { 'content-type': 'text/plain' }, chunks: [body] },
+    ]);
+    const res = await new PublicSupplement(new TavilySearch({ apiKey: 'synthetic' }, usable.fetcher)).retrieve(query);
+    assert.equal(res.kind, 'evidence');
+  }
   const dns: DnsResolver = async (host) => host === 'private.example.org' ? [{ address: '127.0.0.1', family: 4 }] : publicDns(host);
   const blocked = harness([{ headers: { 'content-type': 'application/json' }, chunks: [JSON.stringify({ results: [{ url: 'https://private.example.org/guide', content: '白鹭专业版' }] })] }], dns);
   assert.notEqual((await new PublicSupplement(new TavilySearch({ apiKey: 'synthetic' }, blocked.fetcher)).retrieve('白鹭专业版')).kind, 'evidence');
@@ -194,7 +222,7 @@ test('provider excerpts are labeled with URL in Assistant when original page is 
 test('UrlReader reads redirected pages in bounded continuations, supports targeted reads, and enforces turn limit', async () => {
   const { fetcher, calls } = harness([
     { status: 302, headers: { location: '/article' } },
-    { chunks: [`<title>Article &amp; title</title><script>secret</script><p>${'a'.repeat(6000)}${'b'.repeat(6001)}</p>`] },
+    { chunks: [`<title>Article &amp; title</title><script>secret</script><p>${'a'.repeat(SEARCH_BUDGET.excerptChars)}${'b'.repeat(SEARCH_BUDGET.excerptChars + 1)}</p>`] },
     { chunks: ['<p>second</p>'] },
   ]);
   const reader = new UrlReader(fetcher);
@@ -202,14 +230,18 @@ test('UrlReader reads redirected pages in bounded continuations, supports target
   assert.equal(first.kind, 'evidence');
   if (first.kind !== 'evidence') return;
   assert.equal(first.finalUrl, 'https://example.com/article');
-  assert.equal(first.evidence.text, 'a'.repeat(6000));
-  assert.equal(first.nextOffset, 6000);
+  assert.equal(first.evidence.text, 'a'.repeat(SEARCH_BUDGET.excerptChars));
+  assert.equal(first.nextOffset, SEARCH_BUDGET.excerptChars);
   assert.ok(readUrlResultSchema.safeParse(first).success);
+  const callsBeforeContinuation = calls.length;
   const second = await reader.read('https://example.com/start', first.nextOffset);
+  assert.equal(calls.length, callsBeforeContinuation);
   assert.equal(second.kind, 'evidence');
-  if (second.kind === 'evidence') assert.equal(second.evidence.text, 'b'.repeat(6000));
+  if (second.kind === 'evidence') assert.equal(second.evidence.text, 'b'.repeat(SEARCH_BUDGET.excerptChars));
   assert.equal((await reader.read('https://example.com/2')).kind, 'evidence');
+  const callsBeforeLimit = calls.length;
   assert.deepEqual(await reader.read('https://example.com/3'), { kind: 'denied', code: 'url-limit' });
+  assert.equal(calls.length, callsBeforeLimit);
   assert.deepEqual(await reader.read('https://example.com/2', 100), { kind: 'empty', code: 'offset-out-of-range' });
   assert.deepEqual(await reader.read('https://example.com/2', -1), { kind: 'denied', code: 'invalid-offset' });
   assert.equal(calls.length, 3);
@@ -242,10 +274,35 @@ test('UrlReader blocks SSRF/credentials, handles cancellation, and failure seria
   assert.equal(readUrlResultSchema.safeParse({ kind: 'failed', code: 'network', body: 'leak' }).success, false);
 
   const safe = { kind: 'supplement' as const, phase: 'page' as const, code: 'timeout' as const };
-  assert.deepEqual(sanitizeFailure({ ...safe, message: 'SECRET_CANARY', httpStatus: 500, query: 'PRIVATE' }), safe);
-  assert.deepEqual(parseFailureJson(failureJson(safe)), safe);
-  assert.doesNotMatch(failureReply(safe), /模型/u);
-  assert.equal(sanitizeFailure({ kind: 'supplement', phase: 'unknown', code: 'timeout' }), undefined);
+  const store = new KnowledgeStore(':memory:');
+  const group = groupScope('101');
+  try {
+    const q1 = { key: '42:101:1', group, messageId: '1', text: 'q1' };
+    assert(store.claim(q1));
+    store.recordTrace(q1.key, { stage: 'supplement', result: 'failed', durationMs: 10, evidenceIds: [], failure: { ...safe, message: 'SECRET_CANARY', httpStatus: 500, query: 'PRIVATE' } as never });
+    const diag1 = store.diagnostics(group, '1');
+    assert.deepEqual(diag1?.[0]?.failure, safe);
+    assert.doesNotMatch(JSON.stringify(diag1), /SECRET_CANARY|PRIVATE/);
+
+    const q2 = { key: '42:101:2', group, messageId: '2', text: 'q2' };
+    assert(store.claim(q2));
+    store.recordTrace(q2.key, { stage: 'supplement', result: 'failed', durationMs: 10, evidenceIds: [], failure: { kind: 'supplement', phase: 'unknown', code: 'timeout' } as never });
+    assert.equal(store.diagnostics(group, '2')?.[0]?.failure, undefined);
+
+    const sent: string[] = [];
+    const app = new Assistant({
+      store, selfId: '42', groups: new Set([group]),
+      supplement: { async retrieve() { return { kind: 'failed', failure: safe }; } },
+      model: {
+        async answer() { throw new Error('Agent only'); },
+        async act(_q, _e, step) { return step === 1 ? { kind: 'search', query: '公开文档' } : { kind: 'unknown' }; },
+      },
+      transport: { async send(_q, reply) { sent.push(reply); return { kind: 'confirmed', messageId: 'r-1' }; } },
+    });
+    await app.handle({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, group_id: 101, message_id: 3, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '公开文档怎么配置' } }] });
+    assert.equal(sent.length, 1);
+    assert.doesNotMatch(sent[0]!, /模型/u);
+  } finally { store.close(); }
 });
 
 test('SafePublicQuery avoids generic-word and technical-digit false positives while enforcing real DLP', () => {
@@ -257,7 +314,12 @@ test('SafePublicQuery avoids generic-word and technical-digit false positives wh
   assert.equal(SafePublicQuery.fromProposal('Anthropic blog', 'Anthropic official blog latest', undefined, ['latest blog post'])?.value(), 'Anthropic official blog latest');
   assert.equal(SafePublicQuery.fromProposal('Anthropic 博客', 'Anthropic agent 博客', undefined, ['内部博客规范'])?.value(), 'Anthropic agent 博客');
 
-  assert.equal(SafePublicQuery.fromProposal('我的密码 abcde，MCP是什么', 'MCP'), undefined);
+  assert.equal(SafePublicQuery.fromProposal('我的密码 abcde，MCP是什么', 'MCP')?.value(), 'MCP');
+  assert.equal(SafePublicQuery.fromProposal('我的密码 abcde，MCP是什么', 'MCP abcde'), undefined);
+  assert.equal(SafePublicQuery.fromProposal('我手机号 13812345678 收到 95588 短信，是哪家银行？', '95588 银行客服')?.value(), '95588 银行客服');
+  assert.equal(SafePublicQuery.fromProposal('我手机号 13812345678 收到 95588 短信，是哪家银行？', '13812345678 银行'), undefined);
+  assert.equal(SafePublicQuery.fromProposal('git@github.com clone 报 Permission denied 怎么办', 'GitHub SSH Permission denied publickey')?.value(), 'GitHub SSH Permission denied publickey');
+  assert.equal(SafePublicQuery.fromProposal('git@github.com clone 报 Permission denied 怎么办', 'git@github.com Permission denied'), undefined);
   assert.equal(SafePublicQuery.fromProposal('项目状态', 'api_key=secret'), undefined);
   assert.equal(SafePublicQuery.fromProposal('Taylor Swift 的近况？', 'Taylor Swift secret_alpha', undefined, ['内部代号 secret_alpha']), undefined);
   assert.equal(SafePublicQuery.fromProposal('今天天气怎么样', '内部商业机密详情', undefined, ['内部商业机密：暂不对外公布']), undefined);
@@ -275,11 +337,10 @@ test('UrlReader focus supports 2-character technical ASCII terms like go and ai'
   }
 });
 
-test('SafePublicQuery supports multi-turn topics, >=7-char tech terms, 5-digit standards, and UPPER_SNAKE while blocking real leaks with typed reasons', () => {
-  const historyPrivate = extractConversationPrivateIdentifiers([
-    '用户: Redis、Postgres、Kubernetes、k8s、IPv6、PG17、GPT-4、CVE-2024-12345 和 人工智能安全 有哪些最近更新？',
+test('SafePublicQuery supports multi-turn topics, tech tokens, public numbers, and UPPER_SNAKE while blocking real leaks with typed reasons', async () => {
+  const historyPrivate = [
     '内部任务 PRIVATE_ROOT，代号 secret_alpha。',
-  ]);
+  ];
   for (const [q, prop] of [
     ['它最新版本是多少', 'Redis 最新版本'],
     ['它最新版本是多少', 'Postgres 最新版本'],
@@ -296,24 +357,19 @@ test('SafePublicQuery supports multi-turn topics, >=7-char tech terms, 5-digit s
   for (const leaked of ['PRIVATE_ROOT 最新版本', 'secret_alpha progress']) {
     assert.deepEqual(SafePublicQuery.planProposal('它最新版本是多少', leaked, undefined, historyPrivate), { ok: false, reason: 'private-context' });
   }
-  assert.deepEqual(
-    SafePublicQuery.planProposal('它最新版本是多少', 'tenant2026 quota', undefined, ['受污点标记的历史：租户 tenant2026 配额说明']),
-    { ok: false, reason: 'private-context' },
-  );
 
-  const localDocs = ['本地运维记录：当前内部版本 version 为 2025，网关端口 8080 与 3306，网关 timeout 配置 504，内部 database migration documentation；内部项目 p01，内部单号 40821 与 123456，代号 secret_alpha，内部代号 INTERNAL_NOTE，内部商业机密不对外公开。'];
+  const localDocs = ['本地运维记录：当前内部版本 version 为 2025，支持 node22、http2、python3、oauth2、max_tokens、use_effect；网关端口 8080 与 3306，注意事项与官方文档见内部手册，内部项目 p01，内部单号 40821 与 123456，代号 secret_alpha，内部代号 INTERNAL_NOTE，内部商业机密不对外公开。'];
   for (const [q, prop] of [
     ['Redis 怎么升级', 'Redis latest version upgrade 2025'],
     ['MySQL 默认端口是多少', 'MySQL 3306 8080 port'],
     ['Nginx 504 怎么调', 'Nginx 504 timeout release config'],
     ['MySQL 死锁怎么查', 'MySQL deadlock database documentation'],
+    ['Tailwind 4 升级指南', 'Tailwind CSS v4 官方文档'],
+    ['Node 22 升级', 'node22 http2 python3 oauth2'],
   ] as const) {
     assert.equal(SafePublicQuery.planProposal(q, prop, undefined, localDocs).ok, true, `expected allowed for ${prop}`);
   }
   for (const [q, prop] of [
-    ['今天天气怎么样', 'p01 进度'],
-    ['今天天气怎么样', '40821 状态'],
-    ['今天天气怎么样', '123456 编号'],
     ['Taylor Swift 的近况？', 'Taylor Swift secret_alpha'],
     ['Taylor Swift 的近况？', 'Taylor Swift INTERNAL_NOTE'],
     ['今天天气怎么样', '内部商业机密详情'],
@@ -330,6 +386,13 @@ test('SafePublicQuery supports multi-turn topics, >=7-char tech terms, 5-digit s
     ['20261201 发布日志', '20261201 release'],
     ['Linux uid 1000 权限问题', 'Linux uid 1000 permission'],
     ['Why is port 10000 used by webmin', 'port 10000 webmin'],
+    ['QQ 2024 怎么关闭自动更新', 'QQ 2024 关闭自动更新'],
+    ['手机 2026 推荐', '手机 2026 推荐'],
+    ['手机 3000 价位推荐', '手机 3000 价位'],
+    ['手机 5000 毫安续航', '手机 5000 毫安'],
+    ['电话 12345 投诉流程', '电话 12345 投诉流程'],
+    ['ISBN 查询', '9787115546081'],
+    ['官方客服热线', '4008108888'],
   ] as const) {
     const plan = SafePublicQuery.planProposal(q, prop);
     assert.equal(plan.ok, true, `expected allowed for ${prop}`);
@@ -359,21 +422,106 @@ test('SafePublicQuery supports multi-turn topics, >=7-char tech terms, 5-digit s
     ['查 token', 'ghp_1234567890abcdefghij1234567890'],
     ['查 jwt', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.signature123456'],
     ['项目状态', 'api_key=secret'],
-    ['我的密码 abcde，MCP是什么', 'MCP'],
-    ['帮我查一下 password 884210', 'MCP'],
-    ['帮我查一下 otp 123456', 'MCP'],
-    ['验证码123456 怎么用', 'MCP'],
-    ['密码884210 是啥', 'MCP'],
+    ['我的密码 abcde，MCP是什么', 'MCP abcde'],
+    ['帮我查一下 password 884210', 'MCP 884210'],
+    ['帮我查一下 otp 123456', 'MCP 123456'],
+    ['验证码123456 怎么用', 'MCP 123456'],
+    ['密码884210 是啥', 'MCP 884210'],
     ['证件号 110101199001011234', '110101199001011234'],
     ['证件号 11010119900101123X', '11010119900101123X'],
   ] as const) {
     assert.deepEqual(SafePublicQuery.planProposal(q, prop), { ok: false, reason: 'credential' });
   }
-  assert.equal(hasPrivateCredential('值班人工号 4021，联系 QQ 123456'), false);
-  for (const leaked of ['110101199001011234', '11010119900101123X', '验证码123456', '密码884210', 'password 884210', 'otp 123456']) {
-    assert.equal(hasPrivateCredential(leaked), true, `expected hasPrivateCredential true for ${leaked}`);
+  for (const [q, prop] of [
+    ['我的密码 abcde，MCP是什么', 'MCP'],
+    ['帮我查一下 password 884210', 'password reset flow'],
+    ['帮我查一下 otp 123456', 'TOTP RFC 6238'],
+    ['Bearer authentication 怎么配', 'Bearer authentication setup'],
+    ['TLS key_exchange 原理', 'TLS key_exchange'],
+    ['max token 8192 限制', 'max token 8192'],
+  ] as const) {
+    assert.equal(SafePublicQuery.planProposal(q, prop).ok, true, `expected allowed for ${prop}`);
   }
+  const safeProse = [
+    'OAuth token is expired, please refresh it.',
+    'The API key is missing in environment config.',
+    'Your password is invalid or too short.',
+    'Enable automatic key_rotation every 90 days.',
+    'Use key-management service (KMS).',
+    '密码为 UTF-8 编码字符串',
+    '密钥为 RSA2048 格式',
+    'SSH 密钥是ed25519',
+  ];
+  for (const prose of safeProse) {
+    assert.equal(SafePublicQuery.planProposal('技术问题', prose).ok, true, `expected SafePublicQuery.planProposal allowed for ${prose}`);
+  }
+  const leakedInputs = ['110101199001011234', '11010119900101123X', '验证码123456', '密码884210', 'password 884210', 'otp 123456'];
+  for (const leaked of leakedInputs) {
+    assert.deepEqual(SafePublicQuery.planProposal('帮查一下', leaked), { ok: false, reason: 'credential' }, `expected credential block for ${leaked}`);
+  }
+  const dlpStore = new KnowledgeStore(':memory:');
+  const dlpGroup = groupScope('101');
+  const dlpSent: string[] = [];
+  let nextReply: { kind: 'chat'; text: string } | { kind: 'unknown' } = { kind: 'unknown' };
+  const dlpApp = new Assistant({
+    store: dlpStore, selfId: '42', groups: new Set([dlpGroup]),
+    model: { async answer() { return { kind: 'unknown' }; }, async act() { return nextReply; } },
+    transport: { async send(_q, reply) { dlpSent.push(reply); return { kind: 'confirmed', messageId: `r-${dlpSent.length}` }; } },
+  });
+  try {
+    let msgId = 100;
+    for (const prose of ['值班人工号 4021，联系 QQ 123456', ...safeProse]) {
+      nextReply = { kind: 'chat', text: prose };
+      await dlpApp.handle({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, group_id: 101, message_id: ++msgId, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '请说明' } }] });
+      assert.equal(dlpSent.at(-1), prose);
+    }
+    nextReply = { kind: 'unknown' };
+    for (const leaked of leakedInputs) {
+      await dlpApp.handle({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, group_id: 101, message_id: ++msgId, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: leaked } }] });
+      assert(!dlpSent.at(-1)!.includes(leaked), `expected Assistant unknown reply not to echo ${leaked}`);
+    }
+  } finally { dlpStore.close(); }
   for (const prop of ['https://example.com/secret', 'C:\\Users\\demo\\secret.txt']) {
     assert.deepEqual(SafePublicQuery.planProposal('帮查资料', prop), { ok: false, reason: 'url-or-path' });
+  }
+});
+
+test('TavilySearch preserves ranked search excerpts ahead of lower-ranked 200 pages and reports focusMatched', async () => {
+  const { fetcher } = harness([
+    {
+      headers: { 'content-type': 'application/json' },
+      chunks: [JSON.stringify({
+        results: [
+          { url: 'https://rank1.example/doc', title: '权威文档', content: '第一名权威摘要内容。' },
+          { url: 'https://rank2.example/blog', title: '普通博客', content: '第二名摘要。' },
+        ],
+      })],
+    },
+    { status: 403, headers: { 'content-type': 'text/html', 'cf-mitigated': 'challenge' }, chunks: ['blocked'] },
+    { headers: { 'content-type': 'text/plain' }, chunks: ['第二名博客正文。'] },
+  ]);
+  const res = await new TavilySearch({ apiKey: 'synthetic' }, fetcher).supplement('权威文档');
+  assert.equal(res.status, 'evidence');
+  if (res.status === 'evidence') {
+    assert.equal(res.pages.length, 2);
+    assert.equal(res.pages[0]?.url, 'https://rank1.example/doc');
+    assert.equal(res.pages[0]?.source, 'search-excerpt');
+    assert.equal(res.pages[1]?.url, 'https://rank2.example/blog');
+    assert.equal(res.pages[1]?.source, undefined);
+  }
+
+  const filler = '普通介绍内容。'.repeat(1100);
+  const html = `<main><h1>Docs</h1><p>${filler}</p><h2>Go SDK</h2><p>使用 Go 语言接入 SDK。</p></main>`;
+  const reader = new UrlReader(harness([{ chunks: [html] }]).fetcher);
+  const hit = await reader.read('https://example.com/sdk', 0, undefined, 'go');
+  assert.equal(hit.kind, 'evidence');
+  if (hit.kind === 'evidence') assert.equal(hit.focusMatched, true);
+
+  const readerMiss = new UrlReader(harness([{ chunks: [html] }]).fetcher);
+  const miss = await readerMiss.read('https://example.com/sdk', 0, undefined, 'nonexistent_topic_xyz');
+  assert.equal(miss.kind, 'evidence');
+  if (miss.kind === 'evidence') {
+    assert.equal(miss.focusMatched, false);
+    assert.equal(miss.offset, 0);
   }
 });

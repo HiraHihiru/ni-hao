@@ -1,5 +1,124 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "maxTotal": 0,
-  "files": {}
+  "files": {},
+  "exemptions": {
+    "src/agent/reply-text.ts": [
+      {
+        "category": "format-syntax",
+        "sha256": "676f47ac6bc3",
+        "preview": "new RegExp([ /^ {0,3}(?<fence>(?<fenceMark>`|~)\\k<fenceMark>{2,})[^\\r..."
+      }
+    ],
+    "src/boundary/dlp.ts": [
+      {
+        "category": "security-dlp",
+        "sha256": "1cabf1779645",
+        "preview": "/\\bAKIA[0-9A-Z]{16}\\b|\\bgh[pousr]_[A-Za-z0-9]{20,}\\b|\\beyJ[A-Za-z0-9_..."
+      },
+      {
+        "category": "security-dlp",
+        "sha256": "1da4bbb56bc0",
+        "preview": "/(?<![A-Za-z])(?:qq|wxid|账号|卡号|身份证)\\s*(?:[:：=#]\\s*\\d{4,}|\\d{5,})(?!\\d..."
+      },
+      {
+        "category": "security-dlp",
+        "sha256": "2221783f49bd",
+        "preview": "/(?:\\b(?:api[_-]?key|access[_-]?token|password|secret|credential)\\s*[..."
+      },
+      {
+        "category": "security-dlp",
+        "sha256": "ee92ded5f2e7",
+        "preview": "/(?<![A-Za-z])(?:qq|wxid|账号|卡号|身份证|工号|手机|电话|uid)(?:号|号码)?\\s*[:：=#]?\\s..."
+      }
+    ],
+    "src/boundary/slash-command.ts": [
+      {
+        "category": "explicit-command",
+        "sha256": "090c46ee966a",
+        "preview": "/^\\/(?:帮助|指令|help)$/iu"
+      },
+      {
+        "category": "explicit-command",
+        "sha256": "2c5a648c6fc9",
+        "preview": "/^\\/(?:不联网|本地)(?:[\\s，,:：]+([\\s\\S]*))?$/u"
+      }
+    ],
+    "src/knowledge/store.ts": [
+      {
+        "category": "format-syntax",
+        "sha256": "626018196eef",
+        "preview": "/ · 行 \\d+-(\\d+)$/"
+      },
+      {
+        "category": "format-syntax",
+        "sha256": "e5c08c0e6998",
+        "preview": "/ · 行 \\d+-\\d+$/"
+      },
+      {
+        "category": "format-syntax",
+        "sha256": "e5c08c0e6998",
+        "preview": "/ · 行 \\d+-\\d+$/"
+      },
+      {
+        "category": "format-syntax",
+        "sha256": "e5c08c0e6998",
+        "preview": "/ · 行 \\d+-\\d+$/"
+      },
+      {
+        "category": "format-syntax",
+        "sha256": "ee183ed9893f",
+        "preview": "/ · 行 (\\d+)-\\d+$/"
+      }
+    ],
+    "src/memory/history-browser.ts": [
+      {
+        "category": "explicit-command",
+        "sha256": "08141eb41ae9",
+        "preview": "/^\\/历史\\s+(?:继续|继续展开)$/u"
+      },
+      {
+        "category": "explicit-command",
+        "sha256": "2ca0a0b538ed",
+        "preview": "/^\\/历史\\s+继续列表$/u"
+      },
+      {
+        "category": "explicit-command",
+        "sha256": "375d0979d07a",
+        "preview": "/^\\/历史\\s+搜索\\s+(.+)$/u"
+      },
+      {
+        "category": "explicit-command",
+        "sha256": "7913f57b6e2b",
+        "preview": "/^\\/历史\\s+展开(?:\\s*第?\\s*)?([0-9]+)\\s*(?:个|条)?$/u"
+      },
+      {
+        "category": "explicit-command",
+        "sha256": "7d142aea7d83",
+        "preview": "/^\\/历史(?:\\s+(?:今天|(昨天)|(20[0-9]{2}-[0-9]{2}-[0-9]{2})))?(?:(下午)|(上午))..."
+      }
+    ],
+    "src/memory/memory.ts": [
+      {
+        "category": "explicit-command",
+        "sha256": "2b7a7907ba9c",
+        "preview": "/^\\/偏好\\s+(?:忘记|忘掉)\\s+([\\s\\S]+)$/u"
+      },
+      {
+        "category": "explicit-command",
+        "sha256": "53216565bf68",
+        "preview": "/^\\/历史\\s+删除\\s+(m-[a-f0-9]{24})$/u"
+      },
+      {
+        "category": "explicit-command",
+        "sha256": "b20aace22e1f",
+        "preview": "/^\\/偏好\\s+(?:新建|添加)\\s+([\\s\\S]+)$/u"
+      },
+      {
+        "category": "explicit-command",
+        "sha256": "bd3a3c6d5651",
+        "preview": "/^\\/偏好\\s+更新\\s+(\\S+)\\s+([\\s\\S]+)$/u"
+      }
+    ]
+  }
 }

@@ -63,7 +63,7 @@ function explicitPromptCache(config: ModelConfig): boolean {
     && /^gpt-(?:6(?:[.-]|$)|5\.(?:[6-9]|[1-9]\d))/u.test(config.model);
 }
 
-export function groundedMessages(question: string, evidence: readonly Evidence[], context?: AgentContext) {
+function groundedMessages(question: string, evidence: readonly Evidence[], context?: AgentContext) {
   if (question.length > 4000 || evidence.length > SEARCH_BUDGET.evidenceCount || evidence.some(item => item.text.length > SEARCH_BUDGET.excerptChars || item.title.length > 200 || item.locator.length > 300 || item.id.length > 100) || evidence.reduce((size, item) => size + item.text.length, 0) > SEARCH_BUDGET.evidenceChars) throw new Error('Model request exceeds context limit');
   const preferences = z.array(preferenceSchema).max(16).parse(context?.preferences ?? []);
   const recalled = z.array(recallHitSchema).max(SEARCH_BUDGET.recalledCount).parse(context?.recalled ?? []);
@@ -80,7 +80,7 @@ export function groundedMessages(question: string, evidence: readonly Evidence[]
   ] as const;
 }
 
-export function classifyFormatFailure(error: unknown): FailureDetail | undefined {
+function classifyFormatFailure(error: unknown): FailureDetail | undefined {
   if (ToolChoiceViolationError.isInstance(error)) return { kind: 'format', code: 'invalid-action' };
   if (NoOutputGeneratedError.isInstance(error)) return { kind: 'format', code: 'no-output' };
   if (error instanceof SyntaxError) return { kind: 'format', code: 'invalid-json' };
@@ -88,7 +88,7 @@ export function classifyFormatFailure(error: unknown): FailureDetail | undefined
   return undefined;
 }
 
-export async function boundedJson(response: Response, maxBytes = 1024 * 1024): Promise<unknown> {
+async function boundedJson(response: Response, maxBytes = 1024 * 1024): Promise<unknown> {
   if (!response.ok) {
     void response.body?.cancel().catch(() => undefined);
     throw new ModelFailureError({ kind: 'request', code: 'http', httpStatus: response.status });
@@ -473,7 +473,7 @@ export class CommandCodeModel implements AgentAnswerModel {
   }
 }
 
-export function normalizeModelJson(raw: string): string {
+function normalizeModelJson(raw: string): string {
   const content = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
   const repeated = content.match(/^(\{[^{}]*\})(?:\s*\1)+$/s);
   return repeated?.[1] ?? content;

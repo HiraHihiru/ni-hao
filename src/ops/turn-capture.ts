@@ -34,13 +34,13 @@ export type TurnOutcome = z.infer<typeof outcomeSchema>;
 const bodySchema = z.object({ schemaVersion: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8), z.literal(9), z.literal(10), z.literal(11)]), runId: z.uuid(), replayOf: z.uuid().optional(), revision: z.string().regex(/^[a-f0-9]{64}$/), question: z.object({ key: z.string(), group: z.string(), messageId: z.string(), senderId: z.string().optional(), text: z.string() }).strict(), selfId: z.string(), provenance: z.enum(['incoming', 'recovery']), agent: z.boolean(), supplement: z.boolean(), complete: z.boolean(), incompleteReason: z.string().optional(), replayable: z.boolean(), replayReason: z.string().optional(), promptIdentity: z.string().max(200).optional(), modelInfo: z.object({ provider: z.string().max(80), configuredModel: z.string().max(200) }).strict().optional(), memoryTime: z.number().int().nonnegative().optional(), commitTime: z.number().int().nonnegative().optional(), memoryBefore: memorySnapshotSchema.optional(), memoryAfter: memorySnapshotSchema.optional(), conversation: conversationSchema.optional(), afterConversation: conversationSchema.optional(), entries: z.array(entrySchema).max(MAX_ENTRIES), observations: z.array(z.unknown()).max(MAX_ENTRIES), outcome: outcomeSchema.optional() }).strict();
 export type CaptureBody = z.infer<typeof bodySchema>;
 
-export function sourceRevision(): string {
+function sourceRevision(): string {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const files = readdirSync(root, { recursive: true }).map(name => String(name).replace(/\\/g, '/')).filter(name => name.endsWith('.ts')).sort();
   return hash(files.map(name => `${name}\0${readFileSync(join(root, name), 'utf8').replace(/\r\n/g, '\n')}`).join('\0') + readFileSync(join(root, '../package-lock.json'), 'utf8').replace(/\r\n/g, '\n'));
 }
 
-export function loopbackEndpoint(value: string): string {
+function loopbackEndpoint(value: string): string {
   const url = new URL(value);
   if (url.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(url.hostname) || !url.port || url.pathname !== '/v1/traces' || url.username || url.password || url.search || url.hash || url.href !== value) throw new Error('Trace endpoint requires an explicit literal loopback HTTP port and /v1/traces');
   return value;
@@ -210,7 +210,7 @@ class PrivateExportAgent extends Agent {
   }
   close(): void { this.closed = true; for (const socket of this.activeSockets) socket.destroy(); this.destroy(); }
 }
-export class CaptureManager {
+class CaptureManager {
   directory: string;
   provider: BasicTracerProvider;
   integration: OpenTelemetry;

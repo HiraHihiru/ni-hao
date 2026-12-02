@@ -4,7 +4,7 @@ import { groupScope, type RuntimeDiagnosticSnapshot } from '../agent/domain.ts';
 import { databaseIdentity, KnowledgeStore } from '../knowledge/store.ts';
 import { observeProcessIdentity, type ProcessIdentityObservation } from './process-identity.ts';
 
-export function classifyRuntime(snapshot: RuntimeDiagnosticSnapshot | undefined, databaseMatches: boolean, alive: boolean | undefined, observation: ProcessIdentityObservation | null, now: number) {
+function classifyRuntime(snapshot: RuntimeDiagnosticSnapshot | undefined, databaseMatches: boolean, alive: boolean | undefined, observation: ProcessIdentityObservation | null, now: number) {
   const valid = databaseMatches ? snapshot : undefined;
   const heartbeatAgeMs = valid ? now - valid.heartbeatAt : null;
   let runtimeStatus = 'not-recorded';
@@ -24,7 +24,16 @@ function processAlive(pid: number): boolean | undefined {
   catch (error) { return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ESRCH' ? false : undefined; }
 }
 
-export function diagnose(database: string, scope: string, messageId: string) {
+export function diagnose(
+  database: string,
+  scope: string,
+  messageId: string,
+  deps?: {
+    now?: () => number;
+    processAlive?: (pid: number) => boolean | undefined;
+    observeProcessIdentity?: (pid: number) => ProcessIdentityObservation | null;
+  },
+) {
   const filename = resolve(database);
   if (!existsSync(filename)) return { status: 'not-recorded', runtimeStatus: 'not-recorded', process: 'unknown', heartbeatAgeMs: null, connection: 'unknown', lifecycle: 'unknown', ledgerState: null, stages: [], processObservation: null };
   const store = new KnowledgeStore(filename, { readonly: true });
@@ -32,9 +41,9 @@ export function diagnose(database: string, scope: string, messageId: string) {
     if (!store.hasMessageLedger()) return { status: 'not-recorded', runtimeStatus: 'schema-incomplete', process: 'unknown', heartbeatAgeMs: null, connection: 'unknown', lastConnection: 'unknown', lifecycle: 'unknown', ledgerState: null, attempts: null, stages: [], processObservation: null, runtime: null };
     const snapshot = store.runtimeSnapshot();
     const valid = snapshot?.databasePathHash === databaseIdentity(filename) ? snapshot : undefined;
-    const now = Date.now();
-    const pidAlive = valid ? processAlive(valid.pid) : undefined;
-    const processObservation = pidAlive && valid ? observeProcessIdentity(valid.pid) : null;
+    const now = (deps?.now ?? Date.now)();
+    const pidAlive = valid ? (deps?.processAlive ?? processAlive)(valid.pid) : undefined;
+    const processObservation = pidAlive && valid ? (deps?.observeProcessIdentity ?? observeProcessIdentity)(valid.pid) : null;
     const { runtimeStatus, heartbeatAgeMs, process: processStatus, connection } = classifyRuntime(snapshot, !!valid, pidAlive, processObservation, now);
     const group = groupScope(scope);
     const message = store.messageRecord(group, messageId);

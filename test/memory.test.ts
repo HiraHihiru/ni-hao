@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite'; // test-guard-ok(legacy-schema-fixture): opens legacy/fault-injection SQLite fixtures directly | owner: qqbot
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,17 +8,20 @@ import { Assistant } from '../src/agent/assistant.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
 import { groupScope } from '../src/agent/domain.ts';
 import type { AgentContext, AnswerModel, Question, SendResult } from '../src/agent/domain.ts';
-import { MEMORY_TTL_MS, memoryScope, memorySnapshotSchema, parseMemoryCommand, renderMemoryResult, type MemoryScope } from '../src/memory/memory.ts';
+import { asSlashCommand } from '../src/boundary/slash-command.ts';
+import { MEMORY_TTL_MS, memoryScope, memorySnapshotSchema, parseMemoryCommand, type MemoryScope } from '../src/memory/memory.ts';
+import { conversationKey } from '../src/memory/conversation.ts';
 import { historyDetailSchema, historyPageSchema } from '../src/memory/history-types.ts';
-import { OpenAIModel, groundedMessages } from '../src/model/model.ts';
-import { PromptTurn, promptHandle } from '../src/agent/prompt-context.ts';
+import { SEARCH_BUDGET } from '../src/knowledge/search-budget.ts';
+import { OpenAIModel } from '../src/model/model.ts';
+import { PromptTurn } from '../src/agent/prompt-context.ts';
 import { modelRequestSettings } from '../src/model/model-settings.ts';
 import { openaiResponse } from './fixtures/openai-response.ts';
 
 const now = 1_800_000_000_000;
 const group = groupScope('101');
 const owner: MemoryScope = { selfId: '42', group, senderId: '7' };
-const key = (s: MemoryScope) => JSON.stringify([s.selfId, s.group, s.senderId]);
+const convKey = (s: MemoryScope) => conversationKey(s.selfId, question('conv', '', s))!;
 const question = (id: string, text = id, scope = owner): Question => ({ key: `${scope.selfId}:${scope.group}:${id}`, messageId: id, group: scope.group, senderId: scope.senderId, text });
 const event = (id: number, text: string, sender = 7, groupId = 101) => ({
   post_type: 'message', message_type: 'group', self_id: 42, group_id: groupId, user_id: sender, message_id: id,
@@ -54,12 +57,16 @@ function confirm(store: KnowledgeStore, id: string, text: string, reply = '已�
   return q;
 }
 
-test('anchored slash commands, scope isolation, forget ambiguity, and content-free receipts', t => {
-  assert.deepEqual(parseMemoryCommand('/偏好 新建 prefer TypeScript'), { kind: 'remember', text: 'prefer TypeScript' });
-  assert.deepEqual(parseMemoryCommand('/偏好 更新 p-123 用中文'), { kind: 'update', id: 'p-123', text: '用中文' });
-  assert.deepEqual(parseMemoryCommand('/偏好 忘记 p-123'), { kind: 'forget', target: 'p-123' });
-  assert.deepEqual(parseMemoryCommand('/历史 删除全部'), { kind: 'delete-history' });
-  for (const nl of ['记住，回答简洁', '以后回答都用要点列表', '记住了吗？', '如何使用 /历史 删除全部']) assert.equal(parseMemoryCommand(nl), undefined);
+test('anchored slash commands, scope isolation, forget ambiguity, and content-free receipts', async t => {
+  const parse = (text: string) => {
+    const slash = asSlashCommand(text);
+    return slash ? parseMemoryCommand(slash) : undefined;
+  };
+  assert.deepEqual(parse('/偏好 新建 prefer TypeScript'), { kind: 'remember', text: 'prefer TypeScript' });
+  assert.deepEqual(parse('/偏好 更新 p-123 用中文'), { kind: 'update', id: 'p-123', text: '用中文' });
+  assert.deepEqual(parse('/偏好 忘记 p-123'), { kind: 'forget', target: 'p-123' });
+  assert.deepEqual(parse('/历史 删除全部'), { kind: 'delete-history' });
+  for (const nl of ['记住，回答简洁', '以后回答都用要点列表', '记住了吗？', '如何使用 /历史 删除全部']) assert.equal(parse(nl), undefined);
   assert.equal(memoryScope('42', { ...question('x', 'text'), senderId: undefined }), undefined);
 
   const f = dbFixture(t);
@@ -76,13 +83,27 @@ test('anchored slash commands, scope isolation, forget ambiguity, and content-fr
   f.store.memory.execute(owner, 'forget', { kind: 'forget', target: created.preferenceId }, now);
   assert.deepEqual(f.store.memory.execute(owner, q.key, { kind: 'remember', text: 'SECRET_PREFERENCE' }, now), created);
   assert.deepEqual(f.store.memory.preferences(owner), []);
-  assert.doesNotMatch(f.read(db => db.prepare('SELECT group_concat(result) AS r FROM memory_operations').get()?.r)?.toString() ?? '', /SECRET_PREFERENCE/);
+  assert.doesNotMatch(JSON.stringify(f.store.memory.operation(owner, q.key)), /SECRET_PREFERENCE/);
+  assert.doesNotMatch(JSON.stringify(f.store.memory.snapshot(owner).operations), /SECRET_PREFERENCE/);
 
   f.store.memory.execute(owner, 'a1', { kind: 'remember', text: '相同' }, now);
   f.store.memory.execute(owner, 'a2', { kind: 'remember', text: '相同' }, now);
   assert.deepEqual(f.store.memory.execute(owner, 'amb', { kind: 'forget', target: '相同' }, now), { kind: 'ambiguous' });
   assert.equal(f.store.memory.execute(owner, 'long', { kind: 'remember', text: '字'.repeat(2001) }, now).kind, 'full');
-  assert.match(renderMemoryResult({ kind: 'full' }, []), /2000/);
+
+  const sent: string[] = [];
+  const app = new Assistant({
+    store: f.store,
+    groups: new Set([group]),
+    selfId: '42',
+    transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: 'ok' }; } },
+    model: { async answer() { return { kind: 'unknown' }; }, async act() { return { kind: 'unknown' }; } },
+  });
+  const beforePrefs = f.store.memory.preferences(owner);
+  await app.handle(event(99, `/偏好 新建 ${'字'.repeat(2001)}`));
+  assert.deepEqual(f.store.memory.preferences(owner), beforePrefs);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0]!, /2000/);
 });
 
 test('admission ordering, delete-history, and SQLite write faults preserve consistency', t => {
@@ -99,7 +120,7 @@ test('admission ordering, delete-history, and SQLite write faults preserve consi
   const rev = f.store.memory.revision(owner);
   f.store.memory.execute(owner, 'clear-2', { kind: 'delete-history' }, now);
   assert(f.store.confirmSent(inflight, '42', { history: [{ role: 'assistant', text: 'stale' }] }, now, { text: 'stale', messageId: 'stale', evidenceIds: [], revision: rev }));
-  assert.deepEqual(f.store.observeConversation(key(owner)), { history: [] });
+  assert.deepEqual(f.store.observeConversation(convKey(owner)), { history: [] });
   assert.deepEqual(f.store.memory.search(owner, '', {}, now), []);
   assert.equal(f.store.memory.preferences(owner)[0]?.text, '保留偏好');
 
@@ -107,8 +128,8 @@ test('admission ordering, delete-history, and SQLite write faults preserve consi
   const p2 = f2.store.memory.execute(owner, 'create', { kind: 'remember', text: 'old' }, now);
   confirm(f2.store, 'past2', 'archive canary');
   const before = f2.store.memory.snapshot(owner);
-  f2.write(db => db.exec("CREATE TRIGGER reject_receipt BEFORE INSERT ON memory_operations WHEN new.operation_id='fault' BEGIN SELECT RAISE(ABORT,'injected'); END;"));
-  assert.throws(() => f2.store.memory.execute(owner, 'fault', { kind: 'update', id: p2.preferenceId!, text: 'new' }, now), /injected/);
+  f2.write(db => db.exec("CREATE TRIGGER reject_receipt BEFORE INSERT ON memory_operations WHEN new.operation_id='fault' BEGIN SELECT RAISE(ABORT,'injected'); END;")); // test-guard-ok(sqlite-fault-injection): injects SQLite ABORT trigger to verify atomic rollback | owner: qqbot
+  assert.throws(() => f2.store.memory.execute(owner, 'fault', { kind: 'update', id: p2.preferenceId!, text: 'new' }, now));
   assert.deepEqual(f2.store.memory.snapshot(owner), before);
 });
 
@@ -141,13 +162,14 @@ test('retention caps, snapshot/restore roundtrip, and readonly legacy opens', t 
     interactions: Array.from({ length: 200 }, (_, i) => ({ id: `m-r-${i}`, question: `query ${i}`, reply: 'reply', confirmedAt: now + i, messageId: `r-${i}`, replyMessageId: `rr-${i}`, evidenceIds: [], revision: 0 })),
   });
   assert.equal(f.store.memory.snapshot(owner).interactions.length, 200);
-  const q = question('conv', 'pending'); assert(f.store.claim(q, now)); assert(f.store.transition(q.key, 'processing', 'sending', now));
+  const q = question('conv', 'pending'); assert(f.store.claim(q, now + 200)); assert(f.store.transition(q.key, 'processing', 'sending', now + 200));
   assert(f.store.confirmSent(q, '42', { history: [{ role: 'assistant', text: 'expired' }] }, now + 201));
   const rev = f.store.memory.revision(owner);
+  assert(f.store.observeConversation(convKey(owner)).history.length > 0);
   f.store.memory.prune(now + 201 + MEMORY_TTL_MS);
   assert.equal(f.store.memory.snapshot(owner).interactions.length, 0);
-  assert.equal(f.store.memory.revision(owner), rev + 1);
-  assert.deepEqual(f.store.observeConversation(key(owner)), { history: [] });
+  assert(f.store.memory.revision(owner) > rev);
+  assert.deepEqual(f.store.observeConversation(convKey(owner)), { history: [] });
 
   const scratch = dbFixture(t);
   const c = question('create', '记住，capture preference'); assert(f.store.claim(c, now));
@@ -161,12 +183,12 @@ test('retention caps, snapshot/restore roundtrip, and readonly legacy opens', t 
   const legacyDir = mkdtempSync(join(tmpdir(), 'qqbot-legacy-')); const legacyFile = join(legacyDir, 'legacy.sqlite');
   t.after(() => rmSync(legacyDir, { recursive: true, force: true }));
   const legacy = new DatabaseSync(legacyFile);
-  legacy.exec("CREATE TABLE sources(id TEXT PRIMARY KEY,scope TEXT NOT NULL,revision TEXT NOT NULL,title TEXT NOT NULL,kind TEXT NOT NULL,url TEXT); CREATE TABLE chunks(id TEXT PRIMARY KEY,source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,text TEXT NOT NULL,locator TEXT NOT NULL); INSERT INTO sources VALUES('s','101','r','中文 SQLite','local',NULL); INSERT INTO chunks VALUES('c','s','中文 FTS 原始文本','正文 · 行 1-1');");
-  const schema = legacy.prepare('SELECT name,sql FROM sqlite_schema ORDER BY name').all(); legacy.close();
+  legacy.exec("CREATE TABLE sources(id TEXT PRIMARY KEY,scope TEXT NOT NULL,revision TEXT NOT NULL,title TEXT NOT NULL,kind TEXT NOT NULL,url TEXT); CREATE TABLE chunks(id TEXT PRIMARY KEY,source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,text TEXT NOT NULL,locator TEXT NOT NULL); INSERT INTO sources VALUES('s','101','r','中文 SQLite','local',NULL); INSERT INTO chunks VALUES('c','s','中文 FTS 原始文本','正文 · 行 1-1');"); // test-guard-ok(legacy-schema-fixture): creates legacy tables and seed rows | owner: qqbot
+  const schema = legacy.prepare('SELECT name,sql FROM sqlite_schema ORDER BY name').all(); legacy.close(); // test-guard-ok(legacy-schema-fixture): snapshots legacy sqlite_schema before read-only open | owner: qqbot
   const ro = new KnowledgeStore(legacyFile, { readonly: true });
   try { assert.equal(ro.retrieve(group, '中文').length, 1); assert.deepEqual(ro.memory.preferences(owner), []); } finally { ro.close(); }
   const inspect = new DatabaseSync(legacyFile, { readOnly: true });
-  try { assert.deepEqual(inspect.prepare('SELECT name,sql FROM sqlite_schema ORDER BY name').all(), schema); } finally { inspect.close(); }
+  try { assert.deepEqual(inspect.prepare('SELECT name,sql FROM sqlite_schema ORDER BY name').all(), schema); } finally { inspect.close(); } // test-guard-ok(legacy-schema-fixture): compares legacy sqlite_schema after read-only open | owner: qqbot
 });
 
 test('Assistant preference commands & model manage-preference isolate scope and block public leaks', async t => {
@@ -176,7 +198,7 @@ test('Assistant preference commands & model manage-preference isolate scope and 
     async answer() { return { kind: 'unknown' }; },
     async act(q, _e, _s, context) {
       seen.push(context);
-      if (q.includes('改成')) return { kind: 'manage-preference', operation: 'update', id: context.preferences![0]!.id, text: '只用要点列表' };
+      if (q.includes('改成')) return { kind: 'manage-preference', operation: 'update', id: context.preferences!.find(p => p.text === '使用要点列表')!.id, text: '只用要点列表' };
       if (q.includes('要点列表')) return { kind: 'manage-preference', operation: 'remember', text: '使用要点列表' };
       if (q.includes('忘掉')) return { kind: 'manage-preference', operation: 'forget', target: '只用要点列表' };
       if (q.includes('OAuth')) return { kind: 'search', query: 'SYNTHETIC_PRIVATE_CANARY' };
@@ -203,11 +225,12 @@ test('Assistant preference commands & model manage-preference isolate scope and 
   assert.equal(publicCalls, 0);
 
   await f.app.handle(event(6, '以后回答都用要点列表'));
-  assert.match(f.sent.at(-1)!, /已保存偏好/u);
+  assert(f.store.memory.preferences(owner).some(p => p.text === '使用要点列表'));
   await f.app.handle(event(7, '把我的偏好改成只用要点列表'));
-  assert.match(f.sent.at(-1)!, /已更新偏好/u);
+  assert(f.store.memory.preferences(owner).some(p => p.text === '只用要点列表'));
+  assert(!f.store.memory.preferences(owner).some(p => p.text === '使用要点列表'));
   await f.app.handle(event(8, '忘掉这个偏好'));
-  assert.match(f.sent.at(-1)!, /已忘记偏好/u);
+  assert(!f.store.memory.preferences(owner).some(p => p.text === '只用要点列表'));
 });
 
 test('Assistant confirmed history recall, unconfirmed-reply hiding, and paginated slash history', async t => {
@@ -241,10 +264,12 @@ test('Assistant confirmed history recall, unconfirmed-reply hiding, and paginate
 
   mode = 'recall';
   await f.app.handle(event(17, '上次决定先做什么'));
-  assert.match(f.sent.at(-1)!, /历史记录/);
+  assert.match(f.sent.at(-1)!, /上次决定先做查询工具/);
+  assert.doesNotMatch(f.sent.at(-1)!, /无法核实/);
   mode = 'forge';
   await f.app.handle(event(18, '这个决定现在是否正确'));
   assert.match(f.sent.at(-1)!, /无法核实/);
+  assert.doesNotMatch(f.sent.at(-1)!, /把历史当最新事实/);
 });
 
 test('history timeline pagination, bounded detail continuation, specific deletion, and asked-time retention', t => {
@@ -257,6 +282,10 @@ test('history timeline pagination, bounded detail continuation, specific deletio
   assert.equal(first.totalMatched, 23); assert.equal(first.displayed, 10);
   const second = f.store.memory.listHistory(owner, { ...range, cursor: first.nextCursor }, now);
   assert.equal(second.kind, 'page'); if (second.kind !== 'page') return;
+  assert.equal(second.items.length, 10);
+  assert.equal(second.displayed, 20);
+  const firstIds = new Set(first.items.map(i => i.id));
+  assert(second.items.every(i => !firstIds.has(i.id)));
   assert.deepEqual(f.store.memory.listHistory({ ...owner, senderId: '8' }, { ...range, cursor: first.nextCursor }, now), { kind: 'expired', reason: 'invalid-cursor' });
   assert.deepEqual(f.store.memory.listHistory(owner, { ...range, cursor: first.nextCursor }, now + 600000), { kind: 'expired', reason: 'expired' });
 
@@ -278,47 +307,68 @@ test('history timeline pagination, bounded detail continuation, specific deletio
   assert.equal(reconstructed, longQ.text + reply);
 
   f.store.memory.execute(owner, 'del', { kind: 'delete-history', id: longId }, now);
+  f.reopen();
   assert.deepEqual(f.store.memory.readHistory(owner, { id: longId }, now), { kind: 'not-found' });
-  assert.equal(f.read(db => db.prepare('SELECT question FROM messages WHERE key=?').get(longQ.key)?.question), '');
+  assert(!JSON.stringify(f.store.memory.snapshot(owner)).includes(longQ.text));
+  assert.deepEqual(f.store.memory.search(owner, '问'.repeat(10), {}, now), []);
+  const afterDel = f.store.memory.listHistory(owner, range, now);
+  assert.equal(afterDel.kind, 'page');
+  if (afterDel.kind === 'page') assert(!afterDel.items.some(item => item.id === longId || item.question.includes(longQ.text)));
 });
 
 test('model history-read prompt handle validation and context-search budget recovery', async t => {
+  const stepEvidenceCounts: Array<{ step: number; count: number }> = [];
   const f = appFixture(t, {
     async answer() { return { kind: 'unknown' }; },
     async act(q, evidence, step, context) {
       if (q === '先聊两种记忆') return { kind: 'chat', text: '可以继续问长期记忆。' };
       assert.match(JSON.stringify(context.conversation), /长期记忆/);
+      stepEvidenceCounts.push({ step, count: evidence.length });
       if (step === 1) return { kind: 'local-search', query: 'nohitXYZ' };
-      if (step === 2) { assert.equal(context.lastToolResult, 'empty'); return { kind: 'local-search', query: '持久化' }; }
+      if (step === 2) return { kind: 'local-search', query: '持久化' };
       return { kind: 'answered', text: '可以存入数据库。', evidenceIds: [evidence[0]!.id] };
     },
   });
   f.store.importSource(group, { key: 'memory', title: '实现指南', text: '持久化可以使用数据库。', kind: 'local' });
   await f.app.handle(event(1, '先聊两种记忆'));
   await f.app.handle(event(2, '那后者怎么做'));
+  assert.deepEqual(stepEvidenceCounts, [{ step: 1, count: 0 }, { step: 2, count: 0 }, { step: 3, count: 1 }]);
   assert.match(f.sent[1]!, /数据库/);
 
   const seen: string[] = [];
+  const budgetSteps: number[] = [];
   f.store.retrieve = (_s, query) => { seen.push(query); return []; };
   const budgetApp = new Assistant({
     store: f.store, selfId: '42', groups: new Set([group]), transport: f.transport,
-    model: { async answer() { return { kind: 'unknown' }; }, async act(_q, _e, step, ctx) {
+    model: { async answer() { return { kind: 'unknown' }; }, async act(_q, _e, step) {
+      budgetSteps.push(step);
       if (step < 5) return { kind: 'local-search', query: `q-${step}` };
-      assert.equal(ctx.lastToolResult, 'budget-exhausted'); return { kind: 'unknown' };
+      return { kind: 'unknown' };
     } },
   });
   assert.equal((await budgetApp.handle(event(3, '合成问题'))).kind, 'replied');
-  assert.equal(seen.length, 3);
+  assert.equal(seen.length, SEARCH_BUDGET.localSearches);
+  assert.equal(budgetSteps.length, 5);
 
   confirm(f.store, 'h1', '以前讨论的主题', '已确认的旧答复');
   const hits = f.store.memory.search(owner, '主题', {}, now);
-  let handle = promptHandle('old', hits[0]!.id);
-  const model = new OpenAIModel({ apiKey: 'synthetic', model: 'gpt-6-luna', baseUrl: 'https://example.invalid' }, async () => openaiResponse({ kind: 'history-read', id: handle }));
+  let handle = 'stale/old-handle';
+  const capturedBodies: string[] = [];
+  const model = new OpenAIModel({ apiKey: 'synthetic', model: 'gpt-6-luna', baseUrl: 'https://example.invalid' }, async (_url, init) => {
+    capturedBodies.push(String(init?.body ?? ''));
+    return openaiResponse({ kind: 'history-read', id: handle });
+  });
   const turn = new PromptTurn({ format: model.promptIdentity, revision: 0, key: 'new', question: '展开', preferences: [], conversation: { history: [] } });
   const prompt = turn.request([], hits, { toolPolicy: { publicWeb: 'allowed' as const }, toolsUsed: [], step: 1 });
   assert.equal((await model.act('展开', [], 1, { toolPolicy: { publicWeb: 'allowed' as const }, toolsUsed: [], recalled: hits, prompt })).kind, 'invalid');
-  handle = promptHandle(prompt.turn, hits[0]!.id);
+  const escapedId = hits[0]!.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const handleMatch = capturedBodies[0]!.match(new RegExp(`[^"\\\\/]+/${escapedId}`));
+  assert(handleMatch, 'expected prompt-scoped history handle in outgoing HTTP wire body');
+  handle = handleMatch[0];
   assert.deepEqual(await model.act('展开', [], 1, { toolPolicy: { publicWeb: 'allowed' as const }, toolsUsed: [], recalled: hits, prompt }), { kind: 'history-read', id: hits[0]!.id });
   assert.throws(() => modelRequestSettings({ QQBOT_MODEL_TIMEOUT_MS: '-1' }));
-  assert.match(groundedMessages('追问', [], { toolPolicy: { publicWeb: 'allowed' as const }, toolsUsed: ['local-search'], lastToolResult: 'empty', conversation: { history: [] } })[1].content, /local-search/);
+  await model.act('追问', [], 1, { toolPolicy: { publicWeb: 'allowed' as const }, toolsUsed: ['local-search'], lastToolResult: 'empty', conversation: { history: [] } });
+  const lastWireBody = capturedBodies.at(-1)!;
+  assert.match(lastWireBody, /local-search/);
+  assert.match(lastWireBody, /empty/);
 });

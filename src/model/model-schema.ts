@@ -1,11 +1,12 @@
 import { z } from 'zod';
+import { hasInternalOrHostLeakSyntax } from '../boundary/syntax-guard.ts';
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
 
 const replyFormatSchema = z.enum(['plain', 'raw']).optional().describe('plain (default) strips decorative Markdown headings and bold for QQ chat; set raw only when the user explicitly requests raw Markdown or verbatim literal output.');
 
-const noLinksOrPaths = (value: string) => !/\b[a-z][a-z0-9+.-]*:\/\/|mailto:|www\.|(?:[A-Za-z]:[\\/]|\\\\)|~\/[^\s]+|(?:^|[\s（(【「])\/[A-Za-z0-9._-]+\/[A-Za-z0-9._/-]+|[\uE200-\uE202]|\b[a-f0-9]{16}\/[A-Za-z0-9:_-]+/i.test(value);
-const nonCitationText = z.string().trim().min(1).max(500).refine(noLinksOrPaths, { message: 'must not contain URLs, file paths, or internal markers' });
-const clarificationOptions = z.array(z.string().trim().min(1).max(160).refine(noLinksOrPaths, { message: 'must not contain URLs, file paths, or internal markers' }));
+const noInternalOrHostLeakSyntax = (value: string) => !hasInternalOrHostLeakSyntax(value);
+const nonCitationText = z.string().trim().min(1).max(500).refine(noInternalOrHostLeakSyntax, { message: 'must not contain host file paths or internal markers' });
+const clarificationOptions = z.array(z.string().trim().min(1).max(160).refine(noInternalOrHostLeakSyntax, { message: 'must not contain host file paths or internal markers' }));
 const clarificationOptionsField = clarificationOptions.max(5).superRefine((values, ctx) => {
   if (values.length === 1) ctx.addIssue({ code: 'custom', message: 'options must be empty or 2 to 5 items' });
   if (new Set(values).size !== values.length) ctx.addIssue({ code: 'custom', message: 'options must be distinct' });
@@ -28,7 +29,9 @@ export const replyChatInputSchema = z.object({
   format: replyFormatSchema,
 }).strict();
 
-export const replyUnknownInputSchema = z.object({}).strict();
+export const replyUnknownInputSchema = z.object({
+  text: nonCitationText.optional().describe('Optional concise Chinese explanation of what is missing or could not be verified.'),
+}).strict();
 
 export const replyRecalledInputSchema = z.object({
   text: z.string().trim().min(1).max(6000).describe('Summary answering what was discussed earlier, grounded in cited history.'),
@@ -56,11 +59,11 @@ const answeredSchema = z.object({ kind: z.literal('answered'), ...replyAnswerInp
 export const modelResultSchema = z.discriminatedUnion('kind', [
   answeredSchema,
   z.object({ kind: z.literal('need-more') }),
-  z.object({ kind: z.literal('unknown') }),
+  z.object({ kind: z.literal('unknown'), text: nonCitationText.optional() }),
 ]);
 
 const chatSchema = z.object({ kind: z.literal('chat'), ...replyChatInputSchema.shape }).strict();
-export const clarifySchema = z.object({ kind: z.literal('clarify'), ...replyClarifyInputSchema.shape }).strict();
+const clarifySchema = z.object({ kind: z.literal('clarify'), ...replyClarifyInputSchema.shape }).strict();
 const recalledSchema = z.object({ kind: z.literal('recalled'), ...replyRecalledInputSchema.shape }).strict();
 const contextualSchema = z.discriminatedUnion('basis', [
   z.object({ kind: z.literal('contextual'), basis: z.enum(['self', 'preferences', 'user-text', 'creative']), text: z.string().trim().min(1).max(6000), format: replyFormatSchema }).strict(),
@@ -89,7 +92,7 @@ const managePreferenceSchema = z.discriminatedUnion('operation', [
 export const agentActionSchema = z.discriminatedUnion('kind', [
   answeredSchema,
   z.object({ kind: z.literal('need-more') }),
-  z.object({ kind: z.literal('unknown') }),
+  z.object({ kind: z.literal('unknown'), text: nonCitationText.optional() }),
   chatSchema, clarifySchema, recalledSchema, contextualSchema,
   z.object({ kind: z.literal('search'), query: z.string().max(160) }),
   z.object({ kind: z.literal('local-search'), query: z.string().trim().min(1).max(500).optional() }).strict(),

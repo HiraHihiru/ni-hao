@@ -5,7 +5,7 @@ import { historyBrowserSchema } from './history-browser.ts';
 
 export const CONVERSATION_TTL_MS = 15 * 60 * 1000;
 export const CONVERSATION_CAP = 256;
-export const CONVERSATION_CHARS = 8000;
+const CONVERSATION_CHARS = 8000;
 export type ConversationTaint = 'private';
 const taintSchema = z.literal('private');
 const pendingOptions = z.array(z.string().trim().min(1).max(160));

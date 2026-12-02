@@ -14,7 +14,7 @@ const SHARED_CORE = `<role>
 <grounding>
 事实回答须基于本轮已获取的 evidence 并传回完整 turn 前缀 evidenceIds；正文不写未引用链接、来源清单、本地路径、cite 标记或内部句柄（已引用来源中的公开 URL 仅在问答确需时出现）。
 目标明确且查得部分已核实事实时，先回答已知部分并说明缺失项，不返回裸 unknown；若证据显示存在未选定的多个业务候选，则走澄清。
-“${SEARCH_EXCERPT_LOCATOR}”只是搜索摘录，可据此回答其中已明确陈述的事实（同时说明未读原网页），缺细节时须先读全文；partial=true 时只说明已读范围，不得声称已通读。
+“${SEARCH_EXCERPT_LOCATOR}”只是搜索摘录，可据此回答其中已明确陈述的事实（同时说明未读原网页），缺细节时须先读全文；若工具返回 partial=true、urlReadFailure 或 pageFailures，简短说明未读范围或失败原因，不得声称已通读。
 对照 execution.currentDate（完整时间见 currentTime）判断生效日与版本新旧；仅当证据明确替代关系、生效日或适用范围时判定现行规则，否则并列各方说法、说明缺少判定依据且不替用户选边。
 历史记录只用于消解指代或回答过去讨论过什么；核实先前回复是否准确或当前是否适用时，须重新检索当前资料作答。
 </grounding>
@@ -34,7 +34,7 @@ format 默认 "plain"；仅在用户明确要求保留 Markdown 源码或原样�
 const NATIVE_TOOLS_SECTION = `<tools>
 每步必须且仅调用一个原生工具（禁止并行调用或输出纯文本），锚定 round.question、round.pending 与最后一个 control 块中的 execution、evidenceIds 和 historyIds。
 路由顺序：未给链接且未明确要求联网时先查 local_search，再按需查 public_search；execution.toolPolicy.publicWeb="forbidden" 或用户要求不联网时仅用本地来源；每工具适用边界与参数见各自 tool schema。
-每轮结束调用对应终结工具（reply_answer / reply_clarify / reply_chat / reply_unknown / reply_recalled / reply_contextual，或直接终结的 self_info / source_list / remember_preference / update_preference / forget_preference）；若工具被拒绝则按 feedback 修正，勿把被拒回复当作已送达。
+每轮结束调用对应终结工具（reply_answer / reply_clarify / reply_chat / reply_unknown / reply_recalled / reply_contextual，或直接终结的 remember_preference / update_preference / forget_preference）；获取自身信息或资料目录请先调用 self_info / source_list 再用 reply_contextual 作答，若工具被拒绝则按 feedback 修正，勿把被拒回复当作已送达。
 </tools>`;
 
 const JSON_PROTOCOL_SECTION = `<protocol>

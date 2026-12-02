@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const sendDiagnosticSchema = z.object({
+const sendDiagnosticSchema = z.object({
   reason: z.enum(['acknowledged', 'unavailable', 'timeout', 'disconnected', 'closed', 'write-error', 'rejected', 'invalid-ack']),
   echo: z.string().regex(/^onebot-[a-z0-9]{1,16}-[a-z0-9]{1,16}$/).optional(),
   retcode: z.number().int().min(-2147483648).max(2147483647).optional(),

@@ -5,7 +5,7 @@ import { z } from 'zod';
 
 const localPath = z.string().min(1).max(1024).refine(value => isAbsolute(value) && !/^(?:\\\\|\/\/)/.test(value) && !/[\x00-\x1f]/.test(value) && !value.includes('://'), 'Expected absolute local path');
 const serviceSchema = z.object({ id: z.enum(['qq', 'napcat', 'phoenix', 'onebot']), required: z.boolean(), installRoot: localPath.optional(), executablePath: localPath.optional(), launcherPath: localPath.optional(), workingDirectory: localPath.optional(), logDirectory: localPath.optional(), qrImagePath: localPath.optional(), storageDirectory: localPath.optional(), probe: z.object({ kind: z.literal('tcp'), host: z.enum(['127.0.0.1', '::1']), port: z.number().int().min(1).max(65535) }).strict().optional() }).strict();
-export const serviceInventorySchema = z.object({ schemaVersion: z.literal(1), services: z.array(serviceSchema).min(1).max(4) }).strict().refine(value => new Set(value.services.map(service => service.id)).size === value.services.length, 'Duplicate service');
+const serviceInventorySchema = z.object({ schemaVersion: z.literal(1), services: z.array(serviceSchema).min(1).max(4) }).strict().refine(value => new Set(value.services.map(service => service.id)).size === value.services.length, 'Duplicate service');
 
 function probe(host: string, port: number): Promise<'reachable' | 'unreachable'> {
   return new Promise(resolve => {

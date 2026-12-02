@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "maxTotal": 0,
+  "files": {},
+  "exemptions": {
+    "test/diagnostics.test.ts": [
+      {
+        "sha256": "5f0da3149a0e",
+        "category": "legacy-schema-fixture",
+        "rule": "no-raw-sqlite-sql",
+        "preview": "ldb.exec(\"CREATE TABLE messages(key TEXT PRIMARY KEY,scope TEXT,messa...",
+        "owner": "qqbot",
+        "reason": "creates legacy messages table fixture"
+      },
+      {
+        "sha256": "c9ab23455f1c",
+        "category": "legacy-schema-fixture",
+        "rule": "no-raw-sqlite-import",
+        "preview": "import { backup, DatabaseSync } from 'node:sqlite';",
+        "owner": "qqbot",
+        "reason": "creates legacy SQLite schema fixture for read-only diagnostics"
+      },
+      {
+        "sha256": "d3bf4c9b1e26",
+        "category": "legacy-schema-fixture",
+        "rule": "no-raw-sqlite-sql",
+        "preview": "ldb.exec(\"CREATE TABLE message_diagnostics(message_key TEXT,sequence ...",
+        "owner": "qqbot",
+        "reason": "creates legacy message_diagnostics table fixture"
+      }
+    ],
+    "test/memory.test.ts": [
+      {
+        "sha256": "39fa384dadd0",
+        "category": "legacy-schema-fixture",
+        "rule": "no-raw-sqlite-sql",
+        "preview": "legacy.exec(\"CREATE TABLE sources(id TEXT PRIMARY KEY,scope TEXT NOT ...",
+        "owner": "qqbot",
+        "reason": "creates legacy tables and seed rows"
+      },
+      {
+        "sha256": "5d5022da452f",
+        "category": "sqlite-fault-injection",
+        "rule": "no-raw-sqlite-sql",
+        "preview": "db.exec(\"CREATE TRIGGER reject_receipt BEFORE INSERT ON memory_operat...",
+        "owner": "qqbot",
+        "reason": "injects SQLite ABORT trigger to verify atomic rollback"
+      },
+      {
+        "sha256": "699b2a162ef9",
+        "category": "legacy-schema-fixture",
+        "rule": "no-raw-sqlite-sql",
+        "preview": "legacy.prepare('SELECT name,sql FROM sqlite_schema ORDER BY name')",
+        "owner": "qqbot",
+        "reason": "snapshots legacy sqlite_schema before read-only open"
+      },
+      {
+        "sha256": "699b2a162ef9",
+        "category": "legacy-schema-fixture",
+        "rule": "no-raw-sqlite-sql",
+        "preview": "inspect.prepare('SELECT name,sql FROM sqlite_schema ORDER BY name')",
+        "owner": "qqbot",
+        "reason": "compares legacy sqlite_schema after read-only open"
+      },
+      {
+        "sha256": "c9ab23455f1c",
+        "category": "legacy-schema-fixture",
+        "rule": "no-raw-sqlite-import",
+        "preview": "import { DatabaseSync } from 'node:sqlite';",
+        "owner": "qqbot",
+        "reason": "opens legacy/fault-injection SQLite fixtures directly"
+      }
+    ]
+  }
+}

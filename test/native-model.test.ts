@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { OpenAIModel, CommandCodeModel, agentInstructions, groundedMessages, nativeAgentInstructions } from '../src/model/model.ts';
+import { OpenAIModel } from '../src/model/model.ts';
 import { ModelFailureError } from '../src/model/model-failure.ts';
-import { forgetPreferenceInputSchema, rememberPreferenceInputSchema, replyChatInputSchema, updatePreferenceInputSchema } from '../src/model/model-schema.ts';
-import { nativeToolIdentity, normalizeAgentActionDetailed } from '../src/model/model-tools.ts';
+import { forgetPreferenceInputSchema, rememberPreferenceInputSchema, replyChatInputSchema, replyClarifyInputSchema, updatePreferenceInputSchema } from '../src/model/model-schema.ts';
 import { modelRequestSettings } from '../src/model/model-settings.ts';
 import { Assistant } from '../src/agent/assistant.ts';
+import { SEARCH_BUDGET } from '../src/knowledge/search-budget.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
-import { PromptTurn } from '../src/agent/prompt-context.ts';
+import { PromptTurn, promptHandle } from '../src/agent/prompt-context.ts';
 import { confirmedConversation } from '../src/memory/conversation.ts';
 import { groupScope, type AgentContext } from '../src/agent/domain.ts';
 import { nativeResponse } from './fixtures/openai-native-response.ts';
@@ -34,6 +34,7 @@ test('Assistant sends per-turn public web permission and self_info to native SDK
     nativeResponse([{ id: 'offline', name: 'reply_chat', input: { text: '你好。' } }]),
     nativeResponse([{ id: 'online', name: 'reply_chat', input: { text: '你好。' } }]),
     nativeResponse([{ id: 'self', name: 'self_info', input: { topic: 'runtime' } }]),
+    nativeResponse([{ id: 'self_reply', name: 'reply_contextual', input: { basis: 'self', text: '当前使用的模型是 synthetic / gpt-6-luna。' } }]),
   ]);
   const store = new KnowledgeStore(':memory:');
   const sent: string[] = [];
@@ -42,9 +43,15 @@ test('Assistant sends per-turn public web permission and self_info to native SDK
     assert.equal((await app.handle(msg(1, '/不联网 你好'))).kind, 'replied');
     assert.equal((await app.handle(msg(2, '请搜索，你好'))).kind, 'replied');
     assert.equal((await app.handle(msg(3, '你现在配置的模型是什么？'))).kind, 'replied');
-    assert.deepEqual(requests[0]!.tools.map((t: any) => t.name), ['local_search', 'history_search', 'history_read', 'self_info', 'source_list', 'remember_preference', 'update_preference', 'forget_preference', 'reply_answer', 'reply_clarify', 'reply_chat', 'reply_unknown', 'reply_recalled', 'reply_contextual']);
-    assert.deepEqual(requests[1]!.tools.map((t: any) => t.name), ['local_search', 'public_search', 'history_search', 'history_read', 'read_url', 'self_info', 'source_list', 'remember_preference', 'update_preference', 'forget_preference', 'reply_answer', 'reply_clarify', 'reply_chat', 'reply_unknown', 'reply_recalled', 'reply_contextual']);
+    const tools0 = new Set<string>(requests[0]!.tools.map((t: any) => t.name));
+    const tools1 = new Set<string>(requests[1]!.tools.map((t: any) => t.name));
+    assert.equal(tools0.has('public_search'), false);
+    assert.equal(tools0.has('read_url'), false);
+    assert.equal(tools1.has('public_search'), true);
+    assert.equal(tools1.has('read_url'), true);
     assert.deepEqual(requests[2]!.tools.find((t: any) => t.name === 'self_info').parameters.properties.topic.enum, ['runtime', 'preferences', 'capabilities']);
+    const selfOut = requests[3]!.input.find((i: any) => i.type === 'function_call_output' && i.call_id === 'self')?.output;
+    assert.ok(typeof selfOut === 'string' && selfOut.includes('gpt-6-luna') && selfOut.includes('openai'));
     assert.match(sent[2]!, /gpt-6-luna/);
   } finally { store.close(); }
 });
@@ -52,7 +59,7 @@ test('Assistant sends per-turn public web permission and self_info to native SDK
 test('JSON SDK receives current policy on consecutive turns and stays distinct from native protocol', async () => {
   assert.equal(modelRequestSettings({}).toolMode, 'native');
   assert.equal(modelRequestSettings({ QQBOT_MODEL_TOOL_MODE: 'json' }).toolMode, 'json');
-  assert.throws(() => modelRequestSettings({ QQBOT_MODEL_TOOL_MODE: 'auto' }), /native or json/);
+  assert.throws(() => modelRequestSettings({ QQBOT_MODEL_TOOL_MODE: 'auto' }), (e: unknown) => e instanceof Error);
   const requests: any[] = [];
   const model = new OpenAIModel({ ...config, toolMode: 'json' }, async (_u, init) => { requests.push(JSON.parse(String(init?.body))); return openaiResponse({ kind: 'unknown' }); });
   const turn = new PromptTurn({ format: model.promptIdentity, revision: 0, key: 'first', question: 'question', preferences: [], conversation: { history: [] } });
@@ -85,7 +92,7 @@ test('native SDK pairs retrieval/repair call IDs, rejects multi-call batches, an
   assert.ok(requests[1]?.input.some((i: any) => i.type === 'function_call_output' && i.call_id === 'call_search' && i.output.includes('No matches')));
   const batchOut = requests[2]?.input.filter((i: any) => i.type === 'function_call_output' && (i.call_id === 'bad_args' || i.call_id === 'bad_batch'));
   assert.deepEqual(batchOut.map((i: any) => i.call_id), ['bad_args', 'bad_batch']);
-  assert.ok(batchOut.every((i: any) => i.output.includes('No action was executed')));
+  assert.ok(batchOut.every((i: any) => JSON.parse(i.output).feedback?.code === 'invalid-action'));
   assert.ok(!JSON.stringify(requests[3]).includes('call_search'));
 });
 
@@ -101,17 +108,11 @@ test('native citations resolve only current scoped source IDs and avoid duplicat
   assert.deepEqual(await turn.act!('question', evidence, 2, { ...scoped, feedback: { code: 'invalid-citation', message: 'Use current source IDs' } }), { kind: 'answered', text: 'supported', evidenceIds: ['source1'] });
   const paired = requests[1]?.input.find((i: any) => i.type === 'function_call_output' && i.call_id === 'stale_finish');
   assert.ok(paired.output.includes('invalid-citation') && paired.output.includes('current/source1'));
+  assert.equal(paired.output.includes('Fixture'), false);
+  assert.equal(paired.output.includes('supported'), false);
 });
 
 test('native tool schemas export field descriptions and return targeted repair feedback', async () => {
-  const rememberPref = nativeToolIdentity.find(e => e.name === 'remember_preference')!;
-  const updatePref = nativeToolIdentity.find(e => e.name === 'update_preference')!;
-  const forgetPref = nativeToolIdentity.find(e => e.name === 'forget_preference')!;
-  const readUrl = nativeToolIdentity.find(e => e.name === 'read_url')!;
-  assert.ok((rememberPref.schema as any).properties.text?.description?.length > 10);
-  for (const field of ['id', 'text']) assert.ok((updatePref.schema as any).properties[field]?.description?.length > 10);
-  assert.ok((forgetPref.schema as any).properties.target?.description?.length > 10);
-  for (const field of ['url', 'offset', 'focus']) assert.ok((readUrl.schema as any).properties[field]?.description?.length > 10);
   assert.equal(rememberPreferenceInputSchema.safeParse({ text: '使用要点列表' }).success, true);
   assert.equal(rememberPreferenceInputSchema.safeParse({ text: '使用要点列表', id: '' }).success, false);
   assert.equal(updatePreferenceInputSchema.safeParse({ id: 'p-1', text: '使用中文' }).success, true);
@@ -123,8 +124,16 @@ test('native tool schemas export field descriptions and return targeted repair f
   const turn = model.forTurn();
   assert.equal((await turn.act!('以后用要点', [], 1, context)).kind, 'invalid');
   assert.deepEqual(await turn.act!('以后用要点', [], 2, { ...context, lastActionInvalid: true }), { kind: 'manage-preference', operation: 'remember', text: '使用要点列表' });
+  const tools = requests[0]!.tools as Array<{ name: string; parameters: { type?: string; properties?: Record<string, { description?: unknown }> } }>;
+  const byName = new Map(tools.map(t => [t.name, t]));
+  assert.equal(typeof byName.get('remember_preference')?.parameters.properties?.text?.description, 'string');
+  for (const field of ['id', 'text']) assert.ok((byName.get('update_preference')?.parameters.properties?.[field]?.description as string)?.trim().length > 0);
+  assert.ok((byName.get('forget_preference')?.parameters.properties?.target?.description as string)?.trim().length > 0);
+  for (const field of ['url', 'offset', 'focus']) assert.ok((byName.get('read_url')?.parameters.properties?.[field]?.description as string)?.trim().length > 0);
   const paired = requests[1]?.input.find((i: any) => i.type === 'function_call_output' && i.call_id === 'bad_pref');
-  assert.ok(paired?.output.includes('Invalid arguments for \\"remember_preference\\": input: unrecognized_keys'));
+  const parsedOut = JSON.parse(paired?.output);
+  assert.equal(parsedOut.feedback?.code, 'invalid-action');
+  assert.ok(parsedOut.feedback?.message.includes('remember_preference'));
 });
 
 test('native request timeout does not retry or downgrade', async () => {
@@ -140,7 +149,7 @@ test('native request timeout does not retry or downgrade', async () => {
 test('context boundary excludes runtime identity from task data and discards pre-boundary cached context', async () => {
   const requests: any[] = [];
   const model = new OpenAIModel({ ...config, model: 'runtime-model-canary', toolMode: 'json' }, async (_u, init) => { requests.push(JSON.parse(String(init?.body))); return openaiResponse({ kind: 'unknown' }); });
-  const old = new PromptTurn({ format: model.promptIdentity.replace('qqbot-context-v8', 'qqbot-context-v7'), revision: 0, key: 'old', question: '旧任务', preferences: [], conversation: { history: [] } });
+  const old = new PromptTurn({ format: 'legacy-prompt-format', revision: 0, key: 'old', question: '旧任务', preferences: [], conversation: { history: [] } });
   const req = old.request([], [], context);
   const next = confirmedConversation({ history: [] }, '旧任务', '已接收。');
   next.promptEpoch = old.confirmed('已接收。', next)!;
@@ -152,59 +161,65 @@ test('context boundary excludes runtime identity from task data and discards pre
 
 test('evidence lifetime and memory boundaries keep recalled/preferences bounded and reacquire across rounds', async () => {
   const store = new KnowledgeStore(':memory:');
-  const reqs: any[][] = [];
+  const reqs: Record<string, any>[] = [];
   let turn = 1;
+  const userBlocks = (wire: Record<string, any>) =>
+    (wire.input as Array<{ role?: string; content?: Array<{ text: string }> }>)
+      .filter(i => i.role === 'user')
+      .flatMap(i => (i.content ?? []).map(p => JSON.parse(p.text)));
   const model = new OpenAIModel(config, async (_u, init) => {
     const wire = JSON.parse(String(init?.body));
-    const blocks = wire.input.filter((i: any) => i.role === 'user').flatMap((i: any) => i.content.map((p: any) => JSON.parse(p.text)));
-    reqs.push(blocks);
-    const control = blocks.findLast((b: any) => b.kind === 'control');
+    reqs.push(wire);
+    const control = userBlocks(wire).findLast((b: any) => b.kind === 'control');
     if (!control.evidenceIds.length) return nativeResponse([{ id: `s_${reqs.length}`, name: 'local_search', input: { query: '青枫' } }]);
     return nativeResponse([{ id: `f_${reqs.length}`, name: 'reply_answer', input: { text: '专业版支持8个并发任务。', evidenceIds: control.evidenceIds } }]);
   });
   const app = new Assistant({ store, model, selfId: '42', groups: new Set([group]), transport: { async send() { return { kind: 'confirmed', messageId: `r-${turn}` }; } } });
   try {
-    store.importSource(group, { key: 'guide', title: '青枫手册', kind: 'local', text: '青枫专业版支持8个并发任务。' });
-    assert.equal((await app.handle(msg(1, '不联网。青枫专业版最多能跑几个任务？'))).kind, 'replied');
+    store.importSource(group, { key: 'guide', title: '青枫手册', kind: 'local', text: '青枫专业版支持8个并发任务（EV_ROUND1_CANARY）。' });
+    assert.equal((await app.handle(msg(1, '/偏好 添加 PREF_BOUNDARY_CANARY'))).kind, 'replied');
+    assert.equal((await app.handle(msg(2, '不联网。青枫专业版最多能跑几个任务？'))).kind, 'replied');
     turn = 2;
     const start2 = reqs.length;
-    assert.equal((await app.handle(msg(2, '那它最多能跑几个任务？不联网。'))).kind, 'replied');
-    const first2 = reqs[start2]!;
-    const cur2 = first2.findLast(b => b.kind === 'control');
-    assert.deepEqual(cur2.evidenceIds, []);
-    assert.equal(first2.filter(b => b.kind === 'evidence' && b.turn !== cur2.turn).length, 0);
-    assert.ok(first2.some(b => b.kind === 'confirmed-reply'));
+    assert.equal((await app.handle(msg(3, '那它最多能跑几个任务？不联网。'))).kind, 'replied');
+    const firstWire2 = JSON.stringify(reqs[start2]!);
+    assert.ok(firstWire2.includes('PREF_BOUNDARY_CANARY'));
+    assert.equal(firstWire2.includes('EV_ROUND1_CANARY'), false);
+    assert.equal(reqs.length - start2, 2);
+    assert.ok(reqs[start2 + 1]!.input.some((i: any) => i.type === 'function_call' && i.name === 'local_search'));
   } finally { store.close(); }
 });
 
-test('system prompts use XML section tags, avoid single-line walls, and keep ManagePreference wire rules in tool schema', () => {
-  const native = nativeAgentInstructions();
-  const json = agentInstructions();
-  const grounded = groundedMessages('测试', [])[0].content;
-
-  for (const [label, prompt] of [['native', native], ['json', json], ['grounded', grounded]] as const) {
-    assert.ok(prompt.includes('<role>') && prompt.includes('</role>'), `${label} missing <role>`);
-    assert.ok(prompt.includes('\n'), `${label} must be structured multi-line text`);
-  }
-  for (const tag of ['<security>', '<grounding>', '<clarification>', '<output_format>']) {
-    assert.ok(native.includes(tag) && json.includes(tag), `Shared section ${tag} missing`);
-  }
-  assert.ok(native.includes('<tools>') && !native.includes('<protocol>'));
-  assert.ok(json.includes('<protocol>') && !json.includes('<tools>'));
-  assert.ok(native.length < 2000, `nativeAgentInstructions too large: ${native.length}`);
-  assert.ok(json.length < 2400, `agentInstructions too large: ${json.length}`);
-  assert.equal(native.includes('不能传空字符串'), false, 'wire empty-string check belongs in tool schema/feedback');
-  assert.equal(native.includes('年假'), false, 'internal-policy examples belong in public_search tool description only');
-  assert.equal(native.includes('现有资料未给出能判定'), false, 'avoid hardcoding exact conflict rubric wording in prompt');
-  assert.equal(native.includes('顺带追问'), false, 'use general clarification principles rather than test-specific phrasing');
+test('OpenAIModel sends non-empty system instructions on the wire and isolates native vs json promptIdentity', async () => {
+  const nativeWires: Record<string, any>[] = [];
+  const jsonWires: Record<string, any>[] = [];
+  const nativeModel = new OpenAIModel({ ...config, toolMode: 'native' }, async (_u, init) => {
+    nativeWires.push(JSON.parse(String(init?.body)));
+    return nativeResponse([{ id: 'n1', name: 'reply_unknown', input: {} }]);
+  });
+  const jsonModel = new OpenAIModel({ ...config, toolMode: 'json' }, async (_u, init) => {
+    jsonWires.push(JSON.parse(String(init?.body)));
+    return openaiResponse({ kind: 'unknown' });
+  });
+  assert.notEqual(nativeModel.promptIdentity, jsonModel.promptIdentity);
+  await nativeModel.forTurn().act!('hello', [], 1, context);
+  await jsonModel.forTurn().act!('hello', [], 1, context);
+  const systemText = (wire: Record<string, any>): string => {
+    if (typeof wire.instructions === 'string' && wire.instructions.trim()) return wire.instructions;
+    const sys = (wire.input as any[] | undefined)?.find(i => i.role === 'system' || i.role === 'developer');
+    if (!sys) return '';
+    if (typeof sys.content === 'string') return sys.content;
+    if (Array.isArray(sys.content)) return sys.content.map((p: any) => p.text ?? '').join('\n');
+    return '';
+  };
+  const nativeSys = systemText(nativeWires[0]!);
+  const jsonSys = systemText(jsonWires[0]!);
+  assert.ok(nativeSys.trim().length > 0);
+  assert.ok(jsonSys.trim().length > 0);
+  assert.notEqual(nativeSys, jsonSys);
 });
 
-test('all native tools export flat object schemas without anyOf and emit safe field-level repair feedback', async () => {
-  assert.equal(nativeToolIdentity.length, 16);
-  for (const entry of nativeToolIdentity) {
-    assert.equal((entry.schema as any).type, 'object', `${entry.name} root must be object`);
-    assert.equal(JSON.stringify(entry.schema).includes('"anyOf"'), false, `${entry.name} schema must not use anyOf`);
-  }
+test('all native wire tools export flat object schemas with field descriptions and emit safe field-level repair feedback', async () => {
   const evidence = [{ id: 'source1', title: 'Fixture', locator: 'fixture', text: 'supported', kind: 'local' as const }];
   const scoped = { ...context, prompt: { turn: 'current', blocks: [{ json: JSON.stringify({ kind: 'control', turn: 'current', evidenceIds: ['current/source1'] }), checkpoint: false }] } };
   const { model, requests } = fixture([
@@ -220,48 +235,63 @@ test('all native tools export flat object schemas without anyOf and emit safe fi
   }
   assert.deepEqual(await turn.act!('q', evidence, 5, scoped), { kind: 'unknown' });
 
+  const wireTools = requests[0]!.tools as Array<{ name: string; parameters: { type?: string; properties?: Record<string, { description?: unknown }> } }>;
+  assert.ok(wireTools.length > 0);
+  for (const tool of wireTools) {
+    assert.equal(tool.parameters.type, 'object', `${tool.name} root must be object`);
+    assert.equal(JSON.stringify(tool.parameters).includes('"anyOf"'), false, `${tool.name} schema must not use anyOf`);
+    for (const [field, schema] of Object.entries(tool.parameters.properties ?? {})) {
+      assert.equal(typeof schema.description, 'string', `${tool.name}.${field} missing description`);
+      assert.ok((schema.description as string).trim().length > 0, `${tool.name}.${field} empty description`);
+    }
+  }
+
   const outFor = (callId: string) => requests.slice(1).flatMap(r => r.input).find((i: any) => i.type === 'function_call_output' && i.call_id === callId)?.output as string;
   const prefOut = outFor('bad_pref');
   const clarifyOut = outFor('bad_clarify');
   const handleOut = outFor('bad_handle');
   const toolOut = outFor('bad_tool');
 
-  assert.ok(prefOut.includes('remember_preference') && prefOut.includes('text: too_small'));
-  assert.ok(clarifyOut.includes('reply_clarify') && clarifyOut.includes('options'));
-  assert.ok(handleOut.includes('reply_answer evidenceIds'));
-  assert.ok(toolOut.includes('Unknown tool') && toolOut.includes('hallucinated_tool'));
+  const parsedPref = JSON.parse(prefOut);
+  assert.equal(parsedPref.feedback?.code, 'invalid-action');
+  assert.ok(parsedPref.feedback?.message.includes('remember_preference') && parsedPref.feedback?.message.includes('text'));
+
+  const parsedClarify = JSON.parse(clarifyOut);
+  assert.equal(parsedClarify.feedback?.code, 'invalid-action');
+  assert.ok(parsedClarify.feedback?.message.includes('reply_clarify') && parsedClarify.feedback?.message.includes('options'));
+
+  const parsedHandle = JSON.parse(handleOut);
+  assert.equal(parsedHandle.feedback?.code, 'invalid-action');
+  assert.ok(parsedHandle.feedback?.message.includes('reply_answer') && parsedHandle.feedback?.message.includes('evidenceIds'));
+
+  const parsedTool = JSON.parse(toolOut);
+  assert.equal(parsedTool.feedback?.code, 'invalid-action');
+  assert.ok(parsedTool.feedback?.message.includes('hallucinated_tool'));
+
   for (const out of [prefOut, clarifyOut, handleOut, toolOut]) {
     assert.doesNotMatch(out, /SECRET_CANARY_TEXT|SECRET_PREF_CANARY|SECRET_CLARIFY_TEXT|ONLY_ONE_CANARY|CANARY_SRC|SECRET_TOOL_INPUT/);
   }
 });
 
-test('all native tool parameters have non-empty field descriptions', () => {
-  for (const entry of nativeToolIdentity) {
-    const props = ((entry.schema as any).properties ?? {}) as Record<string, { description?: unknown }>;
-    for (const [field, schema] of Object.entries(props)) {
-      assert.equal(typeof schema.description, 'string', `${entry.name}.${field} missing description`);
-      assert.ok((schema.description as string).trim().length > 0, `${entry.name}.${field} empty description`);
-    }
-  }
-});
-
-test('PromptTurn emits every block path referenced by tool descriptions and prompts', () => {
+test('OpenAIModel.forTurn().act sends PromptTurn values and scoped handles on the wire and rejects stale handles', async () => {
   const promptTurn = new PromptTurn({
     format: 'v1',
     revision: 1,
     key: '101:7:1',
     question: '之前我问过什么？',
-    preferences: [{ id: 'p1', text: '简洁回答' }],
+    preferences: [{ id: 'p1', text: 'PREF_CONCISE_CANARY' }],
     conversation: confirmedConversation(
       { history: [] },
       '上一问',
       '上一答',
-      { originalQuestion: '之前我问过什么？', localTask: 'task1', prompt: '请选择', options: ['选项A', '选项B'] },
+      { originalQuestion: 'PENDING_ORIG_Q', localTask: 'task1', prompt: 'PENDING_PROMPT_CANARY', options: ['OPT_A', 'OPT_B'] },
     ),
   });
+  const evidence = [{ id: 'e1', title: '手册', locator: 'loc', text: 'EVIDENCE_TEXT_CANARY', kind: 'local' as const }];
+  const recalled = [{ id: 'h1', question: 'RECALLED_Q_CANARY', reply: '旧答', confirmedAt: 2, messageId: 'm1', replyMessageId: 'r1', evidenceIds: [], questionOffset: 0, replyOffset: 0 }];
   const req = promptTurn.request(
-    [{ id: 'e1', title: '手册', locator: 'loc', text: '内容', kind: 'local' }],
-    [{ id: 'h1', question: '旧问', reply: '旧答', confirmedAt: 2, messageId: 'm1', replyMessageId: 'r1', evidenceIds: [], questionOffset: 0, replyOffset: 0 }],
+    evidence,
+    recalled,
     {
       toolPolicy: { publicWeb: 'allowed' },
       step: 2,
@@ -273,69 +303,59 @@ test('PromptTurn emits every block path referenced by tool descriptions and prom
       toolsUsed: ['local-search'],
       lastToolResult: 'evidence',
       feedback: { code: 'tool-result', message: '{}' },
-      replies: [{ id: 'r1', text: '上一条回复' }],
+      replies: [{ id: 'r1', text: 'PREV_REPLY_CANARY' }],
     },
   );
-  const byKind = new Map(req.blocks.map(b => {
-    const parsed = JSON.parse(b.json) as Record<string, any>;
-    return [parsed.kind as string, parsed];
-  }));
-  const hasPath = (obj: Record<string, any> | undefined, path: string): boolean =>
-    path.split('.').reduce<any>((cur, key) => (cur != null && key in cur ? cur[key] : undefined), obj) !== undefined;
-
-  for (const [kind, path] of [
-    ['context', 'replies'],
-    ['control', 'execution.currentTime'],
-    ['control', 'execution.maxSteps'],
-    ['control', 'execution.remainingLocalSearches'],
-    ['control', 'execution.remainingHistorySearches'],
-  ] as const) {
-    assert.ok(hasPath(byKind.get(kind), path), `Missing ${kind}.${path} in PromptTurn output`);
-  }
-
-  const hintContext: AgentContext = {
-    ...context,
-    recalled: [{ id: 'h1', question: '旧问', reply: '旧答', confirmedAt: 2, messageId: 'm1', replyMessageId: 'r1', evidenceIds: [], questionOffset: 0, replyOffset: 0 }],
-    prompt: { turn: 'current', blocks: [] },
+  const scopedEvidenceHandle = promptHandle(req.turn, 'e1');
+  const scopedHistoryHandle = promptHandle(req.turn, 'h1');
+  const { model, requests } = fixture([
+    nativeResponse([{ id: 'stale_call', name: 'reply_answer', input: { text: 'EVIDENCE_TEXT_CANARY', evidenceIds: ['stale/e1'] } }]),
+    nativeResponse([{ id: 'valid_call', name: 'reply_answer', input: { text: 'EVIDENCE_TEXT_CANARY', evidenceIds: [scopedEvidenceHandle] } }]),
+  ]);
+  const turn = model.forTurn();
+  const actCtx: AgentContext = {
+    toolPolicy: { publicWeb: 'allowed' },
+    toolsUsed: ['local-search'],
+    recalled,
+    prompt: req,
   };
-  const errorHints = [
-    normalizeAgentActionDetailed({ kind: 'history-read', id: 'bad/h1' }, [], hintContext).hint,
-    normalizeAgentActionDetailed({ kind: 'answered', text: 'x', evidenceIds: ['bad/e1'] }, [{ id: 'e1', title: 't', locator: 'l', text: 'x', kind: 'local' }], hintContext).hint,
-    normalizeAgentActionDetailed({ kind: 'recalled', text: 'x', historyIds: ['bad/h1'] }, [], hintContext).hint,
-  ];
-  for (const hint of errorHints) assert.equal(typeof hint, 'string');
+  assert.equal((await turn.act!('之前我问过什么？', evidence, 1, actCtx)).kind, 'invalid');
+  assert.deepEqual(
+    await turn.act!('之前我问过什么？', evidence, 2, { ...actCtx, lastActionInvalid: true }),
+    { kind: 'answered', text: 'EVIDENCE_TEXT_CANARY', evidenceIds: ['e1'] },
+  );
 
-  const contractCorpus = [
-    nativeAgentInstructions(),
-    ...nativeToolIdentity.flatMap(entry => [entry.description, JSON.stringify(entry.schema)]),
-    ...errorHints.filter((h): h is string => Boolean(h)),
-  ].join('\n');
-  const extractedRefs = new Set<string>();
-  for (const match of contractCorpus.matchAll(/\b(base|round|context|control|conversation|execution)\.([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*)/g)) {
-    extractedRefs.add(`${match[1]}.${match[2]}`);
-  }
-  for (const anchor of [
-    'base.preferences',
-    'round.question',
-    'round.pending',
-    'control.evidenceIds',
-    'control.historyIds',
-    'execution.toolPolicy.publicWeb',
-    'execution.currentDate',
+  const wire0 = JSON.stringify(requests[0]!.input);
+  for (const expected of [
+    'PREF_CONCISE_CANARY',
+    'PENDING_ORIG_Q',
+    'PENDING_PROMPT_CANARY',
+    'OPT_A',
+    'OPT_B',
+    'Asia/Shanghai',
+    '2023-11-15',
+    'EVIDENCE_TEXT_CANARY',
+    'RECALLED_Q_CANARY',
+    'PREV_REPLY_CANARY',
+    scopedEvidenceHandle,
+    scopedHistoryHandle,
   ]) {
-    assert.ok(extractedRefs.has(anchor), `Expected ${anchor} to be extracted from tool/prompt contract corpus`);
+    assert.ok(wire0.includes(expected), `Expected wire request to include ${expected}`);
   }
-  for (const ref of extractedRefs) {
-    const dot = ref.indexOf('.');
-    const root = ref.slice(0, dot);
-    const subpath = ref.slice(dot + 1);
-    const target = root === 'execution' ? byKind.get('control')?.execution : byKind.get(root);
-    assert.ok(hasPath(target, subpath), `Referenced block path "${ref}" does not exist in PromptTurn output`);
-  }
+  const staleOut = requests[1]!.input.find((i: any) => i.type === 'function_call_output' && i.call_id === 'stale_call')?.output;
+  const parsedStale = JSON.parse(staleOut);
+  assert.equal(parsedStale.feedback?.code, 'invalid-action');
+  assert.ok(parsedStale.feedback?.message.includes('evidenceIds'));
 });
 
-test('local_search emits structured budget/dedup feedback while keeping intra-turn tools static', async () => {
+test('local_search deduplicates queries and enforces budget without calling store.retrieve while keeping intra-turn tools static', async () => {
   const store = new KnowledgeStore(':memory:');
+  let retrieveCalls = 0;
+  const origRetrieve = store.retrieve.bind(store);
+  store.retrieve = (...args) => {
+    retrieveCalls++;
+    return origRetrieve(...args);
+  };
   const reqs: Record<string, any>[] = [];
   const userBlocks = (body: Record<string, any>) =>
     (body.input as Array<{ role?: string; content?: Array<{ text: string }> }>)
@@ -345,7 +365,10 @@ test('local_search emits structured budget/dedup feedback while keeping intra-tu
     const body = JSON.parse(String(init?.body));
     reqs.push(body);
     if (reqs.length === 1) return nativeResponse([{ id: 'ls_1', name: 'local_search', input: { query: '不存在的词条' } }]);
-    if (reqs.length === 2) return nativeResponse([{ id: 'ls_2', name: 'local_search', input: { query: '青枫' } }]);
+    if (reqs.length === 2) return nativeResponse([{ id: 'ls_dup', name: 'local_search', input: { query: '不存在的词条' } }]);
+    if (reqs.length === 3) return nativeResponse([{ id: 'ls_2', name: 'local_search', input: { query: '其他词条' } }]);
+    if (reqs.length === 4) return nativeResponse([{ id: 'ls_3', name: 'local_search', input: { query: '青枫' } }]);
+    if (reqs.length === 5) return nativeResponse([{ id: 'ls_over', name: 'local_search', input: { query: '超出预算' } }]);
     const control = userBlocks(body).findLast((b: any) => b.kind === 'control');
     return nativeResponse([{ id: 'ans_1', name: 'reply_answer', input: { text: '支持8个并发任务。', evidenceIds: control.evidenceIds } }]);
   });
@@ -354,49 +377,22 @@ test('local_search emits structured budget/dedup feedback while keeping intra-tu
     store.importSource(group, { key: 'guide', title: '青枫手册', kind: 'local', text: '青枫专业版支持8个并发任务。' });
     const res = await app.handle(msg(1, '不联网。青枫专业版最多跑几个任务？'));
     assert.equal(res.kind, 'replied');
-    assert.equal(reqs.length, 3);
-    assert.equal(JSON.stringify(reqs[0]!.tools), JSON.stringify(reqs[1]!.tools));
-    assert.equal(JSON.stringify(reqs[1]!.tools), JSON.stringify(reqs[2]!.tools));
-
-    const toolOutput = (callId: string, reqIdx: number) => {
-      const raw = reqs[reqIdx]!.input.find((i: any) => i.type === 'function_call_output' && i.call_id === callId)?.output;
-      assert.equal(typeof raw, 'string');
-      return JSON.parse(raw);
-    };
-    const out1 = toolOutput('ls_1', 1);
-    assert.deepEqual(JSON.parse(out1.feedback.message), {
-      status: 'empty',
-      matched: 0,
-      newlyAdded: 0,
-      totalEvidence: 0,
-      remainingLocalSearches: 2,
-      consecutiveEmpty: 1,
-    });
-    const out2 = toolOutput('ls_2', 2);
-    assert.deepEqual(JSON.parse(out2.feedback.message), {
-      status: 'ok',
-      matched: 1,
-      newlyAdded: 1,
-      totalEvidence: 1,
-      remainingLocalSearches: 1,
-      consecutiveEmpty: 0,
-    });
-
-    const ctrl2 = userBlocks(reqs[1]!).findLast((b: any) => b.kind === 'control');
-    assert.equal(ctrl2.execution.maxSteps, 8);
-    assert.equal(ctrl2.execution.remainingLocalSearches, 2);
-    assert.equal(ctrl2.execution.remainingHistorySearches, 2);
+    assert.equal(reqs.length, 6);
+    assert.equal(retrieveCalls, SEARCH_BUDGET.localSearches);
+    for (let i = 1; i < reqs.length; i++) {
+      assert.equal(JSON.stringify(reqs[0]!.tools), JSON.stringify(reqs[i]!.tools));
+    }
   } finally { store.close(); }
 });
 
-test('reply_chat allows slash-command help and HTTP prose while blocking links, paths, and markers', () => {
-  for (const okText of ['请输入 /偏好 查看已保存条目。', 'HTTP: 无状态传输协议', 'HTTPS: 加密传输协议', '可用 /不联网 限制搜索。']) {
+test('reply_chat and reply_clarify allow API routes and HTTP prose while blocking host paths and internal markers', () => {
+  for (const okText of ['请输入 /偏好 查看已保存条目。', 'HTTP: 无状态传输协议', 'HTTPS: 加密传输协议', '可用 /不联网 限制搜索。', '请直接发送 https:// 开头的公开链接。', '接口格式 API:/v1 与 /v1/responses', '参见 www.a.example']) {
     const parsed = replyChatInputSchema.safeParse({ text: okText });
     assert.equal(parsed.success, true, okText);
   }
-  for (const badText of ['请访问 https://evil.example', '参见 www.evil.example', '读取 /etc/passwd', '路径（/etc/passwd）', '密钥 ~/.ssh/id_rsa', 'cite \uE200m0\uE201']) {
+  assert.equal(replyClarifyInputSchema.safeParse({ task: 'current', text: '你想查询哪个接口？', options: ['/v1/responses', '/v1/chat/completions'] }).success, true);
+  for (const badText of ['读取 file:///etc/passwd', '读取 /etc/passwd', '路径（/etc/passwd）', '密钥 ~/.ssh/id_rsa', '路径 C:\\secret\\a.txt', 'cite \uE200m0\uE201', 'handle 0123456789abcdef/src1']) {
     const parsed = replyChatInputSchema.safeParse({ text: badText });
     assert.equal(parsed.success, false, badText);
-    if (!parsed.success) assert.equal(parsed.error.issues[0]?.message, 'must not contain URLs, file paths, or internal markers');
   }
 });

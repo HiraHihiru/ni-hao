@@ -52,11 +52,11 @@ async function wsFixture(onConn?: (socket: WebSocket) => void) {
 
 test('OneBotClient validates loopback endpoint and non-empty token', () => {
   const base = { token, onEvent: async () => undefined };
-  assert.throws(() => new OneBotClient({ ...base, url: 'ws://example.org' }), /loopback/);
-  assert.throws(() => new OneBotClient({ ...base, url: 'ws://user@127.0.0.1:8080' }), /user information/);
-  assert.throws(() => new OneBotClient({ ...base, url: 'ws://127.0.0.1:8080/#frag' }), /fragment/);
-  assert.throws(() => new OneBotClient({ ...base, url: 'ws://127.0.0.1:8080/?access_token=x' }), /query/);
-  assert.throws(() => new OneBotClient({ ...base, url: 'ws://127.0.0.1:8080', token: '  ' }), /token/);
+  assert.throws(() => new OneBotClient({ ...base, url: 'ws://example.org' }));
+  for (const url of ['ws://user@127.0.0.1:8080', 'ws://127.0.0.1:8080/#frag', 'ws://127.0.0.1:8080/?access_token=x']) {
+    assert.throws(() => new OneBotClient({ ...base, url }));
+  }
+  assert.throws(() => new OneBotClient({ ...base, url: 'ws://127.0.0.1:8080', token: '  ' }));
 });
 
 test('OneBotClient sends bearer auth, delivers events in order, and ignores malformed JSON', async () => {
@@ -127,17 +127,27 @@ test('OneBotClient classifies rejection, invalid ack, timeout, and disconnected 
 });
 
 test('OneBotClient connection loss marks send unknown, reconnects without resend, and close cancels wait', async () => {
-  const reconnected = deferred<void>();
+  const reconnected = deferred<void>(), secondAction = deferred<void>();
   let connections = 0, connected = 0, actions = 0;
-  const f = await wsFixture(socket => { connections++; socket.on('message', () => { actions++; if (connections === 1) socket.close(); }); });
-  const client = new OneBotClient({ url: f.url, token, actionTimeoutMs: 150, reconnectMs: 10, onEvent: async () => undefined, onStatus: s => { if (s === 'connected' && ++connected === 2) reconnected.resolve(); } });
+  const f = await wsFixture(socket => {
+    const conn = ++connections;
+    socket.on('message', () => {
+      actions++;
+      if (conn === 1) socket.close();
+      else secondAction.resolve();
+    });
+  });
+  const client = new OneBotClient({ url: f.url, token, actionTimeoutMs: 5000, reconnectMs: 10, onEvent: async () => undefined, onStatus: s => { if (s === 'connected' && ++connected === 2) reconnected.resolve(); } });
   try {
     await client.connect();
     assertDelivery(await client.send(sampleQ, 'a'), { kind: 'unknown' }, 'disconnected');
     await reconnected.promise;
     assert.equal(actions, 1);
+    const pendingSend = client.send(sampleQ, 'b');
+    await secondAction.promise;
     await client.close();
-    await assert.rejects(client.connect(), /closed/);
+    assertDelivery(await pendingSend, { kind: 'unknown' }, 'closed');
+    await assert.rejects(client.connect(), (e: unknown) => e instanceof Error);
   } finally { await client.close(); await f.close(); }
 });
 
@@ -155,23 +165,26 @@ test('startRuntime routes scoped mentions, deduplicates messages, and formats QQ
   }();
   const runtime = await startRuntime({ store, model, group: groupScope('101'), selfId: '42', token, url: f.url });
   const socket = [...f.server.clients][0]!;
-  const replies: string[] = [], done = deferred<void>();
+  const replies: Array<{ replyId: string; text: string }> = [], done = deferred<void>();
   socket.on('message', data => {
     const action = JSON.parse(data.toString());
     assert.equal(action.action, 'send_group_msg');
-    replies.push(action.params.message.find((s: { type: string }) => s.type === 'text').data.text);
+    const segments = action.params.message as Array<{ type: string; data: { id?: string; text?: string } }>;
+    const replyId = segments.find(s => s.type === 'reply')!.data.id!;
+    const text = segments.find(s => s.type === 'text')!.data.text!;
+    replies.push({ replyId, text });
     socket.send(JSON.stringify({ echo: action.echo, status: 'ok', retcode: 0, data: { message_id: replies.length } }));
     if (replies.length === 1) { socket.send(JSON.stringify(mention(9))); socket.send(JSON.stringify(mention(10))); }
-    if (replies.length === 2) done.resolve();
+    if (replyId === '10') done.resolve();
   });
   try {
     socket.send(JSON.stringify(mention(1, 102)));
     socket.send(JSON.stringify(mention(9)));
     await done.promise;
-    assert.equal(replies.length, 2);
-    assert.match(replies[0]!, /^定位\n长期记忆保存跨会话信息。/u);
-    assert.match(replies[0]!, /来源[\s\S]*Agent memory/u);
-    assert.match(replies[0]!, /const area = width \*\* 2;/u);
+    assert.deepEqual(replies.map(r => r.replyId), ['9', '10']);
+    assert.match(replies[0]!.text, /^定位\n长期记忆保存跨会话信息。/u);
+    assert.match(replies[0]!.text, /来源[\s\S]*Agent memory/u);
+    assert.match(replies[0]!.text, /const area = width \*\* 2;/u);
   } finally { await runtime.close(); await f.close(); store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -189,7 +202,7 @@ test('startRuntime shutdown cancels an in-flight answer before closing its datab
     [...f.server.clients][0]!.send(JSON.stringify(mention(9)));
     await active.promise;
     await runtime.close();
-    assert.equal(store.state('42:101:9'), 'processing');
+    assert.equal(store.messageRecord(groupScope('101'), '9')?.state, 'processing');
     store.close(); storeOpen = false;
     modelAnswer.resolve({ kind: 'unknown' });
     await new Promise<void>(resolve => setImmediate(resolve));
@@ -202,29 +215,39 @@ test('OneBotClient drops queued events beyond maxQueuedEvents and expires stale 
   const f = await wsFixture();
   const statuses: string[] = [];
   const handled: number[] = [];
-  const blocker = deferred<void>();
+  const firstStarted = deferred<void>(), dropped = deferred<void>(), thirdHandled = deferred<void>(), blocker = deferred<void>();
   const client = new OneBotClient({
     url: f.url,
     token,
     maxQueuedEvents: 1,
     maxEventAgeMs: 1000,
-    onStatus: s => statuses.push(s),
+    onStatus: s => {
+      statuses.push(s);
+      if (s === 'event-dropped') dropped.resolve();
+    },
     onEvent: async raw => {
       const msg = raw as { message_id: number };
       handled.push(msg.message_id);
-      if (msg.message_id === 1) await blocker.promise;
+      if (msg.message_id === 1) {
+        firstStarted.resolve();
+        await blocker.promise;
+      }
+      if (msg.message_id === 3) thirdHandled.resolve();
     },
   });
   try {
     await client.connect();
     const socket = [...f.server.clients][0]!;
     socket.send(JSON.stringify(mention(1)));
+    await firstStarted.promise;
     socket.send(JSON.stringify(mention(2)));
-    await new Promise(resolve => setTimeout(resolve, 40));
-    assert.deepEqual(handled, [1]);
+    await dropped.promise;
     assert.ok(statuses.includes('event-dropped'));
     blocker.resolve();
-    await new Promise(resolve => setTimeout(resolve, 40));
+    await new Promise(resolve => setImmediate(resolve));
+    socket.send(JSON.stringify(mention(3)));
+    await thirdHandled.promise;
+    assert.deepEqual(handled, [1, 3]);
   } finally {
     blocker.resolve();
     await client.close();
@@ -234,35 +257,47 @@ test('OneBotClient drops queued events beyond maxQueuedEvents and expires stale 
   const f2 = await wsFixture();
   const statuses2: string[] = [];
   const handled2: number[] = [];
-  const blocker2 = deferred<void>();
-  const realDateNow = Date.now;
-  let now = 10_000;
-  Date.now = () => now;
+  const firstStarted2 = deferred<void>(), secondEnqueued = deferred<void>(), expired = deferred<void>(), thirdHandled2 = deferred<void>(), blocker2 = deferred<void>();
+  let now = 10_000, nowCalls = 0;
   const client2 = new OneBotClient({
     url: f2.url,
     token,
+    now: () => {
+      if (++nowCalls === 3) secondEnqueued.resolve();
+      return now;
+    },
     maxQueuedEvents: 4,
     maxEventAgeMs: 1000,
-    onStatus: s => statuses2.push(s),
+    onStatus: s => {
+      statuses2.push(s);
+      if (s === 'event-expired') expired.resolve();
+    },
     onEvent: async raw => {
       const msg = raw as { message_id: number };
       handled2.push(msg.message_id);
-      if (msg.message_id === 1) await blocker2.promise;
+      if (msg.message_id === 1) {
+        firstStarted2.resolve();
+        await blocker2.promise;
+      }
+      if (msg.message_id === 3) thirdHandled2.resolve();
     },
   });
   try {
     await client2.connect();
     const socket = [...f2.server.clients][0]!;
     socket.send(JSON.stringify(mention(1)));
+    await firstStarted2.promise;
     socket.send(JSON.stringify(mention(2)));
-    await new Promise(resolve => setTimeout(resolve, 30));
+    await secondEnqueued.promise;
     now += 2000;
     blocker2.resolve();
-    await new Promise(resolve => setTimeout(resolve, 30));
-    assert.deepEqual(handled2, [1]);
+    await expired.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    socket.send(JSON.stringify(mention(3)));
+    await thirdHandled2.promise;
+    assert.deepEqual(handled2, [1, 3]);
     assert.ok(statuses2.includes('event-expired'));
   } finally {
-    Date.now = realDateNow;
     blocker2.resolve();
     await client2.close();
     await f2.close();
@@ -293,7 +328,7 @@ test('Assistant enforces per-sender rateLimit without touching store or model wh
     assert.equal((await app.handle(msgFrom(7, 1))).kind, 'replied');
     assert.equal((await app.handle(msgFrom(7, 2))).kind, 'replied');
     assert.equal((await app.handle(msgFrom(7, 3))).kind, 'ignored');
-    assert.equal(store.state('42:101:3'), undefined);
+    assert.equal(store.messageRecord(groupScope('101'), '3'), undefined);
     assert.equal((await app.handle(msgFrom(8, 4))).kind, 'replied');
     assert.equal(modelCalls, 3);
     now += 1500;

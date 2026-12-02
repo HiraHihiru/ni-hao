@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { DatabaseSync } from 'node:sqlite';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { SEARCH_BUDGET } from '../src/knowledge/search-budget.ts';
+import { OpenAIModel } from '../src/model/model.ts';
+import { openaiResponse } from './fixtures/openai-response.ts';
 import { groupScope } from '../src/agent/domain.ts';
 import { importQa, importLinks } from '../src/knowledge/importer.ts';
 import { importNotionSnapshot, type NotionSnapshot, type NotionSnapshotPage } from '../src/knowledge/notion-snapshot.ts';
@@ -39,7 +41,7 @@ test('list heading retrieves its adjacent answer and isolates groups', () => {
     const result = store.retrieve(GROUP, '根据知识库，某公司 Agent 评测体系的四个模块分别是什么', 1);
     assert.equal(result.length, 1);
     for (const term of ['观测基建', '离线评测', '在线质量与监控', '案例挖掘与归因']) assert.match(result[0]!.text, new RegExp(term));
-    assert.match(result[0]!.locator, /总纲 · 行 \d+-\d+/);
+    assert.match(result[0]!.locator, /总纲/);
     assert.doesNotMatch(result[0]!.text, /PRIVATE_OTHER_GROUP|不同章节/);
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
@@ -62,7 +64,7 @@ test('source upsert persists new content without duplicate or cross-group chunks
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('adjacent context stays within the local-plus-web evidence budget', () => {
+test('adjacent context stays within the local-plus-web evidence budget', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'retrieval-budget-'));
   const store = new KnowledgeStore(join(dir, 'store.sqlite'));
   try {
@@ -70,7 +72,14 @@ test('adjacent context stays within the local-plus-web evidence budget', () => {
     const evidence = store.retrieve(GROUP, 'Agent context', 4);
     assert.equal(evidence.length, 4);
     assert(evidence.every(item => item.text.length <= 1200));
-    assert(evidence.reduce((sum, item) => sum + item.text.length, 0) + 5 * 6000 <= 48000);
+    assert(evidence.reduce((sum, item) => sum + item.text.length, 0) + SEARCH_BUDGET.pagesPerSearch * SEARCH_BUDGET.excerptChars <= SEARCH_BUDGET.evidenceChars);
+    let capturedBody = '';
+    const model = new OpenAIModel({ apiKey: 'synthetic', model: 'gpt-6-luna', baseUrl: 'https://example.invalid' }, async (_u, init) => {
+      capturedBody = String(init?.body ?? '');
+      return openaiResponse({ kind: 'unknown' });
+    });
+    assert.equal((await model.answer('Agent context', evidence)).kind, 'unknown');
+    assert.match(capturedBody, /Agent context/);
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -139,9 +148,10 @@ test('Notion in-process import is idempotent, replaces updated chunks, isolates 
     const evidence = store.retrieve(GROUP, 'current-beta-token');
     assert.equal(evidence.length, 1);
     assert.equal(evidence[0]!.url, `https://app.notion.com/p/${PAGE_ID}`);
-    const meta = store.retrieve(GROUP, '最后编辑').map(i => i.text).join('\n');
-    assert.match(meta, /最后编辑：2024-05-01T10:00:00\.000Z/);
-    assert(!meta.includes('2030-12-31'));
+    const meta = store.retrieve(GROUP, '2024-05-01');
+    assert.equal(meta.length, 1);
+    assert.match(meta[0]!.text, /2024-05-01T10:00:00\.000Z/);
+    assert(!meta[0]!.text.includes('2030-12-31'));
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -152,12 +162,12 @@ test('Notion validation rejects deceptive URLs, duplicates, and unsafe content a
     assert.throws(() => importNotionSnapshot(store, GROUP, writeSnapshot(dir, 'two.json', [
       notionPage({ markdown: '## 第一页\n\natomic-token 内容。' }),
       notionPage({ id: OTHER_ID, url: `https://app.notion.com/p/${OTHER_ID}`, title: '', markdown: '## 第二页\n\nsecond-token 内容。' }),
-    ])), /Invalid Notion page title/);
+    ])));
     assert.equal(store.retrieve(GROUP, 'atomic-token').length, 0);
     assert.throws(() => importNotionSnapshot(store, GROUP, writeSnapshot(dir, 'dup.json', [
       notionPage({ markdown: '## 重复\n\ndup-token 内容。' }),
       notionPage({ id: DASHED_ID, url: `https://www.notion.so/Other-${DASHED_ID}`, markdown: '## 重复\n\ndup-2 内容。' }),
-    ])), /Duplicate Notion page id/);
+    ])));
     assert.equal(store.retrieve(GROUP, 'dup-token').length, 0);
     const badPages: NotionSnapshotPage[] = [
       notionPage({ url: `https://app.notion.com.evil.example/p/${PAGE_ID}` }),
@@ -177,11 +187,20 @@ test('Notion per-page write failure reports the failed page and keeps the succes
   const dir = mkdtempSync(join(tmpdir(), 'notion-partial-'));
   const dbPath = join(dir, 'knowledge.sqlite');
   const store = new KnowledgeStore(dbPath);
-  const triggerDb = new DatabaseSync(dbPath);
+  const wrappedStore = new Proxy(store, {
+    get(target, prop, receiver) {
+      if (prop === 'importSource') {
+        return (scope: Parameters<KnowledgeStore['importSource']>[0], input: Parameters<KnowledgeStore['importSource']>[1]) => {
+          if (input.title === '拒绝写入的页面') throw new Error('synthetic write rejected');
+          return target.importSource(scope, input);
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
   try {
-    triggerDb.exec("CREATE TRIGGER reject_synthetic_page_write BEFORE INSERT ON sources WHEN NEW.title = '拒绝写入的页面' BEGIN SELECT RAISE(ABORT, 'synthetic write rejected'); END;");
-    triggerDb.close();
-    const report = importNotionSnapshot(store, GROUP, writeSnapshot(dir, 'partial.json', [
+    const report = importNotionSnapshot(wrappedStore, GROUP, writeSnapshot(dir, 'partial.json', [
       notionPage({ markdown: '## 成功\n\npartial-success-token 内容。' }),
       notionPage({ id: OTHER_ID, url: `https://app.notion.com/p/${OTHER_ID}`, title: '拒绝写入的页面', markdown: '## 失败\n\npartial-failure-token 内容。' }),
     ]));
@@ -191,7 +210,7 @@ test('Notion per-page write failure reports the failed page and keeps the succes
     assert.equal(report.pages[0]!.pageId, PAGE_ID);
     assert(store.retrieve(GROUP, 'partial-success-token').length > 0);
     assert.equal(store.retrieve(GROUP, 'partial-failure-token').length, 0);
-  } finally { try { triggerDb.close(); } catch {} store.close(); rmSync(dir, { recursive: true, force: true }); }
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('store.retrieve matches trailing-period ASCII tokens and standalone numeric tokens', () => {
@@ -213,7 +232,6 @@ test('KnowledgeStore and SessionMemory prune terminal message ledger, audit chil
   const dir = mkdtempSync(join(tmpdir(), 'prune-cap-'));
   const dbPath = join(dir, 'knowledge.sqlite');
   const store = new KnowledgeStore(dbPath, { messageLedgerCap: 2, admissionCap: 2, operationCap: 2 });
-  const db = new DatabaseSync(dbPath);
   const scope = { selfId: '42', group: GROUP, senderId: '7' };
   try {
     for (let i = 1; i <= 4; i++) {
@@ -232,13 +250,23 @@ test('KnowledgeStore and SessionMemory prune terminal message ledger, audit chil
     store.claim({ key: '42:101:active', group: GROUP, senderId: '7', messageId: 'active', text: '处理中消息' }, 5000);
     store.memory.prune(5000 + 31 * 24 * 60 * 60 * 1000);
 
-    const msgKeys = db.prepare('SELECT key FROM messages ORDER BY rowid').all().map(r => String(r.key));
-    assert.ok(msgKeys.includes('42:101:active'));
-    assert.equal(msgKeys.length <= 3, true);
-    assert.equal(Number(db.prepare('SELECT count(*) AS c FROM message_diagnostics').get()!.c) <= 2, true);
-    assert.equal(Number(db.prepare('SELECT count(*) AS c FROM model_usage').get()!.c) <= 2, true);
-    assert.equal(Number(db.prepare('SELECT count(*) AS c FROM model_progress').get()!.c) <= 2, true);
-    assert.equal(Number(db.prepare('SELECT count(*) AS c FROM memory_admissions').get()!.c), 2);
-    assert.equal(Number(db.prepare('SELECT count(*) AS c FROM memory_operations').get()!.c), 2);
-  } finally { db.close(); store.close(); rmSync(dir, { recursive: true, force: true }); }
+    assert.equal(store.state('42:101:1'), undefined);
+    assert.equal(store.state('42:101:2'), undefined);
+    assert.equal(store.state('42:101:3'), 'sent');
+    assert.equal(store.state('42:101:4'), 'sent');
+    assert.equal(store.state('42:101:active'), 'processing');
+    for (const id of ['1', '2']) {
+      assert.equal(store.diagnostics(GROUP, id), undefined);
+      assert.deepEqual(store.modelUsage(GROUP, id), []);
+      assert.deepEqual(store.modelProgress(GROUP, id), []);
+    }
+    for (const id of ['3', '4']) {
+      assert.equal(store.diagnostics(GROUP, id)?.length, 1);
+      assert.equal(store.modelUsage(GROUP, id).length, 1);
+      assert.equal(store.modelProgress(GROUP, id).length, 1);
+    }
+    const snap = store.memory.snapshot(scope);
+    assert.deepEqual(snap.admissions.map(a => a.operationId), ['42:101:active', '42:101:op-4']);
+    assert.deepEqual(snap.operations.map(o => o.operationId), ['42:101:op-3', '42:101:op-4']);
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });

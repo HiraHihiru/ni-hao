@@ -40,7 +40,7 @@ export type FailureDetail =
   | { kind: 'internal'; code: 'unexpected' }
   | { kind: 'cancelled'; code: 'cancelled' };
 
-export const FAILURE_JSON_LIMIT = 256;
+const FAILURE_JSON_LIMIT = 256;
 
 const formatCodes = new Set(['invalid-json', 'invalid-action', 'no-output', 'output-limit']);
 const supplementCodes = new Set<SupplementFailureDetail['code']>(['denied', 'dependency-unavailable', 'challenge', 'http-status', 'invalid-response', 'network', 'timeout', 'too-large', 'unsupported-content-type']);

@@ -1,0 +1,345 @@
+import type { SendDiagnostic } from '../ops/send-diagnostic.ts';
+import type { KnowledgeStore } from '../knowledge/store.ts';
+import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
+import type { PublicQueryDenyReason } from '../knowledge/public-web.ts';
+import { UrlCoverage } from '../knowledge/url-coverage.ts';
+import { UrlReader } from '../knowledge/url-reader.ts';
+import { hasPrivateCredential, hasPrivateSecret } from '../boundary/dlp.ts';
+import type { PendingClarification, resolveConversation } from '../memory/conversation.ts';
+import type { MemoryScope, RecallHit } from '../memory/memory.ts';
+import { failureReply, ModelFailureError, sanitizePageFailures } from '../model/model-failure.ts';
+import type { FailureDetail } from '../model/model-failure.ts';
+import { extractUngroundedEmails, extractUrls } from './answer-evidence.ts';
+import type {
+  AgentFeedback,
+  AgentToolPolicy,
+  Evidence,
+  PublicModelInfo,
+  Question,
+  Supplement,
+  TraceEvent,
+} from './domain.ts';
+import type { conversationReplies, publicCapabilities } from './task-context.ts';
+
+export type TurnTraceFn = (
+  stage: TraceEvent['stage'],
+  result: TraceEvent['result'],
+  started: number,
+  evidenceIds?: readonly string[],
+  errorCategory?: TraceEvent['errorCategory'],
+  detail?: FailureDetail,
+  sendDiagnostic?: SendDiagnostic,
+  pageFailures?: ReturnType<typeof sanitizePageFailures>,
+) => void;
+
+export interface TurnState {
+  readonly selfId: string;
+  readonly store: KnowledgeStore;
+  readonly supplement?: Supplement;
+  readonly urlReader: Pick<UrlReader, 'read'>;
+  readonly timeZone?: string;
+  readonly optionsPublicWeb?: 'allowed' | 'forbidden';
+  readonly webDirectivePublicWeb?: 'allowed' | 'forbidden';
+  readonly question: Question;
+  readonly effectiveText: string;
+  readonly localQuestion: string;
+  readonly publicOrigin: string;
+  readonly scope: MemoryScope | undefined;
+  readonly conversation: ReturnType<KnowledgeStore['readConversation']>;
+  readonly resolvedConversation: ReturnType<typeof resolveConversation>;
+  readonly preferences: ReturnType<KnowledgeStore['memory']['preferences']>;
+  readonly carriedPendingTaint: boolean;
+  readonly publicWebForbidden: boolean;
+  readonly toolPolicy: AgentToolPolicy;
+  readonly memoryNow: number;
+  readonly signal?: AbortSignal;
+  readonly deadlineSignal: AbortSignal;
+  readonly urls: string[];
+  readonly replies: ReturnType<typeof conversationReplies>;
+  readonly self?: PublicModelInfo & { capabilities: ReturnType<typeof publicCapabilities> };
+  readonly trace: TurnTraceFn;
+  readonly classifyFailure: (error: unknown) => FailureDetail;
+  memoryRevision: number;
+  text: string;
+  semantic: boolean;
+  finished: boolean;
+  turnTainted: boolean;
+  usedEvidenceIds: string[];
+  recalledAnswer: boolean;
+  pending?: PendingClarification;
+  pendingCapacityExceeded: boolean;
+  feedback?: AgentFeedback;
+  lastToolResult?: 'evidence' | 'empty' | 'denied' | 'failed' | 'budget-exhausted';
+  lastActionInvalid: boolean;
+  failure?: FailureDetail;
+  failureNotice?: string;
+  failureReason: 'model-error' | 'retrieval-error' | 'supplement-error';
+  publicSearchFailed: boolean;
+  publicPageIncomplete: boolean;
+  publicSearchDenied: boolean;
+  supplementUnavailable: boolean;
+  consecutivePublicQueryDenials: number;
+  consecutiveEmptyLocalSearches: number;
+  urlReadFailure?: string;
+  historySearchFailed: boolean;
+  evidence: Evidence[];
+  recalled: RecallHit[];
+  trustedSelfFacts: string[];
+  selfInfoFetched: boolean;
+  sourceListFetched: boolean;
+  toolsUsed: string[];
+  urlCoverage: UrlCoverage;
+  localQueries: Set<string>;
+  publicQueries: Set<string>;
+  seenPublicCandidates: Set<string>;
+  historyQueries: Set<string>;
+  selfInfoQueries: Set<string>;
+  urlReads: Set<string>;
+  urlReadCount: number;
+  step: number;
+  bootstrapSteps: number;
+  semanticRepairs: Set<AgentFeedback['code']>;
+  toolFailure?: { error: unknown };
+}
+
+export interface CreateTurnStateInput {
+  selfId: string;
+  store: KnowledgeStore;
+  supplement?: Supplement;
+  urlReader?: Pick<UrlReader, 'read'>;
+  timeZone?: string;
+  optionsPublicWeb?: 'allowed' | 'forbidden';
+  webDirectivePublicWeb?: 'allowed' | 'forbidden';
+  question: Question;
+  effectiveText: string;
+  localQuestion: string;
+  publicOrigin: string;
+  scope: MemoryScope | undefined;
+  conversation: ReturnType<KnowledgeStore['readConversation']>;
+  resolvedConversation: ReturnType<typeof resolveConversation>;
+  preferences: ReturnType<KnowledgeStore['memory']['preferences']>;
+  memoryRevision: number;
+  memoryNow: number;
+  signal?: AbortSignal;
+  deadlineSignal: AbortSignal;
+  initialText: string;
+  urls: string[];
+  replies: ReturnType<typeof conversationReplies>;
+  self?: PublicModelInfo & { capabilities: ReturnType<typeof publicCapabilities> };
+  trace: TurnTraceFn;
+}
+
+export function createTurnState(input: CreateTurnStateInput): TurnState {
+  const publicWebForbidden = input.optionsPublicWeb === 'forbidden'
+    || input.webDirectivePublicWeb === 'forbidden'
+    || input.conversation.pending?.publicWeb === 'forbidden';
+  const classifyFailure = (error: unknown): FailureDetail => {
+    if (input.signal?.aborted) return { kind: 'cancelled', code: 'cancelled' };
+    if (input.deadlineSignal.aborted) return { kind: 'request', code: 'timeout' };
+    return error instanceof ModelFailureError ? error.failure : { kind: 'internal', code: 'unexpected' };
+  };
+  return {
+    selfId: input.selfId,
+    store: input.store,
+    supplement: input.supplement,
+    urlReader: input.urlReader ?? new UrlReader(),
+    timeZone: input.timeZone,
+    optionsPublicWeb: input.optionsPublicWeb,
+    webDirectivePublicWeb: input.webDirectivePublicWeb,
+    question: input.question,
+    effectiveText: input.effectiveText,
+    localQuestion: input.localQuestion,
+    publicOrigin: input.publicOrigin,
+    scope: input.scope,
+    conversation: input.conversation,
+    resolvedConversation: input.resolvedConversation,
+    preferences: input.preferences,
+    carriedPendingTaint: input.conversation.pending?.taint === 'private',
+    publicWebForbidden,
+    toolPolicy: { publicWeb: publicWebForbidden ? 'forbidden' : 'allowed' },
+    memoryNow: input.memoryNow,
+    signal: input.signal,
+    deadlineSignal: input.deadlineSignal,
+    urls: input.urls,
+    replies: input.replies,
+    self: input.self,
+    trace: input.trace,
+    classifyFailure,
+    memoryRevision: input.memoryRevision,
+    text: input.initialText,
+    semantic: false,
+    finished: false,
+    turnTainted: false,
+    usedEvidenceIds: [],
+    recalledAnswer: false,
+    pendingCapacityExceeded: false,
+    lastActionInvalid: false,
+    failureReason: 'model-error',
+    publicSearchFailed: false,
+    publicPageIncomplete: false,
+    publicSearchDenied: false,
+    supplementUnavailable: false,
+    consecutivePublicQueryDenials: 0,
+    consecutiveEmptyLocalSearches: 0,
+    historySearchFailed: false,
+    evidence: [],
+    recalled: [],
+    trustedSelfFacts: [],
+    selfInfoFetched: false,
+    sourceListFetched: false,
+    toolsUsed: [],
+    urlCoverage: new UrlCoverage(),
+    localQueries: new Set<string>(),
+    publicQueries: new Set<string>(),
+    seenPublicCandidates: new Set<string>(),
+    historyQueries: new Set<string>(),
+    selfInfoQueries: new Set<string>(),
+    urlReads: new Set<string>(),
+    urlReadCount: 0,
+    step: 0,
+    bootstrapSteps: 0,
+    semanticRepairs: new Set<AgentFeedback['code']>(),
+  };
+}
+
+export async function cancellable<T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (signal?.aborted) throw new Error('Question cancelled');
+  const promise = operation();
+  if (!signal) return promise;
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => { signal.removeEventListener('abort', stop); reject(new Error('Question cancelled')); };
+    signal.addEventListener('abort', stop, { once: true });
+    if (signal.aborted) stop();
+    promise.then(
+      value => { signal.removeEventListener('abort', stop); resolve(value); },
+      error => { signal.removeEventListener('abort', stop); reject(error); },
+    );
+  });
+}
+
+export function describePublicQueryDenial(reason: PublicQueryDenyReason): string {
+  switch (reason) {
+    case 'credential':
+      return '公开检索查询或原问题包含敏感凭据（密钥、口令、邮箱或令牌），本次未执行搜索。请脱敏后仅保留公开技术关键词再试，或改为澄清/直接回复。';
+    case 'long-number':
+      return '公开检索查询或原问题包含账号前缀数字或 8 位及以上长数字标识（如账号、手机号或隐私编号），本次未执行搜索。请去掉敏感编号后改写公开查询，或澄清/直接回复。';
+    case 'url-or-path':
+      return '公开检索查询不能包含 URL 或本地文件路径，本次未执行搜索。请改用主题关键词搜索，或直接用 read-url 读取已提供的链接。';
+    case 'private-context':
+      return '公开检索查询疑似包含私有文档内容、内部标识、用户偏好或待澄清私有信息，本次未执行搜索。请移除私有词句后只搜索公开技术概念，或改用 local-search / 澄清。';
+    case 'empty':
+      return '公开检索查询不能为空，本次未执行搜索。请提供有效的公开检索关键词、read-url 或直接回复。';
+  }
+}
+
+export function unknownNotice(question: string, searchedLocal = true): string {
+  const generic = searchedLocal
+    ? '现有证据不足以回答当前问题，群内知识库未查到相关资料，暂时无法确认，也不会凭空编造。请查阅对应制度文档、官方说明，或联系相关负责人/人事核实。'
+    : '现有依据不足以确认当前问题，暂时无法回答，也不会凭空编造。请查阅对应制度文档、官方说明，或联系相关负责人/人事核实。';
+  if (hasPrivateCredential(question) || /https?:\/\/|file:\/\/|[A-Za-z]:[\\/]|\\\\|[\u202a-\u202e\u2066-\u2069]/iu.test(question)) return generic;
+  const clean = question.replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/gu, ' ').trim();
+  const points = [...clean];
+  const excerpt = points.slice(0, 120).join('') + (points.length > 120 ? '…' : '');
+  if (!excerpt) return generic;
+  return searchedLocal
+    ? `现有证据不足以回答你问的“${excerpt}”，群内知识库未查到相关资料，暂时无法确认，也不会凭空编造。请查阅对应制度文档、官方说明，或联系相关负责人/人事核实。`
+    : `现有依据不足以确认你问的“${excerpt}”，暂时无法回答，也不会凭空编造。请查阅对应制度文档、官方说明，或联系相关负责人/人事核实。`;
+}
+
+export function publicDeniedNotice(): string {
+  return '公开检索未被允许或未能形成符合数据边界的查询，未能取得可用公开结果，且本地知识库没有相关资料，暂时无法确认你问的内容，也不会凭空猜测或估算。请查阅官方渠道或直接提供相关资料。';
+}
+
+export function publicFailureNotice(state: TurnState): string {
+  const local = state.toolsUsed.includes('local-search') ? state.evidence.some(item => item.kind === 'local')
+    ? '已检索的本地资料仍不足以确认所问答案。' : '本地检索也未找到相关答案。' : '';
+  const publicResult = state.publicPageIncomplete ? '公开搜索找到了结果，但有原网页未能读取。'
+    : state.evidence.some(item => item.kind === 'web') ? '本次部分公开检索失败，已取得的公开资料仍不足以确认所问答案。'
+    : '公开检索服务暂时不可用，未取得可用公开资料。';
+  return `${publicResult}${local}现有证据不足以回答，无法确认所问答案。`;
+}
+
+export function describeUrlReadFailure(code?: string): string {
+  switch (code) {
+    case 'challenge': return '网页触发了安全验证或反爬拦截（challenge）';
+    case 'timeout': return '网页读取超时（timeout）';
+    case 'network': return '网络连接失败（network）';
+    case 'no-readable-text': return '网页没有可读正文（no-readable-text）';
+    case 'http-status': return '网页返回异常状态码（http-status）';
+    default: return code ?? '没有可读正文';
+  }
+}
+
+export function mergeEvidence(
+  current: readonly Evidence[],
+  added: readonly Evidence[],
+  budget: { count: number; chars: number } = { count: SEARCH_BUDGET.evidenceCount, chars: SEARCH_BUDGET.evidenceChars },
+): Evidence[] {
+  const merged = new Map<string, Evidence>();
+  let used = 0;
+  for (const item of [...current, ...added]) {
+    if (merged.has(item.id) || merged.size >= budget.count) continue;
+    const room = budget.chars - used;
+    if (room <= 0) break;
+    const text = item.text.slice(0, Math.min(SEARCH_BUDGET.excerptChars, room));
+    merged.set(item.id, { ...item, text });
+    used += text.length;
+  }
+  return [...merged.values()];
+}
+
+export function addEvidence(state: TurnState, added: readonly Evidence[]): Evidence[] {
+  return mergeEvidence(state.evidence, added, {
+    count: SEARCH_BUDGET.evidenceCount - state.recalled.length,
+    chars: SEARCH_BUDGET.evidenceChars - state.recalled.reduce((size, hit) => size + hit.question.length + hit.reply.length, 0),
+  });
+}
+
+export function loadedPrivateContext(state: TurnState): boolean {
+  return state.evidence.some(item => item.kind === 'local') || state.recalled.length > 0;
+}
+
+export function createRepairHelper(state: TurnState): (code: AgentFeedback['code'], message: string) => boolean {
+  return (code: AgentFeedback['code'], message: string): boolean => {
+    if (state.semanticRepairs.has(code) || state.semanticRepairs.size >= 2 || state.step + state.bootstrapSteps >= SEARCH_BUDGET.steps) {
+      return false;
+    }
+    state.semanticRepairs.add(code);
+    state.feedback = { code, message };
+    return true;
+  };
+}
+
+export function assertTurnCurrent(state: TurnState): void {
+  state.deadlineSignal.throwIfAborted();
+  if (state.scope && (state.store.memory.revision(state.scope) !== state.memoryRevision || state.store.memory.isStale(state.scope, state.question.key))) {
+    throw new Error('Memory changed during turn');
+  }
+}
+
+export function recordFailureNotice(state: TurnState, detail: FailureDetail): void {
+  state.failure = detail;
+  if (detail.kind !== 'cancelled') {
+    state.failureNotice = state.deadlineSignal.aborted ? '本次处理超时，请稍后重试。' : failureReply(detail);
+  }
+}
+
+export function recordSuppressedFailure(state: TurnState, error: unknown, message: string, timeoutMessage: string): void {
+  const detail = state.classifyFailure(error);
+  if (detail.kind === 'cancelled') state.failureNotice = undefined;
+  else if (detail.kind === 'request' && detail.code === 'timeout') state.failureNotice = timeoutMessage;
+  else state.failureNotice = message;
+}
+
+export function hasUnsafeReplySyntax(state: TurnState, value: string, sourceTexts: readonly string[]): boolean {
+  const urlsInValue = extractUrls(value);
+  const allowedUrls = urlsInValue.length
+    ? new Set<string>([
+        ...extractUrls(state.effectiveText),
+        ...state.evidence.flatMap(item => [...(item.url ? extractUrls(item.url) : []), ...extractUrls(item.text)]),
+      ])
+    : undefined;
+  return hasPrivateSecret(value)
+    || extractUngroundedEmails(value, sourceTexts).length > 0
+    || (allowedUrls ? urlsInValue.some(url => !allowedUrls.has(url)) : false);
+}

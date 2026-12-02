@@ -486,13 +486,19 @@ function unwrapParens(node: ts.Node): ts.Node {
   return current;
 }
 
+const ASSISTANT_PROSE_CONCAT_FILES = new Set([
+  'src/agent/assistant.ts',
+  'src/agent/turn-tools.ts',
+  'src/agent/turn-terminals.ts',
+]);
+
 function isAssistantReplyTarget(node: ts.Node): boolean {
   const expr = unwrapParens(node);
   if (ts.isIdentifier(expr) && expr.text === 'text') return true;
   if (
     ts.isPropertyAccessExpression(expr)
     && ts.isIdentifier(expr.expression)
-    && expr.expression.text === 'action'
+    && (expr.expression.text === 'action' || expr.expression.text === 'state')
     && expr.name.text === 'text'
   ) {
     return true;
@@ -900,7 +906,7 @@ export function scanSourceText(relPathRaw: string, content: string, options?: { 
         if (matchedLit) {
           recordFinding(node, 'han-string-match', matchedLit.text, node.getText(sourceFile), 'Literal Han string equality check in deterministic code');
         }
-      } else if (relPath === 'src/agent/assistant.ts') {
+      } else if (ASSISTANT_PROSE_CONCAT_FILES.has(relPath)) {
         if (
           node.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken
           && isAssistantReplyTarget(node.left)
@@ -911,7 +917,7 @@ export function scanSourceText(relPathRaw: string, content: string, options?: { 
             'assistant-prose-concat',
             node.getText(sourceFile),
             node.getText(sourceFile),
-            'Prose/footer concatenation in src/agent/assistant.ts is disallowed; move structural footers to src/agent/reply-assembly.ts',
+            `Prose/footer concatenation in ${relPath} is disallowed; move structural footers to src/agent/reply-assembly.ts`,
           );
         } else if (
           node.operatorToken.kind === ts.SyntaxKind.PlusToken
@@ -924,21 +930,21 @@ export function scanSourceText(relPathRaw: string, content: string, options?: { 
               'assistant-prose-concat',
               node.getText(sourceFile),
               node.getText(sourceFile),
-              'Prose/footer concatenation in src/agent/assistant.ts is disallowed; move structural footers to src/agent/reply-assembly.ts',
+              `Prose/footer concatenation in ${relPath} is disallowed; move structural footers to src/agent/reply-assembly.ts`,
             );
           }
         }
       }
     }
 
-    if (relPath === 'src/agent/assistant.ts' && ts.isTemplateExpression(node)) {
+    if (ASSISTANT_PROSE_CONCAT_FILES.has(relPath) && ts.isTemplateExpression(node)) {
       if (containsHanStringLiteral(node) && node.templateSpans.some(span => isAssistantReplyTarget(span.expression))) {
         recordFinding(
           node,
           'assistant-prose-concat',
           node.getText(sourceFile),
           node.getText(sourceFile),
-          'Prose/footer concatenation in src/agent/assistant.ts is disallowed; move structural footers to src/agent/reply-assembly.ts',
+          `Prose/footer concatenation in ${relPath} is disallowed; move structural footers to src/agent/reply-assembly.ts`,
         );
       }
     }

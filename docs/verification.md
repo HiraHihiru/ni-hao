@@ -1,6 +1,16 @@
 # 首版实施与验证
 
-当前完整离线入口是应用仓库内的 `npm run verify`，功能地图见 [.agents/skills/verify-qqbot](../.agents/skills/verify-qqbot/SKILL.md)。每次运行的命令、测试数量和清理结果保存在 outputs/qqbot-verification，不以历史记录代替当前验证。CI 在 Windows 和 Linux 调用同一入口。
+当前完整离线入口是应用仓库内的 `npm run verify`，快速离线回归入口为 `npm run verify:fast`，功能地图见 [.agents/skills/verify-qqbot](../.agents/skills/verify-qqbot/SKILL.md)。每次运行的命令、测试数量和清理结果保存在 outputs/qqbot-verification，不以历史记录代替当前验证。CI 在 Windows 和 Linux 调用同一入口。
+
+## 静态门禁与架构防线
+
+除行为测试与 CLI/离线回放外，`verify:fast`、`verify` 与 CI PR 检查会一并运行以下机械门禁（共享 `scripts/guard-core.ts` 与只减不增 `--base` 棘轮）：
+
+- `npm run typecheck`：启用 `strict`、`noUncheckedIndexedAccess`、`noUnusedLocals`、`noUnusedParameters`，并用导出面与品牌类型（`SlashCommandText`、`ModelAuthoredBody`）拦截内部实现导入或绕过边界检查。
+- `npm run lint:boundary`（[boundary-guard.ts](../scripts/boundary-guard.ts) + [boundary-baseline.json](../scripts/boundary-baseline.json)）：拦截 `src/` 中 NL/CJK 正则、非正则中英文短语匹配、`assistant.ts`/`turn-tools.ts`/`turn-terminals.ts` 拼接模型正文、`security-dlp` 越界及新增豁免。
+- `npm run lint:tests`（[test-guard.ts](../scripts/test-guard.ts) + [test-baseline.json](../scripts/test-baseline.json)）：拦截 15 类测试耦合实现的反模式（内部协作模块导入、SQLite 查表、内部状态窥探、手拼会话 key、全局时钟改写、盲等 `setTimeout`、`JSON.stringify(error)` 空洞校验等）。
+- `npm run lint:arch`（[arch-guard.ts](../scripts/arch-guard.ts) + [arch-baseline.json](../scripts/arch-baseline.json)）：拦截模块循环依赖、反向跨层引用、`src/` 超 400 行文件 / 120 行函数膨胀、零调用死导出、`any`/`@ts-ignore` 与跳过测试。
+- `npm run eval:check` & `node eval/rule-guard.ts --base ...`：保证评测套件完整且规则只严不松。
 
 下文保留首版实施时的验证记录与平台计数。
 

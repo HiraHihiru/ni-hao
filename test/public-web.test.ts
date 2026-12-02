@@ -524,4 +524,18 @@ test('TavilySearch preserves ranked search excerpts ahead of lower-ranked 200 pa
     assert.equal(miss.focusMatched, false);
     assert.equal(miss.offset, 0);
   }
+
+  const shortHtml = '<main><h1>Short Guide</h1><p>使用 Go 语言配置服务端点与重试策略。</p></main>';
+  for (const focusTerm of ['go', 'nonexistent_topic_xyz']) {
+    const shortReader = new UrlReader(harness([{ chunks: [shortHtml] }]).fetcher);
+    const shortRes = await shortReader.read('https://example.com/short', 0, undefined, focusTerm);
+    assert.equal(shortRes.kind, 'evidence');
+    if (shortRes.kind === 'evidence') {
+      assert.equal(shortRes.offset, 0);
+      assert.equal(shortRes.nextOffset, undefined);
+      assert.match(shortRes.evidence.text, /Go 语言/);
+      assert.equal(shortRes.focusMatched, undefined);
+      assert.equal('focusMatched' in shortRes, false);
+    }
+  }
 });

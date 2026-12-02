@@ -36,9 +36,9 @@ type PageResult = { kind: 'page'; stored: StoredPage } | Exclude<ReadUrlResult, 
 
 const SEGMENT_CHARS = SEARCH_BUDGET.excerptChars;
 
-function focusedPassage(page: PageData, focus: string): { offset: number; heading?: string; matched: boolean } {
+function focusedPassage(page: PageData, focus: string): { offset: number; heading?: string; matched?: boolean } {
   const { text, sections } = page;
-  if (text.length <= SEGMENT_CHARS) return { offset: 0, matched: false };
+  if (text.length <= SEGMENT_CHARS) return { offset: 0 };
   const query = focus.slice(0, 500).normalize('NFKC').toLocaleLowerCase();
   const terms = new Set((query.match(/[a-z][a-z0-9+#-]{1,}|\d+|[\p{Script=Han}]{2,}/gu) ?? []).slice(0, 24));
   for (const term of [...terms]) {
@@ -123,7 +123,7 @@ export class UrlReader {
     const { page, truncated } = result.stored;
     if (!page.text.length) return { kind: 'empty', code: 'no-readable-text' };
     const requestedOffset = offset;
-    const passage = focus && requestedOffset === 0 ? focusedPassage(page, focus) : { offset, matched: false };
+    const passage = focus && requestedOffset === 0 ? focusedPassage(page, focus) : { offset };
     offset = passage.offset;
     if (offset >= page.text.length) return { kind: 'empty', code: 'offset-out-of-range' };
     const text = page.text.slice(offset, offset + SEGMENT_CHARS);
@@ -132,7 +132,7 @@ export class UrlReader {
     const headings = [...new Set(passage.heading ? [passage.heading, ...sectionTitles] : sectionTitles)].slice(0, 2).join('、');
     return {
       kind: 'evidence', requestedUrl, finalUrl: page.url, offset, truncated, textLength: page.text.length,
-      ...(focus && requestedOffset === 0 ? { focusMatched: passage.matched } : {}),
+      ...(passage.matched !== undefined ? { focusMatched: passage.matched } : {}),
       ...(page.sections?.length ? { sections: [...page.sections] } : {}),
       ...(end < page.text.length ? { nextOffset: end } : {}),
       evidence: { id: `url-${createHash('sha256').update(`${page.url}\n${offset}`).digest('hex').slice(0, 32)}`, title: page.title.slice(0, 160), locator: `网页正文 [${offset}:${end}]${headings ? ` · ${headings}` : ''}`.slice(0, 300), text, kind: 'web', url: page.url },

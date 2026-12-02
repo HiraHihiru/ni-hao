@@ -154,7 +154,8 @@ function normalizeRelPath(pathValue: string): string {
 }
 
 function sha12(kind: FindingKind, signature: string): string {
-  return createHash('sha256').update(`${kind}:${signature}`).digest('hex').slice(0, 12);
+  const normalized = signature.replace(/\r\n?/gu, '\n');
+  return createHash('sha256').update(`${kind}:${normalized}`).digest('hex').slice(0, 12);
 }
 
 function previewText(raw: string, max = 72): string {

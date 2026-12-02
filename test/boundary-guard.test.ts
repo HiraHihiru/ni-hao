@@ -407,6 +407,14 @@ test('enforces UNUSED_EXEMPTION, security-dlp boundary-only regex-only zone, and
     const concatViolation = msgCheck.violations.find(v => v.message.includes('assistant-prose-concat'));
     assert.ok(hanViolation && /structured fields or enums/u.test(hanViolation.message));
     assert.ok(concatViolation && /src\/agent\/reply-assembly\.ts/u.test(concatViolation.message) && !/boundary-ok/u.test(concatViolation.message));
+
+    // CRLF and LF multi-line AST nodes produce identical sha256 hashes
+    const multilineLf = 'const re = new RegExp([\n  \'/中文\',\n].join(\'\'), \'gu\');\n';
+    const multilineCrlf = multilineLf.replace(/\n/g, '\r\n');
+    assert.equal(
+      scanSourceText('src/agent/reply-text.ts', multilineLf).findings[0]?.sha256,
+      scanSourceText('src/agent/reply-text.ts', multilineCrlf).findings[0]?.sha256,
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

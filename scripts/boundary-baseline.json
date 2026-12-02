@@ -6,7 +6,7 @@
     "src/agent/reply-text.ts": [
       {
         "category": "format-syntax",
-        "sha256": "676f47ac6bc3",
+        "sha256": "a468584c8e4e",
         "preview": "new RegExp([ /^ {0,3}(?<fence>(?<fenceMark>`|~)\\k<fenceMark>{2,})[^\\r..."
       }
     ],

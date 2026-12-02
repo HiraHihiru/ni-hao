@@ -238,6 +238,14 @@ test('enforces baseline ratchet for both findings and exemptions and supports --
 
     const savedBaseline = JSON.parse(readFileSync(join(dir, 'scripts/test-baseline.json'), 'utf8')) as TestBaseline;
     assert.equal(savedBaseline.maxTotal, 0);
+
+    // CRLF and LF multi-line AST nodes produce identical sha256 hashes
+    const multilineLf = 'await assert.rejects(run(), error => {\n  return JSON.stringify(error).includes(\'x\');\n});\n';
+    const multilineCrlf = multilineLf.replace(/\n/g, '\r\n');
+    assert.equal(
+      scanTestSourceText('test/sample.test.ts', multilineLf).findings[0]?.sha256,
+      scanTestSourceText('test/sample.test.ts', multilineCrlf).findings[0]?.sha256,
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

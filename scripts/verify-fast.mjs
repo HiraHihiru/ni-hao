@@ -6,8 +6,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { captureChild, terminateOwnedTree } from '../.agents/skills/verify-qqbot/scripts/child-capture.mjs';
 
 const app = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const guards = ['scripts/boundary-guard.ts', 'scripts/test-guard.ts'].map(name => join(app, name));
-const tests = ['boundary-guard', 'test-guard', 'followup-runtime', 'citation-boundary', 'public-web', 'native-model'].map(name => join(app, 'test', `${name}.test.ts`));
+const guards = ['scripts/boundary-guard.ts', 'scripts/test-guard.ts', 'scripts/arch-guard.ts'].map(name => join(app, name));
+const tests = ['boundary-guard', 'test-guard', 'arch-guard', 'followup-runtime', 'citation-boundary', 'public-web', 'native-model'].map(name => join(app, 'test', `${name}.test.ts`));
 const guard = join(app, '.agents/skills/verify-qqbot/scripts/network-guard.mjs');
 assert(Number(process.versions.node.split('.')[0]) >= 24, 'Fast verification requires Node.js 24 or newer');
 for (const path of [guard, ...guards, ...tests]) assert(statSync(path).isFile(), `Missing verification file: ${path}`);

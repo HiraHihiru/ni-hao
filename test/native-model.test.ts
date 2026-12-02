@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { OpenAIModel } from '../src/model/model.ts';
-import { ModelFailureError } from '../src/model/model-failure.ts';
 import { forgetPreferenceInputSchema, rememberPreferenceInputSchema, replyChatInputSchema, replyClarifyInputSchema, updatePreferenceInputSchema } from '../src/model/model-schema.ts';
 import { modelRequestSettings } from '../src/model/model-settings.ts';
 import { Assistant } from '../src/agent/assistant.ts';

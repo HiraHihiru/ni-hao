@@ -114,7 +114,7 @@ test('admission ordering, delete-history, and SQLite write faults preserve consi
   f.reopen();
   assert.deepEqual(f.store.memory.execute(owner, old.key, { kind: 'remember', text: 'OLD_SECRET' }, now), { kind: 'stale' });
 
-  const pref = f.store.memory.execute(owner, 'create', { kind: 'remember', text: '保留偏好' }, now);
+  f.store.memory.execute(owner, 'create', { kind: 'remember', text: '保留偏好' }, now);
   confirm(f.store, 'past', 'archive canary');
   const inflight = question('in-flight', '旧上下文'); assert(f.store.claim(inflight, now)); assert(f.store.transition(inflight.key, 'processing', 'sending', now));
   const rev = f.store.memory.revision(owner);

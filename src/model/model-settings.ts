@@ -1,4 +1,16 @@
-import type { ModelConfig } from './model.ts';
+export interface ModelConfig {
+  apiKey: string;
+  model: string;
+  baseUrl: string;
+  timeoutMs?: number;
+  firstEventTimeoutMs?: number;
+  progressTimeoutMs?: number;
+  signal?: AbortSignal;
+  promptCache?: 'auto' | 'explicit' | 'implicit';
+  promptCacheKey?: string;
+  structuredOutput?: 'schema' | 'prompt';
+  toolMode?: 'native' | 'json';
+}
 
 export const DEFAULT_MODEL_TIMEOUT_MS = 45000;
 export const MAIN_REQUEST_LIMITS = { maxOutputTokens: 1800, maxRetries: 0 } as const;

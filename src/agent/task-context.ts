@@ -2,10 +2,7 @@ import { createHash } from 'node:crypto';
 import type { ConversationState } from '../memory/conversation.ts';
 import type { ConversationReply, PublicModelInfo } from './domain.ts';
 import type { Preference } from '../memory/memory.ts';
-import { requestedUrls } from '../boundary/urls.ts';
 import { hasSafeConversationDiscussionText } from './answer-evidence.ts';
-
-export { requestedUrls };
 
 export function publicCapabilities(webAvailable: boolean): string[] {
   return ['当前群资料检索', '本人在当前群的历史对话检索', '本人在当前群的显式偏好', '公开 HTTPS 网页正文读取', ...(webAvailable ? ['公开网页搜索'] : []), '用户提供文本的改写与总结', '创作'];

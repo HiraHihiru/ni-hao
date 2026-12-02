@@ -384,7 +384,7 @@ test('multi-turn Assistant allows public pronoun resolution and untainted tech t
   let turn = 0;
   let followStep = 0;
   const f = fixture({
-    act(q, evidence, step, ctx) {
+    act(_q, evidence, step, ctx) {
       if (turn === 1) return { kind: 'chat', text: '刚才我们聊了 Postgres、人工智能安全、max_tokens 和 use_effect。' };
       if (turn === 2) {
         if (step === 1) return { kind: 'search', query: 'Postgres 最新版本' };

@@ -1,7 +1,18 @@
 import { z } from 'zod';
 import type { Question } from '../agent/domain.ts';
-import { promptEpochSchema } from '../agent/prompt-context.ts';
 import { historyBrowserSchema } from './history-browser.ts';
+
+export const PROMPT_REQUEST_CHARS = 96000;
+const blockSchema = z.object({ json: z.string().max(PROMPT_REQUEST_CHARS).refine(value => {
+  try { const block = JSON.parse(value); return block !== null && typeof block === 'object' && !Array.isArray(block) && ['base', 'round', 'context', 'evidence', 'recalled', 'control', 'confirmed-reply'].includes(block.kind); }
+  catch { return false; }
+}), checkpoint: z.boolean() }).strict();
+const promptEpochSchema = z.object({
+  format: z.string().max(200), revision: z.number().int().nonnegative(), rounds: z.number().int().min(1).max(3),
+  history: z.string().regex(/^[a-f0-9]{64}$/), blocks: z.array(blockSchema).max(128),
+}).strict().refine(value => value.blocks.filter(block => block.checkpoint).length <= 3);
+export type PromptBlock = z.infer<typeof blockSchema>;
+export type PromptEpoch = z.infer<typeof promptEpochSchema>;
 
 export const CONVERSATION_TTL_MS = 15 * 60 * 1000;
 export const CONVERSATION_CAP = 256;

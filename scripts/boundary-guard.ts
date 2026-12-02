@@ -1,10 +1,29 @@
-import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { parseArgs } from 'node:util';
 import ts from 'typescript';
+import {
+  type BaselineRegression,
+  compareMultiset,
+  countRecordEntries,
+  type ExemptionDirective,
+  type ExemptionValidationError,
+  extractCommentDirectives,
+  findEnclosingExemptionComment,
+  gitRefExists,
+  type GuardMode,
+  parseGuardCliArgs,
+  previewText,
+  readGitFile,
+  sha256PreviewHash,
+  sortedRecordBySha256,
+  todayUtc,
+  toPosixPath,
+  validateGitRef,
+  walkMatchingFiles,
+} from './guard-core.ts';
+
+export type { BaselineRegression, ExemptionValidationError };
 
 const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_BASELINE_REL = 'scripts/boundary-baseline.json';
@@ -19,22 +38,7 @@ export type FindingKind =
   | 'assistant-prose-concat';
 export type ExemptionCategory = 'explicit-command' | 'security-dlp' | 'format-syntax' | 'temp-migration';
 
-export interface ExemptionComment {
-  line: number;
-  raw: string;
-  category?: ExemptionCategory;
-  reason?: string;
-  owner?: string;
-  expires?: string;
-  parseError?: string;
-}
-
-export interface ExemptionValidationError {
-  code: 'INVALID_EXEMPTION' | 'DISALLOWED_EXEMPTION_ZONE' | 'EXEMPTION_EXPIRED' | 'UNUSED_EXEMPTION';
-  file: string;
-  line: number;
-  message: string;
-}
+export type ExemptionComment = ExemptionDirective<ExemptionCategory>;
 
 export interface BoundaryFinding {
   file: string;
@@ -81,17 +85,10 @@ export interface BoundaryViolation {
   message: string;
 }
 
-export interface BaselineRegression {
-  code: 'BASELINE_REGRESSION';
-  file: string;
-  sha256?: string;
-  message: string;
-}
-
 export interface GuardReport {
   ok: boolean;
   status: 'passed' | 'failed' | 'written' | 'pruned' | 'skipped-missing-base';
-  mode: 'check' | 'write-baseline' | 'prune-baseline' | 'base-compare';
+  mode: GuardMode;
   totalScannedFiles: number;
   totalActiveUnexempted: number;
   baselineTotal: number;
@@ -149,22 +146,8 @@ const TECHNICAL_STATUS_WORDS = new Set([
   'retrieval', 'model', 'supplement', 'send',
 ]);
 
-function normalizeRelPath(pathValue: string): string {
-  return pathValue.replace(/\\/gu, '/');
-}
-
 function sha12(kind: FindingKind, signature: string): string {
-  const normalized = signature.replace(/\r\n?/gu, '\n');
-  return createHash('sha256').update(`${kind}:${normalized}`).digest('hex').slice(0, 12);
-}
-
-function previewText(raw: string, max = 72): string {
-  const compact = raw.replace(/\s+/gu, ' ').trim();
-  return compact.length <= max ? compact : `${compact.slice(0, max - 3)}...`;
-}
-
-function todayUtc(): string {
-  return new Date().toISOString().slice(0, 10);
+  return sha256PreviewHash(kind, signature);
 }
 
 function splitRegexLiteral(literalText: string): { pattern: string; flags: string } {
@@ -391,59 +374,6 @@ function classifyRegexPattern(pattern: string): { flagged: boolean; reason: stri
   return { flagged: false, reason: '' };
 }
 
-function parseBoundaryComments(content: string): Map<number, ExemptionComment> {
-  const result = new Map<number, ExemptionComment>();
-  const lines = content.split(/\r?\n/u);
-  for (let idx = 0; idx < lines.length; idx++) {
-    const lineNum = idx + 1;
-    const rawLine = lines[idx]!;
-    const markerIndex = rawLine.indexOf('//');
-    if (markerIndex === -1) continue;
-    const comment = rawLine.slice(markerIndex + 2).trim();
-    if (!/^boundary-ok\b/u.test(comment)) continue;
-
-    const match = comment.match(/^boundary-ok\(([^)]+)\):\s*(.+)$/u);
-    if (!match) {
-      result.set(lineNum, { line: lineNum, raw: comment, parseError: 'Expected // boundary-ok(<category>): <reason> | owner: <name>' });
-      continue;
-    }
-
-    const categoryRaw = match[1]!.trim() as ExemptionCategory;
-    if (!VALID_CATEGORIES.has(categoryRaw)) {
-      result.set(lineNum, { line: lineNum, raw: comment, parseError: `Unsupported boundary-ok category "${categoryRaw}"` });
-      continue;
-    }
-
-    const parts = match[2]!.split('|').map(item => item.trim()).filter(Boolean);
-    const reason = parts[0];
-    let owner: string | undefined;
-    let expires: string | undefined;
-    for (const part of parts.slice(1)) {
-      if (part.startsWith('owner:')) owner = part.slice('owner:'.length).trim();
-      else if (part.startsWith('expires:')) expires = part.slice('expires:'.length).trim();
-    }
-
-    if (!reason || !owner) {
-      result.set(lineNum, { line: lineNum, raw: comment, category: categoryRaw, parseError: 'boundary-ok requires non-empty reason and "| owner: <name>"' });
-      continue;
-    }
-    if (categoryRaw === 'temp-migration' && (!expires || !/^\d{4}-\d{2}-\d{2}$/u.test(expires))) {
-      result.set(lineNum, { line: lineNum, raw: comment, category: categoryRaw, reason, owner, parseError: 'temp-migration requires "| expires: YYYY-MM-DD"' });
-      continue;
-    }
-
-    result.set(lineNum, {
-      line: lineNum,
-      raw: comment,
-      category: categoryRaw,
-      reason,
-      owner,
-      ...(expires ? { expires } : {}),
-    });
-  }
-  return result;
-}
-
 function validateExemption(
   relPath: string,
   nodeLine: number,
@@ -485,50 +415,6 @@ function validateExemption(
     if (!comment.expires || today > comment.expires) {
       return { code: 'EXEMPTION_EXPIRED', file: relPath, line: comment.line, message: `temp-migration exemption expired on ${comment.expires ?? 'unknown'} (today: ${today})` };
     }
-  }
-  return undefined;
-}
-
-function findEnclosingExemption(
-  node: ts.Node,
-  sourceFile: ts.SourceFile,
-  comments: ReadonlyMap<number, ExemptionComment>,
-): ExemptionComment | undefined {
-  const candidateLines = new Set<number>();
-  const addLineWindow = (lineZeroBased: number) => {
-    const line = lineZeroBased + 1;
-    candidateLines.add(line);
-    if (line > 1) candidateLines.add(line - 1);
-  };
-  addLineWindow(sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line);
-
-  let prev: ts.Node = node;
-  let current: ts.Node | undefined = node.parent;
-  while (current && !ts.isSourceFile(current)) {
-    if (
-      ts.isFunctionLike(current)
-      || ts.isBlock(current)
-      || (ts.isIfStatement(current) && prev !== current.expression)
-    ) {
-      break;
-    }
-    if (
-      ts.isVariableStatement(current)
-      || ts.isVariableDeclaration(current)
-      || ts.isExpressionStatement(current)
-      || ts.isReturnStatement(current)
-      || ts.isIfStatement(current)
-      || ts.isPropertyAssignment(current)
-    ) {
-      addLineWindow(sourceFile.getLineAndCharacterOfPosition(current.getStart(sourceFile)).line);
-    }
-    prev = current;
-    current = current.parent;
-  }
-
-  for (const line of [...candidateLines].sort((a, b) => b - a)) {
-    const found = comments.get(line);
-    if (found) return found;
   }
   return undefined;
 }
@@ -771,10 +657,10 @@ function extractForOfLoopVar(initializer: ts.ForInitializer): string | undefined
 }
 
 export function scanSourceText(relPathRaw: string, content: string, options?: { today?: string }): FileScanResult {
-  const relPath = normalizeRelPath(relPathRaw);
+  const relPath = toPosixPath(relPathRaw);
   const today = options?.today ?? todayUtc();
   const sourceFile = ts.createSourceFile(relPath, content, ts.ScriptTarget.Latest, true);
-  const comments = parseBoundaryComments(content);
+  const comments = extractCommentDirectives(sourceFile, content, 'boundary-ok', VALID_CATEGORIES);
   const findings: BoundaryFinding[] = [];
   const exemptionErrors: ExemptionValidationError[] = [];
   const usedExemptionLines = new Set<number>();
@@ -845,7 +731,7 @@ export function scanSourceText(relPathRaw: string, content: string, options?: { 
     pattern?: string,
   ) => {
     const line = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
-    const comment = findEnclosingExemption(node, sourceFile, comments);
+    const comment = findEnclosingExemptionComment(node, sourceFile, comments);
     if (comment) {
       usedExemptionLines.add(comment.line);
       const err = validateExemption(relPath, line, { kind, pattern }, comment, today);
@@ -1107,18 +993,6 @@ export function scanSourceText(relPathRaw: string, content: string, options?: { 
   return { file: relPath, findings, exemptionErrors };
 }
 
-function collectTsFiles(dir: string, baseRoot: string, out: string[] = []): string[] {
-  if (!existsSync(dir)) return out;
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) collectTsFiles(full, baseRoot, out);
-    else if (entry.isFile() && entry.name.endsWith('.ts') && !entry.name.endsWith('.d.ts')) {
-      out.push(normalizeRelPath(relative(baseRoot, full)));
-    }
-  }
-  return out.sort();
-}
-
 function parseBaseline(raw: string): BoundaryBaseline {
   const parsed = JSON.parse(raw) as Partial<BoundaryBaseline>;
   if (
@@ -1137,34 +1011,6 @@ function parseBaseline(raw: string): BoundaryBaseline {
 
 function emptyBaseline(): BoundaryBaseline {
   return { schemaVersion: 2, maxTotal: 0, files: {}, exemptions: {} };
-}
-
-function baselineTotalEntries(baseline: BoundaryBaseline): number {
-  return Object.values(baseline.files).reduce((sum, items) => sum + items.length, 0);
-}
-
-function sortedFilesRecord(files: Record<string, BaselineEntry[]>): Record<string, BaselineEntry[]> {
-  const out: Record<string, BaselineEntry[]> = {};
-  for (const file of Object.keys(files).sort()) {
-    const items = files[file]!;
-    if (items.length > 0) {
-      out[file] = [...items].sort((a, b) => a.sha256.localeCompare(b.sha256));
-    }
-  }
-  return out;
-}
-
-function sortedExemptionsRecord(
-  exemptions: Record<string, ExemptionBaselineEntry[]>,
-): Record<string, ExemptionBaselineEntry[]> {
-  const out: Record<string, ExemptionBaselineEntry[]> = {};
-  for (const file of Object.keys(exemptions).sort()) {
-    const items = exemptions[file]!;
-    if (items.length > 0) {
-      out[file] = [...items].sort((a, b) => a.sha256.localeCompare(b.sha256) || a.category.localeCompare(b.category));
-    }
-  }
-  return out;
 }
 
 export function compareBaselines(base: BoundaryBaseline, head: BoundaryBaseline): { ok: boolean; regressions: BaselineRegression[] } {
@@ -1186,68 +1032,38 @@ export function compareBaselines(base: BoundaryBaseline, head: BoundaryBaseline)
         message: `Baseline entries for ${file} increased from ${baseEntries.length} to ${headEntries.length}`,
       });
     }
-    const baseCounts = new Map<string, number>();
-    for (const item of baseEntries) baseCounts.set(item.sha256, (baseCounts.get(item.sha256) ?? 0) + 1);
-    const seenCounts = new Map<string, number>();
-    for (const item of headEntries) {
-      const next = (seenCounts.get(item.sha256) ?? 0) + 1;
-      seenCounts.set(item.sha256, next);
-      if (next > (baseCounts.get(item.sha256) ?? 0)) {
-        regressions.push({
-          code: 'BASELINE_REGRESSION',
-          file,
-          sha256: item.sha256,
-          message: `New baseline fingerprint ${item.sha256} (${item.preview}) added to ${file}`,
-        });
-      }
+    const diff = compareMultiset(baseEntries, headEntries, item => item.sha256);
+    for (const item of diff.added) {
+      regressions.push({
+        code: 'BASELINE_REGRESSION',
+        file,
+        sha256: item.sha256,
+        message: `New baseline fingerprint ${item.sha256} (${item.preview}) added to ${file}`,
+      });
     }
   }
 
   if (base.schemaVersion !== 1 && base.exemptions && head.exemptions) {
     for (const [file, headEntries] of Object.entries(head.exemptions)) {
-      const baseEntries = base.exemptions[file] ?? [];
-      const baseCounts = new Map<string, number>();
-      for (const item of baseEntries) {
-        if (!RATCHETED_EXEMPTION_CATEGORIES.has(item.category as ExemptionCategory)) continue;
-        const key = `${item.category}:${item.sha256}`;
-        baseCounts.set(key, (baseCounts.get(key) ?? 0) + 1);
-      }
-      const seenCounts = new Map<string, number>();
-      for (const item of headEntries) {
-        if (!RATCHETED_EXEMPTION_CATEGORIES.has(item.category as ExemptionCategory)) continue;
-        const key = `${item.category}:${item.sha256}`;
-        const next = (seenCounts.get(key) ?? 0) + 1;
-        seenCounts.set(key, next);
-        if (next > (baseCounts.get(key) ?? 0)) {
-          regressions.push({
-            code: 'BASELINE_REGRESSION',
-            file,
-            sha256: item.sha256,
-            message: `New ratcheted exemption ${item.category}:${item.sha256} (${item.preview}) added to ${file}. Keep security-dlp/format-syntax/temp-migration exemptions non-increasing; move NL semantics to model prompt/tools + eval/real-regression-v1.json or replace format matching with structured fields.`,
-          });
-        }
+      const baseEntries = (base.exemptions[file] ?? []).filter(item =>
+        RATCHETED_EXEMPTION_CATEGORIES.has(item.category as ExemptionCategory),
+      );
+      const ratchetedHead = headEntries.filter(item =>
+        RATCHETED_EXEMPTION_CATEGORIES.has(item.category as ExemptionCategory),
+      );
+      const diff = compareMultiset(baseEntries, ratchetedHead, item => `${item.category}:${item.sha256}`);
+      for (const item of diff.added) {
+        regressions.push({
+          code: 'BASELINE_REGRESSION',
+          file,
+          sha256: item.sha256,
+          message: `New ratcheted exemption ${item.category}:${item.sha256} (${item.preview}) added to ${file}. Keep security-dlp/format-syntax/temp-migration exemptions non-increasing; move NL semantics to model prompt/tools + eval/real-regression-v1.json or replace format matching with structured fields.`,
+        });
       }
     }
   }
 
   return { ok: regressions.length === 0, regressions };
-}
-
-function gitRefExists(ref: string, cwd: string): boolean {
-  try {
-    execFileSync('git', ['rev-parse', '--verify', `${ref}^{commit}`], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function gitReadFile(ref: string, gitPath: string, cwd: string): string | undefined {
-  try {
-    return execFileSync('git', ['show', `${ref}:${gitPath}`], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 4 * 1024 * 1024 });
-  } catch {
-    return undefined;
-  }
 }
 
 function formatViolationMessage(actual: BoundaryFinding): string {
@@ -1267,7 +1083,7 @@ function buildExemptionsBaseline(exemptedFindings: readonly BoundaryFinding[]): 
     if (!category) continue;
     (groupedExemptions[f.file] ??= []).push({ category, sha256: f.sha256, preview: f.preview });
   }
-  return sortedExemptionsRecord(groupedExemptions);
+  return sortedRecordBySha256(groupedExemptions, (a, b) => a.category.localeCompare(b.category));
 }
 
 export function runBoundaryGuard(options?: {
@@ -1280,9 +1096,9 @@ export function runBoundaryGuard(options?: {
 }): GuardReport {
   const repoRoot = resolve(options?.root ?? defaultRoot);
   const baselinePath = resolve(repoRoot, options?.baselinePath ?? DEFAULT_BASELINE_REL);
-  const baselineRel = normalizeRelPath(relative(repoRoot, baselinePath));
+  const baselineRel = toPosixPath(relative(repoRoot, baselinePath));
   const mode = options?.mode ?? (options?.baseRef ? 'base-compare' : 'check');
-  const files = collectTsFiles(join(repoRoot, 'src'), repoRoot);
+  const files = walkMatchingFiles(join(repoRoot, 'src'), repoRoot, name => name.endsWith('.ts') && !name.endsWith('.d.ts'));
   const today = options?.today ?? todayUtc();
 
   const exemptionErrors: ExemptionValidationError[] = [];
@@ -1311,7 +1127,7 @@ export function runBoundaryGuard(options?: {
     for (const f of activeUnexempted) {
       (grouped[f.file] ??= []).push({ sha256: f.sha256, kind: f.kind, preview: f.preview, note: f.reason });
     }
-    const sorted = sortedFilesRecord(grouped);
+    const sorted = sortedRecordBySha256(grouped);
     const sortedExemptions = buildExemptionsBaseline(exemptedFindings);
     const nextBaseline: BoundaryBaseline = {
       schemaVersion: 2,
@@ -1330,14 +1146,11 @@ export function runBoundaryGuard(options?: {
   const headBaseline = existsSync(baselinePath) ? parseBaseline(readFileSync(baselinePath, 'utf8')) : emptyBaseline();
 
   if (mode === 'base-compare') {
-    const baseRef = options?.baseRef;
-    if (!baseRef || !/^[a-zA-Z0-9_./@-]{1,128}$/u.test(baseRef) || baseRef.startsWith('-')) {
-      throw new Error(`INVALID_GIT_REF: ${String(baseRef)}`);
-    }
-    if (!gitRefExists(baseRef, repoRoot)) {
+    const baseRef = validateGitRef(options?.baseRef);
+    if (!gitRefExists(repoRoot, baseRef)) {
       throw new Error(`UNKNOWN_GIT_REF: ${baseRef}`);
     }
-    const rawBase = gitReadFile(baseRef, baselineRel, repoRoot);
+    const rawBase = readGitFile(repoRoot, baseRef, baselineRel);
     if (rawBase === undefined) {
       if (options?.allowMissingBase) {
         const localCheck = runBoundaryGuard({ root: repoRoot, baselinePath, today, mode: 'check' });
@@ -1372,11 +1185,8 @@ export function runBoundaryGuard(options?: {
 
   const violations: BoundaryViolation[] = [];
   const prunedFiles: Record<string, BaselineEntry[]> = {};
-  let baselineTotal = 0;
+  const baselineTotal = countRecordEntries(headBaseline.files);
 
-  for (const [file, entries] of Object.entries(headBaseline.files)) {
-    baselineTotal += entries.length;
-  }
   if (baselineTotal > headBaseline.maxTotal) {
     violations.push({
       code: 'BASELINE_COUNT_EXCEEDED',
@@ -1389,25 +1199,21 @@ export function runBoundaryGuard(options?: {
   for (const file of [...allFiles].sort()) {
     const baseEntries = headBaseline.files[file] ?? [];
     const actualEntries = activeByFile.get(file) ?? [];
-    const unmatchedBase = [...baseEntries];
+    const diff = compareMultiset(baseEntries, actualEntries, entry => entry.sha256, actual => actual.sha256);
 
-    for (const actual of actualEntries) {
-      const idx = unmatchedBase.findIndex(entry => entry.sha256 === actual.sha256);
-      if (idx !== -1) {
-        const matched = unmatchedBase.splice(idx, 1)[0]!;
-        (prunedFiles[file] ??= []).push(matched);
-      } else {
-        violations.push({
-          code: 'BOUNDARY_VIOLATION',
-          file: actual.file,
-          line: actual.line,
-          sha256: actual.sha256,
-          message: formatViolationMessage(actual),
-        });
-      }
+    if (diff.matchedBase.length > 0) {
+      (prunedFiles[file] ??= []).push(...diff.matchedBase);
     }
-
-    for (const stale of unmatchedBase) {
+    for (const actual of diff.added) {
+      violations.push({
+        code: 'BOUNDARY_VIOLATION',
+        file: actual.file,
+        line: actual.line,
+        sha256: actual.sha256,
+        message: formatViolationMessage(actual),
+      });
+    }
+    for (const stale of diff.removed) {
       violations.push({
         code: 'STALE_BASELINE_ENTRY',
         file,
@@ -1432,25 +1238,24 @@ export function runBoundaryGuard(options?: {
         RATCHETED_EXEMPTION_CATEGORIES.has(entry.category as ExemptionCategory),
       );
       const actualEntries = actualExemptByFile.get(file) ?? [];
-      const unmatchedBase = [...baseEntries];
+      const diff = compareMultiset(
+        baseEntries,
+        actualEntries,
+        entry => `${entry.category}:${entry.sha256}`,
+        actual => `${actual.exemptedBy!.category!}:${actual.sha256}`,
+      );
 
-      for (const actual of actualEntries) {
+      for (const actual of diff.added) {
         const category = actual.exemptedBy!.category!;
-        const idx = unmatchedBase.findIndex(entry => entry.category === category && entry.sha256 === actual.sha256);
-        if (idx !== -1) {
-          unmatchedBase.splice(idx, 1);
-        } else {
-          violations.push({
-            code: 'BOUNDARY_VIOLATION',
-            file: actual.file,
-            line: actual.line,
-            sha256: actual.sha256,
-            message: `Unregistered ratcheted exemption (${category}) at ${actual.file}:${actual.line} [${actual.preview}]. Do not add new security-dlp/format-syntax/temp-migration exemptions to bypass boundary checks; move NL semantics to model prompt/tools + eval/real-regression-v1.json or replace format matching with structured fields.`,
-          });
-        }
+        violations.push({
+          code: 'BOUNDARY_VIOLATION',
+          file: actual.file,
+          line: actual.line,
+          sha256: actual.sha256,
+          message: `Unregistered ratcheted exemption (${category}) at ${actual.file}:${actual.line} [${actual.preview}]. Do not add new security-dlp/format-syntax/temp-migration exemptions to bypass boundary checks; move NL semantics to model prompt/tools + eval/real-regression-v1.json or replace format matching with structured fields.`,
+        });
       }
-
-      for (const stale of unmatchedBase) {
+      for (const stale of diff.removed) {
         violations.push({
           code: 'STALE_BASELINE_ENTRY',
           file,
@@ -1471,7 +1276,7 @@ export function runBoundaryGuard(options?: {
         exemptionErrors, regressions: [],
       };
     }
-    const sorted = sortedFilesRecord(prunedFiles);
+    const sorted = sortedRecordBySha256(prunedFiles);
     const prunedCount = activeUnexempted.length;
     const updated: BoundaryBaseline = headBaseline.schemaVersion === 2
       ? {
@@ -1511,33 +1316,18 @@ export function main(
   const writeOut = io?.writeOut ?? (s => { process.stdout.write(s); });
   const writeErr = io?.writeErr ?? (s => { process.stderr.write(s); });
   try {
-    const { values } = parseArgs({
-      args,
-      strict: true,
-      options: {
-        baseline: { type: 'string' },
-        base: { type: 'string' },
-        'allow-missing-base': { type: 'boolean' },
-        'write-baseline': { type: 'boolean' },
-        'prune-baseline': { type: 'boolean' },
-      },
-    });
-    const modeCount = [Boolean(values['write-baseline']), Boolean(values['prune-baseline']), Boolean(values.base)].filter(Boolean).length;
-    if (modeCount > 1) throw new Error('CONFLICTING_FLAGS');
-    const mode: GuardReport['mode'] = values['write-baseline']
-      ? 'write-baseline'
-      : values['prune-baseline']
-        ? 'prune-baseline'
-        : values.base
-          ? 'base-compare'
-          : 'check';
+    const parsed = parseGuardCliArgs(args);
+    if (parsed.help) {
+      writeOut('Usage: boundary-guard.ts [--baseline <path>] [--base <ref>] [--allow-missing-base] [--write-baseline] [--prune-baseline] [--json] [--help]\n');
+      return 0;
+    }
 
     const report = runBoundaryGuard({
       root: io?.cwd ?? defaultRoot,
-      baselinePath: values.baseline,
-      mode,
-      baseRef: values.base,
-      allowMissingBase: Boolean(values['allow-missing-base']),
+      baselinePath: parsed.baselinePath,
+      mode: parsed.mode,
+      baseRef: parsed.baseRef,
+      allowMissingBase: parsed.allowMissingBase,
     });
     writeOut(`${JSON.stringify(report, null, 2)}\n`);
     return report.ok ? 0 : 1;

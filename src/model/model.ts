@@ -11,7 +11,6 @@ import { agentActionSchema, modelResultSchema } from './model-schema.ts';
 import { nativeToolsFor, nativeToolIdentity, nativeAction, normalizeAgentAction, normalizeAgentActionDetailed, formatToolCallError } from './model-tools.ts';
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
 import { agentInstructions, groundedSystemInstructions, nativeAgentInstructions } from './prompts.ts';
-export { agentInstructions, nativeAgentInstructions };
 import { conversationSchema } from '../memory/conversation.ts';
 import { preferenceSchema, recallHitSchema } from '../memory/memory.ts';
 import { ModelFailureError, extractSafeHttpErrorMeta } from './model-failure.ts';
@@ -19,7 +18,8 @@ import type { FailureDetail } from './model-failure.ts';
 import { modelUsage, reportModelUsage } from './model-usage.ts';
 import { PROMPT_FORMAT, formatExecutionTime, promptHandle } from '../agent/prompt-context.ts';
 import { activeModelRequest, ModelRequestProgress, validateRequestDeadlines } from './model-progress.ts';
-import { DEFAULT_MODEL_TIMEOUT_MS, MAIN_REQUEST_LIMITS, STREAM_REQUEST_LIMITS, NATIVE_REQUEST_OPTIONS, responsesCompatibility } from './model-settings.ts';
+import { DEFAULT_MODEL_TIMEOUT_MS, MAIN_REQUEST_LIMITS, STREAM_REQUEST_LIMITS, NATIVE_REQUEST_OPTIONS, responsesCompatibility, type ModelConfig } from './model-settings.ts';
+export type { ModelConfig } from './model-settings.ts';
 
 export function configuredModelIdentity(): { provider: 'openai' | 'commandcode'; model: string } {
   const provider = process.env.QQBOT_MODEL_PROVIDER ?? 'openai';
@@ -40,20 +40,6 @@ export class DemoAgentModel implements AgentAnswerModel {
   async act(_question: string, evidence: readonly Evidence[], step: number): Promise<AgentAction> {
     return step === 1 ? { kind: 'local-search' } : { kind: 'answered', text: evidence[0]?.text ?? '没有可用本地依据。', evidenceIds: evidence[0] ? [evidence[0].id] : [] };
   }
-}
-
-export interface ModelConfig {
-  apiKey: string;
-  model: string;
-  baseUrl: string;
-  timeoutMs?: number;
-  firstEventTimeoutMs?: number;
-  progressTimeoutMs?: number;
-  signal?: AbortSignal;
-  promptCache?: 'auto' | 'explicit' | 'implicit';
-  promptCacheKey?: string;
-  structuredOutput?: 'schema' | 'prompt';
-  toolMode?: 'native' | 'json';
 }
 
 function explicitPromptCache(config: ModelConfig): boolean {

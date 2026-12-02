@@ -155,6 +155,7 @@ async function run() {
     await command('typecheck', ['node_modules/typescript/bin/tsc', '--noEmit']);
     await command('boundary-guard', ['scripts/boundary-guard.ts']);
     await command('test-guard', ['scripts/test-guard.ts']);
+    await command('arch-guard', ['scripts/arch-guard.ts']);
     await command('fast-regressions', ['scripts/verify-fast.mjs']);
     const cacheCase = JSON.parse(await command('cache-case-offline', ['scripts/cache-acceptance.mjs', '--pairs', '1', '--out', join(evidence, 'cache-case.json')]));
     assert.equal(cacheCase.status, 'VERIFIED_WIRE_FIXTURE');

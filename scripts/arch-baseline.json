@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "maxTotal": 0,
+  "sizeRatchet": {
+    "files": {
+      "src/agent/assistant.ts": 984,
+      "src/knowledge/public-web.ts": 632,
+      "src/knowledge/store.ts": 413,
+      "src/memory/memory.ts": 455,
+      "src/model/model.ts": 466
+    },
+    "functions": {
+      "src/agent/assistant.ts::Assistant.process": 775,
+      "src/agent/assistant.ts::executeAction": 163,
+      "src/agent/assistant.ts::executeToolAction": 235
+    }
+  }
+}

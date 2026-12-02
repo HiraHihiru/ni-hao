@@ -23,7 +23,7 @@ function configuredSupplement(): Supplement {
   return new PublicSupplement(new TavilySearch({ apiKey: process.env.TAVILY_API_KEY }));
 }
 
-export function configuredModel(signal?: AbortSignal): AnswerModel {
+function configuredModel(signal?: AbortSignal): AnswerModel {
   const identity = configuredModelIdentity();
   if (identity.provider === 'openai') {
     const key = process.env.OPENAI_API_KEY;

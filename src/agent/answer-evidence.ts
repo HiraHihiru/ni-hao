@@ -30,10 +30,6 @@ export function extractUngroundedEmails(text: string, sourceTexts: readonly stri
   return extractEmails(text).filter(email => !sourceTexts.some(src => src.includes(email)));
 }
 
-function extractUngroundedUrls(text: string, groundedUrls: ReadonlySet<string>): string[] {
-  return extractUrls(text).filter(url => !groundedUrls.has(url));
-}
-
 function hasOnlyGroundedSyntax(text: string, citedTexts: readonly string[]): boolean {
   if (ALWAYS_FORBIDDEN_SYNTAX.test(text) || hasPrivateSecret(text)) return false;
   const winPaths = text.match(WINDOWS_DRIVE_PATH) ?? [];

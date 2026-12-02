@@ -8,6 +8,8 @@
     "allowImportingTsExtensions": true,
     "erasableSyntaxOnly": true,
     "noUncheckedIndexedAccess": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
     "skipLibCheck": true
   },
   "include": ["src/**/*.ts", "test/**/*.ts", "eval/**/*.ts", "scripts/**/*.ts"]

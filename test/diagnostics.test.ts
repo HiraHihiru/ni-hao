@@ -1,18 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { backup, DatabaseSync } from 'node:sqlite';
+import { backup, DatabaseSync } from 'node:sqlite'; // test-guard-ok(legacy-schema-fixture): creates legacy SQLite schema fixture for read-only diagnostics | owner: qqbot
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
 import { groupScope } from '../src/agent/domain.ts';
 import type { RuntimeDiagnosticSnapshot, SendResult } from '../src/agent/domain.ts';
 import { databaseIdentity, finalizeStoppedRuntime, KnowledgeStore } from '../src/knowledge/store.ts';
-import { classifyRuntime, diagnose } from '../src/ops/diagnostics.ts';
+import { diagnose } from '../src/ops/diagnostics.ts';
 import { RuntimeLease } from '../src/ops/runtime-lease.ts';
 import { backupDatabase, inspectDatabase } from '../src/ops/maintenance.ts';
 import { observeProcessIdentity } from '../src/ops/process-identity.ts';
-import { configureCapture, loopbackEndpoint, readCapture, sourceRevision, TurnCapture, turnContext } from '../src/ops/turn-capture.ts';
+import { configureCapture } from '../src/ops/turn-capture.ts';
 import { replayCapture } from '../src/ops/captured-replay.ts';
 import { sendResultSchema } from '../src/ops/send-diagnostic.ts';
 import { modelAcceptance } from '../src/model/model-acceptance.ts';
@@ -38,8 +37,8 @@ test('diagnose is read-only on missing, legacy, and WAL databases and redacts se
 
     const legacy = join(f.directory, 'legacy.sqlite');
     const ldb = new DatabaseSync(legacy);
-    ldb.exec("CREATE TABLE messages(key TEXT PRIMARY KEY,scope TEXT,message_id TEXT,state TEXT,attempts INTEGER); INSERT INTO messages VALUES('42:101:9','101','9','sent',1)");
-    ldb.exec("CREATE TABLE message_diagnostics(message_key TEXT,sequence INTEGER,stage TEXT,result TEXT,duration_ms INTEGER,evidence_ids TEXT,error_category TEXT,recorded_at INTEGER); INSERT INTO message_diagnostics VALUES('42:101:9',1,'supplement','failed',3,'[]','supplement',10)");
+    ldb.exec("CREATE TABLE messages(key TEXT PRIMARY KEY,scope TEXT,message_id TEXT,state TEXT,attempts INTEGER); INSERT INTO messages VALUES('42:101:9','101','9','sent',1)"); // test-guard-ok(legacy-schema-fixture): creates legacy messages table fixture | owner: qqbot
+    ldb.exec("CREATE TABLE message_diagnostics(message_key TEXT,sequence INTEGER,stage TEXT,result TEXT,duration_ms INTEGER,evidence_ids TEXT,error_category TEXT,recorded_at INTEGER); INSERT INTO message_diagnostics VALUES('42:101:9',1,'supplement','failed',3,'[]','supplement',10)"); // test-guard-ok(legacy-schema-fixture): creates legacy message_diagnostics table fixture | owner: qqbot
     ldb.close();
     const legacyBytes = readFileSync(legacy);
     assert.equal(diagnose(legacy, '101', '9').ledgerState, 'sent');
@@ -67,27 +66,51 @@ test('diagnose is read-only on missing, legacy, and WAL databases and redacts se
   } finally { f.close(); }
 });
 
-test('classifyRuntime policy is deterministic and observeProcessIdentity rejects invalid PIDs', () => {
+test('diagnose classifies runtime policy deterministically and observeProcessIdentity rejects invalid PIDs', async () => {
   const ev = { platform: 'win32', durationMs: 1, exitStatus: null, signal: null, errorCode: null } as const;
-  const snap: RuntimeDiagnosticSnapshot = { instanceId: 'policy', pid: 123, processIdentity: 'identity', databasePathHash: 'hash', startedAt: 1000, heartbeatAt: 2000, connection: 'connected', lifecycle: 'ready', provider: 'synthetic', model: 'synthetic', gitRevision: null, gitDirty: null };
-  const observed = { kind: 'observed', identity: 'identity', evidence: ev } as const;
-  const cases = [
-    { status: 'observed-live' },
-    { status: 'not-running', snapshot: { ...snap, lifecycle: 'stopping' as const }, observation: null },
-    { status: 'not-running', alive: false },
-    { status: 'unavailable', alive: undefined },
-    { status: 'unavailable', snapshot: { ...snap, processIdentity: null } },
-    { status: 'unavailable', observation: { kind: 'timeout', evidence: ev } as const },
-    { status: 'process-replaced', observation: { ...observed, identity: 'replacement' } },
-    { status: 'stale', now: 17001 },
-    { status: 'different-database', matches: false, alive: false },
-  ];
-  for (const row of cases) {
-    const result = classifyRuntime(row.snapshot ?? snap, row.matches ?? true, 'alive' in row ? row.alive : true, 'observation' in row ? row.observation! : observed, row.now ?? 2000);
-    assert.equal(result.runtimeStatus, row.status);
-  }
-  assert.equal(classifyRuntime(undefined, false, undefined, null, 2000).runtimeStatus, 'not-recorded');
-  for (const pid of [0, -1, NaN, Infinity, 1.5, Number.MAX_SAFE_INTEGER + 1]) assert.equal(observeProcessIdentity(pid).kind, 'invalid-pid');
+  const f = dbFixture();
+  try {
+    assert.equal(diagnose(f.database, '101', '9').runtimeStatus, 'not-recorded');
+    assert.equal(diagnose(f.database, '101', '9').connection, 'unknown');
+
+    const baseSnap: RuntimeDiagnosticSnapshot = { instanceId: 'policy', pid: 123, processIdentity: 'identity', databasePathHash: databaseIdentity(f.database), startedAt: 1000, heartbeatAt: 2000, connection: 'connected', lifecycle: 'ready', provider: 'synthetic', model: 'synthetic', gitRevision: null, gitDirty: null };
+    const observed = { kind: 'observed', identity: 'identity', evidence: ev } as const;
+    const cases: Array<{
+      status: string;
+      expectedConnection: 'connected' | 'unknown';
+      snapshot?: RuntimeDiagnosticSnapshot;
+      now?: number;
+      alive?: boolean | undefined;
+      observation?: ReturnType<typeof observeProcessIdentity> | null;
+    }> = [
+      { status: 'observed-live', expectedConnection: 'connected' },
+      { status: 'not-running', expectedConnection: 'unknown', snapshot: { ...baseSnap, lifecycle: 'stopping' }, observation: null },
+      { status: 'not-running', expectedConnection: 'unknown', alive: false },
+      { status: 'unavailable', expectedConnection: 'unknown', alive: undefined },
+      { status: 'unavailable', expectedConnection: 'unknown', snapshot: { ...baseSnap, processIdentity: null } },
+      { status: 'unavailable', expectedConnection: 'unknown', observation: { kind: 'timeout', evidence: ev } },
+      { status: 'process-replaced', expectedConnection: 'unknown', observation: { ...observed, identity: 'replacement' } },
+      { status: 'stale', expectedConnection: 'unknown', now: 17001 },
+    ];
+    for (const row of cases) {
+      f.store.saveRuntimeSnapshot(row.snapshot ?? baseSnap);
+      const result = diagnose(f.database, '101', '9', {
+        now: () => row.now ?? 2000,
+        processAlive: () => ('alive' in row ? row.alive : true),
+        observeProcessIdentity: () => ('observation' in row ? row.observation! : observed),
+      });
+      assert.equal(result.runtimeStatus, row.status);
+      assert.equal(result.connection, row.expectedConnection);
+    }
+    f.store.saveRuntimeSnapshot(baseSnap);
+    const copied = join(f.directory, 'policy-copy.sqlite');
+    const src = new DatabaseSync(f.database, { readOnly: true });
+    try { await backup(src, copied); } finally { src.close(); }
+    const diffDb = diagnose(copied, '101', '9', { now: () => 2000, processAlive: () => false, observeProcessIdentity: () => observed });
+    assert.equal(diffDb.runtimeStatus, 'different-database');
+    assert.equal(diffDb.connection, 'unknown');
+    for (const pid of [0, -1, NaN, Infinity, 1.5, Number.MAX_SAFE_INTEGER + 1]) assert.equal(observeProcessIdentity(pid).kind, 'invalid-pid');
+  } finally { f.close(); }
 });
 
 test('finalizeStoppedRuntime respects RuntimeLease contention and idempotent identity checks', () => {
@@ -106,6 +129,9 @@ test('finalizeStoppedRuntime respects RuntimeLease contention and idempotent ide
     } finally { lease.close(); }
     assert.deepEqual(finalizeStoppedRuntime(f.database, expected), { kind: 'stopped' });
     assert.deepEqual(finalizeStoppedRuntime(f.database, expected), { kind: 'stopped' });
+    const afterStop = diagnose(f.database, '101', '9');
+    assert.equal(afterStop.lifecycle, 'stopping');
+    assert.equal(afterStop.runtimeStatus, 'not-running');
   } finally { rmSync(f.directory, { recursive: true, force: true }); }
 });
 
@@ -121,31 +147,35 @@ test('inspectDatabase and backupDatabase create verified WAL snapshots without o
     const created = await backupDatabase(f.database, out);
     assert.equal(created.kind, 'created');
     assert.deepEqual(inspectDatabase(out), inspected);
-    await assert.rejects(backupDatabase(f.database, out), /already exists/i);
-    await assert.rejects(backupDatabase(f.database, f.database), /different/i);
+    const beforeReject = inspectDatabase(out);
+    await assert.rejects(backupDatabase(f.database, out), (e: unknown) => e instanceof Error);
+    assert.deepEqual(inspectDatabase(out), beforeReject);
+    await assert.rejects(backupDatabase(f.database, f.database), (e: unknown) => e instanceof Error);
+    assert.deepEqual(inspectDatabase(f.database), inspected);
     assert.throws(() => inspectDatabase(join(f.directory, 'missing.sqlite')));
   } finally { f.close(); }
 });
 
 test('turn capture redacts transport secrets, validates loopback endpoints, and replays traces', async () => {
   assert.equal(await configureCapture(), undefined);
-  assert.throws(() => loopbackEndpoint('http://localhost:6006/v1/traces'));
-  assert.equal(loopbackEndpoint('http://[::1]:6006/v1/traces'), 'http://[::1]:6006/v1/traces');
-
   const f = dbFixture();
   const captureDir = join(f.directory, 'captures');
-  const manager = (await configureCapture(captureDir, 'http://127.0.0.1:19998/v1/traces'))!;
+  await assert.rejects(configureCapture(captureDir, 'http://localhost:6006/v1/traces'));
+  const manager = (await configureCapture(captureDir, 'http://[::1]:19998/v1/traces'))!;
   try {
     const app = new Assistant({ store: f.store, model: new DemoModel(), groups: new Set([f.group]), selfId: '42', transport: { async send() { throw new Error('TRANSPORT_SECRET_CANARY'); } } });
     await app.handle({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: 9, group_id: 101, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: 'ACCEPTANCE_TERM' } }] });
-    const file = join(captureDir, readdirSync(captureDir).find(n => n.endsWith('.json'))!);
-    assert(!readFileSync(file, 'utf8').includes('TRANSPORT_SECRET_CANARY'));
-    assert.equal((await replayCapture(file)).status, 'matched');
-    const raw = JSON.parse(readFileSync(file, 'utf8'));
-    raw.capture.schemaVersion = 10;
-    raw.checksum = createHash('sha256').update(JSON.stringify(raw.capture)).digest('hex');
-    writeFileSync(file, JSON.stringify(raw));
-    await assert.rejects(replayCapture(file), /view-only/);
+    const files1 = readdirSync(captureDir).filter(n => n.endsWith('.json'));
+    assert.equal(files1.length, 1);
+    const replayableFile = join(captureDir, files1[0]!);
+    assert(!readFileSync(replayableFile, 'utf8').includes('TRANSPORT_SECRET_CANARY'));
+    assert.equal((await replayCapture(replayableFile)).status, 'matched');
+
+    f.store.claim({ key: '42:101:10', group: f.group, messageId: '10', text: 'ACCEPTANCE_TERM' });
+    await app.recover();
+    const files2 = readdirSync(captureDir).filter(n => n.endsWith('.json') && n !== files1[0]);
+    assert.equal(files2.length, 1);
+    await assert.rejects(replayCapture(join(captureDir, files2[0]!)));
   } finally { await manager.close(); f.close(); }
 });
 
@@ -155,25 +185,60 @@ test('sendResultSchema and Assistant enforce certainty pairs and drop inconsiste
   assert(!sendResultSchema.safeParse({ kind: 'unknown', diagnostic: { reason: 'acknowledged', echo } }).success);
 
   const f = dbFixture();
+  const captureDir = join(f.directory, 'captures');
+  const manager = (await configureCapture(captureDir, 'http://127.0.0.1:19998/v1/traces'))!;
   try {
-    const observed = new TurnCapture({ schemaVersion: 1, runId: randomUUID(), revision: sourceRevision(), question: { key: '42:101:9', group: f.group, messageId: '9', text: 'question' }, selfId: '42', agent: false, supplement: false, provenance: 'incoming', complete: true, replayable: false, entries: [], observations: [] });
-    const app = new Assistant({ store: f.store, model: new DemoModel(), groups: new Set([f.group]), selfId: '42', transport: { async send() { return JSON.parse(JSON.stringify({ kind: 'unknown', diagnostic: { reason: 'acknowledged', echo } })) as SendResult; } } });
-    const result = await turnContext.run(observed, () => app.handle({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: 9, group_id: 101, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: 'question' } }] }));
-    assert.equal(result.kind, 'uncertain');
-    assert.equal(f.store.messageRecord(f.group, '9')?.state, 'uncertain');
-    assert.equal(f.store.diagnostics(f.group, '9')!.at(-1)?.sendDiagnostic, undefined);
-    assert.doesNotMatch(JSON.stringify(observed.body.observations), /acknowledged/);
-  } finally { f.close(); }
+    let nextResult: SendResult = JSON.parse(JSON.stringify({ kind: 'unknown', diagnostic: { reason: 'acknowledged', echo } })) as SendResult;
+    const app = new Assistant({ store: f.store, model: new DemoModel(), groups: new Set([f.group]), selfId: '42', transport: { async send() { return nextResult; } } });
+
+    const invalidResult = await app.handle({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: 9, group_id: 101, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: 'question' } }] });
+    assert.equal(invalidResult.kind, 'uncertain');
+    const invalidDiag = diagnose(f.database, '101', '9');
+    assert.equal(invalidDiag.ledgerState, 'uncertain');
+    assert.equal(invalidDiag.stages.at(-1)?.sendDiagnostic, undefined);
+    const captureFiles = readdirSync(captureDir).filter(n => n.endsWith('.json'));
+    assert.equal(captureFiles.length, 1);
+    assert(!readFileSync(join(captureDir, captureFiles[0]!), 'utf8').includes('acknowledged'));
+
+    nextResult = { kind: 'unknown', diagnostic: { reason: 'timeout', echo } };
+    const validResult = await app.handle({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: 10, group_id: 101, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: 'question' } }] });
+    assert.equal(validResult.kind, 'uncertain');
+    const validDiag = diagnose(f.database, '101', '10');
+    assert.equal(validDiag.ledgerState, 'uncertain');
+    assert.deepEqual(validDiag.stages.at(-1)?.sendDiagnostic, { reason: 'timeout', echo });
+  } finally { await manager.close(); f.close(); }
 });
 
-test('modelAcceptance rejects invented citations and missing answer terms in-process', async () => {
+test('modelAcceptance passes valid grounded answers and rejects invented citations, missing terms, and wrong source URLs', async () => {
   const f = dbFixture();
+  f.store.importSource(f.group, { key: 'other', title: 'Other', text: 'ACCEPTANCE_TERM is documented elsewhere.', kind: 'web', url: 'https://example.org/other' });
   const input = join(f.directory, 'case.json');
-  writeFileSync(input, JSON.stringify({ schemaVersion: 1, question: 'What is the answer?', requiredAnswerTerms: ['ACCEPTANCE_TERM'], expectedSourceUrl: 'https://example.org/guide' }));
+  writeFileSync(input, JSON.stringify({ schemaVersion: 1, question: 'ACCEPTANCE_TERM', requiredAnswerTerms: ['ACCEPTANCE_TERM'], expectedSourceUrl: 'https://example.org/guide' }));
   try {
-    const report = await modelAcceptance(f.database, '101', input, { async answer() { return { kind: 'answered', text: 'A different answer.', evidenceIds: ['invented'] }; } });
-    assert.equal(report.status, 'failed');
-    assert.equal(report.checks.citations, false);
-    assert.equal(report.checks.answerTerms, false);
+    const passed = await modelAcceptance(f.database, '101', input, {
+      async answer(_q, evidence) {
+        const guide = evidence.find(item => item.url === 'https://example.org/guide')!;
+        return { kind: 'answered', text: 'Grounded ACCEPTANCE_TERM details.', evidenceIds: [guide.id] };
+      },
+    });
+    assert.equal(passed.status, 'passed');
+    assert.deepEqual(passed.checks, { answerTerms: true, citations: true, expectedSource: true });
+
+    const invented = await modelAcceptance(f.database, '101', input, { async answer() { return { kind: 'answered', text: 'A different answer.', evidenceIds: ['invented'] }; } });
+    assert.equal(invented.status, 'failed');
+    assert.equal(invented.checks.citations, false);
+    assert.equal(invented.checks.answerTerms, false);
+    assert.equal(invented.checks.expectedSource, false);
+
+    const wrongUrl = await modelAcceptance(f.database, '101', input, {
+      async answer(_q, evidence) {
+        const other = evidence.find(item => item.url === 'https://example.org/other')!;
+        return { kind: 'answered', text: 'ACCEPTANCE_TERM from wrong source.', evidenceIds: [other.id] };
+      },
+    });
+    assert.equal(wrongUrl.status, 'failed');
+    assert.equal(wrongUrl.checks.citations, true);
+    assert.equal(wrongUrl.checks.answerTerms, true);
+    assert.equal(wrongUrl.checks.expectedSource, false);
   } finally { f.close(); }
 });

@@ -154,6 +154,7 @@ async function run() {
     assert(canaries.some(row => row.action === 'fetch' && !row.allowed) && canaries.some(row => row.action === 'tcp' && !row.allowed), 'Network guard did not intercept both canaries');
     await command('typecheck', ['node_modules/typescript/bin/tsc', '--noEmit']);
     await command('boundary-guard', ['scripts/boundary-guard.ts']);
+    await command('test-guard', ['scripts/test-guard.ts']);
     await command('fast-regressions', ['scripts/verify-fast.mjs']);
     const cacheCase = JSON.parse(await command('cache-case-offline', ['scripts/cache-acceptance.mjs', '--pairs', '1', '--out', join(evidence, 'cache-case.json')]));
     assert.equal(cacheCase.status, 'VERIFIED_WIRE_FIXTURE');

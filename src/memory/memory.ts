@@ -5,7 +5,7 @@ import type { GroupScope, Question } from '../agent/domain.ts';
 import { confirmedHistoryReplySchema, historyEntrySchema, historyCursorStateSchema } from './history-types.ts';
 import type { ConfirmedHistoryReply, HistoryEntry, HistoryState, HistoryPage, HistoryDetail, HistoryCursorState } from './history-types.ts';
 export type { ConfirmedHistoryReply, HistoryEntry, HistoryState, HistoryPage, HistoryDetail, HistoryCursorState } from './history-types.ts';
-import { asSlashCommand } from '../boundary/slash-command.ts';
+import { asSlashCommand, type SlashCommandText } from '../boundary/slash-command.ts';
 
 export interface MemoryScope { selfId: string; group: GroupScope; senderId: string }
 export const preferenceSchema = z.object({ id: z.string().min(1).max(80), text: z.string().min(1).max(2000) }).strict();
@@ -42,9 +42,8 @@ export function memoryScope(selfId: string, question: Question): MemoryScope | u
   return question.senderId ? { selfId, group: question.group, senderId: question.senderId } : undefined;
 }
 
-export function parseMemoryCommand(currentText: string): MemoryCommand | undefined {
-  const value = asSlashCommand(currentText);
-  if (!value) return undefined;
+export function parseMemoryCommand(command: SlashCommandText): MemoryCommand | undefined {
+  const value = command;
   if (value === '/偏好') return { kind: 'list' };
   if (value === '/历史 删除全部') return { kind: 'delete-history' };
   // boundary-ok(explicit-command): explicit /历史 删除 slash command | owner: qqbot
@@ -75,7 +74,7 @@ export function renderMemoryResult(result: MemoryCommandResult, preferences: rea
   }
 }
 
-export function searchTerms(text: string): string[] {
+function searchTerms(text: string): string[] {
   const value = text.normalize('NFKC').toLowerCase();
   const result = new Set(value.match(/[a-z][a-z0-9_+#.-]*/g) ?? []);
   for (const run of value.match(/[\p{Script=Han}]+/gu) ?? []) {
@@ -85,7 +84,7 @@ export function searchTerms(text: string): string[] {
   return [...result];
 }
 
-export function ftsExpression(query: string): string | undefined {
+function ftsExpression(query: string): string | undefined {
   const tokens = searchTerms(query).slice(0, 64);
   return tokens.length ? tokens.map(term => `"${term.replaceAll('"', '""')}"`).join(' OR ') : undefined;
 }
@@ -328,7 +327,8 @@ export class SessionMemory {
 
   archive(scope: MemoryScope, question: Question, reply: ArchiveReply, now = Date.now()): void {
     if (!this.db.isTransaction || this.readonlyMode) throw new Error('Archive requires a writable confirmed-send transaction');
-    const semantic = !parseMemoryCommand(question.text);
+    const slash = asSlashCommand(question.text);
+    const semantic = !(slash && parseMemoryCommand(slash));
     this.settle(scope, question, semantic ? 'confirmed-answer' : 'confirmed-notice', { ...reply, semantic }, now);
   }
 

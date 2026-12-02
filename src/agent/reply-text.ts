@@ -12,7 +12,7 @@ const literals = new RegExp([
 ].map(pattern => pattern.source).join('|'), 'gimu');
 const heading = /^ {0,3}#{1,6}[ \t]+(\S[^\r\n]*?)(?:[ \t]+#+)?[ \t]*(?=\r?$)/gmu;
 const asteriskStrong = /(?:(?<![A-Za-z0-9\\/*])|(?<=[A-Za-z0-9])(?=\*{2,3}[^\x00-\x7f]))(\*{2,3})(?![\s/*])([^\r\n]*?\S)\1(?!\*|:[\\/])/gu;
-const underscoreStrong = /(?<![\\\p{L}\p{N}_])(_{2,3})(?![\s_])([^\r\n]*?\S)\1(?![\p{L}\p{N}_]|:[\\/])/gu;
+const underscoreStrong = /(?<![\\\p{L}\p{N}_])(_{2,3})(?![\s_])(?![A-Za-z0-9_]+\1)([^\r\n]*?\S)\1(?![\p{L}\p{N}_]|:[\\/])/gu;
 
 export function formatReplyText(text: string, format: ReplyFormat = 'plain'): string {
   if (format === 'raw') return text;

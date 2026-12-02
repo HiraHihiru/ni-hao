@@ -16,7 +16,7 @@ export const readUrlResultSchema = z.union([
   z.object({
     kind: z.literal('evidence'), evidence: evidenceSchema, requestedUrl: publicUrl, finalUrl: publicUrl,
     offset: z.number().int().min(0).max(47999), nextOffset: z.number().int().positive().max(47999).optional(), truncated: z.boolean(),
-    textLength: z.number().int().min(1).max(48000).optional(), sections: z.array(sectionSchema).max(100).optional(),
+    textLength: z.number().int().min(1).max(48000).optional(), focusMatched: z.boolean().optional(), sections: z.array(sectionSchema).max(100).optional(),
   }).strict().refine(value => {
     const end = value.offset + value.evidence.text.length;
     const length = value.textLength;
@@ -36,16 +36,16 @@ type PageResult = { kind: 'page'; stored: StoredPage } | Exclude<ReadUrlResult, 
 
 const SEGMENT_CHARS = SEARCH_BUDGET.excerptChars;
 
-function focusedPassage(page: PageData, focus: string): { offset: number; heading?: string } {
+function focusedPassage(page: PageData, focus: string): { offset: number; heading?: string; matched: boolean } {
   const { text, sections } = page;
-  if (text.length <= SEGMENT_CHARS) return { offset: 0 };
+  if (text.length <= SEGMENT_CHARS) return { offset: 0, matched: false };
   const query = focus.slice(0, 500).normalize('NFKC').toLocaleLowerCase();
   const terms = new Set((query.match(/[a-z][a-z0-9+#-]{1,}|\d+|[\p{Script=Han}]{2,}/gu) ?? []).slice(0, 24));
   for (const term of [...terms]) {
     if (!/^\p{Script=Han}{3,}$/u.test(term)) continue;
     for (let index = 0; terms.size < 48 && index < term.length - 1; index++) terms.add(term.slice(index, index + 2));
   }
-  if (!terms.size) return { offset: 0 };
+  if (!terms.size) return { offset: 0, matched: false };
   const maxStart = text.length - SEGMENT_CHARS;
   const stride = Math.floor(SEGMENT_CHARS / 2);
   const windowStarts: number[] = [0];
@@ -71,7 +71,7 @@ function focusedPassage(page: PageData, focus: string): { offset: number; headin
     const candidate = score(text.slice(start, start + SEGMENT_CHARS)) + 2 * headingScore;
     if (candidate > best.score) best = { offset: start, score: candidate, heading: section.title };
   }
-  return best;
+  return { offset: best.offset, ...(best.heading ? { heading: best.heading } : {}), matched: best.score > 0 };
 }
 
 export function overviewOffsets(first: UrlReadEvidence, slots: number): number[] {
@@ -122,7 +122,8 @@ export class UrlReader {
     if (result.kind !== 'page') return result;
     const { page, truncated } = result.stored;
     if (!page.text.length) return { kind: 'empty', code: 'no-readable-text' };
-    const passage = focus && offset === 0 ? focusedPassage(page, focus) : { offset };
+    const requestedOffset = offset;
+    const passage = focus && requestedOffset === 0 ? focusedPassage(page, focus) : { offset, matched: false };
     offset = passage.offset;
     if (offset >= page.text.length) return { kind: 'empty', code: 'offset-out-of-range' };
     const text = page.text.slice(offset, offset + SEGMENT_CHARS);
@@ -131,6 +132,7 @@ export class UrlReader {
     const headings = [...new Set(passage.heading ? [passage.heading, ...sectionTitles] : sectionTitles)].slice(0, 2).join('、');
     return {
       kind: 'evidence', requestedUrl, finalUrl: page.url, offset, truncated, textLength: page.text.length,
+      ...(focus && requestedOffset === 0 ? { focusMatched: passage.matched } : {}),
       ...(page.sections?.length ? { sections: [...page.sections] } : {}),
       ...(end < page.text.length ? { nextOffset: end } : {}),
       evidence: { id: `url-${createHash('sha256').update(`${page.url}\n${offset}`).digest('hex').slice(0, 32)}`, title: page.title.slice(0, 160), locator: `网页正文 [${offset}:${end}]${headings ? ` · ${headings}` : ''}`.slice(0, 300), text, kind: 'web', url: page.url },

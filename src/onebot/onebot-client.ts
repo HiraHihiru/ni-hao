@@ -7,6 +7,7 @@ export interface OneBotClientConfig {
   token: string;
   onEvent: (raw: unknown, signal: AbortSignal) => Promise<void>;
   onStatus?: (status: string) => void;
+  now?: () => number;
   actionTimeoutMs?: number;
   reconnectMs?: number;
   maxQueuedEvents?: number;
@@ -49,6 +50,7 @@ export class OneBotClient implements Transport {
   private readonly token: string;
   private readonly onEvent: (raw: unknown, signal: AbortSignal) => Promise<void>;
   private readonly onStatus?: (status: string) => void;
+  private readonly now: () => number;
   private readonly actionTimeoutMs: number;
   private readonly reconnectMs: number;
   private readonly maxQueuedEvents: number;
@@ -74,6 +76,7 @@ export class OneBotClient implements Transport {
     this.token = config.token;
     this.onEvent = config.onEvent;
     this.onStatus = config.onStatus;
+    this.now = config.now ?? Date.now;
     this.actionTimeoutMs = config.actionTimeoutMs ?? 10_000;
     this.reconnectMs = config.reconnectMs ?? 1_000;
     this.maxQueuedEvents = config.maxQueuedEvents ?? 64;
@@ -228,11 +231,11 @@ export class OneBotClient implements Transport {
       return;
     }
     this.queuedEvents++;
-    const enqueuedAt = Date.now();
+    const enqueuedAt = this.now();
     this.eventQueue = this.eventQueue.then(async () => {
       try {
         if (this.closed) return;
-        if (Date.now() - enqueuedAt > this.maxEventAgeMs) {
+        if (this.now() - enqueuedAt > this.maxEventAgeMs) {
           this.report('event-expired');
           return;
         }

@@ -1,0 +1,43 @@
+import { formatReplyText } from './reply-text.ts';
+import { hasValidAnswerEvidence } from './answer-evidence.ts';
+import { SEARCH_EXCERPT_LOCATOR } from './domain.ts';
+import type { Evidence, ReplyFormat } from './domain.ts';
+import type { RecallHit } from '../memory/memory.ts';
+
+export type ModelAuthoredBody = string & { readonly __modelBody: unique symbol };
+
+export function formatModelBody(text: string, format?: ReplyFormat): ModelAuthoredBody {
+  return formatReplyText(text, format) as ModelAuthoredBody;
+}
+
+export function renderAnswer(body: ModelAuthoredBody, ids: readonly string[], evidence: readonly Evidence[]): string {
+  const sources = new Map(evidence.map(item => [item.id, item]));
+  const used = [...new Set(ids)];
+  if (!hasValidAnswerEvidence(body, used, evidence)) return '无法核实回答的来源，暂时不能给出可靠答案。';
+  const grouped = new Map<string, { source: Evidence; locators: Set<string> }>();
+  for (const id of used) {
+    const source = sources.get(id)!;
+    const key = source.kind === 'web' && source.url ? `url:${source.url}` : `id:${id}`;
+    const entry = grouped.get(key) ?? { source, locators: new Set<string>() };
+    entry.locators.add(source.locator);
+    grouped.set(key, entry);
+  }
+  const label = (value: string) => value.replace(/https?:\/\/\S+/gi, '(链接已省略)').replace(/(?:[A-Za-z]:[\\/]|\\\\)[^\s|]*/g, '(本地路径已省略)').replace(/[|\r\n\x00-\x1f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 200);
+  const references = [...grouped.values()].map(({ source, locators }, index) =>
+    `[${index + 1}] ${label(source.title)} | ${[...locators].map(label).join('、')}${source.url ? ` | ${source.url}` : ''}`);
+  const excerptDisclosure = used.some(id => sources.get(id)?.locator === SEARCH_EXCERPT_LOCATOR)
+    ? '以下用到了公开搜索摘录，对应原网页未读取。\n\n' : '';
+  const content = excerptDisclosure + body.trim();
+  const footer = `\n\n来源\n${references.join('\n')}`;
+  return content.endsWith(footer) ? content : content + footer;
+}
+
+export function renderClarify(body: ModelAuthoredBody, options: readonly string[]): string {
+  return options.length > 0
+    ? `${body}\n${options.map((option, index) => `${index + 1}. ${option}`).join('\n')}`
+    : body;
+}
+
+export function renderRecalled(body: ModelAuthoredBody, selected: readonly RecallHit[]): string {
+  return `${body.trim()}\n\n历史记录\n${selected.map((item, index) => `[${index + 1}] ${new Date(item.confirmedAt).toISOString()} | 用户消息 ${item.messageId} | 已确认回复 ${item.replyMessageId} | 摘录位置 ${item.questionOffset}/${item.replyOffset}`).join('\n')}`;
+}

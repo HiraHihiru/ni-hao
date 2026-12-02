@@ -16,7 +16,8 @@ PR 标题和正文使用中文。技术名称、命令、标识符及 GitHub 自
 
 | 规则 | 强制机制 |
 | --- | --- |
-| 禁止在 `src/` 新增 NL/CJK 语义正则或关键词分类器 | `npm run lint:boundary`（TypeScript AST 检查 + [boundary-baseline.json](scripts/boundary-baseline.json) 只减不增棘轮，已接入 `verify:fast`、`verify` 与 CI PR base 检查） |
-| 显式命令仅匹配 `/` 前缀，不吞并自然语言 | `boundary-guard` 校验 `explicit-command` 豁免必须锚定 `^\/` |
-| 禁止用 `format-syntax` 在 Agent 路由层夹带语义白名单 | `boundary-guard` 禁止 `src/agent/assistant.ts` 与 `src/agent/task-context.ts` 使用 `format-syntax` |
+| 禁止在 `src/` 新增 NL/CJK 语义正则、关键词列表或直接中英文短语匹配 | `npm run lint:boundary`（AST 拦截正则、`new RegExp`、`.includes`/`.match(str)` 与 `>=2` 词列表 + [boundary-baseline.json](scripts/boundary-baseline.json) 违规与豁免双棘轮，已接入 `verify:fast`、`verify` 与 CI PR base 检查） |
+| 显式命令仅匹配 `/` 前缀，不吞并自然语言 | `SlashCommandText` 品牌类型收口（`parseMemoryCommand`/`routeHistory`/`parseHelpCommand`/`parseWebDirective`）+ `boundary-guard` 校验 `explicit-command` 锚定 `^\/` |
+| 禁止在 Agent 路由层夹带语义白名单或往模型正文硬拼语义声明 | `boundary-guard` 禁止 `src/agent/assistant.ts` 与 `src/agent/task-context.ts` 使用 `format-syntax`、禁止 `assistant.ts` 对模型正文拼接中文文本（结构化页脚收敛在 `src/agent/reply-assembly.ts`）；`security-dlp` 仅允许 `src/boundary/` 静态正则且受豁免棘轮约束 |
 | 评测门禁只严不松，用评测纠偏语义回归 | `npm run eval:check` + CI `eval/rule-guard.ts --base` |
+| 测试测行为而不是实现（只断言外部可观察契约） | `src/` 内部实现不对外导出（由 `npm run typecheck` 拦截）+ `npm run lint:tests`（AST 检查 `test/` 与 `scenario-pilot/test/` 15 类实现耦合反模式 + [test-baseline.json](scripts/test-baseline.json) 棘轮，接入 `verify:fast`、`verify` 与 CI PR base 检查）；PR 评审对新增/改动测试做双改检验（改坏行为必挂、重构内部仍过） |

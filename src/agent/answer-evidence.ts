@@ -1,8 +1,7 @@
 import type { Evidence } from './domain.ts';
-import { hasPrivateCredential } from '../knowledge/public-web.ts';
+import { extractEmails, hasPrivateSecret } from '../boundary/dlp.ts';
+import { ALWAYS_FORBIDDEN_SYNTAX, WINDOWS_DRIVE_PATH, POSIX_HOST_PATH, NON_HTTP_LINK } from '../boundary/syntax-guard.ts';
 
-const ALWAYS_FORBIDDEN_SYNTAX = /file:\/\/|ftp:\/\/|mailto:|\\\\|~\/[^\s<>"'`，。！？；、（）【】「」《》]+|(?:^|[\s（(【「])\/(?:etc|home|root|var|tmp|Users|proc|sys|mnt)\/[^\s<>"'`，。！？；、（）【】「」《》]+|[\uE200-\uE202]|\b[a-f0-9]{16}\/[A-Za-z0-9:_-]+/i;
-const WINDOWS_DRIVE_PATH = /(?<![A-Za-z0-9+.-])[A-Za-z]:[\\/][^\s<>"'`，。！？；、（）【】「」《》]*/gu;
 const RAW_URL = /https?:\/\/[^\s<>"'`，。！？；、（）【】「」《》]+/giu;
 
 function cleanUrl(raw: string): string {
@@ -23,14 +22,30 @@ function normalizeUrl(raw: string): string {
   }
 }
 
-function extractUrls(value: string): string[] {
+export function extractUrls(value: string): string[] {
   return (value.match(RAW_URL) ?? []).map(normalizeUrl);
 }
 
+export function extractUngroundedEmails(text: string, sourceTexts: readonly string[]): string[] {
+  return extractEmails(text).filter(email => !sourceTexts.some(src => src.includes(email)));
+}
+
+function extractUngroundedUrls(text: string, groundedUrls: ReadonlySet<string>): string[] {
+  return extractUrls(text).filter(url => !groundedUrls.has(url));
+}
+
 function hasOnlyGroundedSyntax(text: string, citedTexts: readonly string[]): boolean {
-  if (ALWAYS_FORBIDDEN_SYNTAX.test(text) || hasPrivateCredential(text)) return false;
+  if (ALWAYS_FORBIDDEN_SYNTAX.test(text) || hasPrivateSecret(text)) return false;
   const winPaths = text.match(WINDOWS_DRIVE_PATH) ?? [];
-  return winPaths.every(winPath => citedTexts.some(src => src.includes(winPath)));
+  if (!winPaths.every(winPath => citedTexts.some(src => src.includes(winPath)))) return false;
+  for (const match of text.matchAll(POSIX_HOST_PATH)) {
+    const posixPath = match[1];
+    if (posixPath && !citedTexts.some(src => src.includes(posixPath))) return false;
+  }
+  const nonHttpLinks = text.match(NON_HTTP_LINK) ?? [];
+  if (!nonHttpLinks.every(link => citedTexts.some(src => src.includes(link)))) return false;
+  if (extractUngroundedEmails(text, citedTexts).length > 0) return false;
+  return true;
 }
 
 export function hasValidAnswerEvidence(text: string, ids: readonly string[], evidence: readonly Evidence[]): boolean {
@@ -48,9 +63,9 @@ export function hasValidAnswerEvidence(text: string, ids: readonly string[], evi
   return textUrls.every(url => grounded.has(url));
 }
 
-export function hasValidReferences(text: string, ids: readonly string[], availableIds: readonly string[]): boolean {
+export function hasValidReferences(text: string, ids: readonly string[], availableIds: readonly string[], citedTexts: readonly string[] = []): boolean {
   const available = new Set(availableIds);
-  return ids.length > 0 && ids.every(id => available.has(id)) && !hasPrivateCredential(text) && !ALWAYS_FORBIDDEN_SYNTAX.test(text) && !/https?:\/\/|[A-Za-z]:[\\/]/i.test(text);
+  return ids.length > 0 && ids.every(id => available.has(id)) && hasOnlyGroundedSyntax(text, citedTexts) && !/https?:\/\/|[A-Za-z]:[\\/]/i.test(text);
 }
 
 export function hasSafeContextualText(text: string, sourceText: string): boolean {

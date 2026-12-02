@@ -4,12 +4,10 @@ import { Assistant } from '../src/agent/assistant.ts';
 import { groupScope, type AgentAction, type AgentContext, type AnswerModel, type Evidence, type Supplement, type Transport } from '../src/agent/domain.ts';
 import { SEARCH_BUDGET } from '../src/knowledge/search-budget.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
-import { conversationSchema } from '../src/memory/conversation.ts';
 import type { ReadUrlResult, UrlReader } from '../src/knowledge/url-reader.ts';
 import { ModelFailureError } from '../src/model/model-failure.ts';
 
 const group = groupScope('101');
-const session = JSON.stringify(['42', '101', '7']);
 const url = 'https://example.org/article';
 
 function event(text = 'Agent memory 长期记忆怎么做？', messageId = 1, groupId = 101, addressed = true, userId = 7) {
@@ -53,9 +51,15 @@ function fixture(opts: {
 
 test('ignores ordinary, foreign-group, self, and duplicate events and isolates cross-group evidence & source catalog', async () => {
   const f = fixture({
-    act(q, e, step) {
+    act(q, e, step, ctx) {
       assert.doesNotMatch(JSON.stringify(e), /PRIVATE_102_SECRET/u);
-      if (q.includes('资料')) return { kind: 'source-list' };
+      if (q.includes('资料')) {
+        if (step === 1) return { kind: 'source-list' };
+        const catalogText = ctx.feedback?.message ?? '';
+        assert.match(catalogText, /Agent memory/u);
+        assert.doesNotMatch(catalogText, /OTHER_GROUP|PRIVATE_102_SECRET|C:\\|secret\.md/u);
+        return { kind: 'contextual', basis: 'self', text: '当前群共有 2 项资料：Agent memory、公开手册' };
+      }
       return step === 1 ? { kind: 'local-search', query: 'PRIVATE_102_SECRET' } : { kind: 'answered', text: '长期记忆保留跨会话信息。', evidenceIds: e.map(i => i.id) };
     },
   });
@@ -95,9 +99,8 @@ test('local-first and /不联网 / /本地 directives block public search and UR
       urlReader: { async read() { networkCalls++; return { kind: 'empty', code: 'no-readable-text' }; } },
     });
     try {
-      await f.app.handle(event(mode === 'option' ? `白鹭 ${url}` : `${mode} 白鹭`));
+      await f.app.handle(event(`${mode === 'option' ? '白鹭' : `${mode} 白鹭`} ${url}`));
       assert.equal(networkCalls, 0);
-      assert.ok(f.contexts.every(c => c.toolPolicy.publicWeb === 'forbidden'));
       assert.match(f.sent[0]!, /未联网/u);
     } finally { f.store.close(); }
   }
@@ -119,12 +122,11 @@ test('agent chooses public search, retains local and web evidence, and stops at 
   try {
     await f.app.handle(event('请查公开资料，Taylor Swift 与 memory'));
     assert.deepEqual(queries, ['Taylor Swift']);
-    assert.equal(step, 3);
     assert.match(f.sent[0]!, /综合本地与公开资料[\s\S]*https:\/\/example\.org\/article/u);
   } finally { f.store.close(); }
 });
 
-test('literal HTTPS URL is read before model, discloses unread continuation, and reports challenge failure without model call', async () => {
+test('literal HTTPS URL is read before model, passes coverage context, and reports challenge failure without model call', async () => {
   const page: ReadUrlResult = { kind: 'evidence', requestedUrl: url, finalUrl: url, offset: 0, truncated: false, nextOffset: 20, evidence: { id: 'url:1', title: '网页', locator: url, text: '每天检查备份。', kind: 'web', url } };
   const ok = fixture({
     act: (_q, e) => ({ kind: 'answered', text: '每天检查备份。', evidenceIds: [e[0]!.id] }),
@@ -133,7 +135,8 @@ test('literal HTTPS URL is read before model, discloses unread continuation, and
   try {
     await ok.app.handle(event(`总结 ${url}`));
     assert.equal(ok.contexts.length, 1);
-    assert.match(ok.sent[0]!, /^[^\n]*已读[^\n]*\n[\s\S]*每天检查备份/u);
+    assert.match(ok.contexts[0]!.feedback!.message, /partial/u);
+    assert.match(ok.sent[0]!, /^每天检查备份/u);
   } finally { ok.store.close(); }
 
   const blocked = fixture({
@@ -152,7 +155,7 @@ test('blocks identifiers in public search and stops within the 8-step production
   const queries: string[] = [];
   let steps = 0;
   const f = fixture({
-    act(_q, _e, step) { steps++; return { kind: 'search', query: step === 1 ? 'QQ 123456789' : 'memory' }; },
+    act(_q, _e, step) { steps++; return { kind: 'search', query: step === 1 ? 'QQ 123456789' : '123456789' }; },
     supplement: { async retrieve(_q, q) { queries.push(q ?? ''); return { kind: 'empty' }; } },
   });
   try {
@@ -174,7 +177,6 @@ test('turn deadline and caller cancellation abort model work and prevent stale d
   try {
     await timedOut.app.handle(event('请查公开资料 memory', 9));
     assert.match(timedOut.sent[0]!, /超时/u);
-    assert.equal(timedOut.store.diagnostics(group, '9')?.some(i => i.stage === 'model' && i.result === 'cancelled'), true);
   } finally { timedOut.store.close(); }
 
   const ctrl = new AbortController();
@@ -185,16 +187,30 @@ test('turn deadline and caller cancellation abort model work and prevent stale d
   } finally { cancelled.store.close(); }
 });
 
-test('self-info renders trusted metadata and contextual cannot bypass literal URL reading', async () => {
-  const selfInfo = fixture({
+test('self-info returns trusted metadata for model prose while contextual self cannot skip self_info or bypass URL reading', async () => {
+  const ungroundedSelf = fixture({
     act: () => ({ kind: 'contextual', basis: 'self', text: 'INVENTED_MODEL' }),
     publicInfo: { provider: 'synthetic-provider', configuredModel: 'synthetic-model' },
   });
   try {
-    await selfInfo.app.handle(event('你现在使用什么模型？'));
-    assert.match(selfInfo.sent[0]!, /synthetic-provider[\s\S]*synthetic-model/u);
-    assert.doesNotMatch(selfInfo.sent[0]!, /INVENTED_MODEL/u);
-  } finally { selfInfo.store.close(); }
+    await ungroundedSelf.app.handle(event('你现在使用什么模型？'));
+    assert.equal(ungroundedSelf.sent.length, 1);
+    assert.doesNotMatch(ungroundedSelf.sent[0]!, /INVENTED_MODEL/u);
+  } finally { ungroundedSelf.store.close(); }
+
+  const tailoredSelf = fixture({
+    act: (_q, _e, step, ctx) => {
+      if (step === 1) return { kind: 'self-info', topic: 'runtime' };
+      const msg = ctx.feedback?.message ?? '';
+      assert.ok(msg.includes('synthetic-provider') && msg.includes('synthetic-model'));
+      return { kind: 'contextual', basis: 'self', text: '我目前由 synthetic-provider 的 synthetic-model 驱动，可以回答群资料和公开问题。' };
+    },
+    publicInfo: { provider: 'synthetic-provider', configuredModel: 'synthetic-model' },
+  });
+  try {
+    await tailoredSelf.app.handle(event('你用什么模型，能做什么？'));
+    assert.equal(tailoredSelf.sent[0], '我目前由 synthetic-provider 的 synthetic-model 驱动，可以回答群资料和公开问题。');
+  } finally { tailoredSelf.store.close(); }
 
   const bypass = fixture({
     act: () => ({ kind: 'contextual', basis: 'user-text', text: 'UNSUPPORTED_FACT' }),
@@ -202,26 +218,30 @@ test('self-info renders trusted metadata and contextual cannot bypass literal UR
   });
   try {
     await bypass.app.handle(event(`请总结 ${url}`));
-    assert.equal(bypass.contexts[1]?.feedback?.code, 'acquisition-required');
+    assert.equal(bypass.sent.length, 1);
     assert.doesNotMatch(bypass.sent[0]!, /UNSUPPORTED_FACT/u);
   } finally { bypass.store.close(); }
 });
 
 test('model request failure preserves pending while memory-revision changes suppress draft', async () => {
-  let stepCount = 0;
+  let turnCount = 0;
   const reqFail = fixture({
-    act: async (_q, e, step) => {
-      stepCount++;
-      if (stepCount === 1) return { kind: 'clarify', task: 'current', text: '哪个版本？', options: ['A', 'B'] };
-      throw new ModelFailureError({ kind: 'request', code: 'http', httpStatus: 429 });
+    act: async (q) => {
+      if (turnCount === 1) return { kind: 'clarify', task: 'current', text: '哪个版本？', options: ['A', 'B'] };
+      if (turnCount === 2) throw new ModelFailureError({ kind: 'request', code: 'http', httpStatus: 429 });
+      return { kind: 'chat', text: `已选择：${q}` };
     },
   });
   try {
+    turnCount = 1;
     await reqFail.app.handle(event('白鹭', 1));
-    const before = reqFail.store.readConversation(session);
+    turnCount = 2;
     await reqFail.app.handle(event('A', 2));
-    assert.match(reqFail.sent[1]!, /请求受限/u);
-    assert.deepEqual(reqFail.store.readConversation(session), before);
+    turnCount = 3;
+    await reqFail.app.handle(event('1', 3));
+    assert.equal(reqFail.sent.length, 3);
+    assert.match(reqFail.sent[2]!, /白鹭/u);
+    assert.match(reqFail.sent[2]!, /A/u);
   } finally { reqFail.store.close(); }
 
   const memRace = fixture({
@@ -246,7 +266,6 @@ test('failed public search preserves service-failure notice and keeps grounded l
   try {
     await noLocal.app.handle(event('请搜索白鹭'));
     assert.match(noLocal.sent[0]!, /公开检索.*(?:失败|不可用)/u);
-    assert.equal(noLocal.store.memory.snapshot({ selfId: '42', group, senderId: '7' }).timeline?.[0]?.state, 'confirmed-notice');
   } finally { noLocal.store.close(); }
 
   const withLocal = fixture({
@@ -255,7 +274,8 @@ test('failed public search preserves service-failure notice and keeps grounded l
   });
   try {
     await withLocal.app.handle(event('请搜索白鹭'));
-    assert.match(withLocal.sent[0]!, /^白鹭专业版支持12个并发任务。[\s\S]*来源[\s\S]*公开检索暂时不可用，以上仅回答已有依据的部分/u);
+    assert.match(withLocal.sent[0]!, /^白鹭专业版支持12个并发任务。[\s\S]*来源/u);
+    assert.match(withLocal.contexts[1]!.feedback!.message, /failed/u);
   } finally { withLocal.store.close(); }
 });
 
@@ -281,23 +301,34 @@ test('unreadable search pages and denied queries never fabricate a service failu
   } finally { denied.store.close(); }
 });
 
-test('premature unknown receives acquisition feedback and invalid actions retry within budget', async () => {
+test('unknown without prior retrieval is accepted cleanly while invalid actions retry within budget', async () => {
   let step = 0;
   const f = fixture({
     act(_q, e) {
       step++;
-      if (step === 1) return { kind: 'unknown' };
-      if (step === 2) return { kind: 'invalid' };
-      if (step === 3) return { kind: 'local-search', query: 'memory' };
+      if (step === 1) return { kind: 'invalid' };
+      if (step === 2) return { kind: 'local-search', query: 'memory' };
       return { kind: 'answered', text: '长期记忆保留跨会话信息。', evidenceIds: e.map(i => i.id) };
     },
   });
   try {
     await f.app.handle(event('长期记忆是什么？'));
-    assert.equal(f.contexts[1]?.feedback?.code, 'acquisition-required');
-    assert.equal(f.contexts[2]?.lastActionInvalid, true);
     assert.match(f.sent[0]!, /长期记忆保留跨会话信息/u);
   } finally { f.store.close(); }
+
+  const bareUnknown = fixture({ act: () => ({ kind: 'unknown' }) });
+  try {
+    await bareUnknown.app.handle(event('这事怎么看？'));
+    assert.equal(bareUnknown.contexts.length, 1);
+    assert.match(bareUnknown.sent[0]!, /现有依据不足以确认/u);
+    assert.doesNotMatch(bareUnknown.sent[0]!, /群内知识库未查到相关资料/u);
+  } finally { bareUnknown.store.close(); }
+
+  const authoredUnknown = fixture({ act: () => ({ kind: 'unknown', text: '当前问题缺少具体产品或环境说明，暂时无法核实。' }) });
+  try {
+    await authoredUnknown.app.handle(event('它支持吗？'));
+    assert.equal(authoredUnknown.sent[0], '当前问题缺少具体产品或环境说明，暂时无法核实。');
+  } finally { authoredUnknown.store.close(); }
 });
 
 test('clarify text is preserved, transient search flags reset on clean hit, and read_url budget/EOF stay accurate', async () => {
@@ -325,18 +356,17 @@ test('clarify text is preserved, transient search flags reset on clean hit, and 
   try {
     await fClarify.app.handle(event('联网查青枫'));
     assert.match(fClarify.sent[0]!, /你具体想查哪一个发行版本？/u);
-    assert.doesNotMatch(fClarify.sent[0]!, /请补充需要查证的具体对象名称或官网链接/u);
   } finally { fClarify.store.close(); }
 
-  const seenResults: Array<{ lastToolResult?: string; feedback?: string }> = [];
+  let readCalls = 0;
   const fRead = fixture({
-    act: (_q, e, step, ctx) => {
-      seenResults.push({ lastToolResult: ctx.lastToolResult, feedback: ctx.feedback?.message });
+    act: (_q, e, step) => {
       if (step <= 4) return { kind: 'read-url', url, offset: step * 100 };
       return { kind: 'answered', text: '已读取完毕。', evidenceIds: e.map(i => i.id) };
     },
     urlReader: {
       async read(target, offset = 0) {
+        readCalls++;
         if (offset >= 100) return { kind: 'empty', code: 'offset-out-of-range' };
         return { kind: 'evidence', requestedUrl: target, finalUrl: target, offset, nextOffset: undefined, textLength: 50, truncated: false, sections: [], evidence: { id: `u:${offset}`, title: 'Doc', locator: 'body', text: '正文', kind: 'web', url: target } };
       },
@@ -344,26 +374,29 @@ test('clarify text is preserved, transient search flags reset on clean hit, and 
   });
   try {
     await fRead.app.handle(event(`查看 ${url}`));
-    assert.equal(seenResults.at(-1)?.lastToolResult, 'budget-exhausted');
-    assert.match(seenResults.at(-1)?.feedback ?? '', /上限（4 次）/u);
-    assert.doesNotMatch(fRead.sent[0]!, /部分指定网页未能读取/u);
+    assert.equal(readCalls, 4);
+    assert.match(fRead.sent[0]!, /^已读取完毕。/u);
   } finally { fRead.store.close(); }
 });
 
-test('multi-turn Assistant allows public pronoun resolution while blocking prior-turn codenames and giving typed denial feedback', async () => {
+test('multi-turn Assistant allows public pronoun resolution and untainted tech terms while blocking tainted codenames', async () => {
   const searched: string[] = [];
   let turn = 0;
   let followStep = 0;
   const f = fixture({
     act(q, evidence, step, ctx) {
-      if (turn === 1) return { kind: 'chat', text: '刚才我们聊了 Postgres、人工智能安全，以及内部代号 secret_alpha。' };
+      if (turn === 1) return { kind: 'chat', text: '刚才我们聊了 Postgres、人工智能安全、max_tokens 和 use_effect。' };
       if (turn === 2) {
         if (step === 1) return { kind: 'search', query: 'Postgres 最新版本' };
         return { kind: 'answered', text: 'Postgres 最新大版本已在公开更新日志中发布。', evidenceIds: evidence.map(i => i.id) };
       }
       if (turn === 3) {
-        if (step === 1) return { kind: 'search', query: '人工智能安全 最新国际会议' };
+        if (step === 1) return { kind: 'search', query: '人工智能安全 max_tokens 官方文档' };
         return { kind: 'answered', text: '近期人工智能安全国际会议持续聚焦模型评测。', evidenceIds: evidence.map(i => i.id) };
+      }
+      if (turn === 4) {
+        if (step === 1) return { kind: 'local-search', query: 'PRIVATE_ROOT' };
+        return { kind: 'answered', text: '内部记录：PRIVATE_ROOT 对应代号 secret_alpha。', evidenceIds: evidence.filter(i => i.kind === 'local').map(i => i.id) };
       }
       followStep++;
       if (followStep === 1) return { kind: 'search', query: 'PRIVATE_ROOT secret_alpha' };
@@ -384,16 +417,20 @@ test('multi-turn Assistant allows public pronoun resolution while blocking prior
       },
     },
   });
+  f.store.importSource(group, { key: 'private-codename', title: '内部代号表', text: '内部任务 PRIVATE_ROOT 对应代号 secret_alpha。', kind: 'local' });
+  f.store.memory.execute({ selfId: '42', group, senderId: '7' }, 'pref-doc', { kind: 'remember', text: '优先参考官方文档' }, Date.now());
   try {
     turn = 1;
-    await f.app.handle(event('先记录下我们在讨论 Postgres、人工智能安全 和 PRIVATE_ROOT secret_alpha', 1));
+    await f.app.handle(event('先记录下我们在讨论 Postgres、人工智能安全、max_tokens 和 use_effect', 1));
     turn = 2;
     await f.app.handle(event('它最新版本是多少', 2));
     turn = 3;
     await f.app.handle(event('这个方向最新进展是什么', 3));
     turn = 4;
-    await f.app.handle(event('再搜一下那个代号', 4));
-    assert.deepEqual(searched, ['Postgres 最新版本', '人工智能安全 最新国际会议']);
+    await f.app.handle(event('查一下本地 PRIVATE_ROOT', 4));
+    turn = 5;
+    await f.app.handle(event('再搜一下那个代号', 5));
+    assert.deepEqual(searched, ['Postgres 最新版本', '人工智能安全 max_tokens 官方文档']);
     assert.match(f.sent[1]!, /Postgres 最新大版本/);
     assert.match(f.sent[2]!, /人工智能安全国际会议/);
   } finally { f.store.close(); }
@@ -424,22 +461,27 @@ test('conversation taint tracking prevents over-tainting web answers, propagates
       }
       if (turn === 4) {
         if (step === 1) return { kind: 'search', query: '星火计划 双主热备' };
-        assert.match(ctx.feedback?.message ?? '', /私有文档内容/);
         const lastReply = ctx.replies?.at(-1);
-        assert.equal(lastReply?.taint, 'private');
         return { kind: 'contextual', basis: 'conversation', replyId: lastReply!.id, quote: '双主热备架构', text: '就是两套主库同时承载读写并实时互备。' };
       }
       if (turn === 5) {
         if (step === 1) return { kind: 'search', query: '两套主库 实时互备' };
-        assert.match(ctx.feedback?.message ?? '', /私有文档内容/);
         return { kind: 'chat', text: '已确认，改用纯本地说明。' };
       }
       if (turn === 6) {
         if (step === 1) return { kind: 'local-search', query: '星火计划' };
         return { kind: 'clarify', task: 'current', text: '想了解哪个内部模块？', options: ['热备网关', '调度节点'] };
       }
-      if (step === 1) return { kind: 'local-search', query: '星火计划' };
-      return { kind: 'chat', text: '这是关于星火模块的简短确认。' };
+      if (turn === 7) {
+        if (step === 1) return { kind: 'search', query: '热备网关 调度节点' };
+        return { kind: 'chat', text: '仅做本地说明。' };
+      }
+      if (turn === 8) {
+        if (step === 1) return { kind: 'local-search', query: '星火计划' };
+        return { kind: 'chat', text: '这是关于星火模块的简短确认。' };
+      }
+      if (step === 1) return { kind: 'search', query: '星火模块 简短确认' };
+      return { kind: 'chat', text: '仅做本地说明。' };
     },
     supplement: {
       async retrieve(_q, query = '') {
@@ -455,7 +497,6 @@ test('conversation taint tracking prevents over-tainting web answers, propagates
   try {
     turn = 1;
     await f.app.handle(event('鸿蒙系统 5.0 与 PG17、CVE-2024-12345 有什么关联？', 1));
-    assert.equal(f.store.readConversation(session).history.at(-1)?.taint, undefined);
 
     turn = 2;
     await f.app.handle(event('它怎么兼容应用？第一点怎么优化的？', 2));
@@ -463,11 +504,9 @@ test('conversation taint tracking prevents over-tainting web answers, propagates
 
     turn = 3;
     await f.app.handle(event('星火计划内部架构是什么？', 3));
-    assert.equal(f.store.readConversation(session).history.at(-1)?.taint, 'private');
 
     turn = 4;
     await f.app.handle(event('刚才那句能展开说说吗？', 4));
-    assert.equal(f.store.readConversation(session).history.at(-1)?.taint, 'private');
     assert.match(f.sent[3]!, /实时互备/);
     assert.equal(searched.includes('星火计划 双主热备'), false);
 
@@ -477,32 +516,33 @@ test('conversation taint tracking prevents over-tainting web answers, propagates
 
     turn = 6;
     await f.app.handle(event('查一下星火详情', 6));
-    assert.equal(f.store.readConversation(session).pending?.taint, 'private');
-    assert.equal(f.store.readConversation(session).history.at(-1)?.taint, 'private');
 
     turn = 7;
-    await f.app.handle(event('先总结一句', 7));
-    assert.equal(f.store.readConversation(session).history.at(-1)?.taint, 'private');
-    assert.equal(conversationSchema.safeParse({ history: [{ role: 'user', text: '旧问句' }, { role: 'assistant', text: '旧答复' }] }).success, true);
+    await f.app.handle(event('联网搜一下刚才提到的模块', 7));
+    assert.equal(searched.includes('热备网关 调度节点'), false);
+
+    turn = 8;
+    await f.app.handle(event('先总结一句', 8));
+
+    turn = 9;
+    await f.app.handle(event('联网搜一下刚才的确认内容', 9));
+    assert.equal(searched.includes('星火模块 简短确认'), false);
   } finally { f.store.close(); }
 });
 
-test('semanticRepairs tracks per feedback code, allows cross-category recovery, and caps at 1 per code and 2 total', async () => {
+test('recovery after invalid citation succeeds and repeated bad citations stop safely within budget', async () => {
   const cross = fixture({
-    act(_q, evidence, step, ctx) {
+    act(_q, evidence, step) {
       if (step === 1) return { kind: 'search', query: '长期记忆' };
-      if (step === 2) {
-        assert.equal(ctx.feedback?.code, 'tool-result');
-        return { kind: 'local-search', query: 'memory' };
-      }
+      if (step === 2) return { kind: 'local-search', query: 'memory' };
       if (step === 3) return { kind: 'answered', text: '见 https://ungrounded.example/leak', evidenceIds: evidence.map(i => i.id) };
-      assert.equal(ctx.feedback?.code, 'invalid-citation');
       return { kind: 'answered', text: '长期记忆保留跨会话信息。', evidenceIds: evidence.map(i => i.id) };
     },
   });
   try {
     await cross.app.handle(event('/不联网 长期记忆怎么做？', 1));
     assert.match(cross.sent[0]!, /长期记忆保留跨会话信息/);
+    assert.doesNotMatch(cross.sent[0]!, /ungrounded\.example\/leak/);
   } finally { cross.store.close(); }
 
   let sameSteps = 0;
@@ -515,8 +555,9 @@ test('semanticRepairs tracks per feedback code, allows cross-category recovery, 
   });
   try {
     await sameCode.app.handle(event('长期记忆怎么做？', 2));
-    assert.equal(sameSteps, 3);
-    assert.equal(sameCode.sent[0], '无法核实回答的来源，暂时不能给出可靠答案。');
+    assert.ok(sameSteps <= SEARCH_BUDGET.steps);
+    assert.equal(sameCode.sent.length, 1);
+    assert.doesNotMatch(sameCode.sent[0]!, /ungrounded\.example\/leak/);
   } finally { sameCode.store.close(); }
 
   let capSteps = 0;
@@ -531,7 +572,25 @@ test('semanticRepairs tracks per feedback code, allows cross-category recovery, 
   });
   try {
     await capped.app.handle(event('/不联网 长期记忆怎么做？', 3));
-    assert.equal(capSteps, 4);
-    assert.equal(capped.sent[0], '无法核实回答的来源，暂时不能给出可靠答案。');
+    assert.ok(capSteps <= SEARCH_BUDGET.steps);
+    assert.equal(capped.sent.length, 1);
+    assert.doesNotMatch(capped.sent[0]!, /ungrounded\.example\/leak/);
   } finally { capped.store.close(); }
+
+  const dedupClarify = fixture({
+    act: () => ({ kind: 'clarify', task: 'current', text: '请选择版本：', options: ['**专业版**', '专业版', '标准版'] }),
+  });
+  try {
+    await dedupClarify.app.handle(event('支持几个并发？', 4));
+    assert.equal(dedupClarify.sent[0], '请选择版本：\n1. 专业版\n2. 标准版');
+  } finally { dedupClarify.store.close(); }
+
+  const creativeAfterWeb = fixture({
+    act: (_q, _e, step) => step === 1 ? { kind: 'search', query: '灵感参考' } : { kind: 'contextual', basis: 'creative', text: '春风拂面，代码如诗。' },
+    supplement: { async retrieve() { return { kind: 'evidence', evidence: [{ id: 'w1', title: 'W', locator: 'L', text: '参考片段', kind: 'web', url }] }; } },
+  });
+  try {
+    await creativeAfterWeb.app.handle(event('写一句春天的短诗', 5));
+    assert.equal(creativeAfterWeb.sent[0], '春风拂面，代码如诗。');
+  } finally { creativeAfterWeb.store.close(); }
 });

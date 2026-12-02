@@ -5,18 +5,19 @@ import type { TurnCapture } from '../ops/turn-capture.ts';
 import { agentActionSchema } from '../model/model-schema.ts';
 import { boundedConversation, clarificationPending, conversationKey, confirmedConversation, resolveConversation } from '../memory/conversation.ts';
 import type { PendingClarification } from '../memory/conversation.ts';
-import type { AgentAction, AgentFeedback, AgentToolPolicy, AnswerModel, Evidence, GroupScope, Question, ReplyFormat, Supplement, Transport, TraceEvent, TurnResult } from './domain.ts';
+import type { AgentAction, AgentFeedback, AgentToolAction, AgentToolPolicy, AnswerModel, Evidence, GroupScope, Question, Supplement, Transport, TraceEvent, TurnResult } from './domain.ts';
 import { SEARCH_EXCERPT_LOCATOR } from './domain.ts';
 import { KnowledgeStore } from '../knowledge/store.ts';
 import { parseGroupEvent } from '../onebot/onebot.ts';
-import { hasSafeContextualText, hasValidAnswerEvidence, hasValidReferences } from './answer-evidence.ts';
+import { extractUngroundedEmails, extractUrls, hasSafeContextualText, hasValidAnswerEvidence, hasValidReferences } from './answer-evidence.ts';
 import { memoryScope, memorySnapshotSchema, parseMemoryCommand, renderMemoryResult } from '../memory/memory.ts';
 import type { MemoryCommand, RecallHit } from '../memory/memory.ts';
 import { modelUsageContext } from '../model/model-usage.ts';
 import { modelProgressContext } from '../model/model-progress.ts';
 import { routeHistory } from '../memory/history-browser.ts';
 import { PromptTurn } from './prompt-context.ts';
-import { extractConversationPrivateIdentifiers, hasPrivateCredential, SafePublicQuery } from '../knowledge/public-web.ts';
+import { hasPrivateCredential, hasPrivateSecret } from '../boundary/dlp.ts';
+import { SafePublicQuery } from '../knowledge/public-web.ts';
 import type { PublicQueryDenyReason } from '../knowledge/public-web.ts';
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
 import { failureReply, ModelFailureError, sanitizeFailure, sanitizePageFailures } from '../model/model-failure.ts';
@@ -28,6 +29,7 @@ import { asSlashCommand, parseHelpCommand, parseWebDirective } from '../boundary
 import { requestedUrls } from '../boundary/urls.ts';
 import { publicCapabilities, renderCapabilities, renderPublicInfo, renderPreferences, conversationReplies, canDiscussReply } from './task-context.ts';
 import { formatReplyText } from './reply-text.ts';
+import { formatModelBody, renderAnswer, renderClarify, renderRecalled } from './reply-assembly.ts';
 
 interface AssistantOptions {
   store: KnowledgeStore;
@@ -71,36 +73,18 @@ function describePublicQueryDenial(reason: PublicQueryDenyReason): string {
   }
 }
 
-function render(text: string, ids: readonly string[], evidence: readonly Evidence[], publicPageIncomplete = false): string {
-  const sources = new Map(evidence.map(item => [item.id, item]));
-  const used = [...new Set(ids)];
-  if (!hasValidAnswerEvidence(text, used, evidence)) return '无法核实回答的来源，暂时不能给出可靠答案。';
-  const grouped = new Map<string, { source: Evidence; locators: Set<string> }>();
-  for (const id of used) {
-    const source = sources.get(id)!;
-    const key = source.kind === 'web' && source.url ? `url:${source.url}` : `id:${id}`;
-    const entry = grouped.get(key) ?? { source, locators: new Set<string>() };
-    entry.locators.add(source.locator);
-    grouped.set(key, entry);
-  }
-  const label = (value: string) => value.replace(/https?:\/\/\S+/gi, '(链接已省略)').replace(/(?:[A-Za-z]:[\\/]|\\\\)[^\s|]*/g, '(本地路径已省略)').replace(/[|\r\n\x00-\x1f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 200);
-  const references = [...grouped.values()].map(({ source, locators }, index) =>
-    `[${index + 1}] ${label(source.title)} | ${[...locators].map(label).join('、')}${source.url ? ` | ${source.url}` : ''}`);
-  const excerptDisclosure = used.some(id => sources.get(id)?.locator === SEARCH_EXCERPT_LOCATOR)
-    ? '以下用到了公开搜索摘录，对应原网页未读取。\n\n' : '';
-  const body = excerptDisclosure + text.trim();
-  const footer = `\n\n来源\n${references.join('\n')}`;
-  const pageReadNotice = publicPageIncomplete && !excerptDisclosure ? '\n\n部分搜索结果的原网页未能读取，以上仅回答已有依据的部分。' : '';
-  return `${body.endsWith(footer) ? body : body + footer}${pageReadNotice}`;
-}
-
-function unknownNotice(question: string): string {
-  const generic = '现有证据不足以回答当前问题，群内知识库未查到相关资料，暂时无法确认，也不会凭空编造。请查阅对应制度文档、官方说明，或联系相关负责人/人事核实。';
+function unknownNotice(question: string, searchedLocal = true): string {
+  const generic = searchedLocal
+    ? '现有证据不足以回答当前问题，群内知识库未查到相关资料，暂时无法确认，也不会凭空编造。请查阅对应制度文档、官方说明，或联系相关负责人/人事核实。'
+    : '现有依据不足以确认当前问题，暂时无法回答，也不会凭空编造。请查阅对应制度文档、官方说明，或联系相关负责人/人事核实。';
   if (hasPrivateCredential(question) || /https?:\/\/|file:\/\/|[A-Za-z]:[\\/]|\\\\|[\u202a-\u202e\u2066-\u2069]/iu.test(question)) return generic;
   const clean = question.replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/gu, ' ').trim();
   const points = [...clean];
   const excerpt = points.slice(0, 120).join('') + (points.length > 120 ? '…' : '');
-  return excerpt ? `现有证据不足以回答你问的“${excerpt}”，群内知识库未查到相关资料，暂时无法确认，也不会凭空编造。请查阅对应制度文档、官方说明，或联系相关负责人/人事核实。` : generic;
+  if (!excerpt) return generic;
+  return searchedLocal
+    ? `现有证据不足以回答你问的“${excerpt}”，群内知识库未查到相关资料，暂时无法确认，也不会凭空编造。请查阅对应制度文档、官方说明，或联系相关负责人/人事核实。`
+    : `现有依据不足以确认你问的“${excerpt}”，暂时无法回答，也不会凭空编造。请查阅对应制度文档、官方说明，或联系相关负责人/人事核实。`;
 }
 
 function publicDeniedNotice(): string {
@@ -244,7 +228,8 @@ export class Assistant {
       const session = conversationKey(this.options.selfId, question);
       capture.body.conversation = structuredClone(session ? store.readConversation(session, memoryNow) : { history: [] });
     }
-    const command = parseMemoryCommand(question.text);
+    const slashCommand = asSlashCommand(question.text);
+    const command = slashCommand ? parseMemoryCommand(slashCommand) : undefined;
     const previousOperation = scope ? store.memory.operation(scope, question.key) : undefined;
     const staleRequest = scope ? store.memory.isStale(scope, question.key) : false;
     let commandHandled = Boolean(previousOperation || command || staleRequest);
@@ -261,13 +246,12 @@ export class Assistant {
     const preferences = scope ? store.memory.preferences(scope) : [];
     const sessionKey = conversationKey(this.options.selfId, question);
     const conversation = sessionKey ? store.readConversation(sessionKey, memoryNow) : { history: [] };
-    const historyReply = scope && !commandHandled ? routeHistory(question.text, conversation.browser, {
+    const historyReply = scope && !commandHandled && slashCommand ? routeHistory(slashCommand, conversation.browser, {
       list: options => captureRetrieve({ target: 'history-list', scope, options }, () => store.memory.listHistory(scope, options, memoryNow)),
       read: options => captureRetrieve({ target: 'history-read', scope, options }, () => store.memory.readHistory(scope, options, memoryNow)),
       search: query => captureRetrieve({ target: 'history', scope, query }, () => store.memory.search(scope, query, {}, memoryNow)),
     }, store.memory.historyRevision(scope), question.key, memoryNow) : undefined;
     if (historyReply) { commandHandled = true; commandText = historyReply.text; }
-    const slashCommand = asSlashCommand(question.text);
     const helpReply = !commandHandled && slashCommand ? parseHelpCommand(slashCommand) : undefined;
     if (helpReply) { commandHandled = true; commandText = helpReply; }
     const webDirective = !commandHandled && slashCommand ? parseWebDirective(slashCommand) : undefined;
@@ -371,6 +355,7 @@ export class Assistant {
         let publicSearchFailed = false;
         let publicPageIncomplete = false;
         let publicSearchDenied = false;
+        let supplementUnavailable = false;
         let consecutivePublicQueryDenials = 0;
         let consecutiveEmptyLocalSearches = 0;
         let historySearchFailed = false;
@@ -397,6 +382,21 @@ export class Assistant {
         const replies = conversationReplies(question.key, conversation);
         const loadedPrivateContext = () => evidence.some(item => item.kind === 'local') || recalled.length > 0;
         const self = model.publicInfo ? { ...model.publicInfo, capabilities: publicCapabilities(Boolean(supplement)) } : undefined;
+        let selfInfoFetched = false;
+        let sourceListFetched = false;
+        const selfInfoQueries = new Set<string>();
+        const trustedSelfFacts: string[] = [];
+        const groundedReplyUrls = () => new Set<string>([
+          ...extractUrls(effectiveText),
+          ...evidence.flatMap(item => [...(item.url ? extractUrls(item.url) : []), ...extractUrls(item.text)]),
+        ]);
+        const hasUnsafeReplySyntax = (value: string, sourceTexts: readonly string[]) => {
+          const urlsInValue = extractUrls(value);
+          const allowedUrls = urlsInValue.length ? groundedReplyUrls() : undefined;
+          return hasPrivateSecret(value)
+            || extractUngroundedEmails(value, sourceTexts).length > 0
+            || (allowedUrls ? urlsInValue.some(url => !allowedUrls.has(url)) : false);
+        };
         const assertCurrent = () => {
           deadlineSignal.throwIfAborted();
           if (scope && (store.memory.revision(scope) !== memoryRevision || store.memory.isStale(scope, question.key))) throw new Error('Memory changed during turn');
@@ -445,6 +445,241 @@ export class Assistant {
           if (detail) failureNotice = failureReply(detail);
           return action;
         };
+        const executeToolAction = async (action: AgentToolAction, focus?: string): Promise<{ page?: UrlReadEvidence }> => {
+          if (action.kind === 'self-info') {
+            if (selfInfoQueries.has(action.topic)) {
+              lastToolResult = 'denied';
+              feedback = { code: 'tool-result', message: '该 self_info 主题已查询，请直接依据已返回数据用 reply_contextual 作答。' };
+              return {};
+            }
+            selfInfoQueries.add(action.topic);
+            selfInfoFetched = true;
+            if (!toolsUsed.includes('self-info')) toolsUsed.push('self-info');
+            lastToolResult = 'evidence';
+            const payload = action.topic === 'preferences'
+              ? { topic: 'preferences', preferences: preferences.map(item => ({ id: item.id, text: item.text })), summary: renderPreferences(preferences) }
+              : action.topic === 'capabilities'
+                ? { topic: 'capabilities', publicWebConfigured: Boolean(supplement), publicWebPolicy: toolPolicy.publicWeb, summary: renderCapabilities(Boolean(supplement)) }
+                : { topic: 'runtime', configured: Boolean(self), ...(self ? { provider: self.provider, configuredModel: self.configuredModel, summary: renderPublicInfo(self) } : { summary: '当前会话没有可公开的模型配置。' }) };
+            const serialized = JSON.stringify(payload);
+            trustedSelfFacts.push(serialized);
+            feedback = { code: 'tool-result', message: serialized };
+            return {};
+          }
+          if (action.kind === 'source-list') {
+            if (sourceListFetched) {
+              lastToolResult = 'denied';
+              feedback = { code: 'tool-result', message: '当前群资料目录已获取，请直接依据已返回数据用 reply_contextual 作答。' };
+              return {};
+            }
+            const catalog = captureRetrieve({ target: 'source-list', group: question.group }, () => store.sourceCatalog(question.group));
+            sourceListFetched = true;
+            if (!toolsUsed.includes('source-list')) toolsUsed.push('source-list');
+            lastToolResult = catalog.total ? 'evidence' : 'empty';
+            const summary = catalog.total ? `当前群可用的知识资料共 ${catalog.total} 项：\n${catalog.titles.map(title => `- ${title}`).join('\n')}${catalog.total > catalog.titles.length ? '\n这里只列出前 20 项。' : ''}` : '当前群还没有导入知识资料。';
+            const payload = { status: 'ok', total: catalog.total, titles: catalog.titles, truncated: catalog.total > catalog.titles.length, summary };
+            const serialized = JSON.stringify(payload);
+            trustedSelfFacts.push(serialized);
+            feedback = { code: 'tool-result', message: serialized };
+            return {};
+          }
+          if (action.kind === 'read-url') {
+            let url: string;
+            try { const parsed = new URL(action.url); parsed.hash = ''; url = parsed.href; }
+            catch { lastToolResult = 'denied'; feedback = { code: 'tool-result', message: '网页地址格式无效。' }; return {}; }
+            const allowed = urls.includes(url) || evidence.some(item => item.kind === 'web' && item.locator !== SEARCH_EXCERPT_LOCATOR && item.url?.split('#', 1)[0] === url);
+            const effectiveFocus = focus ?? action.focus;
+            const key = JSON.stringify(effectiveFocus ? [url, action.offset ?? 0, 'focus', effectiveFocus] : [url, action.offset ?? 0]);
+            if (urlReadCount >= 4) {
+              lastToolResult = 'budget-exhausted'; feedback = { code: 'tool-result', message: '本轮网页读取次数已达上限（4 次），请依据已读取内容作答或澄清。' };
+              return {};
+            }
+            if (toolPolicy.publicWeb === 'forbidden' || !allowed || urlReads.has(key)) {
+              lastToolResult = 'denied'; feedback = { code: 'tool-result', message: '网页读取被拒绝：只允许本轮用户给出的链接或本轮已成功读取的公开检索链接，且不得重复同一段。' };
+              return {};
+            }
+            urlReads.add(key);
+            urlReadCount++;
+            if (!toolsUsed.includes('read-url')) toolsUsed.push('read-url');
+            const input = { url, offset: action.offset ?? 0, ...(effectiveFocus ? { focus: effectiveFocus } : {}) };
+            const result = await cancellable(() => capturePort('url-read', input, () => urlReader.read(input.url, input.offset, deadlineSignal, effectiveFocus)), deadlineSignal);
+            assertCurrent();
+            if (effectiveFocus) {
+              urlReads.add(JSON.stringify([url, result.kind === 'evidence' ? result.offset : input.offset]));
+            }
+            lastToolResult = result.kind;
+            if (result.kind === 'evidence') {
+              evidence = addEvidence([result.evidence]);
+              urlCoverage.record(result);
+              feedback = { code: 'tool-result', message: JSON.stringify({ status: 'read', requestedUrl: result.requestedUrl, finalUrl: result.finalUrl, offset: result.offset, nextOffset: result.nextOffset, textLength: result.textLength, truncated: result.truncated, partial: urlCoverage.partial(evidence), coverage: urlCoverage.summaryFor(evidence), ...(result.focusMatched !== undefined ? { focusMatched: result.focusMatched } : {}), sections: result.sections?.slice(0, 12) }) };
+              return { page: result };
+            }
+            if (result.code !== 'offset-out-of-range') urlReadFailure = result.code;
+            feedback = { code: 'tool-result', message: `网页读取结果：${result.kind}，原因：${result.code}。不能声称已经读到原文。` };
+            return {};
+          }
+          if (action.kind === 'local-search') {
+            const query = action.query ?? localQuestion;
+            const localKey = query.toLocaleLowerCase().replace(/[\s，。！？；：、,!?]+/gu, ' ').trim();
+            if (localQueries.size >= SEARCH_BUDGET.localSearches) { lastToolResult = 'budget-exhausted'; feedback = { code: 'tool-result', message: '本地检索次数已达上限，请依据已有证据回答、澄清或输出 unknown。' }; return {}; }
+            if (localQueries.has(localKey)) { lastToolResult = 'denied'; feedback = { code: 'tool-result', message: '该本地查询已执行，不能重复同一查询。请直接依据已有证据回答、换用显著不同的关键词，或在无相关资料时输出 unknown。' }; return {}; }
+            localQueries.add(localKey);
+            if (!toolsUsed.includes('local-search')) toolsUsed.push('local-search');
+            const toolStarted = performance.now();
+            trace('retrieval', 'started', toolStarted);
+            let localEvidence: Evidence[];
+            const beforeIds = new Set(evidence.map(item => item.id));
+            try { localEvidence = captureRetrieve({ group: question.group, question: query, limit: 4 }, () => store.retrieve(question.group, query, 4)); evidence = addEvidence(localEvidence); }
+            catch (error) {
+              const detail = classifyFailure(error);
+              trace('retrieval', detail.kind === 'cancelled' ? 'cancelled' : 'failed', toolStarted, [], detail.kind === 'cancelled' ? 'cancelled' : 'retrieval', detail);
+              failureReason = 'retrieval-error';
+              recordSuppressedFailure(error, '知识库检索失败，请稍后重试。', '知识库检索超时，请稍后重试。');
+              throw error;
+            }
+            const newlyAdded = evidence.filter(item => !beforeIds.has(item.id)).length;
+            consecutiveEmptyLocalSearches = localEvidence.length > 0 ? 0 : consecutiveEmptyLocalSearches + 1;
+            const remainingLocalSearches = Math.max(0, SEARCH_BUDGET.localSearches - localQueries.size);
+            trace('retrieval', localEvidence.length ? 'ok' : 'empty', toolStarted, localEvidence.map(item => item.id));
+            lastToolResult = localEvidence.length ? 'evidence' : 'empty';
+            feedback = { code: 'tool-result', message: JSON.stringify({ status: localEvidence.length ? 'ok' : 'empty', matched: localEvidence.length, newlyAdded, totalEvidence: evidence.length, remainingLocalSearches, consecutiveEmpty: consecutiveEmptyLocalSearches }) };
+            return {};
+          }
+          if (action.kind === 'history-read') {
+            if (!scope || !recalled.some(hit => hit.id === action.id) || historyQueries.size >= SEARCH_BUDGET.historySearches) { lastToolResult = 'denied'; return {}; }
+            const queryKey = JSON.stringify(['read', action.id, action.offset ?? 0]);
+            if (historyQueries.has(queryKey)) { lastToolResult = 'denied'; return {}; }
+            historyQueries.add(queryKey);
+            if (!toolsUsed.includes('history-read')) toolsUsed.push('history-read');
+            const toolStarted = performance.now();
+            trace('retrieval', 'started', toolStarted);
+            const detail = captureRetrieve({ target: 'history-read', scope, options: { id: action.id, offset: action.offset ?? 0 } }, () => store.memory.readHistory(scope, { id: action.id, offset: action.offset ?? 0 }, memoryNow));
+            if (detail.kind === 'detail' && detail.state === 'confirmed-answer' && detail.replyMessageId && detail.confirmedAt !== undefined) {
+              const previous = recalled.find(hit => hit.id === action.id)!;
+              recalled = recalled.map(hit => hit.id !== action.id ? hit : { ...previous, question: detail.question.slice(0, 1000), reply: (detail.reply ?? '').slice(0, 2000), questionOffset: detail.questionOffset, replyOffset: detail.replyOffset });
+              lastToolResult = 'evidence';
+              trace('retrieval', 'ok', toolStarted, [action.id]);
+            } else { lastToolResult = 'empty'; trace('retrieval', 'empty', toolStarted); }
+            return {};
+          }
+          if (action.kind === 'history-search') {
+            const queryKey = JSON.stringify([action.query, action.after, action.before]);
+            if (!scope) { lastToolResult = 'denied'; feedback = { code: 'tool-result', message: '当前会话不支持历史检索。' }; return {}; }
+            if (historyQueries.size >= SEARCH_BUDGET.historySearches) { lastToolResult = 'budget-exhausted'; feedback = { code: 'tool-result', message: '历史检索次数已达上限，请依据已有证据或对话记录作答。' }; return {}; }
+            if (historyQueries.has(queryKey) || (action.after !== undefined && action.before !== undefined && action.after > action.before)) { lastToolResult = 'denied'; feedback = { code: 'tool-result', message: '该历史查询已执行或时间范围无效，请更换查询条件或依据已有记录作答。' }; return {}; }
+            historyQueries.add(queryKey);
+            if (!toolsUsed.includes('history-search')) toolsUsed.push('history-search');
+            const toolStarted = performance.now();
+            trace('retrieval', 'started', toolStarted);
+            try {
+              const hits = captureRetrieve({ target: 'history', scope, query: action.query, ...(action.after !== undefined ? { after: action.after } : {}), ...(action.before !== undefined ? { before: action.before } : {}) }, () => store.memory.search(scope, action.query, { after: action.after, before: action.before, limit: SEARCH_BUDGET.recalledCount }, memoryNow));
+              const beforeIds = new Set(recalled.map(item => item.id));
+              const merged = new Map(recalled.map(item => [item.id, item]));
+              for (const hit of hits) {
+                if (merged.size >= Math.min(SEARCH_BUDGET.recalledCount, SEARCH_BUDGET.evidenceCount - evidence.length)) break;
+                merged.set(hit.id, hit);
+              }
+              let used = 0;
+              const room = Math.min(SEARCH_BUDGET.recalledChars, SEARCH_BUDGET.evidenceChars - evidence.reduce((size, item) => size + item.text.length, 0));
+              recalled = [...merged.values()].filter(hit => { used += hit.question.length + hit.reply.length; return used <= room; });
+              const newlyAdded = recalled.filter(item => !beforeIds.has(item.id)).length;
+              const remainingHistorySearches = Math.max(0, SEARCH_BUDGET.historySearches - historyQueries.size);
+              lastToolResult = hits.length ? 'evidence' : 'empty';
+              feedback = { code: 'tool-result', message: JSON.stringify({ status: hits.length ? 'ok' : 'empty', matched: hits.length, newlyAdded, totalRecalled: recalled.length, remainingHistorySearches }) };
+              trace('retrieval', hits.length ? 'ok' : 'empty', toolStarted, hits.map(item => item.id));
+            } catch { historySearchFailed = true; lastToolResult = 'failed'; feedback = { code: 'tool-result', message: JSON.stringify({ status: 'failed', next: '历史检索暂时不可用，请依据已有记录作答或说明无法可靠回忆。' }) }; trace('retrieval', 'failed', toolStarted, [], 'retrieval'); }
+            return {};
+          }
+          if (toolPolicy.publicWeb === 'forbidden') {
+            lastToolResult = 'denied';
+            publicSearchDenied = true;
+            if (!repair('tool-result', '用户禁止联网，未执行公开检索。请使用本地资料、说明已有能力或澄清。')) {
+              feedback = { code: 'tool-result', message: '用户禁止联网，未执行公开检索。请使用本地资料、说明已有能力或澄清。' };
+            }
+            return {};
+          }
+          if (!supplement) {
+            supplementUnavailable = true;
+            lastToolResult = 'failed';
+            feedback = { code: 'tool-result', message: '公开检索尚未配置，请使用本地资料或说明限制。' };
+            return {};
+          }
+          const publicContext = evidence.filter(item => item.kind === 'web').flatMap(item => [item.title, item.text]);
+          const taintedHistory = conversation.history.filter(turn => turn.taint === 'private').map(turn => turn.text);
+          const privateContext: string[] = [
+            ...evidence.filter(item => item.kind !== 'web').flatMap(item => [item.title, item.text]),
+            ...recalled.flatMap(item => [item.question, item.reply]),
+            ...preferences.flatMap(item => (item.text.match(/[a-z0-9][a-z0-9_-]{2,}/giu) ?? []).filter(token => /_/u.test(token))),
+            ...(conversation.pending
+              ? conversation.pending.taint === 'private'
+                ? [conversation.pending.localTask ?? '', conversation.pending.prompt, ...conversation.pending.options].filter(Boolean)
+                : [conversation.pending.localTask ?? '', ...conversation.pending.options].filter(Boolean)
+              : []),
+            ...taintedHistory,
+          ];
+          const plannedQuery = SafePublicQuery.planProposal(publicOrigin, action.query, publicContext, privateContext);
+          if (!plannedQuery.ok) {
+            lastToolResult = 'denied';
+            publicSearchDenied = true;
+            const exhausted = ++consecutivePublicQueryDenials >= 3;
+            feedback = {
+              code: 'tool-result',
+              message: exhausted
+                ? '公开检索查询连续被边界拒绝，不要再搜索。请依据已有证据作答、说明未知或请用户澄清。'
+                : describePublicQueryDenial(plannedQuery.reason),
+            };
+            return {};
+          }
+          const query = plannedQuery.query.value();
+          const queryKey = query.toLocaleLowerCase().replace(/[\s，。！？；：、,!?]+/gu, ' ').trim();
+          if (publicQueries.has(queryKey)) { lastToolResult = 'denied'; feedback = { code: 'tool-result', message: '该公开查询已执行，不能重复同一请求。请换合法查询、使用已有资料或说明限制。' }; return {}; }
+          publicQueries.add(queryKey);
+          const toolStarted = performance.now();
+          trace('supplement', 'started', toolStarted);
+          let result;
+          try { result = await cancellable(() => capturePort('supplement', { question: publicOrigin, proposedQuery: query }, () => supplement.retrieve(publicOrigin, query, deadlineSignal, seenPublicCandidates, publicContext, privateContext)), deadlineSignal); }
+          catch (error) {
+            const detail = classifyFailure(error);
+            trace('supplement', detail.kind === 'cancelled' ? 'cancelled' : 'failed', toolStarted, [], detail.kind === 'cancelled' ? 'cancelled' : 'supplement', detail);
+            failureReason = 'supplement-error';
+            recordSuppressedFailure(error, '公开检索服务暂时不可用，请稍后重试。', '公开检索超时，请稍后重试。');
+            throw error;
+          }
+          if (!toolsUsed.includes('public-search')) toolsUsed.push('public-search');
+          lastToolResult = result.kind;
+          const pageFailures = sanitizePageFailures(result.pageFailures);
+          const detail = result.kind === 'failed' ? sanitizeFailure(result.failure) : undefined;
+          if (pageFailures || (detail?.kind === 'supplement' && detail.phase === 'page')) publicPageIncomplete = true;
+          trace('supplement', result.kind === 'evidence' ? 'ok' : result.kind, toolStarted, result.kind === 'evidence' ? result.evidence.map(item => item.id) : [], result.kind === 'failed' ? 'supplement' : undefined, detail, undefined, pageFailures);
+          if (result.kind === 'failed') {
+            publicSearchFailed = true;
+            feedback = { code: 'tool-result', message: JSON.stringify({ status: 'failed', failure: detail, next: '尚未取得可用资料，不得重复相同查询。可换合法查询、使用已有资料或说明限制。' }) };
+            return {};
+          }
+          if (result.kind === 'denied') publicSearchDenied = true;
+          if (result.kind === 'denied' || result.kind === 'empty') feedback = { code: 'tool-result', message: result.kind === 'denied' ? '公开检索边界拒绝，未执行查询。请修正、澄清或说明限制。' : '本次未取得可用网页正文，不代表目标网站没有该内容。不要重复相同查询。' };
+          if (result.kind !== 'evidence') return {};
+          publicSearchDenied = false;
+          publicSearchFailed = false;
+          if (!pageFailures) publicPageIncomplete = false;
+          consecutivePublicQueryDenials = 0;
+          const beforeIds = new Set(evidence.map(item => item.id));
+          evidence = addEvidence(result.evidence);
+          const newlyAdded = evidence.filter(item => !beforeIds.has(item.id)).length;
+          const hasReadableWebUrl = result.evidence.some(item => item.url && item.locator !== SEARCH_EXCERPT_LOCATOR);
+          feedback = {
+            code: 'tool-result',
+            message: JSON.stringify({
+              status: 'ok',
+              matched: result.evidence.length,
+              newlyAdded,
+              totalEvidence: evidence.length,
+              ...(pageFailures ? { pageFailures } : {}),
+              ...(hasReadableWebUrl ? { hint: '公开检索已返回网页节选，可能不包含目标页面全部章节。若所需章节、参数或数值未出现在当前节选中，请对该结果中的 url 调用 read-url（可传 focus 关键词或小节标题直达目标段落，或传 offset 分页）读取完整正文后再作答。' } : {}),
+            }),
+          };
+          return {};
+        };
         const executeAction = async (input: AgentAction, focus?: string): Promise<{ done: boolean; page?: UrlReadEvidence }> => {
           let action = input;
           try {
@@ -462,37 +697,36 @@ export class Assistant {
                 finished = true; return { done: true };
               }
               if (action.kind === 'clarify' && action.options.length) {
-                const options = action.options.map(option => formatReplyText(option));
-                if (new Set(options).size !== options.length) {
-                  if (repair('invalid-action', '澄清选项必须是互不相同且自足的对象或条件名称。可使用无选项的完整开放追问。')) return { done: false };
+                const options = [...new Set(action.options.map(option => formatReplyText(option)).filter(Boolean))];
+                if (options.length === 1) {
+                  if (repair('invalid-action', '去重后仅剩 1 个澄清选项；请提供 2 至 5 个互不相同的选项，或设 options=[] 改为开放追问。')) return { done: false };
                   text = '尚未形成明确的澄清选项，请补充需要查询的对象或条件。';
                   outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'budget' });
                   finished = true; return { done: true };
                 }
                 action = { ...action, options };
               }
-              if (hasPrivateCredential(action.text) || (action.kind === 'clarify' && action.options.some(option => hasPrivateCredential(option)))) {
-                if (repair('invalid-citation', '回复不能包含邮箱、密钥、令牌、口令等敏感凭据，请脱敏后重试。')) return { done: false };
-                text = '回复包含敏感凭据，已阻止发送。';
+              const replySourceTexts = [effectiveText, ...evidence.map(item => item.text)];
+              if (hasUnsafeReplySyntax(action.text, replySourceTexts) || (action.kind === 'clarify' && action.options.some(option => hasUnsafeReplySyntax(option, replySourceTexts)))) {
+                if (repair('invalid-citation', '回复不能包含敏感凭据、未核实邮箱或未在上下文中出现的链接，请修正后重试。')) return { done: false };
+                text = '回复包含敏感凭据或未核实链接，已阻止发送。';
                 outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'citation' });
                 finished = true; return { done: true };
               }
-              if (action.kind === 'clarify' && (publicSearchFailed || (publicPageIncomplete && !evidence.some(item => item.kind === 'web')))) {
-                action = { ...action, text: `${publicFailureNotice()}\n\n${action.text}` };
-              }
-              text = formatReplyText(action.text, action.kind === 'chat' ? action.format : 'plain');
+              const body = formatModelBody(action.text, action.kind === 'chat' ? action.format : 'plain');
+              text = body;
               outcome({ semantic: action.kind, delivery: 'not-attempted', reason: action.kind === 'clarify' && publicSearchFailed ? 'supplement-error' : 'complete' });
               if (action.kind === 'clarify') {
                 const keepOffline = this.options.publicWeb === 'forbidden' || webDirective?.publicWeb === 'forbidden' || (action.task === 'pending' && conversation.pending?.publicWeb === 'forbidden');
                 const clarifyTainted = publicWebForbidden || ((resolvedConversation.selected || action.task === 'pending') && carriedPendingTaint) || loadedPrivateContext();
-                pending = clarificationPending(effectiveText, conversation, resolvedConversation, { ...action, text: text.slice(0, 500), ...(keepOffline ? { publicWeb: 'forbidden' as const } : {}), ...(clarifyTainted ? { taint: 'private' as const } : {}) });
+                pending = clarificationPending(effectiveText, conversation, resolvedConversation, { ...action, text: body.slice(0, 500), ...(keepOffline ? { publicWeb: 'forbidden' as const } : {}), ...(clarifyTainted ? { taint: 'private' as const } : {}) });
                 if (!pending) {
                   pendingCapacityExceeded = true;
                   text = '澄清内容已超过短会话容量，请重新完整说明问题和已选条件。';
                   outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'budget' });
                   finished = true; return { done: true };
                 }
-                if (action.options.length) text += '\n' + action.options.map((option, index) => `${index + 1}. ${option}`).join('\n');
+                text = renderClarify(body, action.options);
                 turnTainted = clarifyTainted;
               } else {
                 turnTainted = publicWebForbidden || (resolvedConversation.selected && carriedPendingTaint) || loadedPrivateContext();
@@ -504,11 +738,7 @@ export class Assistant {
               const valid = hasValidAnswerEvidence(action.text, action.evidenceIds, evidence);
               if (!valid && repair('invalid-citation', '答案引用不合法。只通过evidenceIds引用本轮来源，正文不要写未在已引用来源中出现的链接、cite标记或内部handle；讨论先前回复用contextual conversation及当前replyId。外部事实仍须检索。')) return { done: false };
               outcome({ semantic: valid ? 'answered' : 'failed', delivery: 'not-attempted', reason: valid ? 'complete' : 'citation' });
-              const partialPage = valid && urlCoverage.partial(evidence);
-              text = render(formatReplyText(action.text, action.format), action.evidenceIds, evidence, publicPageIncomplete);
-              if (partialPage) text = `网页阅读范围：本次已读取部分正文。\n\n${text}`;
-              if (valid && urlReadFailure) text += `\n\n部分指定网页未能读取：${describeUrlReadFailure(urlReadFailure)}。`;
-              if (publicSearchFailed && !publicPageIncomplete && valid) text += '\n\n公开检索暂时不可用，以上仅回答已有依据的部分。';
+              text = renderAnswer(formatModelBody(action.text, action.format), action.evidenceIds, evidence);
               semantic = valid;
               if (valid) {
                 usedEvidenceIds = [...action.evidenceIds];
@@ -517,11 +747,11 @@ export class Assistant {
               finished = true; return { done: true };
             }
             if (action.kind === 'recalled') {
-              const valid = hasValidReferences(action.text, action.historyIds, recalled.map(item => item.id));
-              if (!valid && repair('invalid-citation', '历史引用无效。只能通过historyIds引用本轮历史，正文不要写cite标记或内部handle。请补查或缩小回答。')) return { done: false };
               const historyIds = action.historyIds;
               const selected = recalled.filter(item => historyIds.includes(item.id));
-              text = valid ? `${formatReplyText(action.text, action.format).trim()}\n\n历史记录\n${selected.map((item, index) => `[${index + 1}] ${new Date(item.confirmedAt).toISOString()} | 用户消息 ${item.messageId} | 已确认回复 ${item.replyMessageId} | 摘录位置 ${item.questionOffset}/${item.replyOffset}`).join('\n')}` : '无法核实历史记录，暂时不能可靠回忆。';
+              const valid = hasValidReferences(action.text, historyIds, recalled.map(item => item.id), selected.flatMap(item => [item.question, item.reply]));
+              if (!valid && repair('invalid-citation', '历史引用无效。只能通过historyIds引用本轮历史，正文不要写cite标记或内部handle。请补查或缩小回答。')) return { done: false };
+              text = valid ? renderRecalled(formatModelBody(action.text, action.format), selected) : '无法核实历史记录，暂时不能可靠回忆。';
               semantic = valid;
               recalledAnswer = valid;
               if (valid) turnTainted = true;
@@ -529,13 +759,24 @@ export class Assistant {
               finished = true; return { done: true };
             }
             if (action.kind === 'unknown' || action.kind === 'need-more') {
-              if (!toolsUsed.length && !publicSearchDenied && step + bootstrapSteps < SEARCH_BUDGET.steps) {
+              if (action.kind === 'need-more' && !toolsUsed.length && !publicSearchDenied && step + bootstrapSteps < SEARCH_BUDGET.steps) {
                 if (repair('acquisition-required', '尚未获取信息。知识问题请先使用允许的检索工具；私人历史使用历史工具；自身配置、偏好和用户文本使用对应 contextual 来源。')) return { done: false };
                 text = '尚未执行必要的信息获取，暂时无法可靠完成请求。';
                 outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'budget' });
                 finished = true; return { done: true };
               }
-              text = publicSearchFailed || publicPageIncomplete ? publicFailureNotice() : historySearchFailed ? '历史检索暂时不可用，暂时不能可靠回忆。' : publicSearchDenied ? publicDeniedNotice() : unknownNotice(effectiveText);
+              const unknownText = action.kind === 'unknown' ? action.text?.trim() : undefined;
+              const unknownSources = [effectiveText, ...evidence.map(item => item.text)];
+              if (unknownText) {
+                if (!hasUnsafeReplySyntax(unknownText, unknownSources) && hasSafeContextualText(unknownText, unknownSources.join('\n'))) {
+                  text = formatReplyText(unknownText, 'plain');
+                } else {
+                  if (repair('invalid-citation', 'reply_unknown 说明不能包含敏感凭据、宿主机路径、内部标记或未核实链接，请修正后重试。')) return { done: false };
+                  text = unknownNotice(effectiveText, toolsUsed.includes('local-search'));
+                }
+              } else {
+                text = publicSearchFailed || publicPageIncomplete ? publicFailureNotice() : historySearchFailed ? '历史检索暂时不可用，暂时不能可靠回忆。' : publicSearchDenied ? publicDeniedNotice() : unknownNotice(effectiveText, toolsUsed.includes('local-search'));
+              }
               semantic = !publicSearchFailed && !historySearchFailed && !publicSearchDenied;
               turnTainted = publicWebForbidden || (resolvedConversation.selected && carriedPendingTaint) || loadedPrivateContext();
               outcome({ semantic: semantic ? 'unknown' : 'failed', delivery: 'not-attempted', reason: publicSearchFailed ? 'supplement-error' : historySearchFailed ? 'retrieval-error' : publicSearchDenied ? 'public-policy' : 'complete' });
@@ -544,35 +785,35 @@ export class Assistant {
             if (action.kind === 'contextual') {
               const replyId = action.basis === 'conversation' ? action.replyId : undefined;
               const discussedReply = action.basis === 'conversation' ? replies.find(reply => reply.id === replyId) : undefined;
+              if (action.basis === 'self' && !selfInfoFetched && !sourceListFetched) {
+                if (repair('acquisition-required', '回答自身配置、能力或群资料目录前，请先调用 self_info 或 source_list 获取真实数据，再使用 reply_contextual 作答。')) return { done: false };
+                text = '尚未获取自身配置或资料目录，暂时无法确认。';
+                outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'budget' });
+                finished = true; return { done: true };
+              }
               const allowed = action.basis === 'conversation'
                 ? canDiscussReply(action.quote, discussedReply, action.text)
-                : action.basis === 'self' || action.basis === 'preferences'
-                  ? true
-                  : !evidence.some(item => item.kind === 'web') && hasSafeContextualText(action.text, effectiveText);
+                : action.basis === 'self'
+                  ? hasSafeContextualText(action.text, [effectiveText, ...trustedSelfFacts].join('\n'))
+                  : action.basis === 'preferences'
+                    ? hasSafeContextualText(action.text, [effectiveText, ...preferences.map(item => item.text)].join('\n'))
+                    : !(action.basis === 'user-text' && urls.length > 0 && evidence.some(item => item.kind === 'web')) && hasSafeContextualText(action.text, effectiveText);
               if (!allowed) {
                 if (repair('acquisition-required', action.basis === 'conversation' ? '先前回复引用无效或正文包含禁止语法、未在原回复中出现的链接。需要当前replies中的replyId及原文quote，且不得引用未出现过的链接。' : '上下文回复无效或包含禁止语法、内部句柄或未在用户原文中出现的链接。请移除未核实链接与内部标记，或按当前任务先检索来源作答。')) return { done: false };
                 text = '无法确认这次回答的依据，请补充需要处理的文本或问题。';
                 outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'citation' });
               } else {
-                text = action.basis === 'preferences' ? renderPreferences(preferences) : action.basis === 'self' ? self ? renderPublicInfo(self) : '当前会话没有可公开的模型配置。'
-                  : formatReplyText(action.text, action.format);
+                text = formatReplyText(action.text, action.format);
                 semantic = true;
                 turnTainted = action.basis === 'preferences'
                   ? true
                   : action.basis === 'self'
-                    ? false
+                    ? sourceListFetched || publicWebForbidden || (resolvedConversation.selected && carriedPendingTaint) || loadedPrivateContext()
                     : action.basis === 'conversation'
                       ? publicWebForbidden || (resolvedConversation.selected && carriedPendingTaint) || discussedReply?.taint === 'private'
                       : publicWebForbidden || (resolvedConversation.selected && carriedPendingTaint) || loadedPrivateContext();
                 outcome({ semantic: 'chat', delivery: 'not-attempted', reason: 'complete' });
               }
-              finished = true; return { done: true };
-            }
-            if (action.kind === 'self-info') {
-              text = action.topic === 'preferences' ? renderPreferences(preferences) : action.topic === 'capabilities' ? renderCapabilities(Boolean(supplement)) : self ? renderPublicInfo(self) : '当前会话没有可公开的模型配置。';
-              semantic = true;
-              turnTainted = action.topic === 'preferences';
-              outcome({ semantic: 'chat', delivery: 'not-attempted', reason: 'complete' });
               finished = true; return { done: true };
             }
             if (action.kind === 'manage-preference') {
@@ -595,209 +836,8 @@ export class Assistant {
               outcome({ semantic: 'chat', delivery: 'not-attempted', reason: 'complete' });
               finished = true; return { done: true };
             }
-            if (action.kind === 'source-list') {
-              const catalog = captureRetrieve({ target: 'source-list', group: question.group }, () => store.sourceCatalog(question.group));
-              text = catalog.total ? `当前群可用的知识资料共 ${catalog.total} 项：\n${catalog.titles.map(title => `- ${title}`).join('\n')}${catalog.total > catalog.titles.length ? '\n这里只列出前 20 项。' : ''}` : '当前群还没有导入知识资料。';
-              semantic = true;
-              turnTainted = true;
-              outcome({ semantic: 'chat', delivery: 'not-attempted', reason: 'complete' });
-              finished = true; return { done: true };
-            }
-            if (action.kind === 'read-url') {
-              let url: string;
-              try { const parsed = new URL(action.url); parsed.hash = ''; url = parsed.href; }
-              catch { lastToolResult = 'denied'; feedback = { code: 'tool-result', message: '网页地址格式无效。' }; return { done: false }; }
-              const allowed = urls.includes(url) || evidence.some(item => item.kind === 'web' && item.locator !== SEARCH_EXCERPT_LOCATOR && item.url?.split('#', 1)[0] === url);
-              const effectiveFocus = focus ?? action.focus;
-              const key = JSON.stringify(effectiveFocus ? [url, action.offset ?? 0, 'focus', effectiveFocus] : [url, action.offset ?? 0]);
-              if (urlReadCount >= 4) {
-                lastToolResult = 'budget-exhausted'; feedback = { code: 'tool-result', message: '本轮网页读取次数已达上限（4 次），请依据已读取内容作答或澄清。' };
-                return { done: false };
-              }
-              if (toolPolicy.publicWeb === 'forbidden' || !allowed || urlReads.has(key)) {
-                lastToolResult = 'denied'; feedback = { code: 'tool-result', message: '网页读取被拒绝：只允许本轮用户给出的链接或本轮已成功读取的公开检索链接，且不得重复同一段。' };
-                return { done: false };
-              }
-              urlReads.add(key);
-              urlReadCount++;
-              if (!toolsUsed.includes('read-url')) toolsUsed.push('read-url');
-              const input = { url, offset: action.offset ?? 0, ...(effectiveFocus ? { focus: effectiveFocus } : {}) };
-              const result = await cancellable(() => capturePort('url-read', input, () => urlReader.read(input.url, input.offset, deadlineSignal, effectiveFocus)), deadlineSignal);
-              assertCurrent();
-              if (effectiveFocus) {
-                urlReads.add(JSON.stringify([url, result.kind === 'evidence' ? result.offset : input.offset]));
-              }
-              lastToolResult = result.kind;
-              if (result.kind === 'evidence') {
-                evidence = addEvidence([result.evidence]);
-                urlCoverage.record(result);
-                feedback = { code: 'tool-result', message: JSON.stringify({ status: 'read', requestedUrl: result.requestedUrl, finalUrl: result.finalUrl, offset: result.offset, nextOffset: result.nextOffset, textLength: result.textLength, truncated: result.truncated, partial: urlCoverage.partial(evidence), sections: result.sections?.slice(0, 12) }) };
-                return { done: false, page: result };
-              } else {
-                if (result.code !== 'offset-out-of-range') urlReadFailure = result.code;
-                feedback = { code: 'tool-result', message: `网页读取结果：${result.kind}，原因：${result.code}。不能声称已经读到原文。` };
-              }
-              return { done: false };
-            }
-            if (action.kind === 'local-search') {
-              const query = action.query ?? localQuestion;
-              const localKey = query.toLocaleLowerCase().replace(/[\s，。！？；：、,!?]+/gu, ' ').trim();
-              if (localQueries.size >= SEARCH_BUDGET.localSearches) { lastToolResult = 'budget-exhausted'; feedback = { code: 'tool-result', message: '本地检索次数已达上限，请依据已有证据回答、澄清或输出 unknown。' }; return { done: false }; }
-              if (localQueries.has(localKey)) { lastToolResult = 'denied'; feedback = { code: 'tool-result', message: '该本地查询已执行，不能重复同一查询。请直接依据已有证据回答、换用显著不同的关键词，或在无相关资料时输出 unknown。' }; return { done: false }; }
-              localQueries.add(localKey);
-              if (!toolsUsed.includes('local-search')) toolsUsed.push('local-search');
-              started = performance.now();
-              trace('retrieval', 'started', started);
-              let localEvidence: Evidence[];
-              const beforeIds = new Set(evidence.map(item => item.id));
-              try { localEvidence = captureRetrieve({ group: question.group, question: query, limit: 4 }, () => store.retrieve(question.group, query, 4)); evidence = addEvidence(localEvidence); }
-              catch (error) {
-                const detail = classifyFailure(error);
-                trace('retrieval', detail.kind === 'cancelled' ? 'cancelled' : 'failed', started, [], detail.kind === 'cancelled' ? 'cancelled' : 'retrieval', detail);
-                failureReason = 'retrieval-error';
-                recordSuppressedFailure(error, '知识库检索失败，请稍后重试。', '知识库检索超时，请稍后重试。');
-                throw error;
-              }
-              const newlyAdded = evidence.filter(item => !beforeIds.has(item.id)).length;
-              consecutiveEmptyLocalSearches = localEvidence.length > 0 ? 0 : consecutiveEmptyLocalSearches + 1;
-              const remainingLocalSearches = Math.max(0, SEARCH_BUDGET.localSearches - localQueries.size);
-              trace('retrieval', localEvidence.length ? 'ok' : 'empty', started, localEvidence.map(item => item.id));
-              lastToolResult = localEvidence.length ? 'evidence' : 'empty';
-              feedback = { code: 'tool-result', message: JSON.stringify({ status: localEvidence.length ? 'ok' : 'empty', matched: localEvidence.length, newlyAdded, totalEvidence: evidence.length, remainingLocalSearches, consecutiveEmpty: consecutiveEmptyLocalSearches }) };
-              return { done: false };
-            }
-            if (action.kind === 'history-read') {
-              const request = action;
-              if (!scope || !recalled.some(hit => hit.id === request.id) || historyQueries.size >= SEARCH_BUDGET.historySearches) { lastToolResult = 'denied'; return { done: false }; }
-              const queryKey = JSON.stringify(['read', request.id, request.offset ?? 0]);
-              if (historyQueries.has(queryKey)) { lastToolResult = 'denied'; return { done: false }; }
-              historyQueries.add(queryKey);
-              if (!toolsUsed.includes('history-read')) toolsUsed.push('history-read');
-              started = performance.now();
-              trace('retrieval', 'started', started);
-              const detail = captureRetrieve({ target: 'history-read', scope, options: { id: request.id, offset: request.offset ?? 0 } }, () => store.memory.readHistory(scope, { id: request.id, offset: request.offset ?? 0 }, memoryNow));
-              if (detail.kind === 'detail' && detail.state === 'confirmed-answer' && detail.replyMessageId && detail.confirmedAt !== undefined) {
-                const previous = recalled.find(hit => hit.id === request.id)!;
-                recalled = recalled.map(hit => hit.id !== request.id ? hit : { ...previous, question: detail.question.slice(0, 1000), reply: (detail.reply ?? '').slice(0, 2000), questionOffset: detail.questionOffset, replyOffset: detail.replyOffset });
-                lastToolResult = 'evidence';
-                trace('retrieval', 'ok', started, [request.id]);
-              } else { lastToolResult = 'empty'; trace('retrieval', 'empty', started); }
-              return { done: false };
-            }
-            if (action.kind === 'history-search') {
-              const request = action;
-              const queryKey = JSON.stringify([action.query, action.after, action.before]);
-              if (!scope) { lastToolResult = 'denied'; feedback = { code: 'tool-result', message: '当前会话不支持历史检索。' }; return { done: false }; }
-              if (historyQueries.size >= SEARCH_BUDGET.historySearches) { lastToolResult = 'budget-exhausted'; feedback = { code: 'tool-result', message: '历史检索次数已达上限，请依据已有证据或对话记录作答。' }; return { done: false }; }
-              if (historyQueries.has(queryKey) || (action.after !== undefined && action.before !== undefined && action.after > action.before)) { lastToolResult = 'denied'; feedback = { code: 'tool-result', message: '该历史查询已执行或时间范围无效，请更换查询条件或依据已有记录作答。' }; return { done: false }; }
-              historyQueries.add(queryKey);
-              if (!toolsUsed.includes('history-search')) toolsUsed.push('history-search');
-              started = performance.now();
-              trace('retrieval', 'started', started);
-              try {
-                const hits = captureRetrieve({ target: 'history', scope, query: request.query, ...(request.after !== undefined ? { after: request.after } : {}), ...(request.before !== undefined ? { before: request.before } : {}) }, () => store.memory.search(scope, request.query, { after: request.after, before: request.before, limit: SEARCH_BUDGET.recalledCount }, memoryNow));
-                const beforeIds = new Set(recalled.map(item => item.id));
-                const merged = new Map(recalled.map(item => [item.id, item]));
-                for (const hit of hits) {
-                  if (merged.size >= Math.min(SEARCH_BUDGET.recalledCount, SEARCH_BUDGET.evidenceCount - evidence.length)) break;
-                  merged.set(hit.id, hit);
-                }
-                let used = 0;
-                const room = Math.min(SEARCH_BUDGET.recalledChars, SEARCH_BUDGET.evidenceChars - evidence.reduce((size, item) => size + item.text.length, 0));
-                recalled = [...merged.values()].filter(hit => { used += hit.question.length + hit.reply.length; return used <= room; });
-                const newlyAdded = recalled.filter(item => !beforeIds.has(item.id)).length;
-                const remainingHistorySearches = Math.max(0, SEARCH_BUDGET.historySearches - historyQueries.size);
-                lastToolResult = hits.length ? 'evidence' : 'empty';
-                feedback = { code: 'tool-result', message: JSON.stringify({ status: hits.length ? 'ok' : 'empty', matched: hits.length, newlyAdded, totalRecalled: recalled.length, remainingHistorySearches }) };
-                trace('retrieval', hits.length ? 'ok' : 'empty', started, hits.map(item => item.id));
-              } catch { historySearchFailed = true; lastToolResult = 'failed'; feedback = { code: 'tool-result', message: JSON.stringify({ status: 'failed', next: '历史检索暂时不可用，请依据已有记录作答或说明无法可靠回忆。' }) }; trace('retrieval', 'failed', started, [], 'retrieval'); }
-              return { done: false };
-            }
-            if (toolPolicy.publicWeb === 'forbidden') {
-              lastToolResult = 'denied';
-              if (repair('tool-result', '用户禁止联网，未执行公开检索。请使用本地资料、说明已有能力或澄清。')) return { done: false };
-              outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'public-policy' }); text = '按照你的要求未联网，现有知识不足以回答。'; semantic = false; finished = true; return { done: true };
-            }
-            if (!supplement) { outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'missing-service' }); text = '公开检索尚未配置，现有证据不足以回答。'; finished = true; return { done: true }; }
-            const publicContext = evidence.filter(item => item.kind === 'web').flatMap(item => [item.title, item.text]);
-            const taintedHistory = conversation.history.filter(turn => turn.taint === 'private').map(turn => turn.text);
-            const untaintedHistory = conversation.history.filter(turn => turn.taint !== 'private').map(turn => turn.text);
-            const privateContext: string[] = [
-              ...evidence.filter(item => item.kind !== 'web').flatMap(item => [item.title, item.text]),
-              ...recalled.flatMap(item => [item.question, item.reply]),
-              ...preferences.map(item => item.text),
-              ...(conversation.pending ? [conversation.pending.localTask ?? '', conversation.pending.prompt, ...conversation.pending.options].filter(Boolean) : []),
-              ...taintedHistory,
-              ...extractConversationPrivateIdentifiers(untaintedHistory),
-            ];
-            const plannedQuery = SafePublicQuery.planProposal(publicOrigin, action.query, publicContext, privateContext);
-            if (!plannedQuery.ok) {
-              lastToolResult = 'denied';
-              publicSearchDenied = true;
-              const exhausted = ++consecutivePublicQueryDenials >= 3;
-              if (!exhausted || evidence.length > 0) {
-                feedback = {
-                  code: 'tool-result',
-                  message: exhausted
-                    ? '公开检索查询连续被边界拒绝，不要再搜索。请依据已有证据作答、说明未知或请用户澄清。'
-                    : describePublicQueryDenial(plannedQuery.reason),
-                };
-                return { done: false };
-              }
-              outcome({ semantic: 'failed', delivery: 'not-attempted', reason: publicSearchFailed ? 'supplement-error' : 'public-policy' });
-              text = publicSearchFailed || publicPageIncomplete ? publicFailureNotice() : publicDeniedNotice();
-              semantic = false; finished = true; return { done: true };
-            }
-            const query = plannedQuery.query.value();
-            const queryKey = query.toLocaleLowerCase().replace(/[\s，。！？；：、,!?]+/gu, ' ').trim();
-            if (publicQueries.has(queryKey)) { lastToolResult = 'denied'; feedback = { code: 'tool-result', message: '该公开查询已执行，不能重复同一请求。请换合法查询、使用已有资料或说明限制。' }; return { done: false }; }
-            publicQueries.add(queryKey);
-            started = performance.now();
-            trace('supplement', 'started', started);
-            let result;
-            try { result = await cancellable(() => capturePort('supplement', { question: publicOrigin, proposedQuery: query }, () => supplement.retrieve(publicOrigin, query, deadlineSignal, seenPublicCandidates, publicContext, privateContext)), deadlineSignal); }
-            catch (error) {
-              const detail = classifyFailure(error);
-              trace('supplement', detail.kind === 'cancelled' ? 'cancelled' : 'failed', started, [], detail.kind === 'cancelled' ? 'cancelled' : 'supplement', detail);
-              failureReason = 'supplement-error';
-              recordSuppressedFailure(error, '公开检索服务暂时不可用，请稍后重试。', '公开检索超时，请稍后重试。');
-              throw error;
-            }
-            if (!toolsUsed.includes('public-search')) toolsUsed.push('public-search');
-            lastToolResult = result.kind;
-            const pageFailures = sanitizePageFailures(result.pageFailures);
-            const detail = result.kind === 'failed' ? sanitizeFailure(result.failure) : undefined;
-            if (pageFailures || (detail?.kind === 'supplement' && detail.phase === 'page')) publicPageIncomplete = true;
-            trace('supplement', result.kind === 'evidence' ? 'ok' : result.kind, started, result.kind === 'evidence' ? result.evidence.map(item => item.id) : [], result.kind === 'failed' ? 'supplement' : undefined, detail, undefined, pageFailures);
-            if (result.kind === 'failed') {
-              publicSearchFailed = true;
-              feedback = { code: 'tool-result', message: JSON.stringify({ status: 'failed', failure: detail, next: '尚未取得可用资料，不得重复相同查询。可换合法查询、使用已有资料或说明限制。' }) };
-              return { done: false };
-            }
-            if (result.kind === 'denied') publicSearchDenied = true;
-            if (result.kind === 'denied' || result.kind === 'empty') feedback = { code: 'tool-result', message: result.kind === 'denied' ? '公开检索边界拒绝，未执行查询。请修正、澄清或说明限制。' : '本次未取得可用网页正文，不代表目标网站没有该内容。不要重复相同查询。' };
-            if (result.kind === 'empty' && step === SEARCH_BUDGET.steps && !publicSearchFailed) { text = publicPageIncomplete ? publicFailureNotice() : '公开检索未取得可用资料，现有证据不足以回答。'; finished = true; return { done: true }; }
-            if (result.kind !== 'evidence') return { done: false };
-            publicSearchDenied = false;
-            publicSearchFailed = false;
-            if (!pageFailures) publicPageIncomplete = false;
-            consecutivePublicQueryDenials = 0;
-            const beforeIds = new Set(evidence.map(item => item.id));
-            evidence = addEvidence(result.evidence);
-            if (step === SEARCH_BUDGET.steps) { text = publicSearchFailed || publicPageIncomplete ? publicFailureNotice() : '证据不足或已达到检索步数上限，暂时不知道。'; finished = true; return { done: true }; }
-            const newlyAdded = evidence.filter(item => !beforeIds.has(item.id)).length;
-            const hasReadableWebUrl = result.evidence.some(item => item.url && item.locator !== SEARCH_EXCERPT_LOCATOR);
-            feedback = {
-              code: 'tool-result',
-              message: JSON.stringify({
-                status: 'ok',
-                matched: result.evidence.length,
-                newlyAdded,
-                totalEvidence: evidence.length,
-                ...(hasReadableWebUrl ? { hint: '公开检索已返回网页节选，可能不包含目标页面全部章节。若所需章节、参数或数值未出现在当前节选中，请对该结果中的 url 调用 read-url（可传 focus 关键词或小节标题直达目标段落，或传 offset 分页）读取完整正文后再作答。' } : {}),
-              }),
-            };
-            return { done: false };
+            const { page } = await executeToolAction(action, focus);
+            return { done: false, page };
           } catch (error) {
             toolFailure = { error }; finished = true;
             return { done: true };
@@ -829,9 +869,21 @@ export class Assistant {
         }
         if (toolFailure) throw toolFailure.error;
         if (!finished) {
-          outcome({ semantic: 'failed', delivery: 'not-attempted', reason: !lastActionInvalid && publicSearchFailed ? 'supplement-error' : !lastActionInvalid && publicSearchDenied ? 'public-policy' : 'budget' });
+          outcome({
+            semantic: 'failed',
+            delivery: 'not-attempted',
+            reason: !lastActionInvalid && supplementUnavailable
+              ? 'missing-service'
+              : !lastActionInvalid && publicSearchFailed
+                ? 'supplement-error'
+                : !lastActionInvalid && publicSearchDenied
+                  ? 'public-policy'
+                  : 'budget',
+          });
           if (!lastActionInvalid) {
-            if (publicSearchFailed || publicPageIncomplete) text = publicFailureNotice();
+            if (supplementUnavailable) text = '公开检索尚未配置，现有证据不足以回答。';
+            else if (publicWebForbidden && publicSearchDenied) text = '按照你的要求未联网，现有知识不足以回答。';
+            else if (publicSearchFailed || publicPageIncomplete) text = publicFailureNotice();
             else if (historySearchFailed) text = '历史检索暂时不可用，暂时不能可靠回忆。';
             else if (publicSearchDenied) text = publicDeniedNotice();
             else if (lastToolResult === 'empty' && toolsUsed.at(-1) === 'public-search') text = '公开检索未取得可用资料，现有证据不足以回答。';
@@ -866,7 +918,7 @@ export class Assistant {
           else {
             evidence = mergeEvidence(evidence, result.evidence);
             answer = await askModel(evidence);
-            text = answer.kind === 'answered' ? render(formatReplyText(answer.text, answer.format), answer.evidenceIds, evidence, Boolean(pageFailures)) : insufficientNotice;
+            text = answer.kind === 'answered' ? renderAnswer(formatModelBody(answer.text, answer.format), answer.evidenceIds, evidence) : insufficientNotice;
             semantic = answer.kind !== 'answered' || hasValidAnswerEvidence(answer.text, answer.evidenceIds, evidence);
             if (answer.kind === 'answered' && semantic) {
               usedEvidenceIds = [...answer.evidenceIds];
@@ -879,7 +931,7 @@ export class Assistant {
         } else { text = `${unknownNotice(effectiveText)}联网补充尚未配置。`; semantic = true; turnTainted = publicWebForbidden || (resolvedConversation.selected && carriedPendingTaint) || evidence.some(item => item.kind === 'local'); }
         }
       } else {
-        text = render(formatReplyText(answer.text, answer.format), answer.evidenceIds, evidence);
+        text = renderAnswer(formatModelBody(answer.text, answer.format), answer.evidenceIds, evidence);
         semantic = hasValidAnswerEvidence(answer.text, answer.evidenceIds, evidence);
         if (semantic) {
           usedEvidenceIds = [...answer.evidenceIds];

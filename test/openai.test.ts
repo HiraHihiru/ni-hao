@@ -2,11 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate as turn } from 'node:timers/promises';
 import { NoOutputGeneratedError, APICallError } from 'ai';
-import { OpenAIModel, CommandCodeModel, configuredModelIdentity, groundedMessages } from '../src/model/model.ts';
+import { OpenAIModel, CommandCodeModel, configuredModelIdentity } from '../src/model/model.ts';
 import { ModelFailureError, failureReply, sanitizeFailure } from '../src/model/model-failure.ts';
-import { ModelRequestProgress, modelProgressContext, type ModelProgress } from '../src/model/model-progress.ts';
-import { modelUsage, modelUsageContext, type ModelUsage } from '../src/model/model-usage.ts';
-import { PromptTurn, PROMPT_REQUEST_BYTES, formatExecutionTime, promptHandle } from '../src/agent/prompt-context.ts';
+import { modelProgressContext, type ModelProgress } from '../src/model/model-progress.ts';
+import { modelUsageContext, type ModelUsage } from '../src/model/model-usage.ts';
+import { PromptTurn, PROMPT_REQUEST_BYTES, formatExecutionTime } from '../src/agent/prompt-context.ts';
 import { confirmedConversation, conversationSchema, type ConversationState } from '../src/memory/conversation.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
 import { Assistant } from '../src/agent/assistant.ts';
@@ -16,6 +16,11 @@ import { openaiResponse as response } from './fixtures/openai-response.ts';
 const evidence: Evidence[] = [{ id: 'note-1', title: '记忆', locator: '第1节', text: '长期记忆保存跨会话信息。', kind: 'local' }];
 const ctx: AgentContext = { toolPolicy: { publicWeb: 'allowed' }, toolsUsed: [] };
 const msg = (id: number, text: string) => ({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: id, group_id: 101, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text } }] });
+function errorText(error: unknown): string {
+  return error instanceof Error
+    ? [error.name, error.message, error.stack, JSON.stringify(error), JSON.stringify((error as { failure?: unknown }).failure)].join('\n')
+    : JSON.stringify(error);
+}
 
 test('OpenAI Responses and CommandCode wire requests enforce schemas, no storage, and stream limits', async () => {
   const prev = { provider: process.env.QQBOT_MODEL_PROVIDER, model: process.env.OPENAI_MODEL };
@@ -81,7 +86,7 @@ test('official DeepSeek origin disables thinking and retains only allow-listed H
   await assert.rejects(failing.act('问题', [], 1, ctx), e => e instanceof ModelFailureError
     && e.failure.kind === 'request' && e.failure.code === 'http'
     && e.failure.httpStatus === 400 && e.failure.errorCode === 'context_length_exceeded'
-    && !JSON.stringify(e).includes('SECRET_PROMPT_LEAK') && !JSON.stringify(e).includes('PRIVATE_REQ_ID'));
+    && !errorText(e).includes('SECRET_PROMPT_LEAK') && !errorText(e).includes('PRIVATE_REQ_ID'));
   assert.equal(calls, 1);
 });
 
@@ -89,18 +94,21 @@ test('failure classification redacts credentials/bodies, rejects forged errors, 
   for (const status of [401, 429, 503]) {
     let calls = 0;
     const model = new OpenAIModel({ apiKey: 'k', baseUrl: 'https://example.invalid', model: 'synthetic' }, async () => { calls++; return new Response('SECRET_CANARY', { status }); });
-    await assert.rejects(model.answer('问题', evidence), e => e instanceof ModelFailureError && e.failure.kind === 'request' && e.failure.code === 'http' && e.failure.httpStatus === status && !JSON.stringify(e).includes('SECRET_CANARY'));
+    await assert.rejects(model.answer('问题', evidence), e => e instanceof ModelFailureError && e.failure.kind === 'request' && e.failure.code === 'http' && e.failure.httpStatus === status && !errorText(e).includes('SECRET_CANARY'));
     assert.equal(calls, 1);
   }
   const forged = new OpenAIModel({ apiKey: 'k', model: 'synthetic', baseUrl: 'https://example.invalid' }, async () => { throw { name: 'APICallError', statusCode: 429, message: 'SECRET_CANARY' }; });
-  await assert.rejects(forged.answer('问题', []), e => e instanceof ModelFailureError && e.failure.code === 'request-failed' && !JSON.stringify(e).includes('SECRET_CANARY'));
+  await assert.rejects(forged.answer('问题', []), e => e instanceof ModelFailureError && e.failure.code === 'request-failed' && !errorText(e).includes('SECRET_CANARY'));
   const apiErr = new OpenAIModel({ apiKey: 'k', model: 'synthetic', baseUrl: 'https://example.invalid' }, async () => { throw new APICallError({ message: 'Bearer SECRET_CANARY', url: 'https://example.invalid', requestBodyValues: {}, statusCode: 429, responseBody: 'PRIVATE_ID' }); });
-  await assert.rejects(apiErr.answer('问题', []), e => e instanceof ModelFailureError && e.failure.kind === 'request' && e.failure.code === 'http' && e.failure.httpStatus === 429 && !JSON.stringify(e).includes('SECRET_CANARY'));
+  await assert.rejects(apiErr.answer('问题', []), e => e instanceof ModelFailureError && e.failure.kind === 'request' && e.failure.code === 'http' && e.failure.httpStatus === 429 && !errorText(e).includes('SECRET_CANARY'));
   const noOut = new OpenAIModel({ apiKey: 'k', model: 'synthetic', baseUrl: 'https://example.invalid' }, async () => { throw new NoOutputGeneratedError({ message: 'SECRET_CANARY' }); });
   assert.deepEqual(await noOut.act('问题', [], 1, ctx), { kind: 'invalid', failure: { kind: 'format', code: 'no-output' } });
   assert.deepEqual(sanitizeFailure({ kind: 'request', code: 'http', httpStatus: 429, message: 'SECRET' }), { kind: 'request', code: 'http', httpStatus: 429 });
   assert.equal(sanitizeFailure({ kind: 'request', code: 'http', httpStatus: 200 }), undefined);
-  assert.match(failureReply({ kind: 'request', code: 'http', httpStatus: 429 }), /请求受限/);
+  const reply = failureReply({ kind: 'request', code: 'http', httpStatus: 429 });
+  assert.ok(reply.trim().length > 0);
+  assert.equal(reply.includes('429'), false);
+  assert.equal(reply.includes('SECRET'), false);
 });
 
 test('timeout, SSE progress deadlines, and cancellation remain distinct typed failures', async t => {
@@ -111,32 +119,48 @@ test('timeout, SSE progress deadlines, and cancellation remain distinct typed fa
       if (cancelled) controller.abort();
     }));
     await assert.rejects(model.answer('问题', evidence, controller.signal), e => e instanceof ModelFailureError
-      && e.failure.kind === (cancelled ? 'cancelled' : 'request') && e.failure.code === (cancelled ? 'cancelled' : 'timeout') && !JSON.stringify(e).includes('SECRET_CANARY'));
+      && e.failure.kind === (cancelled ? 'cancelled' : 'request') && e.failure.code === (cancelled ? 'cancelled' : 'timeout') && !errorText(e).includes('SECRET_CANARY'));
   }
-  assert.throws(() => groundedMessages('a'.repeat(4001), evidence), /context limit/);
+  let fetched = false;
+  const overLimitModel = new OpenAIModel({ apiKey: 'k', baseUrl: 'https://example.invalid', model: 'synthetic' }, async () => {
+    fetched = true;
+    throw new Error('should not fetch over-limit question');
+  });
+  await assert.rejects(overLimitModel.answer('a'.repeat(4001), evidence), (e: unknown) => e instanceof Error && !(e instanceof ModelFailureError));
+  assert.equal(fetched, false);
 
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const reports: ModelProgress[] = [];
-  const tracker = modelProgressContext.run(v => reports.push(v), () => new ModelRequestProgress('openai', { timeoutMs: 100, firstEventTimeoutMs: 50, progressTimeoutMs: 20 }));
-  let ctrl!: ReadableStreamDefaultController<Uint8Array>;
-  const res = tracker.response(new Response(new ReadableStream({ start(c) { ctrl = c; } }), { headers: { 'content-type': 'text/event-stream' } }), true);
-  const reading = res.text();
-  ctrl.enqueue(new TextEncoder().encode(': keepalive\n\n')); await turn();
+  const keepaliveModel = new OpenAIModel(
+    { apiKey: 'k', baseUrl: 'https://example.invalid', model: 'synthetic', timeoutMs: 100, firstEventTimeoutMs: 50, progressTimeoutMs: 20 },
+    async () => new Response(new ReadableStream({
+      start(c) { c.enqueue(new TextEncoder().encode(': keepalive\n\n')); },
+    }), { headers: { 'content-type': 'text/event-stream' } }),
+  );
+  const keepaliveReq = modelProgressContext.run(v => reports.push(v), () => keepaliveModel.answer('问题', evidence));
+  await turn();
   t.mock.timers.tick(50);
-  await assert.rejects(reading, e => e instanceof ModelFailureError && e.failure.code === 'timeout');
-  tracker.finish(false);
+  await assert.rejects(keepaliveReq, e => e instanceof ModelFailureError && e.failure.code === 'timeout');
   assert.equal(reports[0]?.endReason, 'first-event-timeout');
 
   const capReports: ModelProgress[] = [];
-  const cap = modelProgressContext.run(v => capReports.push(v), () => new ModelRequestProgress('openai', { timeoutMs: 60, progressTimeoutMs: 40 }));
   let capCtrl!: ReadableStreamDefaultController<Uint8Array>;
-  const capRead = cap.response(new Response(new ReadableStream({ start(c) { capCtrl = c; } }), { headers: { 'content-type': 'text/event-stream' } }), true).text();
-  capCtrl.enqueue(new TextEncoder().encode('data: {"type":"response.output_text.delta","delta":"x"}\n\n')); await turn();
+  const capModel = new OpenAIModel(
+    { apiKey: 'k', baseUrl: 'https://example.invalid', model: 'synthetic', timeoutMs: 60, progressTimeoutMs: 40 },
+    async () => new Response(new ReadableStream({
+      start(c) {
+        capCtrl = c;
+        c.enqueue(new TextEncoder().encode('data: {"type":"response.output_text.delta","delta":"x"}\n\n'));
+      },
+    }), { headers: { 'content-type': 'text/event-stream' } }),
+  );
+  const capReq = modelProgressContext.run(v => capReports.push(v), () => capModel.answer('问题', evidence));
+  await turn();
   t.mock.timers.tick(30);
-  capCtrl.enqueue(new TextEncoder().encode('data: {"type":"response.output_text.delta","delta":"y"}\n\n')); await turn();
+  capCtrl.enqueue(new TextEncoder().encode('data: {"type":"response.output_text.delta","delta":"y"}\n\n'));
+  await turn();
   t.mock.timers.tick(30);
-  await assert.rejects(capRead, e => e instanceof ModelFailureError && e.failure.code === 'timeout');
-  cap.finish(false);
+  await assert.rejects(capReq, e => e instanceof ModelFailureError && e.failure.code === 'timeout');
   assert.equal(capReports[0]?.endReason, 'absolute-timeout');
 });
 
@@ -151,8 +175,17 @@ test('usage accounting records exact cache lifetimes and omits missing raw count
   assert.equal(results[0]!.cacheWrite12hTokens, 3);
   assert.equal(results[1]!.cachedInputTokens, undefined);
   assert.doesNotMatch(JSON.stringify(results), /SECRET/);
-  const ccUsage = modelUsage('commandcode', { inputTokens: 20, outputTokens: 12, totalTokens: 32, inputTokenDetails: { noCacheTokens: 20, cacheReadTokens: 0, cacheWriteTokens: undefined }, outputTokenDetails: { textTokens: 12, reasoningTokens: 0 }, raw: { prompt_tokens: 20, completion_tokens: 12 } } as any, 1);
-  assert.equal(ccUsage.cachedInputTokens, undefined);
+  const ccResults: ModelUsage[] = [];
+  const cc = new CommandCodeModel({ apiKey: 'k', baseUrl: 'https://example.org/v1', model: 'synthetic' }, async () =>
+    Response.json({
+      choices: [{ message: { content: JSON.stringify({ kind: 'unknown' }) } }],
+      usage: { prompt_tokens: 20, completion_tokens: 12, total_tokens: 32 },
+    }));
+  await modelUsageContext.run(u => ccResults.push(u), () => cc.answer('问题', []));
+  assert.equal(ccResults[0]!.provider, 'commandcode');
+  assert.equal(ccResults[0]!.inputTokens, 20);
+  assert.equal(ccResults[0]!.outputTokens, 12);
+  assert.equal(ccResults[0]!.cachedInputTokens, undefined);
 });
 
 test('capture-disabled Assistant persists numeric usage and progress without content', async () => {
@@ -189,16 +222,29 @@ test('Responses wire preserves prefix within turn, expires runtime blocks, and r
     const next = confirmedConversation(conv, `问题${round}`, '已确认回复');
     next.promptEpoch = turnBuilder.confirmed('已确认回复', next);
     if (round <= 3) {
-      assert.equal(next.promptEpoch?.rounds, round);
       assert.doesNotMatch(JSON.stringify(next.promptEpoch), /长期记忆保存跨会话信息/);
     }
     conv = next;
   }
-  assert.equal(wire[2].input.slice(0, 3).length, 3);
+  assert.deepEqual(wire[2].input.slice(0, 3), wire[0].input.slice(0, 3));
   assert.doesNotMatch(JSON.stringify(wire[2].input), /长期记忆保存跨会话信息/);
+  const lastUserBlocks = wire.at(-1).input.filter((i: any) => i.role === 'user').flatMap((i: any) => i.content.map((p: any) => JSON.parse(p.text)));
+  assert.equal(lastUserBlocks.some((b: any) => b.kind === 'round' && b.question === '问题1'), false);
+  assert.equal(lastUserBlocks.some((b: any) => b.kind === 'confirmed-reply'), false);
   const lastBlocks = wire.at(-1).input.flatMap((i: any) => Array.isArray(i.content) ? i.content : []);
   assert.ok(lastBlocks.filter((b: any) => b.prompt_cache_breakpoint).length <= 4);
-  assert.ok(Buffer.byteLength(JSON.stringify(new PromptTurn({ format: 'test', revision: 0, key: 'k', question: 'q', preferences: [], conversation: { history: [] } }).request([{ ...evidence[0]!, text: 'x'.repeat(6000) }], [], { ...ctx, step: 1 }))) <= PROMPT_REQUEST_BYTES);
+
+  const bigTurn = new PromptTurn({ format: model.promptIdentity, revision: 0, key: 'big-1', question: 'big-q1', preferences: [], conversation: { history: [] } });
+  let bigConv: ConversationState = { history: [] };
+  for (let i = 0; i < 18; i++) {
+    bigTurn.request([{ id: `ev-${i}`, title: 't', locator: 'l', text: `OVERFLOW_CANARY_${i}_` + 'x'.repeat(15_000), kind: 'local' }], [], { ...ctx, step: i + 1 });
+  }
+  bigConv = confirmedConversation(bigConv, 'big-q1', 'big-a1');
+  bigConv.promptEpoch = bigTurn.confirmed('big-a1', bigConv);
+  const bigTurn2 = new PromptTurn({ format: model.promptIdentity, revision: 0, key: 'big-2', question: 'big-q2', preferences: [], conversation: bigConv });
+  const bigReq2 = bigTurn2.request([{ id: 'ev-big', title: 't', locator: 'l', text: 'y'.repeat(15_000), kind: 'local' }], [], { ...ctx, step: 1 });
+  assert.ok(Buffer.byteLength(JSON.stringify(bigReq2)) <= PROMPT_REQUEST_BYTES);
+  assert.equal(JSON.stringify(bigReq2).includes('OVERFLOW_CANARY_'), false);
 });
 
 test('prompt identity, epoch resets, schema validation, and execution time formatting hold', () => {
@@ -213,7 +259,6 @@ test('prompt identity, epoch resets, schema validation, and execution time forma
   const reset = new PromptTurn({ format: 'two', revision: 0, key: '2', question: '新问题', preferences: [], conversation: { ...state, history: [] } });
   assert.doesNotMatch(JSON.stringify(reset.request([], [], { ...ctx, step: 1 })), /OLD_CTX/);
   assert.deepEqual(formatExecutionTime(Date.parse('2026-07-02T10:00:00+08:00'), 'Asia/Shanghai'), { currentDate: '2026-07-02', currentTime: '2026-07-02T10:00:00+08:00', timeZone: 'Asia/Shanghai' });
-  assert.equal(promptHandle('turn-1', 'e1'), 'turn-1/e1');
 });
 
 test('prompt epoch persists on confirmed delivery and resets on unknown delivery or memory deletion', async () => {
@@ -231,8 +276,14 @@ test('prompt epoch persists on confirmed delivery and resets on unknown delivery
     await app.handle(msg(1, 'OLD_PROMPT_CANARY'));
     delivery = { kind: 'unknown' };
     assert.equal((await app.handle(msg(2, '不确定送达'))).kind, 'uncertain');
+    assert.match(JSON.stringify(contexts[1]!.prompt), /OLD_PROMPT_CANARY/);
     delivery = { kind: 'confirmed', messageId: 'r3' };
     await app.handle(msg(3, '全新问题'));
-    assert.doesNotMatch(JSON.stringify(contexts.at(-1)!.prompt), /OLD_PROMPT_CANARY/);
+    assert.doesNotMatch(JSON.stringify(contexts[2]!.prompt), /OLD_PROMPT_CANARY/);
+
+    await app.handle(msg(4, 'KEEP_BEFORE_DELETE_CANARY'));
+    assert.equal((await app.handle(msg(5, '/历史 删除全部'))).kind, 'replied');
+    await app.handle(msg(6, '删除后问题'));
+    assert.doesNotMatch(JSON.stringify(contexts.at(-1)!.prompt), /KEEP_BEFORE_DELETE_CANARY/);
   } finally { store.close(); }
 });

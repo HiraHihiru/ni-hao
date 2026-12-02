@@ -5,7 +5,7 @@ import type { ConversationState } from '../memory/conversation.ts';
 import type { RecallHit, Preference } from '../memory/memory.ts';
 
 export const PROMPT_FORMAT = 'qqbot-context-v8';
-export const PROMPT_REQUEST_CHARS = 96000;
+const PROMPT_REQUEST_CHARS = 96000;
 export const PROMPT_REQUEST_BYTES = 256 * 1024;
 const blockSchema = z.object({ json: z.string().max(PROMPT_REQUEST_CHARS).refine(value => {
   try { const block = JSON.parse(value); return block !== null && typeof block === 'object' && !Array.isArray(block) && ['base', 'round', 'context', 'evidence', 'recalled', 'control', 'confirmed-reply'].includes(block.kind); }

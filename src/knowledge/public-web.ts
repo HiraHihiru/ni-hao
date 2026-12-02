@@ -4,6 +4,13 @@ import { isIP } from "node:net";
 import { request as httpsRequest } from "node:https";
 import type { RequestOptions } from "node:https";
 import { load } from "cheerio";
+import {
+  extractEmails,
+  extractSensitiveQuestionLiterals,
+  hasPrivateCredential,
+  hasPrivateSecret,
+  hasPublicSearchSensitiveNumber,
+} from "../boundary/dlp.ts";
 import { SEARCH_BUDGET } from "./search-budget.ts";
 
 export type PageSection = Readonly<{ title: string; offset: number }>;
@@ -34,23 +41,8 @@ export class PublicWebError extends Error {
 const queryValues = new WeakMap<SafePublicQuery, string>();
 const queryGuard = Symbol("SafePublicQuery");
 
-export function hasPrivateCredential(value: string): boolean {
-  // boundary-ok(security-dlp): credential and secret leak detection regex | owner: qqbot
-  return /[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{20,}\b|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b|\b(?:tvly|sk|key)[-_][A-Za-z0-9_-]{8,}\b|\b(?:api[_ -]?key|access[_ -]?token|token|password|secret|credential)\s*(?:is\s+|[:=]\s*)(?=[A-Za-z0-9._~+/=-]{5,})[A-Za-z0-9._~+/=-]+|\b(?:token|password|secret|credential)\s+(?=[A-Za-z0-9_-]{8,}\b)(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]+|\b(?:token|password|secret|credential|otp|pin)\s+\d{4,}\b|\bbearer\s+(?!token\b)[A-Za-z0-9._~+/-]{8,}|(?:密码|验证码|密钥|口令|令牌)(?:\s*(?:是|为|[:：=])\s*|\s+)[A-Za-z0-9._~+/=-]{4,}|(?:密码|验证码|密钥|口令|令牌)\d{4,}|(?<!\d)[1-9]\d{16}[0-9Xx](?!\w)/iu.test(value);
-}
-
 function isPrivateAsciiIdentifier(token: string): boolean {
-  return /_/u.test(token) || (/[a-z]/iu.test(token) && /\d/u.test(token));
-}
-
-export function extractConversationPrivateIdentifiers(texts: readonly string[]): string[] {
-  const seen = new Set<string>();
-  for (const token of texts.join("\n").match(/[a-z0-9][a-z0-9_-]{2,}/giu) ?? []) {
-    if (/_/u.test(token)) {
-      seen.add(token);
-    }
-  }
-  return [...seen];
+  return /_/u.test(token);
 }
 
 function leaksPrivateContext(
@@ -67,19 +59,22 @@ function leaksPrivateContext(
   }
   const queryAscii = query.toLocaleLowerCase().match(/[a-z0-9][a-z0-9_-]{2,}/giu) ?? [];
   if (queryAscii.some(token => privateOnlyAscii.has(token))) return true;
-  const publicNumberSet = new Set(publicAllowLower.match(/(?<!\d)\d{5,7}(?!\d)/gu) ?? []);
-  const privateOnlyNumbers = new Set<string>();
-  for (const num of privateJoined.match(/(?<!\d)\d{5,7}(?!\d)/gu) ?? []) {
-    if (!publicNumberSet.has(num)) privateOnlyNumbers.add(num);
-  }
-  const queryNumbers = query.match(/(?<!\d)\d{5,7}(?!\d)/gu) ?? [];
-  if (queryNumbers.some(num => privateOnlyNumbers.has(num))) return true;
-  for (const han of query.match(/\p{Script=Han}{3,}/gu) ?? []) {
-    if (!publicAllowLower.includes(han) && privateJoined.includes(han)) return true;
-    if (han.length >= 4) {
-      for (let i = 0; i <= han.length - 4; i++) {
-        const quad = han.slice(i, i + 4);
-        if (!publicAllowLower.includes(quad) && privateJoined.includes(quad)) return true;
+  let fourCharMatches = 0;
+  for (const han of query.match(/\p{Script=Han}{4,}/gu) ?? []) {
+    if (han.length >= 6) {
+      for (let i = 0; i <= han.length - 6; i++) {
+        const hex = han.slice(i, i + 6);
+        if (!publicAllowLower.includes(hex) && privateJoined.includes(hex)) return true;
+      }
+    }
+    for (let i = 0; i <= han.length - 4;) {
+      const quad = han.slice(i, i + 4);
+      if (!publicAllowLower.includes(quad) && privateJoined.includes(quad)) {
+        fourCharMatches++;
+        if (fourCharMatches >= 2) return true;
+        i += 4;
+      } else {
+        i++;
       }
     }
   }
@@ -110,13 +105,17 @@ export type SafePublicQueryPlan =
   | Readonly<{ ok: true; query: SafePublicQuery }>
   | Readonly<{ ok: false; reason: PublicQueryDenyReason }>;
 
-function hasPublicSearchSensitiveNumber(value: string): boolean {
-  // boundary-ok(security-dlp): account prefix numeric DLP for public search | owner: qqbot
-  if (/(?<![A-Za-z])(?:qq|wxid|账号|工号|手机|电话|卡号|身份证)\s*[:：=#]?\s*\d{4,}(?!\d)/iu.test(value)) return true;
-  if (/\buid\s*[:：=#]?\s*\d{5,}(?!\d)/iu.test(value)) return true;
-  const stripped = value.replace(/\bCVE-\d{4}-\d{4,7}\b/giu, " ");
-  for (const token of stripped.match(/(?<!\d)\d{8,}(?!\d)/gu) ?? []) {
-    if (!/^(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/u.test(token)) return true;
+function queryEchoesLiteral(queryLower: string, literal: string): boolean {
+  const lower = literal.toLowerCase();
+  const isBoundaryChar = (ch: string | undefined, digitsOnly: boolean) =>
+    ch === undefined || (digitsOnly ? !/\d/u.test(ch) : !/[a-z0-9_-]/u.test(ch));
+  const digitsOnly = /^\d+$/u.test(lower);
+  let pos = queryLower.indexOf(lower);
+  while (pos !== -1) {
+    const before = pos > 0 ? queryLower[pos - 1] : undefined;
+    const after = queryLower[pos + lower.length];
+    if (isBoundaryChar(before, digitsOnly) && isBoundaryChar(after, digitsOnly)) return true;
+    pos = queryLower.indexOf(lower, pos + 1);
   }
   return false;
 }
@@ -139,13 +138,15 @@ export class SafePublicQuery {
     privateContext?: readonly string[],
   ): SafePublicQueryPlan {
     if (typeof question !== "string" || typeof proposal !== "string") return { ok: false, reason: "empty" };
-    if (hasPrivateCredential(question)) return { ok: false, reason: "credential" };
-    if (hasPublicSearchSensitiveNumber(question)) return { ok: false, reason: "long-number" };
     const query = proposal.replace(/\s+/gu, " ").trim();
     if (!/[\p{L}\p{N}]/u.test(query)) return { ok: false, reason: "empty" };
     if (hasPrivateCredential(query)) return { ok: false, reason: "credential" };
     if (/https?:\/\/|[A-Za-z]:[\\/]|\\\\/iu.test(query)) return { ok: false, reason: "url-or-path" };
     if (hasPublicSearchSensitiveNumber(query)) return { ok: false, reason: "long-number" };
+    const sensitive = extractSensitiveQuestionLiterals(question);
+    const queryLower = query.toLowerCase();
+    if (sensitive.credentials.some(lit => queryEchoesLiteral(queryLower, lit))) return { ok: false, reason: "credential" };
+    if (sensitive.numbers.some(lit => queryEchoesLiteral(queryLower, lit))) return { ok: false, reason: "long-number" };
     const normalizedQuestionText = question.replace(/\s+/gu, " ").trim();
     if (privateContext?.length && leaksPrivateContext(query, normalizedQuestionText, publicContext, privateContext)) {
       return { ok: false, reason: "private-context" };
@@ -563,33 +564,19 @@ export type SupplementResult = (
   | Readonly<{ status: "temporary-failure"; phase: "search" | "page"; reason: PublicWebErrorCode; httpStatus?: number }>
 ) & Readonly<{ pageFailures?: readonly PageReadFailure[] }>;
 
-// boundary-ok(format-syntax): HTML challenge and anti-bot stub detector | owner: qqbot
-const BLOCKING_PAGE = /\b(?:access denied|attention required|checking your browser|verify (?:that )?you are human|just a moment|enable javascript and cookies|403 forbidden|request (?:was )?blocked|cloudflare ray id|sorry, you have been blocked|complete the captcha)\b|访问被拒绝|请完成人机验证/iu;
-// boundary-ok(format-syntax): HTML browser-gate stub detector | owner: qqbot
-const UNSUPPORTED_BROWSER_PAGE = /\b(?:update your browser|unsupported browser|browser that isn['’]t supported)\b|请升级浏览器|不支持当前浏览器/iu;
-// boundary-ok(format-syntax): HTML loading-stub detector | owner: qqbot
-const LOADING_STUB_PAGE = /^(?:please wait|loading|redirecting|just a second|请稍候|正在跳转|加载中)[\s.。…!！]*$/iu;
-
-export function isUnusableWebPage(title: string, text: string, url?: string): boolean {
+function isUnusableWebPage(_title: string, text: string, _url?: string): boolean {
   const trimmed = text.trim();
-  if (!trimmed || !/\p{L}/u.test(trimmed)) return true;
-  const combined = `${title}\n${trimmed}`;
-  if (trimmed.length <= 1200 && BLOCKING_PAGE.test(combined)) return true;
-  if (url && /\/unsupportedbrowser(?:[/?#]|$)/iu.test(url)) return true;
-  if (trimmed.length <= 600 && UNSUPPORTED_BROWSER_PAGE.test(combined)) return true;
-  if (trimmed.length <= 80 && LOADING_STUB_PAGE.test(trimmed)) return true;
-  if (/^-\s*YouTube$/iu.test(title.trim()) && trimmed.length < 300 && /About\s*Press\s*Copyright/iu.test(trimmed)) return true;
-  return false;
+  return !trimmed || !/\p{L}/u.test(trimmed);
 }
 
 function searchExcerpt(candidate: SearchCandidate, error?: PublicWebError): SearchPage | undefined {
-  if (!candidate.content || (error && !["challenge", "http-status", "too-large", "unsupported-content-type", "invalid-response"].includes(error.code))) return undefined;
+  if (!candidate.content || error?.code === "denied") return undefined;
   const { title, url } = candidate;
   const text = readableText(candidate.content);
   if (isUnusableWebPage(title ?? "", text, url) ||
-      hasPrivateCredential(text) || hasPrivateCredential(title ?? "")) return undefined;
+      hasPrivateSecret(text) || hasPrivateSecret(title ?? "")) return undefined;
   const source = new URL(url);
-  if ([...source.searchParams].some(([name, value]) => hasPrivateCredential(`${name}=${value}`))) return undefined;
+  if ([...source.searchParams].some(([name, value]) => hasPrivateSecret(`${name}=${value}`))) return undefined;
   return { title: title || source.hostname, url, text, source: "search-excerpt" };
 }
 
@@ -660,7 +647,6 @@ export class TavilySearch {
     const pageDeadline = Math.min(deadline, Date.now() + pageBudgetMs);
     const settled = await Promise.allSettled(attempted.map(result => this.#fetcher.fetchByDeadline(result.url, pageDeadline, signal)));
     const pages: SearchPage[] = [];
-    const excerpts: SearchPage[] = [];
     const pageFailures: PageReadFailure[] = [];
     for (const [index, result] of settled.entries()) {
       const candidate = attempted[index]!;
@@ -673,11 +659,11 @@ export class TavilySearch {
       pageFailures.push({ candidate: candidate.candidate, code: error?.code ?? "no-readable-text", ...(httpStatus === undefined ? {} : { httpStatus }) });
       if (!signal?.aborted) {
         const excerpt = searchExcerpt(candidate, error);
-        if (excerpt) excerpts.push(excerpt);
+        if (excerpt) pages.push(excerpt);
       }
     }
     const diagnostics = pageFailures.length ? { pageFailures } : {};
-    if (pages.length || excerpts.length) return { status: "evidence", pages: pages.length ? pages : excerpts, ...diagnostics };
+    if (pages.length) return { status: "evidence", pages, ...diagnostics };
     const first = pageFailures.find(failure => failure.code !== "no-readable-text");
     if (first && first.code !== "no-readable-text") {
       const { code, httpStatus } = first;

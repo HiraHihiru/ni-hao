@@ -9,6 +9,7 @@ import { conversationKey, conversationSchema, CONVERSATION_TTL_MS, CONVERSATION_
 import type { ConversationState } from '../memory/conversation.ts';
 import { failureJson, parseFailureJson, sanitizePageFailures } from '../model/model-failure.ts';
 import { SEARCH_BUDGET, SEARCH_TRACE_LIMIT } from './search-budget.ts';
+import { asSlashCommand } from '../boundary/slash-command.ts';
 import { SessionMemory, memoryScope, parseMemoryCommand } from '../memory/memory.ts';
 import type { ArchiveReply, ConfirmedHistoryReply } from '../memory/memory.ts';
 import { modelUsageSchema } from '../model/model-usage.ts';
@@ -399,7 +400,8 @@ export class KnowledgeStore {
         if (key) this.db.prepare('INSERT INTO conversations(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').run(key, JSON.stringify(value), now);
         this.db.prepare('DELETE FROM conversations WHERE key IN (SELECT key FROM conversations ORDER BY updated_at DESC,key DESC LIMIT -1 OFFSET ?)').run(CONVERSATION_CAP);
       }
-      const confirmed = delivery ?? (archive ? { text: archive.text, messageId: archive.messageId, semantic: !parseMemoryCommand(question.text), evidenceIds: archive.evidenceIds } : undefined);
+      const slash = asSlashCommand(question.text);
+      const confirmed = delivery ?? (archive ? { text: archive.text, messageId: archive.messageId, semantic: !(slash && parseMemoryCommand(slash)), evidenceIds: archive.evidenceIds } : undefined);
       if (scope && confirmed) this.memory.settle(scope, question, confirmed.semantic ? 'confirmed-answer' : 'confirmed-notice', confirmed, now);
       this.db.prepare("DELETE FROM messages WHERE state IN ('sent','failed','uncertain') AND rowid NOT IN (SELECT rowid FROM messages ORDER BY rowid DESC LIMIT ?)").run(this.messageLedgerCap);
       this.db.exec('COMMIT');

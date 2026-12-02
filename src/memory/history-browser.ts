@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { SessionMemory } from './memory.ts';
 import { parseMemoryCommand } from './memory.ts';
-import { asSlashCommand } from '../boundary/slash-command.ts';
+import type { SlashCommandText } from '../boundary/slash-command.ts';
 
 export const historyBrowserSchema = z.object({
   revision: z.number().int().nonnegative(), expiresAt: z.number().int().nonnegative(),
@@ -17,10 +17,9 @@ const format = (time: number) => new Intl.DateTimeFormat('zh-CN', { timeZone: 'A
 const clean = (text: string) => text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\u202a-\u202e\u2066-\u2069]/gu, '');
 const stateLabel = (state: string) => ({ processing: '处理中', sending: '正在发送', failed: '处理或发送失败', uncertain: '送达不确定', 'confirmed-answer': '回答已确认送达', 'confirmed-notice': '通知已确认送达' })[state] ?? '未知';
 
-export function parseHistoryIntent(text: string, now: number, _active: boolean): HistoryIntent | undefined {
-  const slash = asSlashCommand(text);
-  if (!slash || parseMemoryCommand(slash)) return;
-  const value = slash.replace(/[。！!？?]+$/u, '');
+function parseHistoryIntent(command: SlashCommandText, now: number, _active: boolean): HistoryIntent | undefined {
+  if (parseMemoryCommand(command)) return;
+  const value = command.replace(/[。！!？?]+$/u, '');
   // boundary-ok(explicit-command): explicit /历史 展开 slash command | owner: qqbot
   const read = value.match(/^\/历史\s+展开(?:\s*第?\s*)?([0-9]+)\s*(?:个|条)?$/u);
   if (read) return { kind: 'read', index: Number(read[1]) };
@@ -32,12 +31,13 @@ export function parseHistoryIntent(text: string, now: number, _active: boolean):
   const search = value.match(/^\/历史\s+搜索\s+(.+)$/u);
   if (search) return { kind: 'search', query: search[1]!.slice(0, 500) };
   // boundary-ok(explicit-command): explicit /历史 date slash command | owner: qqbot
-  if (!/^\/历史(?:\s+(?:今天|昨天|20[0-9]{2}-[0-9]{2}-[0-9]{2}))?(?:下午|上午)?$/u.test(value)) return;
+  const dateMatch = value.match(/^\/历史(?:\s+(?:今天|(昨天)|(20[0-9]{2}-[0-9]{2}-[0-9]{2})))?(?:(下午)|(上午))?$/u);
+  if (!dateMatch) return;
   const localDay = Math.floor((now + 8 * 3600000) / DAY) * DAY - 8 * 3600000;
-  const date = value.match(/\b(20[0-9]{2}-[0-9]{2}-[0-9]{2})\b/u)?.[1];
-  let start = date ? Date.parse(date + 'T00:00:00+08:00') : localDay - (value.includes('昨天') ? DAY : 0);
+  const date = dateMatch[2];
+  let start = date ? Date.parse(date + 'T00:00:00+08:00') : localDay - (dateMatch[1] ? DAY : 0);
   if (!Number.isFinite(start) || start < 0 || (date && new Date(start + 8 * 3600000).toISOString().slice(0, 10) !== date)) return;
-  const afternoon = value.includes('下午'), morning = value.includes('上午');
+  const afternoon = Boolean(dateMatch[3]), morning = Boolean(dateMatch[4]);
   const end = start + (afternoon ? 18 : morning ? 12 : 24) * 3600000;
   if (afternoon) start += 12 * 3600000;
   return { kind: 'list', after: start, before: end };
@@ -50,8 +50,8 @@ export interface HistoryReader {
 }
 export interface HistoryReply { text: string; browser?: HistoryBrowser }
 
-export function routeHistory(text: string, current: HistoryBrowser | undefined, reader: HistoryReader, revision: number, operation: string, now: number): HistoryReply | undefined {
-  const intent = parseHistoryIntent(text, now, !!current);
+export function routeHistory(command: SlashCommandText, current: HistoryBrowser | undefined, reader: HistoryReader, revision: number, operation: string, now: number): HistoryReply | undefined {
+  const intent = parseHistoryIntent(command, now, !!current);
   if (!intent) return;
   const valid = current && current.expiresAt > now && current.revision === revision;
   const missing = { text: '历史浏览已失效或尚未开始，请用“/历史 今天”重新列出。' };

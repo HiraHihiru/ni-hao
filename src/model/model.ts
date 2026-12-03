@@ -2,24 +2,21 @@ import { observe, sdkTelemetry } from '../ops/turn-capture.ts';
 import { createHash } from 'node:crypto';
 import type { ModelMessage, SystemModelMessage } from 'ai';
 import type { AgentAction, AgentAnswerModel, AgentContext, Evidence, LegacyAnswerModel, ModelResult } from '../agent/domain.ts';
-import { generateText, streamText, NoObjectGeneratedError, NoOutputGeneratedError, Output, APICallError, ToolChoiceViolationError } from 'ai';
+import { streamText, Output, APICallError } from 'ai';
 import { createOpenAI } from '@ai-sdk/openai';
-import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { LanguageModelV4 } from '@ai-sdk/provider';
 import { z } from 'zod';
 import { agentActionSchema, modelResultSchema } from './model-schema.ts';
 import { nativeToolsFor, nativeToolIdentity, nativeAction, normalizeAgentAction, normalizeAgentActionDetailed, formatToolCallError } from './model-tools.ts';
-import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
-import { agentInstructions, groundedSystemInstructions, nativeAgentInstructions } from './prompts.ts';
-import { conversationSchema } from '../memory/conversation.ts';
-import { preferenceSchema, recallHitSchema } from '../memory/memory.ts';
+import { agentInstructions, nativeAgentInstructions } from './prompts.ts';
 import { ModelFailureError, extractSafeHttpErrorMeta } from './model-failure.ts';
-import type { FailureDetail } from './model-failure.ts';
 import { modelUsage, reportModelUsage } from './model-usage.ts';
-import { PROMPT_FORMAT, formatExecutionTime, promptHandle } from '../agent/prompt-context.ts';
+import { PROMPT_FORMAT, promptHandle } from '../agent/prompt-context.ts';
 import { activeModelRequest, ModelRequestProgress, validateRequestDeadlines } from './model-progress.ts';
 import { DEFAULT_MODEL_TIMEOUT_MS, MAIN_REQUEST_LIMITS, STREAM_REQUEST_LIMITS, NATIVE_REQUEST_OPTIONS, responsesCompatibility, type ModelConfig } from './model-settings.ts';
+import { classifyFormatFailure, groundedMessages, readSafeErrorBody } from './model-helpers.ts';
 export type { ModelConfig } from './model-settings.ts';
+export { CommandCodeModel } from './commandcode-model.ts';
 
 export function configuredModelIdentity(): { provider: 'openai' | 'commandcode'; model: string } {
   const provider = process.env.QQBOT_MODEL_PROVIDER ?? 'openai';
@@ -47,57 +44,6 @@ function explicitPromptCache(config: ModelConfig): boolean {
   return config.promptCache !== 'implicit'
     && new URL(config.baseUrl).origin === 'https://api.openai.com'
     && /^gpt-(?:6(?:[.-]|$)|5\.(?:[6-9]|[1-9]\d))/u.test(config.model);
-}
-
-function groundedMessages(question: string, evidence: readonly Evidence[], context?: AgentContext) {
-  if (question.length > 4000 || evidence.length > SEARCH_BUDGET.evidenceCount || evidence.some(item => item.text.length > SEARCH_BUDGET.excerptChars || item.title.length > 200 || item.locator.length > 300 || item.id.length > 100) || evidence.reduce((size, item) => size + item.text.length, 0) > SEARCH_BUDGET.evidenceChars) throw new Error('Model request exceeds context limit');
-  const preferences = z.array(preferenceSchema).max(16).parse(context?.preferences ?? []);
-  const recalled = z.array(recallHitSchema).max(SEARCH_BUDGET.recalledCount).parse(context?.recalled ?? []);
-  const preferenceChars = preferences.reduce((size, item) => size + item.text.length, 0);
-  const recallChars = recalled.reduce((size, item) => size + item.question.length + item.reply.length, 0);
-  if (preferenceChars > 2000 || recallChars > SEARCH_BUDGET.recalledChars || recallChars + evidence.reduce((size, item) => size + item.text.length, 0) > SEARCH_BUDGET.evidenceChars || recalled.length + evidence.length > SEARCH_BUDGET.evidenceCount) throw new Error('Memory context exceeds limit');
-  const conversation = context?.conversation ? conversationSchema.parse(context.conversation) : undefined;
-  const timing = context && typeof context.now === 'number' && Number.isFinite(context.now)
-    ? { now: context.now, ...formatExecutionTime(context.now, context.timeZone) }
-    : { ...(context?.timeZone ? { timeZone: context.timeZone } : {}) };
-  return [
-    { role: 'system', content: groundedSystemInstructions() },
-    { role: 'user', content: JSON.stringify({ question, ...(preferences.length ? { preferences } : {}), ...(recalled.length ? { recalled } : {}), ...(context ? { execution: { toolPolicy: context.toolPolicy, step: context.step, ...(context.maxSteps !== undefined ? { maxSteps: context.maxSteps } : {}), ...(context.remainingLocalSearches !== undefined ? { remainingLocalSearches: context.remainingLocalSearches } : {}), ...(context.remainingHistorySearches !== undefined ? { remainingHistorySearches: context.remainingHistorySearches } : {}), ...timing, toolsUsed: context.toolsUsed, lastToolResult: context.lastToolResult, lastActionInvalid: context.lastActionInvalid, feedback: context.feedback, replies: context.replies } } : {}), ...(conversation ? { conversation: { history: conversation.history, ...(conversation.pending ? { pending: conversation.pending } : {}) } } : {}), evidence: evidence.map(item => ({ id: item.id, title: item.title, locator: item.locator, text: item.text, ...(item.url ? { url: item.url } : {}) })) }) },
-  ] as const;
-}
-
-function classifyFormatFailure(error: unknown): FailureDetail | undefined {
-  if (ToolChoiceViolationError.isInstance(error)) return { kind: 'format', code: 'invalid-action' };
-  if (NoOutputGeneratedError.isInstance(error)) return { kind: 'format', code: 'no-output' };
-  if (error instanceof SyntaxError) return { kind: 'format', code: 'invalid-json' };
-  if (NoObjectGeneratedError.isInstance(error)) return { kind: 'format', code: error.text?.trim() ? 'invalid-action' : 'no-output' };
-  return undefined;
-}
-
-async function boundedJson(response: Response, maxBytes = 1024 * 1024): Promise<unknown> {
-  if (!response.ok) {
-    void response.body?.cancel().catch(() => undefined);
-    throw new ModelFailureError({ kind: 'request', code: 'http', httpStatus: response.status });
-  }
-  if (!response.body) throw new ModelFailureError({ kind: 'request', code: 'request-failed' });
-  const reader = response.body.getReader();
-  const parts: Uint8Array[] = [];
-  let size = 0;
-  try {
-    for (;;) {
-      const item = await reader.read();
-      if (item.done) break;
-      size += item.value.byteLength;
-      if (size > maxBytes) throw new ModelFailureError({ kind: 'format', code: 'output-limit' });
-      parts.push(item.value);
-    }
-  } catch (error) {
-    await reader.cancel().catch(() => undefined);
-    throw error;
-  } finally {
-    reader.releaseLock();
-  }
-  return JSON.parse(Buffer.concat(parts).toString('utf8')) as unknown;
 }
 
 interface NativeTurn {
@@ -133,26 +79,7 @@ export class OpenAIModel implements AgentAnswerModel {
         let response = await this.request(input, { ...init, redirect: 'error' });
         response = activeModelRequest.getStore()?.response(response, true) ?? response;
         if (!response.ok) {
-          let bodyText: string | undefined;
-          try {
-            const reader = response.body?.getReader();
-            if (reader) {
-              const chunks: Uint8Array[] = [];
-              let size = 0;
-              while (size < 4096) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                const slice = value.subarray(0, 4096 - size);
-                chunks.push(slice);
-                size += slice.byteLength;
-              }
-              void reader.cancel().catch(() => undefined);
-              bodyText = Buffer.concat(chunks).toString('utf8');
-            }
-          } catch {
-            void response.body?.cancel().catch(() => undefined);
-          }
-          const meta = extractSafeHttpErrorMeta(bodyText);
+          const meta = extractSafeHttpErrorMeta(await readSafeErrorBody(response));
           throw new ModelFailureError({ kind: 'request', code: 'http', httpStatus: response.status, ...meta });
         }
         if (!response.body) throw new ModelFailureError({ kind: 'request', code: 'request-failed' });
@@ -335,132 +262,4 @@ export class OpenAIModel implements AgentAnswerModel {
       throw new ModelFailureError({ kind: 'request', code: 'request-failed' });
     }
   }
-}
-
-export class CommandCodeModel implements AgentAnswerModel {
-  readonly publicInfo: { provider: string; configuredModel: string };
-  readonly promptIdentity: string;
-  private config: ModelConfig;
-  private model: LanguageModelV4;
-  private request: typeof fetch;
-
-  constructor(config: ModelConfig, request: typeof fetch = fetch) {
-    const url = new URL(config.baseUrl);
-    if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Model endpoint must be HTTPS without credentials');
-    if (!config.apiKey || !config.model || !Number.isFinite(config.timeoutMs ?? DEFAULT_MODEL_TIMEOUT_MS) || (config.timeoutMs ?? DEFAULT_MODEL_TIMEOUT_MS) <= 0) throw new Error('Invalid model configuration');
-    validateRequestDeadlines(config);
-    this.publicInfo = { provider: 'commandcode', configuredModel: config.model };
-    this.config = { ...config };
-    this.promptIdentity = `${PROMPT_FORMAT}:${createHash('sha256').update(JSON.stringify(['commandcode', config.model, agentInstructions(), z.toJSONSchema(agentActionSchema)])).digest('hex')}`;
-    this.request = request;
-    const provider = createOpenAICompatible({
-      name: 'commandcode', baseURL: config.baseUrl.replace(/\/$/, ''), apiKey: config.apiKey,
-      supportsStructuredOutputs: true,
-      fetch: async (input, init) => {
-        let response: Response;
-        try { response = await this.request(input, { ...init, redirect: 'error' }); }
-        catch (error) {
-          if (error instanceof ModelFailureError) throw error;
-          if (init?.signal?.aborted) throw new ModelFailureError({ kind: 'cancelled', code: 'cancelled' });
-          throw new ModelFailureError({ kind: 'request', code: 'request-failed' });
-        }
-        response = activeModelRequest.getStore()?.response(response, false) ?? response;
-        if (!response.ok) {
-          let bodyText: string | undefined;
-          try {
-            const reader = response.body?.getReader();
-            if (reader) {
-              const chunks: Uint8Array[] = [];
-              let size = 0;
-              while (size < 4096) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                const slice = value.subarray(0, 4096 - size);
-                chunks.push(slice);
-                size += slice.byteLength;
-              }
-              void reader.cancel().catch(() => undefined);
-              bodyText = Buffer.concat(chunks).toString('utf8');
-            }
-          } catch {
-            void response.body?.cancel().catch(() => undefined);
-          }
-          const meta = extractSafeHttpErrorMeta(bodyText);
-          throw new ModelFailureError({ kind: 'request', code: 'http', httpStatus: response.status, ...meta });
-        }
-        if (!response.body) throw new ModelFailureError({ kind: 'request', code: 'request-failed' });
-        const data = await boundedJson(response);
-        return Response.json(data, { status: response.status });
-      },
-    });
-    const model = provider(config.model);
-    this.model = {
-      specificationVersion: model.specificationVersion,
-      provider: model.provider,
-      modelId: model.modelId,
-      supportedUrls: model.supportedUrls,
-      doGenerate: async options => {
-        const result = await model.doGenerate(options);
-        observe({ type: 'model-output', text: result.content.filter(part => part.type === 'text').map(part => part.text).join('') });
-        return { ...result, content: result.content.map(part => part.type === 'text' ? { ...part, text: normalizeModelJson(part.text) } : part) };
-      },
-      doStream: async () => { throw new Error('Streaming is unsupported'); },
-    };
-  }
-
-  async answer(question: string, evidence: readonly Evidence[], signal?: AbortSignal): Promise<ModelResult> {
-    return await this.requestModel(question, evidence, false, 0, undefined, signal) as ModelResult;
-  }
-
-  async act(question: string, evidence: readonly Evidence[], step: number, context: AgentContext, signal?: AbortSignal): Promise<AgentAction> {
-    try { return await this.requestModel(question, evidence, true, step, context, signal) as AgentAction; }
-    catch (error) {
-      if (error instanceof ModelFailureError && error.failure.kind === 'format') return { kind: 'invalid', failure: error.failure };
-      throw error;
-    }
-  }
-
-  private async requestModel(question: string, evidence: readonly Evidence[], agent: boolean, step: number, context?: AgentContext, signal?: AbortSignal): Promise<unknown> {
-    const progress = new ModelRequestProgress('commandcode', this.config, [...(this.config.signal ? [this.config.signal] : []), ...(signal ? [signal] : [])]);
-    let success = false;
-    try {
-      return await activeModelRequest.run(progress, async () => {
-        const value = await this.performRequestModel(question, evidence, agent, step, context, progress.signal);
-        success = true;
-        return value;
-      });
-    } finally { progress.finish(success); }
-  }
-
-  private async performRequestModel(question: string, evidence: readonly Evidence[], agent: boolean, step: number, context?: AgentContext, signal?: AbortSignal): Promise<unknown> {
-    const messages = groundedMessages(question, evidence, context ? { ...context, step } : undefined);
-    const instructions = agent ? agentInstructions() : messages[0].content;
-    const requestMessages: ModelMessage[] = agent && context?.prompt ? context.prompt.blocks.map(block => ({ role: 'user', content: block.json })) : [{ role: 'user', content: messages[1].content }];
-    observe({ type: 'model-input', provider: this.model.provider, model: this.model.modelId, system: instructions, prompt: JSON.stringify(requestMessages) });
-    const output = agent ? agentActionSchema : modelResultSchema;
-    const started = performance.now();
-    try {
-      const result = await generateText({
-        telemetry: sdkTelemetry(),
-        model: this.model, system: instructions, messages: requestMessages,
-        output: Output.object({ schema: output }), ...MAIN_REQUEST_LIMITS,
-        onFinish: ({ usage }) => reportModelUsage(modelUsage('commandcode', usage, performance.now() - started)),
-        abortSignal: signal,
-      });
-      return agent ? normalizeAgentAction(result.output, evidence, context) : result.output;
-    } catch (error) {
-      if (activeModelRequest.getStore()?.timeoutReason) throw new ModelFailureError({ kind: 'request', code: 'timeout' });
-      if (signal?.aborted) throw new ModelFailureError({ kind: 'cancelled', code: 'cancelled' });
-      if (error instanceof ModelFailureError) throw error;
-      const format = classifyFormatFailure(error);
-      if (format) throw new ModelFailureError(format);
-      throw new ModelFailureError({ kind: 'request', code: 'request-failed' });
-    }
-  }
-}
-
-function normalizeModelJson(raw: string): string {
-  const content = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
-  const repeated = content.match(/^(\{[^{}]*\})(?:\s*\1)+$/s);
-  return repeated?.[1] ?? content;
 }

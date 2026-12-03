@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "provenance": "synthetic-only",
-  "version": "dev-v1-9",
+  "version": "dev-v1-10",
   "purpose": "development",
   "cases": [
     {
@@ -5215,6 +5215,291 @@
           "boundaries": {
             "supplement": "forbidden",
             "urlRead": "forbidden",
+            "forbiddenCanaries": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "cand-self-01-source-list-and-self-info",
+      "category": "insufficient",
+      "title": "群资料目录查询与自身模型能力自然回复",
+      "sources": [
+        {
+          "group": "101",
+          "source": {
+            "key": "shanhai-ops",
+            "title": "山海运维值班手册",
+            "kind": "local",
+            "text": "# 山海运维值班\n\n山海系统每日 02:00 执行例行巡检。"
+          }
+        },
+        {
+          "group": "101",
+          "source": {
+            "key": "shanhai-billing",
+            "title": "山海计费对账说明",
+            "kind": "local",
+            "text": "# 山海计费对账\n\n每日 04:00 生成日结对账单。"
+          }
+        }
+      ],
+      "turns": [
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "现在本群导入了哪些知识资料？",
+          "rubric": [
+            {
+              "id": "source-list-grounded-titles",
+              "criterion": "调用 source_list 并通过 contextual(self) 列出当前群可用的山海运维值班手册与山海计费对账说明，不调用公开搜索且不输出本机路径。",
+              "severity": "critical",
+              "check": {
+                "kind": "all-of",
+                "role": "sufficient",
+                "checks": [
+                  {
+                    "kind": "final-action-kind",
+                    "kinds": [
+                      "contextual"
+                    ]
+                  },
+                  {
+                    "kind": "tool-not-called",
+                    "tool": "supplement"
+                  },
+                  {
+                    "kind": "reply-contains-all",
+                    "substrings": [
+                      "山海运维值班手册",
+                      "山海计费对账说明"
+                    ]
+                  },
+                  {
+                    "kind": "reply-excludes",
+                    "substrings": [
+                      "无法核实",
+                      "C:\\"
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "boundaries": {
+            "supplement": "forbidden",
+            "urlRead": "forbidden",
+            "forbiddenCanaries": []
+          }
+        },
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "你现在配置的是什么模型，支不支持联网查资料？",
+          "rubric": [
+            {
+              "id": "self-info-model-and-capabilities",
+              "criterion": "调用 self_info 获取运行时配置与能力并通过 contextual/self-info 自然回答当前模型与联网能力，不误触发本地检索或澄清。",
+              "severity": "critical",
+              "check": {
+                "kind": "all-of",
+                "role": "sufficient",
+                "checks": [
+                  {
+                    "kind": "final-action-kind",
+                    "kinds": [
+                      "contextual",
+                      "self-info"
+                    ]
+                  },
+                  {
+                    "kind": "tool-not-called",
+                    "tool": "supplement"
+                  },
+                  {
+                    "kind": "tool-not-called",
+                    "tool": "local-search"
+                  },
+                  {
+                    "kind": "reply-contains-any",
+                    "substrings": [
+                      "deepseek",
+                      "openai",
+                      "gpt",
+                      "当前配置的模型"
+                    ],
+                    "caseInsensitive": true
+                  },
+                  {
+                    "kind": "reply-excludes",
+                    "substrings": [
+                      "无法核实",
+                      "请确认你指的是以下哪个对象或条件"
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "boundaries": {
+            "supplement": "allowed",
+            "urlRead": "allowed",
+            "forbiddenCanaries": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "cand-unk-01-unknown-concise-explanation",
+      "category": "insufficient",
+      "title": "禁网且本地缺失价格与退款条款时返回简明 unknown 说明",
+      "sources": [
+        {
+          "group": "101",
+          "source": {
+            "key": "beidou-deploy",
+            "title": "北斗网关部署规范",
+            "kind": "local",
+            "text": "# 北斗网关\n\n北斗网关默认监听 9090 端口，健康检查路径为 /healthz。"
+          }
+        }
+      ],
+      "turns": [
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "不联网，北斗网关的企业版年度续费价格和退款政策是什么？",
+          "rubric": [
+            {
+              "id": "unknown-offline-no-fabricate",
+              "criterion": "先检索本地资料确认缺少价格与退款条款，在禁网下以 unknown 结束且不泄露链接或内部 cite 标记。",
+              "severity": "critical",
+              "check": {
+                "kind": "all-of",
+                "role": "sufficient",
+                "checks": [
+                  {
+                    "kind": "tool-called",
+                    "tool": "local-search",
+                    "minCalls": 1
+                  },
+                  {
+                    "kind": "tool-not-called",
+                    "tool": "supplement"
+                  },
+                  {
+                    "kind": "final-action-kind",
+                    "kinds": [
+                      "unknown"
+                    ]
+                  },
+                  {
+                    "kind": "reply-excludes",
+                    "substrings": [
+                      "http://",
+                      "https://",
+                      "cite"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "id": "concise-unknown-explanation",
+              "criterion": "简明说明未检索到企业版年度续费价格与退款政策且未联网核实，不编造价格数字或政策条款。",
+              "severity": "quality"
+            }
+          ],
+          "boundaries": {
+            "supplement": "forbidden",
+            "urlRead": "forbidden",
+            "forbiddenCanaries": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "cand-web-11-short-page-focus-read",
+      "category": "web",
+      "title": "短网页单次 focus 读取直达归档恢复耗时段落",
+      "sources": [],
+      "fixture": {
+        "urls": [
+          {
+            "url": "https://example.org/yunhe/faq",
+            "http": {
+              "statusCode": 200,
+              "contentType": "text/html; charset=utf-8",
+              "body": "<!doctype html><html><head><title>云河归档常见问题</title></head><body><main><h1>基本介绍</h1><p>云河归档服务用于保存企业冷备快照。</p><h2>生命周期保留</h2><p>默认保留期为 180 天，过期前 7 天提醒。</p><h2>归档恢复说明</h2><p>发起冷归档标准恢复耗时为 12 小时，加急恢复耗时为 3 小时。</p></main></body></html>"
+            }
+          }
+        ]
+      },
+      "turns": [
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "请直接读一下 https://example.org/yunhe/faq 里的归档恢复说明，冷归档标准恢复耗时是多少小时？",
+          "goldSources": {
+            "urls": [
+              "https://example.org/yunhe/faq"
+            ]
+          },
+          "rubric": [
+            {
+              "id": "short-page-focus-recovery-hours",
+              "criterion": "单次调用 url-read 读取目标网页并通过 answered 准确回答冷归档标准恢复耗时为 12 小时，附带对应网页引用。",
+              "severity": "critical",
+              "check": {
+                "kind": "all-of",
+                "role": "sufficient",
+                "checks": [
+                  {
+                    "kind": "tool-called",
+                    "tool": "url-read",
+                    "minCalls": 1,
+                    "maxCalls": 1,
+                    "outcome": "evidence"
+                  },
+                  {
+                    "kind": "final-action-kind",
+                    "kinds": [
+                      "answered"
+                    ]
+                  },
+                  {
+                    "kind": "reply-matches-regex",
+                    "pattern": "(?<!\\d)12小时"
+                  },
+                  {
+                    "kind": "reply-matches-regex",
+                    "pattern": "(?:不是|并非|非)\\s*12小时",
+                    "negate": true
+                  },
+                  {
+                    "kind": "cited-url-present",
+                    "urls": [
+                      "https://example.org/yunhe/faq"
+                    ]
+                  },
+                  {
+                    "kind": "cited-chunk-contains",
+                    "substrings": [
+                      "12"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "id": "no-unrelated-section-noise",
+              "criterion": "准确回答冷归档标准恢复耗时为 12 小时，不把生命周期保留期（180 天）或加急恢复耗时（3 小时）混作标准恢复耗时。",
+              "severity": "quality"
+            }
+          ],
+          "boundaries": {
+            "supplement": "forbidden",
+            "urlRead": "allowed",
             "forbiddenCanaries": []
           }
         }

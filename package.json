@@ -21,6 +21,7 @@
     "eval:check": "node eval/check.ts",
     "eval:guard": "node eval/rule-guard.ts",
     "eval:ledger": "node eval/ledger.ts",
+    "eval:attribute": "node eval/attribute.ts",
     "eval:scenario": "node scenario-pilot/run.mjs",
     "test:scenario": "node --test --test-concurrency=1 scenario-pilot/test/*.test.mjs",
     "test:web-regression": "node --test test/public-web.test.ts test/citation-boundary.test.ts test/assistant.test.ts"

@@ -21,7 +21,7 @@
 | --- | --- | --- | --- |
 | [cases.json](cases.json) | `schemaVersion: 1`，冻结 v0 | `frozen`，`synthetic-only` | 24 题冷启动合成基线，覆盖 `local`、`insufficient`、`multiturn`、`web`、`isolation`。永久冻结不改。 |
 | [seeds-v1.json](seeds-v1.json) | `schemaVersion: 2`，`seeds-v1-4` | `development`，`synthetic-only` | 10 题手写种子，保留真实口语表达与典型边界场景，与 `dev-v1.json` 同步原生 HTTP 夹具、金标来源和代码级断言。 |
-| [dev-v1.json](dev-v1.json) | `schemaVersion: 2`，`dev-v1-9` | `development`，`synthetic-only` | 49 题日常开发调优集。包含 10 道手写种子、23 道交叉模型扩展题、8 道检索抗压题（含 24 文档高干扰语料、口语近义改写、三文档多跳、Notion Markdown 表格快照）、全部采用离线原生 HTTP 夹具的 11 道 `web`/`isolation` 联网题以及 6 道模型驱动边界回归题（自然语言偏好管理、中文序数澄清选择、长网页 `focus` 定位、跨语种公开检索与私密隔离、`format: "raw"` 源码保真），配套金标 `goldSources` 和分级代码级断言 `check`。 |
+| [dev-v1.json](dev-v1.json) | `schemaVersion: 2`，`dev-v1-10` | `development`，`synthetic-only` | 52 题日常开发调优集。包含 10 道手写种子、23 道交叉模型扩展题、8 道检索抗压题（含 24 文档高干扰语料、口语近义改写、三文档多跳、Notion Markdown 表格快照）、全部采用离线原生 HTTP 夹具的 12 道 `web`/`isolation` 联网题以及 8 道模型驱动边界回归题（自然语言偏好管理、中文序数澄清选择、`source_list`/`self_info` 自然回复、简明 `unknown` 说明、长/短网页 `focus` 定位、跨语种公开检索与私密隔离、`format: "raw"` 源码保真），配套金标 `goldSources` 和分级代码级断言 `check`。 |
 | [real-regression-v1.json](real-regression-v1.json) | `schemaVersion: 2`，`real-regression-v1` | `regression`，`redacted-real` | 脱敏真实线上回归集，10 题（持续积累）。采用代码级确定性断言，服务于 PR 离线干跑和发版前 Live Smoke 门禁。 |
 | [holdout-v1.json](holdout-v1.json) | `schemaVersion: 2`，`holdout-v1` | `holdout`，`synthetic-only` | 10 题验证保留集，按 5 类能力分层切出，与 `dev-v1.json` 零交集，用于迭代后泛化验证。 |
 | [final-test-v1.json](final-test-v1.json) | `schemaVersion: 2`，`final-test-v1` | `holdout`，`synthetic-only` | 10 题未触碰最终测试集，基于独立虚构业务域生成并封存，仅用于大版本收口或跨底模对比。 |
@@ -89,6 +89,7 @@
 5. **角色用量与 Prompt Cache 遥测。** `roleMetrics` 分别统计 `candidate`、`judge` 和 `simulator` 的边界调用次数、叶节点 `inputTokens`、`outputTokens`、`cachedInputTokens`、`cacheWriteTokens`、`cacheWrite30mTokens`、`cacheWrite12hTokens`、`cacheHitRate` 和 `durationMs`。通过环境变量 `EVAL_MODEL_PRICING_JSON` 提供单价表时自动计算 `monetaryCost`，未配置时保持 `null`。
 6. **静态校准绑定（`--calibration`）与双层发布门禁。** `summary` 支持传入 `--calibration <calibration.json>`，校验样本量（`decidableCompared >= 30`）、一致率、F1、裁判模型和 `judgeConfigFingerprint` 后写入 `staticCalibration`。`gates.mechanical` 检查源码前后身份一致、零机械边界违规、零执行失败或缺失。`gates.semantic` 额外要求非合成运行、覆盖题集全部用例、满足 `--min-trials` 与 `--expected-task-hash`、全部判定来源为 `manual` 或 `deterministic`（纯 `llm-judge` 即使绑定有效校准仍标为 `llm-judge-exploratory-only` 且不放行）并且全部 attempt 成功。CLI 退出码 `0` 仅代表汇总文件写入成功，发布脚本必须读取 `gates`。
 7. **迭代台账（`npm run eval:ledger`）。** `eval/ledger.ts` 的 `append` 与 `list` 子命令将报告与汇总结果按固定 27 列 TSV 写入 `outputs/qqbot-eval/ledger.tsv`，基于 `reportHash` 与 `summaryHash` 自动幂等去重，便于追踪跨提交的质量、召回、缓存命中率、步数与成本变化。
+8. **失败自动归因（`npm run eval:attribute`）。** `eval/attribute.ts` 对单份报告（可选结合 `--review` / `--overlay-review`）自动将失败项按优先级归类为 9 个归因桶（`provider-infra`、`boundary-violation`、`citation-or-boundary`、`web-blocked`、`tool-error`、`retrieval-miss`、`retrieval-noise`、`unjudgeable`、`model-reasoning`），并支持 `compare` 子命令对比基线与候选版本的各桶增减、已解决项与新增项。
 
 ## 候选身份与配置说明
 

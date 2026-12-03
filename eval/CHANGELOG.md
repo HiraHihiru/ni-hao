@@ -2,6 +2,17 @@
 
 本文件记录 `apps/qqbot/eval/` 下各版本评测集的构建来源、结构调整和校准决策。冻结的 v0 合成基线 [cases.json](cases.json) 保持原样，不在此修改。
 
+## v1.11.0（2026-12-03）
+
+### 回归题集扩展（`dev-v1-10`，49 -> 52）、`real-reg-05` 断言校准与失败归因工具
+
+- 校准 `eval/real-regression-v1.json` 中的 `real-reg-05-self-info-typo-and-selection`：`self_info -> reply_contextual` 自然作答已不再输出固定模板文案，扩展 `reply-contains-any`（启用 `caseInsensitive: true`）以匹配实际模型提供方与自然表达。
+- 升级 `eval/dev-v1.json` 为 `dev-v1-10`（49 题扩至 52 题，新增 3 道 PR #68/#71 回归题）：
+  - `cand-self-01-source-list-and-self-info`：2 轮测试 `source_list -> reply_contextual(self)` 列出本群资料标题，以及 `self_info -> reply_contextual/self-info` 自然回答模型配置与联网能力。
+  - `cand-unk-01-unknown-concise-explanation`：禁网且本地缺失价格/退款条款时，验证先检索本地资料并以 `unknown` 返回简明说明、不编造且不泄露链接或内部标记。
+  - `cand-web-11-short-page-focus-read`：短网页单次 `url-read`（支持 `focus`）直达归档恢复说明并准确回答 `12 小时`。
+- 同步更新 `eval/coverage.json`、`eval/README.md`（新增 `npm run eval:attribute` 说明）及 `docs/memory.md`、`docs/conversations.md`、`docs/prompt-caching.md`。
+
 ## v1.10.0（2026-11-28）
 
 ### 模型驱动边界回归题集（`dev-v1-9`，43 -> 49）与评测链路补齐

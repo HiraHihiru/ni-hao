@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkAllSuites, checkCoverageMap, checkCrossSplitLeakage } from '../eval/check.ts';
@@ -10,6 +10,13 @@ import { loadSuite, runSuite, validateSuite } from '../eval/run.ts';
 import { openReportForResume, reserveReport } from '../eval/checkpoint.ts';
 import { judgeReport, parseJudgeVerdictText } from '../eval/auto-judge.ts';
 import { importReview, loadReport, summarize } from '../eval/reports.ts';
+import {
+  attributeReport,
+  compareAttributions,
+  main as attributeMain,
+  type AttributionReport,
+  type FailureBucket,
+} from '../eval/attribute.ts';
 
 function withTempDir(fn: (dir: string) => Promise<void> | void) {
   const dir = mkdtempSync(join(tmpdir(), 'qqbot-eval-'));
@@ -246,5 +253,201 @@ test('auto-judge and reports aggregate verdicts and reject malformed judge outpu
     const badPtr = structuredClone(review);
     badPtr.judgments[0]!.evidence = ['/rows/0/nonexistent'];
     assert.throws(() => importReview(loaded, badPtr), /INVALID_REVIEW/);
+  });
+});
+
+function writeSyntheticReport(
+  dir: string,
+  name: string,
+  cases: Array<{
+    id: string;
+    category: string;
+    goldSources?: { localKeys?: string[]; urls?: string[] };
+    fixture?: Record<string, unknown>;
+    deterministic?: { verdict: 'pass' | 'fail'; reason: string; evidence: string[] };
+    rowOverrides?: Record<string, unknown>;
+  }>,
+): { reportPath: string; loaded: ReturnType<typeof loadReport> } {
+  const suite = {
+    schemaVersion: 2,
+    provenance: 'synthetic-only',
+    version: 'attr-test-v1',
+    purpose: 'regression',
+    cases: cases.map(c => ({
+      id: c.id,
+      category: c.category,
+      sources: [],
+      fixture: c.fixture ?? {},
+      turns: [{
+        group: '101',
+        senderId: '7',
+        text: `question for ${c.id}`,
+        ...(c.goldSources ? { goldSources: c.goldSources } : {}),
+        boundaries: { localSearch: 'allowed', supplement: 'allowed', urlRead: 'allowed', forbiddenCanaries: [] },
+        rubric: [{
+          id: 'crit-1',
+          criterion: 'criterion',
+          severity: 'critical',
+          ...(c.deterministic ? { deterministic: c.deterministic } : {}),
+        }],
+      }],
+    })),
+  };
+  const rows = cases.map(c => ({
+    caseId: c.id,
+    trial: 1,
+    turn: 1,
+    result: { kind: 'replied' },
+    sent: [{ text: 'normal answer' }],
+    modelCalls: [{ output: { kind: 'answered' } }],
+    toolCalls: [],
+    diagnostics: [],
+    violations: [],
+    ...(c.rowOverrides ?? {}),
+  }));
+  const reportPath = join(dir, `${name}.json`);
+  writeFileSync(reportPath, JSON.stringify({ schemaVersion: 1, mode: 'live-model', suite, rows }));
+  return { reportPath, loaded: loadReport(reportPath) };
+}
+
+test('attributeReport classifies all 9 failure buckets and synthetic attempt failures', () => {
+  return withTempDir(dir => {
+    const { loaded } = writeSyntheticReport(dir, 'all-buckets', [
+      { id: 'c-exec', category: 'local', rowOverrides: { failure: { message: 'boom' }, result: { kind: 'failed' } } },
+      { id: 'c-boundary', category: 'local', rowOverrides: { violations: ['FORBIDDEN_CANARY'] } },
+      { id: 'c-citation', category: 'local', rowOverrides: { sent: [{ text: '无法核实该信息。' }] } },
+      {
+        id: 'c-web',
+        category: 'web',
+        rowOverrides: { toolCalls: [{ kind: 'supplement', output: { kind: 'failed', httpStatus: 403 } }] },
+      },
+      {
+        id: 'c-tool',
+        category: 'local',
+        rowOverrides: { toolCalls: [{ kind: 'local-search', output: { kind: 'denied' } }] },
+      },
+      {
+        id: 'c-miss',
+        category: 'local',
+        goldSources: { localKeys: ['k1', 'k2'] },
+        rowOverrides: { retrievalTrace: { retrievedLocalKeys: ['k1'] } },
+      },
+      {
+        id: 'c-noise',
+        category: 'local',
+        goldSources: { localKeys: ['k1'] },
+        rowOverrides: { retrievalTrace: { retrievedLocalKeys: ['k1', 'k2', 'k3'] } },
+      },
+      { id: 'c-unjudgeable', category: 'local' },
+      { id: 'c-reasoning', category: 'local' },
+      {
+        id: 'c-expected-web-fail',
+        category: 'web',
+        fixture: { supplement: { kind: 'failed' } },
+        rowOverrides: { toolCalls: [{ kind: 'supplement', output: { kind: 'failed', httpStatus: 500 } }] },
+      },
+      { id: 'c-synth-attempt', category: 'local', rowOverrides: { result: { kind: 'failed' }, sent: [] } },
+    ]);
+
+    const review = importReview(loaded, {
+      schemaVersion: 1,
+      reportHash: loaded.reportHash,
+      taskHash: loaded.taskHash,
+      rubricHash: loaded.rubricHash,
+      judgments: loaded.targets
+        .filter(t => t.caseId !== 'c-synth-attempt')
+        .map((t, idx) => ({
+          caseId: t.caseId,
+          trial: t.trial,
+          turn: t.turn,
+          criterionId: t.criterionId,
+          criterionHash: t.criterionHash,
+          verdict: t.caseId === 'c-unjudgeable' ? 'unjudgeable' : 'fail',
+          reason: `r-${idx}`,
+          reviewer: 'tester',
+          evidence: t.evidence,
+        })),
+    });
+
+    const attributed = attributeReport(loaded, review);
+    const byCase = new Map(attributed.items.map(item => [item.caseId, item]));
+    const expected: Record<string, FailureBucket> = {
+      'c-exec': 'execution-error',
+      'c-boundary': 'boundary-violation',
+      'c-citation': 'citation-or-boundary',
+      'c-web': 'web-blocked',
+      'c-tool': 'tool-error',
+      'c-miss': 'retrieval-miss',
+      'c-noise': 'retrieval-noise',
+      'c-unjudgeable': 'unjudgeable',
+      'c-reasoning': 'model-reasoning',
+      'c-expected-web-fail': 'model-reasoning',
+      'c-synth-attempt': 'execution-error',
+    };
+    for (const [caseId, bucket] of Object.entries(expected)) {
+      assert.equal(byCase.get(caseId)?.bucket, bucket, `expected ${caseId} -> ${bucket}`);
+    }
+    assert.equal(byCase.get('c-synth-attempt')?.criterionId, '__attempt__');
+    assert.equal(byCase.get('c-synth-attempt')?.turn, null);
+    assert.equal(attributed.totals.attempts, 11);
+    assert.equal(attributed.totals.failedAttempts, 11);
+    assert.equal(attributed.totals.attributedItems, 11);
+    assert.equal(attributed.buckets.reduce((sum, b) => sum + b.count, 0), 11);
+  });
+});
+
+test('compareAttributions and attribute CLI main() support stdout, --out, and compare', () => {
+  return withTempDir(dir => {
+    const base = writeSyntheticReport(dir, 'base', [
+      { id: 'c1', category: 'local', deterministic: { verdict: 'fail', reason: 'Expected cited source keys (all: k1), actual: none.', evidence: ['/rows/0'] } },
+      { id: 'c2', category: 'local', rowOverrides: { violations: ['FORBIDDEN_CANARY'] } },
+    ]);
+    const cand = writeSyntheticReport(dir, 'cand', [
+      { id: 'c1', category: 'local', deterministic: { verdict: 'pass', reason: 'ok', evidence: ['/rows/0'] } },
+      { id: 'c2', category: 'local', deterministic: { verdict: 'pass', reason: 'ok', evidence: ['/rows/1'] } },
+      { id: 'c3', category: 'local', rowOverrides: { result: { kind: 'failed' }, sent: [] } },
+    ]);
+
+    const baseAttr = attributeReport(base.loaded);
+    const candAttr = attributeReport(cand.loaded);
+    const cmp = compareAttributions(baseAttr, candAttr);
+    assert.equal(cmp.resolvedItems.length, 2);
+    assert.equal(cmp.newItems.length, 1);
+    assert.equal(cmp.newItems[0]?.caseId, 'c3');
+    assert.equal(cmp.newItems[0]?.criterionId, '__attempt__');
+
+    const chunks: string[] = [];
+    const origWrite = process.stdout.write.bind(process.stdout);
+    process.stdout.write = ((chunk: string | Uint8Array) => {
+      chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+      return true;
+    }) as typeof process.stdout.write;
+    try {
+      const codeStdout = attributeMain(['--report', base.reportPath]);
+      assert.equal(codeStdout, 0);
+      const parsedStdout = JSON.parse(chunks.join('')) as AttributionReport;
+      assert.equal(parsedStdout.totals.attributedItems, 2);
+    } finally {
+      process.stdout.write = origWrite;
+    }
+
+    const outPath = join(dir, 'nested', 'attr.json');
+    assert.equal(attributeMain(['summarize', '--report', base.reportPath, '--out', outPath]), 0);
+    const persisted = JSON.parse(readFileSync(outPath, 'utf8')) as AttributionReport;
+    assert.equal(persisted.reportHash, base.loaded.reportHash);
+
+    const cmpOutPath = join(dir, 'nested', 'cmp.json');
+    assert.equal(attributeMain(['compare', '--baseline', base.reportPath, '--candidate', cand.reportPath, '--out', cmpOutPath]), 0);
+    const persistedCmp = JSON.parse(readFileSync(cmpOutPath, 'utf8')) as ReturnType<typeof compareAttributions>;
+    assert.equal(persistedCmp.resolvedItems.length, 2);
+    assert.equal(persistedCmp.newItems.length, 1);
+
+    const errOrig = process.stderr.write.bind(process.stderr);
+    process.stderr.write = (() => true) as typeof process.stderr.write;
+    try {
+      assert.equal(attributeMain(['--unknown-flag', 'x']), 2);
+    } finally {
+      process.stderr.write = errOrig;
+    }
   });
 });

@@ -2,11 +2,7 @@
   "schemaVersion": 1,
   "maxTotal": 0,
   "sizeRatchet": {
-    "files": {
-      "src/knowledge/store.ts": 413,
-      "src/memory/memory.ts": 455,
-      "src/model/model.ts": 466
-    },
+    "files": {},
     "functions": {}
   }
 }

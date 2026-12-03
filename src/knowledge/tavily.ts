@@ -27,6 +27,33 @@ function isUnusableWebPage(_title: string, text: string, _url?: string): boolean
   return !trimmed || !/\p{L}/u.test(trimmed);
 }
 
+function lexicalTokens(value: string): Set<string> {
+  const normalized = value.normalize("NFKC").toLowerCase();
+  const tokens = new Set<string>();
+  for (const match of normalized.matchAll(/[a-z0-9]{2,}/gu)) {
+    tokens.add(match[0]);
+  }
+  for (const match of normalized.matchAll(/[\p{Script=Han}]+/gu)) {
+    const run = match[0];
+    if (run.length === 1) {
+      tokens.add(run);
+      continue;
+    }
+    for (let i = 0; i < run.length - 1; i++) {
+      tokens.add(run.slice(i, i + 2));
+    }
+  }
+  return tokens;
+}
+
+function isShortDisjointFromExcerpt(fetched: PageData, excerpt: SearchPage): boolean {
+  if (fetched.text.length > 600) return false;
+  const excerptTokens = lexicalTokens(excerpt.text);
+  if (excerptTokens.size === 0) return false;
+  const fetchedTokens = lexicalTokens(`${fetched.title}\n${fetched.text}`);
+  return ![...excerptTokens].some(token => fetchedTokens.has(token));
+}
+
 function searchExcerpt(candidate: SearchCandidate, error?: PublicWebError): SearchPage | undefined {
   if (!candidate.content || error?.code === "denied") return undefined;
   const { title, url } = candidate;
@@ -144,6 +171,16 @@ export class TavilySearch {
     for (const [index, result] of settled.entries()) {
       const candidate = attempted[index]!;
       if (result.status === "fulfilled" && !isUnusableWebPage(result.value.title, result.value.text, result.value.url)) {
+        const excerpt = !signal?.aborted ? searchExcerpt(candidate) : undefined;
+        if (excerpt && isShortDisjointFromExcerpt(result.value, excerpt)) {
+          pageFailures.push({ candidate: candidate.candidate, code: "no-readable-text" });
+          const fetchedTitle = result.value.title.trim().toLocaleLowerCase();
+          const candidateTitle = candidate.title?.trim().toLocaleLowerCase();
+          if (!candidateTitle || fetchedTitle !== candidateTitle) {
+            pages.push(excerpt);
+          }
+          continue;
+        }
         pages.push(result.value);
         continue;
       }

@@ -539,3 +539,103 @@ test('TavilySearch preserves ranked search excerpts ahead of lower-ranked 200 pa
     }
   }
 });
+
+test('TavilySearch falls back to search-excerpt for short HTML shells disjoint from candidate content while keeping short matching pages', async () => {
+  for (const [shellTitle, shellBody, excerptContent] of [
+    ['Loading', 'Please wait...', 'TypeScript 5.8 adds checked return types for conditional branches.'],
+    [
+      'Update Your Browser',
+      "You're using a browser that isn't supported. Please update your browser to continue.",
+      'Anthropic engineering guide on building always-on agents with scheduled patrols.',
+    ],
+  ] as const) {
+    const { fetcher } = harness([
+      {
+        headers: { 'content-type': 'application/json' },
+        chunks: [JSON.stringify({
+          results: [{ url: 'https://docs.example/article', title: 'Article Title', content: excerptContent }],
+        })],
+      },
+      {
+        headers: { 'content-type': 'text/html' },
+        chunks: [`<html><head><title>${shellTitle}</title></head><body><p>${shellBody}</p></body></html>`],
+      },
+    ]);
+    const res = await new TavilySearch({ apiKey: 'synthetic' }, fetcher).supplement('article details');
+    assert.equal(res.status, 'evidence');
+    if (res.status === 'evidence') {
+      assert.equal(res.pages.length, 1);
+      assert.equal(res.pages[0]?.source, 'search-excerpt');
+      assert.equal(res.pages[0]?.text, excerptContent);
+      assert.ok(!res.pages[0]!.text.includes(shellBody));
+      assert.deepEqual(res.pageFailures, [{ candidate: 1, code: 'no-readable-text' }]);
+    }
+  }
+
+  const poisoned = harness([
+    {
+      headers: { 'content-type': 'application/json' },
+      chunks: [JSON.stringify({
+        results: [
+          { url: 'https://social.example/post', title: 'Update Your Browser', content: '潮汐框架 2.4 发布讨论帖' },
+          { url: 'https://docs.example/release', title: '潮汐框架 2.4 发布说明', content: '潮汐框架 2.4 默认心跳间隔为 25 秒。' },
+        ],
+      })],
+    },
+    {
+      headers: { 'content-type': 'text/html' },
+      chunks: ['<html><head><title>Update Your Browser</title></head><body><p>You are using a browser that is not supported. Please update your browser.</p></body></html>'],
+    },
+    {
+      headers: { 'content-type': 'text/html' },
+      chunks: ['<html><head><title>加载中</title></head><body><p>Please wait...</p></body></html>'],
+    },
+  ]);
+  const poisonedRes = await new TavilySearch({ apiKey: 'synthetic' }, poisoned.fetcher).supplement('潮汐框架 2.4 默认心跳间隔');
+  assert.equal(poisonedRes.status, 'evidence');
+  if (poisonedRes.status === 'evidence') {
+    assert.deepEqual(poisonedRes.pages.map((p) => p.url), ['https://docs.example/release']);
+    assert.equal(poisonedRes.pages[0]?.source, 'search-excerpt');
+    assert.ok(!poisonedRes.pages.some((p) => p.title.includes('Update Your Browser')));
+    assert.deepEqual(poisonedRes.pageFailures, [
+      { candidate: 1, code: 'no-readable-text' },
+      { candidate: 2, code: 'no-readable-text' },
+    ]);
+  }
+
+  for (const [pageTitle, pageBody, excerptContent, query] of [
+    [
+      'Go SDK',
+      'Use the Go SDK client.connect() method to open a session.',
+      'Go SDK client.connect() opens a session with default retries.',
+      'Go SDK',
+    ],
+    [
+      '白鹭配置指南',
+      '白鹭专业版支持自定义并发上限。',
+      '白鹭专业版支持12个并发任务。',
+      '白鹭专业版',
+    ],
+  ] as const) {
+    const { fetcher } = harness([
+      {
+        headers: { 'content-type': 'application/json' },
+        chunks: [JSON.stringify({
+          results: [{ url: 'https://docs.example/matching', title: pageTitle, content: excerptContent }],
+        })],
+      },
+      {
+        headers: { 'content-type': 'text/html' },
+        chunks: [`<html><head><title>${pageTitle}</title></head><body><p>${pageBody}</p></body></html>`],
+      },
+    ]);
+    const res = await new TavilySearch({ apiKey: 'synthetic' }, fetcher).supplement(query);
+    assert.equal(res.status, 'evidence');
+    if (res.status === 'evidence') {
+      assert.equal(res.pages.length, 1);
+      assert.equal(res.pages[0]?.source, undefined);
+      assert.equal(res.pages[0]?.text, pageBody);
+      assert.equal(res.pageFailures, undefined);
+    }
+  }
+});

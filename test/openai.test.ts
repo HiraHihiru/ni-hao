@@ -203,12 +203,12 @@ test('capture-disabled Assistant persists numeric usage and progress without con
   } finally { store.close(); }
 });
 
-test('Responses wire preserves prefix within turn, expires runtime blocks, and resets on fourth round', async () => {
+test('Responses wire preserves prefix within turn, survives >8KB dialogue, slides breakpoints, and resets after epoch max rounds', async () => {
   const wire: any[] = [];
   const model = new OpenAIModel({ apiKey: 'k', model: 'gpt-6-luna', baseUrl: 'https://api.openai.com/v1' }, async (_u, init) => { wire.push(JSON.parse(String(init?.body))); return response({ kind: 'unknown' }); });
   let conv: ConversationState = { history: [] };
-  for (let round = 1; round <= 4; round++) {
-    const turnBuilder = new PromptTurn({ format: model.promptIdentity, revision: 0, key: `r${round}`, question: `问题${round}`, preferences: [], conversation: conv });
+  for (let round = 1; round <= 11; round++) {
+    const turnBuilder = new PromptTurn({ format: model.promptIdentity, revision: 0, key: `r${round}`, question: `问题${round}:${'x'.repeat(500)}`, preferences: [], conversation: conv });
     const reqCtx: AgentContext = { toolPolicy: { publicWeb: 'allowed' }, toolsUsed: round === 1 ? ['local-search'] : [], step: 1, now: 1800000000000, conversation: conv };
     reqCtx.prompt = turnBuilder.request(round === 1 ? evidence : [], [], reqCtx);
     await model.act(`问题${round}`, round === 1 ? evidence : [], 1, reqCtx);
@@ -219,17 +219,21 @@ test('Responses wire preserves prefix within turn, expires runtime blocks, and r
       assert.equal(wire[0].prompt_cache_options?.mode, 'explicit');
       assert.equal(wire[0].store, false);
     }
-    const next = confirmedConversation(conv, `问题${round}`, '已确认回复');
-    next.promptEpoch = turnBuilder.confirmed('已确认回复', next);
-    if (round <= 3) {
+    const next = confirmedConversation(conv, `问题${round}:${'x'.repeat(500)}`, `已确认回复:${'y'.repeat(500)}`);
+    next.promptEpoch = turnBuilder.confirmed(`已确认回复:${'y'.repeat(500)}`, next);
+    if (round <= 10) {
+      assert.ok(next.promptEpoch, `expected promptEpoch to survive round ${round} (>8KB total)`);
       assert.doesNotMatch(JSON.stringify(next.promptEpoch), /长期记忆保存跨会话信息/);
     }
     conv = next;
   }
   assert.deepEqual(wire[2].input.slice(0, 3), wire[0].input.slice(0, 3));
   assert.doesNotMatch(JSON.stringify(wire[2].input), /长期记忆保存跨会话信息/);
+  const round10Blocks = wire.at(-2).input.filter((i: any) => i.role === 'user').flatMap((i: any) => i.content.map((p: any) => JSON.parse(p.text)));
+  assert.equal(round10Blocks.some((b: any) => b.kind === 'round' && String(b.question).startsWith('问题1:')), true);
+  assert.equal(round10Blocks.some((b: any) => b.kind === 'confirmed-reply'), true);
   const lastUserBlocks = wire.at(-1).input.filter((i: any) => i.role === 'user').flatMap((i: any) => i.content.map((p: any) => JSON.parse(p.text)));
-  assert.equal(lastUserBlocks.some((b: any) => b.kind === 'round' && b.question === '问题1'), false);
+  assert.equal(lastUserBlocks.some((b: any) => b.kind === 'round' && String(b.question).startsWith('问题1:')), false);
   assert.equal(lastUserBlocks.some((b: any) => b.kind === 'confirmed-reply'), false);
   const lastBlocks = wire.at(-1).input.flatMap((i: any) => Array.isArray(i.content) ? i.content : []);
   assert.ok(lastBlocks.filter((b: any) => b.prompt_cache_breakpoint).length <= 4);

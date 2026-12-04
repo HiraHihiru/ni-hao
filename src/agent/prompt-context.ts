@@ -1,13 +1,17 @@
 import { createHash } from 'node:crypto';
 import type { AgentContext, Evidence } from './domain.ts';
-import { PROMPT_REQUEST_CHARS, type ConversationState, type PromptBlock, type PromptEpoch } from '../memory/conversation.ts';
-import type { RecallHit, Preference } from '../memory/memory.ts';
+import { EPOCH_MAX_ROUNDS, PROMPT_EPOCH_CHARS, PROMPT_REQUEST_CHARS, type ConversationState, type PromptBlock, type PromptEpoch } from '../memory/conversation.ts';
+import type { ArchiveHint, RecallHit, Preference } from '../memory/memory.ts';
 
-export const PROMPT_FORMAT = 'qqbot-context-v8';
+export const PROMPT_FORMAT = 'qqbot-context-v9';
 export const PROMPT_REQUEST_BYTES = 256 * 1024;
 export interface PromptRequest { turn: string; blocks: readonly PromptBlock[] }
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
-const historyDigest = (conversation: ConversationState) => digest(JSON.stringify({ history: conversation.history, ...(conversation.pending ? { pending: conversation.pending } : {}) }));
+const historyDigest = (conversation: ConversationState) => digest(JSON.stringify({
+  history: conversation.history,
+  ...(conversation.pending ? { pending: conversation.pending } : {}),
+  ...(conversation.compaction ? { compaction: conversation.compaction } : {}),
+}));
 export const promptHandle = (turn: string, id: string) => `${turn}/${id}`;
 
 export interface ExecutionTime {
@@ -75,17 +79,23 @@ export class PromptTurn {
   private rounds: number;
   private markers: number;
   readonly turn: string;
-  private input: { format: string; revision: number; key: string; question: string; preferences: readonly Preference[]; conversation: ConversationState };
+  private input: { format: string; revision: number; key: string; question: string; preferences: readonly Preference[]; conversation: ConversationState; archiveHint?: ArchiveHint };
 
   constructor(input: PromptTurn['input']) {
     this.input = input;
     this.turn = digest(input.key).slice(0, 16);
     const epoch = input.conversation.promptEpoch;
-    const valid = epoch && epoch.format === input.format && epoch.revision === input.revision && epoch.rounds < 3 && epoch.history === historyDigest(input.conversation);
+    const valid = epoch && epoch.format === input.format && epoch.revision === input.revision && epoch.rounds < EPOCH_MAX_ROUNDS && epoch.history === historyDigest(input.conversation);
     this.blocks = valid ? epoch.blocks.map(item => ({ ...item })) : [];
     this.rounds = valid ? epoch.rounds + 1 : 1;
     this.markers = this.blocks.filter(item => item.checkpoint).length;
-    if (!valid) this.append({ kind: 'base', preferences: input.preferences, conversation: { history: input.conversation.history } }, true);
+    if (!valid) this.append({
+      kind: 'base',
+      preferences: input.preferences,
+      ...(input.conversation.compaction ? { compaction: input.conversation.compaction } : {}),
+      ...(input.archiveHint ? { archiveHint: input.archiveHint } : {}),
+      conversation: { history: input.conversation.history },
+    }, false);
     this.append({ kind: 'round', turn: this.turn, question: input.question, pending: input.conversation.pending ?? null }, true);
   }
 
@@ -99,7 +109,14 @@ export class PromptTurn {
     this.appendCurrent(evidence, recalled, execution);
     let serialized = JSON.stringify(this.blocks);
     if (this.blocks.length > 128 || serialized.length > PROMPT_REQUEST_CHARS || Buffer.byteLength(serialized) > PROMPT_REQUEST_BYTES) {
-      const fresh = new PromptTurn({ ...this.input, conversation: { history: this.input.conversation.history, ...(this.input.conversation.pending ? { pending: this.input.conversation.pending } : {}) } });
+      const fresh = new PromptTurn({
+        ...this.input,
+        conversation: {
+          history: this.input.conversation.history,
+          ...(this.input.conversation.compaction ? { compaction: this.input.conversation.compaction } : {}),
+          ...(this.input.conversation.pending ? { pending: this.input.conversation.pending } : {}),
+        },
+      });
       fresh.appendCurrent(evidence, recalled, execution);
       this.blocks = fresh.blocks; this.seen = fresh.seen; this.markers = fresh.markers; this.rounds = 1;
       serialized = JSON.stringify(this.blocks);
@@ -133,14 +150,31 @@ export class PromptTurn {
       lastToolResult: execution.lastToolResult,
       lastActionInvalid: execution.lastActionInvalid,
     };
-    this.append({ kind: 'control', turn: this.turn, execution: status, evidenceIds: evidence.map(item => promptHandle(this.turn, item.id)), historyIds: recalled.map(item => promptHandle(this.turn, item.id)) }, false);
+    const recalledIds = new Set(recalled.map(item => item.id));
+    const compactionHistoryIds = (this.input.conversation.compaction?.referencedHistoryIds ?? [])
+      .filter(id => !recalledIds.has(id))
+      .map(id => promptHandle(this.turn, id));
+    this.append({
+      kind: 'control',
+      turn: this.turn,
+      execution: status,
+      evidenceIds: evidence.map(item => promptHandle(this.turn, item.id)),
+      historyIds: recalled.map(item => promptHandle(this.turn, item.id)),
+      ...(compactionHistoryIds.length ? { compactionHistoryIds } : {}),
+    }, false);
   }
 
   confirmed(reply: string, conversation: ConversationState): PromptEpoch | undefined {
     if (JSON.stringify(conversation.history.slice(0, this.input.conversation.history.length)) !== JSON.stringify(this.input.conversation.history)) return;
+    if (JSON.stringify(conversation.compaction ?? null) !== JSON.stringify(this.input.conversation.compaction ?? null)) return;
     const dialogue = this.blocks.filter(block => ['base', 'round', 'confirmed-reply'].includes(JSON.parse(block.json).kind));
-    const blocks = [...dialogue, { json: JSON.stringify({ kind: 'confirmed-reply', turn: this.turn, text: reply }), checkpoint: dialogue.filter(block => block.checkpoint).length < 3 }];
+    const rawBlocks = [...dialogue, { json: JSON.stringify({ kind: 'confirmed-reply', turn: this.turn, text: reply }), checkpoint: false }];
+    let lastRound = -1;
+    for (let i = 0; i < rawBlocks.length; i++) {
+      if (JSON.parse(rawBlocks[i]!.json).kind === 'round') lastRound = i;
+    }
+    const blocks = rawBlocks.map((block, index) => ({ json: block.json, checkpoint: index === lastRound }));
     const epoch: PromptEpoch = { format: this.input.format, revision: this.input.revision, rounds: this.rounds, history: historyDigest(conversation), blocks };
-    return blocks.length <= 128 && JSON.stringify({ ...conversation, promptEpoch: epoch }).length <= 8000 ? epoch : undefined;
+    return blocks.length <= 128 && JSON.stringify(epoch).length <= PROMPT_EPOCH_CHARS ? epoch : undefined;
   }
 }

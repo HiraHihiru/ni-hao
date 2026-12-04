@@ -6,9 +6,9 @@ import type { ConfirmedHistoryReply, HistoryEntry, HistoryState, HistoryPage, Hi
 export type { ConfirmedHistoryReply, HistoryEntry, HistoryState, HistoryPage, HistoryDetail, HistoryCursorState } from './history-types.ts';
 import { asSlashCommand, type SlashCommandText } from '../boundary/slash-command.ts';
 import { resultSchema, memorySnapshotSchema, MEMORY_TTL_MS, scopeKey, stableId, searchTerms, ftsExpression, parseInteractionRow, excerptText } from './memory-codec.ts';
-import type { MemoryScope, Preference, MemoryCommand, MemoryCommandResult, MemorySnapshot, RecallHit, ArchiveReply } from './memory-codec.ts';
-export { preferenceSchema, memorySnapshotSchema, recallHitSchema, MEMORY_TTL_MS, memoryScope, renderMemoryResult } from './memory-codec.ts';
-export type { MemoryScope, Preference, MemoryCommand, MemoryCommandResult, MemorySnapshot, RecallHit, ArchiveReply } from './memory-codec.ts';
+import type { MemoryScope, Preference, MemoryCommand, MemoryCommandResult, MemorySnapshot, RecallHit, ArchiveReply, ArchiveHint } from './memory-codec.ts';
+export { preferenceSchema, memorySnapshotSchema, recallHitSchema, MEMORY_TTL_MS, memoryScope, renderMemoryResult, historyEntryId } from './memory-codec.ts';
+export type { MemoryScope, Preference, MemoryCommand, MemoryCommandResult, MemorySnapshot, RecallHit, ArchiveReply, ArchiveHint } from './memory-codec.ts';
 
 export function parseMemoryCommand(command: SlashCommandText): MemoryCommand | undefined {
   const value = command;
@@ -113,16 +113,17 @@ export class SessionMemory {
 
   private hasHistory(): boolean { return this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='history_entries' AND type='table'").get() !== undefined; }
 
-  private invalidate(scope: MemoryScope, deleteHistory = false): void {
+  private invalidate(scope: MemoryScope, mode: 'preferences' | 'delete-one-history' | 'delete-all-history' = 'preferences'): void {
     const key = scopeKey(scope);
     this.db.prepare('INSERT INTO memory_scopes(scope,revision) VALUES(?,1) ON CONFLICT(scope) DO UPDATE SET revision=revision+1').run(key);
-    if (deleteHistory) {
+    if (mode === 'delete-all-history') {
       this.db.prepare('UPDATE memory_scopes SET history_revision=history_revision+1,last_mutation_order=admission_counter+1 WHERE scope=?').run(key);
       this.scrubRows(this.db.prepare('SELECT scope,operation_id FROM history_entries WHERE scope=?').all(key));
       this.db.prepare('DELETE FROM history_entries WHERE scope=?').run(key);
       this.db.prepare('DELETE FROM history_cursors WHERE scope=?').run(key);
     }
-    this.db.prepare('DELETE FROM conversations WHERE key=?').run(key);
+    if (mode === 'preferences') this.db.prepare('UPDATE conversations SET prompt_epoch=NULL WHERE key=?').run(key);
+    else this.db.prepare('DELETE FROM conversations WHERE key=?').run(key);
   }
 
   private scrubRows(rows: Record<string, SQLOutputValue>[]): void {
@@ -148,10 +149,10 @@ export class SessionMemory {
             if (!row) { result = { kind: 'not-found' }; break; }
             this.scrubRows([row]);
             this.db.prepare('DELETE FROM history_entries WHERE scope=? AND id=?').run(key, command.id);
-            this.invalidate(scope);
+            this.invalidate(scope, 'delete-one-history');
             this.db.prepare('UPDATE memory_scopes SET history_revision=history_revision+1 WHERE scope=?').run(key);
             this.db.prepare('DELETE FROM history_cursors WHERE scope=?').run(key);
-          } else this.invalidate(scope, true);
+          } else this.invalidate(scope, 'delete-all-history');
           result = { kind: 'history-deleted' }; break;
         case 'remember': {
           if (!command.text.trim() || preferences.length >= 16 || preferences.reduce((sum, item) => sum + item.text.length, 0) + command.text.length > 2000) { result = { kind: 'full' }; break; }
@@ -325,6 +326,13 @@ export class SessionMemory {
     return { kind: 'detail', id: item.id, askedAt: item.askedAt, timeSource: item.timeSource, state: item.state, messageId: item.messageId, question, questionOffset: Math.min(offset, item.question.length), replyOffset: Math.max(0, offset - item.question.length), ...(item.reply ? { reply: reply ?? '', replyMessageId: item.reply.messageId, confirmedAt: item.reply.confirmedAt, semantic: item.reply.semantic } : {}), offset, hasMore, ...(hasMore ? { nextOffset: end } : {}) };
   }
 
+  archiveHint(scope: MemoryScope, now = Date.now()): ArchiveHint | undefined {
+    if (!this.available || !this.hasHistory()) return undefined;
+    const row = this.db.prepare("SELECT COUNT(*) AS n,MAX(confirmed_at) AS last FROM history_entries WHERE scope=? AND state='confirmed-answer' AND asked_at>?").get(scopeKey(scope), now - MEMORY_TTL_MS);
+    const count = Number(row?.n ?? 0);
+    return count > 0 ? { recentArchivedCount: count, ...(row?.last != null ? { lastInteractionAt: Number(row.last) } : {}) } : undefined;
+  }
+
   prune(now = Date.now()): void {
     if (!this.available || this.readonlyMode || !this.hasHistory()) return;
     this.transaction(() => {
@@ -334,8 +342,7 @@ export class SessionMemory {
       this.scrubRows(rows);
       for (const row of rows) this.db.prepare('DELETE FROM history_entries WHERE id=?').run(String(row.id));
       for (const key of new Set(rows.map(row => String(row.scope)))) {
-        this.db.prepare('INSERT INTO memory_scopes(scope,revision,history_revision) VALUES(?,1,1) ON CONFLICT(scope) DO UPDATE SET revision=revision+1,history_revision=history_revision+1,last_mutation_order=admission_counter').run(key);
-        this.db.prepare('DELETE FROM conversations WHERE key=?').run(key);
+        this.db.prepare('INSERT INTO memory_scopes(scope,history_revision) VALUES(?,1) ON CONFLICT(scope) DO UPDATE SET history_revision=history_revision+1').run(key);
         this.db.prepare('DELETE FROM history_cursors WHERE scope=?').run(key);
       }
       this.db.prepare(`DELETE FROM memory_admissions WHERE rowid IN (

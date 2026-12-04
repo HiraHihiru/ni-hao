@@ -69,12 +69,15 @@ export const recallHitSchema = z.object({
 export type RecallHit = z.infer<typeof recallHitSchema>;
 
 export interface ArchiveReply { text: string; messageId: string; evidenceIds: string[]; revision?: number }
+export interface ArchiveHint { recentArchivedCount: number; lastInteractionAt?: number }
 export const MEMORY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 export const scopeKey = (scope: MemoryScope) => JSON.stringify([scope.selfId, scope.group, scope.senderId]);
 
 export const stableId = (prefix: string, scope: MemoryScope, key: string) =>
   prefix + createHash('sha256').update(JSON.stringify([scopeKey(scope), key])).digest('hex').slice(0, 24);
+
+export const historyEntryId = (scope: MemoryScope, operationId: string) => stableId('m-', scope, operationId);
 
 export function memoryScope(selfId: string, question: Question): MemoryScope | undefined {
   return question.senderId ? { selfId, group: question.group, senderId: question.senderId } : undefined;

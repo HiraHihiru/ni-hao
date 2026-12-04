@@ -99,10 +99,12 @@ interface ModelInfo {
 export interface AgentAnswerModel extends ModelInfo {
   forTurn?(): AgentAnswerModel;
   act(question: string, evidence: readonly Evidence[], step: number, context: AgentContext, signal?: AbortSignal): Promise<AgentAction>;
+  compactConversation?(request: import('../memory/compaction.ts').CompactionRequest, signal?: AbortSignal): Promise<import('../memory/compaction.ts').SessionCompactionDraft>;
 }
 export interface LegacyAnswerModel extends ModelInfo {
   forTurn?(): LegacyAnswerModel;
   act?: never;
+  compactConversation?: never;
 }
 export type AnswerModel = AgentAnswerModel | LegacyAnswerModel;
 

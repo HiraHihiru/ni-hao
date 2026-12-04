@@ -3,9 +3,37 @@ import { realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import type { RuntimeDiagnosticSnapshot } from '../agent/domain.ts';
+import { conversationSchema, PENDING_TTL_MS, type ConversationState } from '../memory/conversation.ts';
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 export const localPassageCharLimit = 1200;
+
+export function splitConversationState(state: ConversationState): { valueJson: string; promptEpochJson: string | null } {
+  const parsed = conversationSchema.parse(state);
+  const { promptEpoch, ...semantic } = parsed;
+  return { valueJson: JSON.stringify(semantic), promptEpochJson: promptEpoch ? JSON.stringify(promptEpoch) : null };
+}
+
+export function decodeConversationRow(row: Record<string, unknown>, now?: number): ConversationState {
+  const raw = JSON.parse(String(row.value)) as Record<string, unknown>;
+  if (typeof row.prompt_epoch === 'string' && row.prompt_epoch.length > 0) {
+    raw.promptEpoch = JSON.parse(row.prompt_epoch);
+  }
+  const parsed = conversationSchema.parse(raw);
+  if (now === undefined) return parsed;
+  const updatedAt = Number(row.updated_at ?? now);
+  if (parsed.pending) {
+    const expired = parsed.pending.expiresAt !== undefined
+      ? parsed.pending.expiresAt <= now
+      : updatedAt <= now - PENDING_TTL_MS;
+    if (expired) {
+      delete parsed.pending;
+      delete parsed.promptEpoch;
+    }
+  }
+  if (parsed.browser && parsed.browser.expiresAt <= now) delete parsed.browser;
+  return parsed;
+}
 
 export function databaseIdentity(filename: string): string {
   const canonical = realpathSync(filename);

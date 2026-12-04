@@ -4,18 +4,18 @@ import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { groupScope } from '../agent/domain.ts';
 import type { Evidence, GroupScope, MessageState, Question, RuntimeDiagnosticSnapshot, TraceEvent, SourceInput } from '../agent/domain.ts';
-import { conversationKey, conversationSchema, CONVERSATION_TTL_MS, CONVERSATION_CAP } from '../memory/conversation.ts';
-import type { ConversationState } from '../memory/conversation.ts';
+import { boundedConversation, conversationKey, CONVERSATION_TTL_MS, CONVERSATION_CAP } from '../memory/conversation.ts';
+import type { ConversationState, SessionCompaction } from '../memory/conversation.ts';
 import { failureJson, parseFailureJson, sanitizePageFailures } from '../model/model-failure.ts';
 import { SEARCH_BUDGET, SEARCH_TRACE_LIMIT } from './search-budget.ts';
 import { asSlashCommand } from '../boundary/slash-command.ts';
 import { SessionMemory, memoryScope, parseMemoryCommand } from '../memory/memory.ts';
-import type { ArchiveReply, ConfirmedHistoryReply } from '../memory/memory.ts';
+import type { ArchiveReply, ConfirmedHistoryReply, MemoryScope } from '../memory/memory.ts';
 import { modelUsageSchema } from '../model/model-usage.ts';
 import type { ModelUsage } from '../model/model-usage.ts';
 import { modelProgressSchema } from '../model/model-progress.ts';
 import type { ModelProgress } from '../model/model-progress.ts';
-import { localPassageCharLimit, terms, chunks } from './store-helpers.ts';
+import { localPassageCharLimit, terms, chunks, splitConversationState, decodeConversationRow } from './store-helpers.ts';
 export { databaseIdentity, finalizeStoppedRuntime } from './store-helpers.ts';
 export type { StoppedRuntimeIdentity, StopFinalization } from './store-helpers.ts';
 
@@ -25,11 +25,13 @@ const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 export class KnowledgeStore {
   private db: DatabaseSync;
   private filename: string;
+  private readonlyMode: boolean;
   private messageLedgerCap: number;
   readonly memory: SessionMemory;
 
   constructor(filename: string, options: { readonly?: boolean; messageLedgerCap?: number; admissionCap?: number; operationCap?: number } = {}) {
     this.filename = filename;
+    this.readonlyMode = options.readonly ?? false;
     this.messageLedgerCap = Math.max(1, Math.trunc(options.messageLedgerCap ?? 20_000));
     if (options.readonly && !existsSync(filename)) throw new Error('Database not found');
     this.db = new DatabaseSync(filename, options.readonly ? { readOnly: true } : {});
@@ -52,6 +54,12 @@ export class KnowledgeStore {
         if (!diagnosticColumns.has('send_diagnostic_json')) this.db.exec('ALTER TABLE message_diagnostics ADD COLUMN send_diagnostic_json TEXT');
         if (!diagnosticColumns.has('failure_json')) this.db.exec('ALTER TABLE message_diagnostics ADD COLUMN failure_json TEXT');
         if (!diagnosticColumns.has('page_failures_json')) this.db.exec('ALTER TABLE message_diagnostics ADD COLUMN page_failures_json TEXT');
+        const convColumns = new Set(this.db.prepare('PRAGMA table_info(conversations)').all().map(row => row.name));
+        if (!convColumns.has('prompt_epoch')) {
+          this.db.exec('ALTER TABLE conversations ADD COLUMN prompt_epoch TEXT');
+          this.db.exec("UPDATE conversations SET prompt_epoch=json_extract(value,'$.promptEpoch'),value=json_remove(value,'$.promptEpoch') WHERE json_type(value,'$.promptEpoch') IS NOT NULL");
+        }
+        if (!convColumns.has('conversation_seq')) this.db.exec('ALTER TABLE conversations ADD COLUMN conversation_seq INTEGER NOT NULL DEFAULT 0');
       }
       this.memory = new SessionMemory(this.db, options);
     } catch (error) {
@@ -273,17 +281,28 @@ export class KnowledgeStore {
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
 
+  private hasConvColumn(name: string): boolean {
+    return this.db.prepare('PRAGMA table_info(conversations)').all().some(row => row.name === name);
+  }
+
   readConversation(key: string, now = Date.now()): ConversationState {
-    this.db.prepare('DELETE FROM conversations WHERE updated_at<=?').run(now - CONVERSATION_TTL_MS);
-    const row = this.db.prepare('SELECT value FROM conversations WHERE key=?').get(key);
-    if (!row) return { history: [] };
-    try { return conversationSchema.parse(JSON.parse(String(row.value))); }
-    catch { this.db.prepare('DELETE FROM conversations WHERE key=?').run(key); return { history: [] }; }
+    if (!this.readonlyMode) this.db.prepare('DELETE FROM conversations WHERE updated_at<=?').run(now - CONVERSATION_TTL_MS);
+    const selectEpoch = this.hasConvColumn('prompt_epoch');
+    const row = this.db.prepare(selectEpoch ? 'SELECT value,updated_at,prompt_epoch FROM conversations WHERE key=?' : 'SELECT value,updated_at FROM conversations WHERE key=?').get(key);
+    if (!row || Number(row.updated_at) <= now - CONVERSATION_TTL_MS) return { history: [] };
+    try { return decodeConversationRow(row, now); }
+    catch { if (!this.readonlyMode) this.db.prepare('DELETE FROM conversations WHERE key=?').run(key); return { history: [] }; }
   }
 
   observeConversation(key: string): ConversationState {
-    const row = this.db.prepare('SELECT value FROM conversations WHERE key=?').get(key);
-    return row ? conversationSchema.parse(JSON.parse(String(row.value))) : { history: [] };
+    const selectEpoch = this.hasConvColumn('prompt_epoch');
+    const row = this.db.prepare(selectEpoch ? 'SELECT value,prompt_epoch FROM conversations WHERE key=?' : 'SELECT value FROM conversations WHERE key=?').get(key);
+    return row ? decodeConversationRow(row) : { history: [] };
+  }
+
+  conversationSeq(key: string): number {
+    if (!this.hasConvColumn('conversation_seq')) return 0;
+    return Number(this.db.prepare('SELECT conversation_seq FROM conversations WHERE key=?').get(key)?.conversation_seq ?? 0);
   }
 
   markUncertain(question: Question, selfId: string, now = Date.now()): void {
@@ -298,13 +317,13 @@ export class KnowledgeStore {
 
   private clearUncertainConversation(key: string): void {
     const previous = this.observeConversation(key);
-    if (previous.browser) this.db.prepare('UPDATE conversations SET value=? WHERE key=?').run(JSON.stringify({ history: [], browser: previous.browser }), key);
+    if (previous.browser) this.db.prepare('UPDATE conversations SET value=?,prompt_epoch=NULL,conversation_seq=conversation_seq+1 WHERE key=?').run(JSON.stringify({ history: [], browser: previous.browser }), key);
     else this.db.prepare('DELETE FROM conversations WHERE key=?').run(key);
   }
 
   confirmSent(question: Question, selfId: string, state?: ConversationState, now = Date.now(), archive?: ArchiveReply, expectedRevision?: number, delivery?: ConfirmedHistoryReply): boolean {
     const key = conversationKey(selfId, question);
-    const value = state === undefined ? undefined : conversationSchema.parse(state);
+    const split = state === undefined ? undefined : splitConversationState(state);
     this.db.exec('BEGIN IMMEDIATE');
     try {
       if (!this.transition(question.key, 'sending', 'sent', now)) { this.db.exec('ROLLBACK'); return false; }
@@ -312,15 +331,37 @@ export class KnowledgeStore {
       if (scope) this.memory.prune(now);
       const revision = expectedRevision ?? archive?.revision;
       const current = (revision === undefined || (scope !== undefined && this.memory.revision(scope) === revision)) && (!scope || !this.memory.isStale(scope, question.key));
-      if (value && current) {
+      if (split && current) {
         this.db.prepare('DELETE FROM conversations WHERE updated_at<=?').run(now - CONVERSATION_TTL_MS);
-        if (key) this.db.prepare('INSERT INTO conversations(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').run(key, JSON.stringify(value), now);
+        if (key) this.db.prepare('INSERT INTO conversations(key,value,prompt_epoch,updated_at,conversation_seq) VALUES(?,?,?,?,1) ON CONFLICT(key) DO UPDATE SET value=excluded.value,prompt_epoch=excluded.prompt_epoch,updated_at=excluded.updated_at,conversation_seq=conversations.conversation_seq+1').run(key, split.valueJson, split.promptEpochJson, now);
         this.db.prepare('DELETE FROM conversations WHERE key IN (SELECT key FROM conversations ORDER BY updated_at DESC,key DESC LIMIT -1 OFFSET ?)').run(CONVERSATION_CAP);
       }
       const slash = asSlashCommand(question.text);
       const confirmed = delivery ?? (archive ? { text: archive.text, messageId: archive.messageId, semantic: !(slash && parseMemoryCommand(slash)), evidenceIds: archive.evidenceIds } : undefined);
       if (scope && confirmed) this.memory.settle(scope, question, confirmed.semantic ? 'confirmed-answer' : 'confirmed-notice', confirmed, now);
       this.db.prepare("DELETE FROM messages WHERE state IN ('sent','failed','uncertain') AND rowid NOT IN (SELECT rowid FROM messages ORDER BY rowid DESC LIMIT ?)").run(this.messageLedgerCap);
+      this.db.exec('COMMIT');
+      return true;
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  commitCompaction(params: {
+    key: string; scope: MemoryScope; expectedMemoryRevision: number; expectedHistoryRevision: number;
+    expectedConversationSeq: number; keptHistory: ConversationState['history']; compaction: SessionCompaction; now: number;
+  }): boolean {
+    if (this.readonlyMode) return false;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (this.memory.revision(params.scope) !== params.expectedMemoryRevision || this.memory.historyRevision(params.scope) !== params.expectedHistoryRevision) {
+        this.db.exec('ROLLBACK'); return false;
+      }
+      const row = this.db.prepare('SELECT value,updated_at,conversation_seq FROM conversations WHERE key=?').get(params.key);
+      if (!row || Number(row.conversation_seq) !== params.expectedConversationSeq || Number(row.updated_at) <= params.now - CONVERSATION_TTL_MS) {
+        this.db.exec('ROLLBACK'); return false;
+      }
+      const next = boundedConversation({ ...decodeConversationRow(row, params.now), history: params.keptHistory, compaction: params.compaction, promptEpoch: undefined });
+      const split = splitConversationState(next);
+      this.db.prepare('UPDATE conversations SET value=?,prompt_epoch=NULL,conversation_seq=conversation_seq+1 WHERE key=?').run(split.valueJson, params.key);
       this.db.exec('COMMIT');
       return true;
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }

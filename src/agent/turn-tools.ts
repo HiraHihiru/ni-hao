@@ -2,6 +2,8 @@ import { capturePort, captureRetrieve } from '../ops/turn-capture.ts';
 import { SafePublicQuery } from '../knowledge/public-web.ts';
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
 import type { UrlReadEvidence } from '../knowledge/url-reader.ts';
+import { compactionPrivateTexts } from '../memory/compaction.ts';
+import type { RecallHit } from '../memory/memory.ts';
 import { sanitizeFailure, sanitizePageFailures } from '../model/model-failure.ts';
 import { SEARCH_EXCERPT_LOCATOR } from './domain.ts';
 import type { AgentToolAction, Evidence } from './domain.ts';
@@ -141,8 +143,22 @@ function runLocalSearch(state: TurnState, action: Extract<AgentToolAction, { kin
   return {};
 }
 
+function mergeRecalledHits(existing: readonly RecallHit[], incoming: readonly RecallHit[], evidence: readonly Evidence[]): RecallHit[] {
+  const merged = new Map(existing.map(item => [item.id, item]));
+  for (const hit of incoming) {
+    if (merged.has(hit.id) || merged.size < Math.min(SEARCH_BUDGET.recalledCount, SEARCH_BUDGET.evidenceCount - evidence.length)) {
+      merged.set(hit.id, hit);
+    }
+  }
+  let used = 0;
+  const room = Math.min(SEARCH_BUDGET.recalledChars, SEARCH_BUDGET.evidenceChars - evidence.reduce((size, item) => size + item.text.length, 0));
+  return [...merged.values()].filter(hit => { used += hit.question.length + hit.reply.length; return used <= room; });
+}
+
 function runHistoryRead(state: TurnState, action: Extract<AgentToolAction, { kind: 'history-read' }>): { page?: UrlReadEvidence } {
-  if (!state.scope || !state.recalled.some(hit => hit.id === action.id) || state.historyQueries.size >= SEARCH_BUDGET.historySearches) {
+  const inRecalled = state.recalled.some(hit => hit.id === action.id);
+  const inCompaction = state.conversation.compaction?.referencedHistoryIds.includes(action.id) ?? false;
+  if (!state.scope || (!inRecalled && !inCompaction) || state.historyQueries.size >= SEARCH_BUDGET.historySearches) {
     state.lastToolResult = 'denied';
     return {};
   }
@@ -161,16 +177,27 @@ function runHistoryRead(state: TurnState, action: Extract<AgentToolAction, { kin
     () => state.store.memory.readHistory(scope, { id: action.id, offset: action.offset ?? 0 }, state.memoryNow),
   );
   if (detail.kind === 'detail' && detail.state === 'confirmed-answer' && detail.replyMessageId && detail.confirmedAt !== undefined) {
-    const previous = state.recalled.find(hit => hit.id === action.id)!;
-    state.recalled = state.recalled.map(hit => hit.id !== action.id
-      ? hit
-      : {
+    const previous = state.recalled.find(hit => hit.id === action.id);
+    const updatedHit: RecallHit = previous
+      ? {
           ...previous,
           question: detail.question.slice(0, 1000),
           reply: (detail.reply ?? '').slice(0, 2000),
           questionOffset: detail.questionOffset,
           replyOffset: detail.replyOffset,
-        });
+        }
+      : {
+          id: detail.id,
+          question: detail.question.slice(0, 1000),
+          reply: (detail.reply ?? '').slice(0, 2000),
+          confirmedAt: detail.confirmedAt,
+          messageId: detail.messageId,
+          replyMessageId: detail.replyMessageId,
+          evidenceIds: [],
+          questionOffset: detail.questionOffset,
+          replyOffset: detail.replyOffset,
+        };
+    state.recalled = mergeRecalledHits(state.recalled, [updatedHit], state.evidence);
     state.lastToolResult = 'evidence';
     state.trace('retrieval', 'ok', toolStarted, [action.id]);
   } else {
@@ -208,14 +235,7 @@ function runHistorySearch(state: TurnState, action: Extract<AgentToolAction, { k
       () => state.store.memory.search(scope, action.query, { after: action.after, before: action.before, limit: SEARCH_BUDGET.recalledCount }, state.memoryNow),
     );
     const beforeIds = new Set(state.recalled.map(item => item.id));
-    const merged = new Map(state.recalled.map(item => [item.id, item]));
-    for (const hit of hits) {
-      if (merged.size >= Math.min(SEARCH_BUDGET.recalledCount, SEARCH_BUDGET.evidenceCount - state.evidence.length)) break;
-      merged.set(hit.id, hit);
-    }
-    let used = 0;
-    const room = Math.min(SEARCH_BUDGET.recalledChars, SEARCH_BUDGET.evidenceChars - state.evidence.reduce((size, item) => size + item.text.length, 0));
-    state.recalled = [...merged.values()].filter(hit => { used += hit.question.length + hit.reply.length; return used <= room; });
+    state.recalled = mergeRecalledHits(state.recalled, hits, state.evidence);
     const newlyAdded = state.recalled.filter(item => !beforeIds.has(item.id)).length;
     const remainingHistorySearches = Math.max(0, SEARCH_BUDGET.historySearches - state.historyQueries.size);
     state.lastToolResult = hits.length ? 'evidence' : 'empty';
@@ -261,6 +281,7 @@ async function runPublicSearch(state: TurnState, action: Extract<AgentToolAction
         : [state.conversation.pending.localTask ?? '', ...state.conversation.pending.options].filter(Boolean)
       : []),
     ...taintedHistory,
+    ...compactionPrivateTexts(state.conversation.compaction),
   ];
   const plannedQuery = SafePublicQuery.planProposal(state.publicOrigin, action.query, publicContext, privateContext);
   if (!plannedQuery.ok) {

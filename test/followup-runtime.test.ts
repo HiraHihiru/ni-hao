@@ -179,7 +179,7 @@ test('conversation budgets cap confirmed rounds and evict oversized pending stat
     }
     await budgetF.app.handle(event(7, '追问上下文'));
     const replyTexts = budgetF.calls.at(-1)!.context.replies?.map(r => r.text) ?? [];
-    assert.equal(replyTexts.some(t => t.includes('用户问题0')), false);
+    assert.equal(replyTexts.some(t => t.includes('用户问题0')), true);
     assert.equal(replyTexts.some(t => t.includes('用户问题5')), true);
   } finally { budgetF.store.close(); }
 
@@ -366,5 +366,43 @@ test('legacy non-act path respects /不联网 and never invokes public supplemen
     assert.equal(res.kind, 'replied');
     assert.equal(supplementCalls, 0);
     assert.match(sent[0]!, /未联网/u);
+  } finally { store.close(); }
+});
+
+test('Phase 0: /历史 preserves active pending/history and cold-start emits archiveHint without private leaks', async () => {
+  let nowMs = 1_800_000_000_000;
+  const store = new KnowledgeStore(':memory:');
+  const calls: { q: string; prompt?: string; historyLen: number }[] = [];
+  const model: AnswerModel = {
+    promptIdentity: 'phase0-followup-v1',
+    async answer() { return { kind: 'unknown' }; },
+    async act(q, e, _s, ctx) {
+      calls.push({ q, prompt: ctx.prompt ? JSON.stringify(ctx.prompt) : undefined, historyLen: ctx.conversation?.history.length ?? 0 });
+      if (q.includes('私密代号')) {
+        if (!e.length) return { kind: 'local-search', query: 'PRIVATE_CANARY_KEY_7788' };
+        return { kind: 'answered', text: `文档说明：${e[0]!.text}`, evidenceIds: [e[0]!.id] };
+      }
+      if (q === '先问个需要澄清的问题') return { kind: 'clarify', task: 'current', text: '哪一版？', options: ['甲版', '乙版'] };
+      return { kind: 'chat', text: '好的。' };
+    },
+  };
+  const app = new Assistant({ store, model, selfId: '42', groups: new Set([group]), now: () => nowMs, transport: { async send() { return { kind: 'confirmed', messageId: `m-${nowMs}` }; } } });
+  try {
+    store.importSource(group, { key: 'priv', title: '内部备忘', kind: 'local', text: '内部私密代号是 PRIVATE_CANARY_KEY_7788。' });
+    assert.equal((await app.handle(event(1, '查一下私密代号'))).kind, 'replied');
+    assert.equal((await app.handle(event(2, '先问个需要澄清的问题'))).kind, 'replied');
+    assert.equal((await app.handle(event(3, '/历史 今天'))).kind, 'replied');
+    assert.equal((await app.handle(event(4, '2'))).kind, 'replied');
+    assert.match(calls.at(-1)!.q, /用户选择：乙版$/);
+    assert(calls.at(-1)!.historyLen >= 4);
+
+    // Cold start past CONVERSATION_TTL_MS (4h): archiveHint present, PRIVATE_CANARY absent
+    nowMs += CONVERSATION_TTL_MS + 5_000;
+    await app.handle(event(5, '之前我们聊过什么？'));
+    const coldCall = calls.at(-1)!;
+    assert.equal(coldCall.historyLen, 0);
+    assert(coldCall.prompt?.includes('archiveHint'));
+    assert.match(coldCall.prompt!, /recentArchivedCount/);
+    assert.doesNotMatch(coldCall.prompt!, /PRIVATE_CANARY_KEY_7788/);
   } finally { store.close(); }
 });

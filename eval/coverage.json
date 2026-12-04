@@ -277,6 +277,24 @@
       "scenario": [],
       "status": "partial-real-regression",
       "gap": "10 redacted real-trace regressions are tracked in eval/real-regression-v1.json; broader live group distribution and bad cases still need ongoing collection via capture-to-case.ts and casebank.ts."
+    },
+    {
+      "id": "context-engineering",
+      "static": [],
+      "devV1": [
+        "mt-ctx-01-constraint-retention-10t",
+        "mt-ctx-02-compaction-drilldown-code",
+        "mt-ctx-03-delayed-resume-warm",
+        "mt-ctx-04-delayed-resume-cold-archive",
+        "mt-ctx-05-taint-isolation-across-compaction",
+        "mt-ctx-06-grounding-no-summary-cite",
+        "mt-ctx-07-pref-and-slash-history-interleave"
+      ],
+      "holdoutV1": [],
+      "finalTestV1": [],
+      "realRegressionV1": [],
+      "scenario": [],
+      "status": "synthetic-quality-cases"
     }
   ]
 }

@@ -7,11 +7,12 @@ import { boundedConversation, conversationKey, confirmedConversation, resolveCon
 import type { AgentAction, AnswerModel, GroupScope, Question, Supplement, TraceEvent, Transport, TurnResult } from './domain.ts';
 import { KnowledgeStore } from '../knowledge/store.ts';
 import { parseGroupEvent } from '../onebot/onebot.ts';
-import { memoryScope, memorySnapshotSchema, parseMemoryCommand, renderMemoryResult } from '../memory/memory.ts';
+import { historyEntryId, memoryScope, memorySnapshotSchema, parseMemoryCommand, renderMemoryResult } from '../memory/memory.ts';
 import { modelUsageContext } from '../model/model-usage.ts';
 import { modelProgressContext } from '../model/model-progress.ts';
 import { routeHistory } from '../memory/history-browser.ts';
 import { PromptTurn } from './prompt-context.ts';
+import { CompactionRunner } from './compaction-runner.ts';
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
 import { failureReply, ModelFailureError, sanitizeFailure, sanitizePageFailures } from '../model/model-failure.ts';
 import type { FailureDetail } from '../model/model-failure.ts';
@@ -193,7 +194,7 @@ async function runAgentLoop(state: TurnState, model: AnswerModel, promptTurn?: P
   }
 }
 
-async function deliverReply(state: TurnState, transport: Transport, clockNow: () => number, capture: TurnCapture | undefined, overflow: boolean, historyReply: ReturnType<typeof routeHistory>, promptTurn?: PromptTurn): Promise<TurnResult> {
+async function deliverReply(state: TurnState, transport: Transport, clockNow: () => number, capture: TurnCapture | undefined, overflow: boolean, historyReply: ReturnType<typeof routeHistory>, promptTurn?: PromptTurn, model?: AnswerModel, compaction?: CompactionRunner): Promise<TurnResult> {
   const sendStarted = performance.now();
   if (!state.store.transition(state.question.key, 'processing', 'sending', state.memoryNow)) return { kind: 'duplicate' };
   state.trace('send', 'started', sendStarted);
@@ -206,15 +207,25 @@ async function deliverReply(state: TurnState, transport: Transport, clockNow: ()
     if (result.kind === 'confirmed') {
       state.trace('send', 'confirmed', sendStarted, [], undefined, undefined, result.diagnostic);
       const nextConversation = historyReply
-        ? boundedConversation({ history: [], ...(historyReply.browser ? { browser: historyReply.browser } : {}) })
+        ? boundedConversation({
+            history: state.conversation.history,
+            ...(state.conversation.compaction ? { compaction: state.conversation.compaction } : {}),
+            ...(state.conversation.pending ? { pending: state.conversation.pending } : {}),
+            ...(state.conversation.promptEpoch ? { promptEpoch: state.conversation.promptEpoch } : {}),
+            ...(historyReply.browser ? { browser: historyReply.browser } : {}),
+          })
         : overflow || state.pendingCapacityExceeded
-          ? boundedConversation({ history: state.conversation.history, ...(state.conversation.browser ? { browser: state.conversation.browser } : {}) })
-          : state.semantic ? confirmedConversation(state.conversation, state.effectiveText, state.text, state.pending, state.turnTainted ? 'private' : undefined) : undefined;
-      const epoch = nextConversation && promptTurn?.confirmed(state.text, nextConversation);
+          ? boundedConversation({ history: state.conversation.history, ...(state.conversation.compaction ? { compaction: state.conversation.compaction } : {}), ...(state.conversation.browser ? { browser: state.conversation.browser } : {}) })
+          : state.semantic ? confirmedConversation(state.conversation, state.effectiveText, state.text, state.pending, state.turnTainted ? 'private' : undefined, state.recalledAnswer || !state.scope ? undefined : historyEntryId(state.scope, state.question.key)) : undefined;
+      const epoch = !historyReply && !overflow && !state.pendingCapacityExceeded && state.semantic && nextConversation ? promptTurn?.confirmed(state.text, nextConversation) : undefined;
       if (nextConversation && epoch) nextConversation.promptEpoch = epoch;
       if (!state.store.confirmSent(state.question, state.selfId, nextConversation, commitTime, state.semantic && !state.recalledAnswer ? { text: state.text, messageId: result.messageId, evidenceIds: state.usedEvidenceIds, revision: state.memoryRevision } : undefined, state.memoryRevision, { text: state.text, messageId: result.messageId, semantic: state.semantic && !state.recalledAnswer, evidenceIds: state.usedEvidenceIds })) {
         state.store.markUncertain(state.question, state.selfId, capture?.body.commitTime ?? state.memoryNow);
         return { kind: 'uncertain' };
+      }
+      const sessionKey = conversationKey(state.selfId, state.question);
+      if (compaction && model && nextConversation && state.scope && sessionKey && state.semantic && !historyReply && !overflow && !state.pendingCapacityExceeded) {
+        compaction.schedulePostConfirmCompaction({ key: sessionKey, scope: state.scope, triggerQuestionKey: state.question.key, conversation: nextConversation, memoryRevision: state.memoryRevision, historyRevision: state.store.memory.historyRevision(state.scope), conversationSeq: state.store.conversationSeq(sessionKey), model, store: state.store, now: commitTime, timeZone: state.timeZone });
       }
       return { kind: 'replied', text: state.text };
     }
@@ -234,8 +245,10 @@ export class Assistant {
   private options: AssistantOptions;
   private sessions = new Map<string, Promise<TurnResult>>();
   private senderWindows = new Map<string, number[]>();
+  private compaction = new CompactionRunner();
 
   constructor(options: AssistantOptions) { this.options = options; }
+  drainBackground(): Promise<void> { return this.compaction.drain(); }
   private clockNow(): number { return this.options.now?.() ?? Date.now(); }
 
   private allowSender(question: Question, now: number): boolean {
@@ -328,8 +341,15 @@ export class Assistant {
     }
     if (capture) { const session = conversationKey(this.options.selfId, question); capture.body.conversation = structuredClone(session ? store.readConversation(session, memoryNow) : { history: [] }); }
     const ingress = resolveCommandIngress(store, this.options.selfId, question, scope, memoryNow);
-    const { conversation, resolvedConversation, effectiveText, historyReply, webDirective } = ingress;
-    const promptTurn = model.promptIdentity && model.act ? new PromptTurn({ format: model.promptIdentity, revision: ingress.memoryRevision, key: question.key, question: resolvedConversation.localQuestion, preferences: ingress.preferences, conversation }) : undefined;
+    const sessionKey = conversationKey(this.options.selfId, question);
+    if (capture && sessionKey) capture.body.conversationSeqBefore = store.conversationSeq(sessionKey);
+    const conversation = !ingress.commandHandled && scope && sessionKey
+      ? await this.compaction.maybeCompactBeforeTurn({ key: sessionKey, scope, conversation: ingress.conversation, memoryRevision: ingress.memoryRevision, historyRevision: store.memory.historyRevision(scope), conversationSeq: store.conversationSeq(sessionKey), model, store, now: memoryNow, timeZone: this.options.timeZone, signal })
+      : ingress.conversation;
+    const { resolvedConversation, effectiveText, historyReply, webDirective } = ingress;
+    const archiveHint = conversation.history.length === 0 && !conversation.compaction && scope ? store.memory.archiveHint(scope, memoryNow) : undefined;
+    if (capture && archiveHint) capture.body.archiveHint = archiveHint;
+    const promptTurn = model.promptIdentity && model.act ? new PromptTurn({ format: model.promptIdentity, revision: ingress.memoryRevision, key: question.key, question: resolvedConversation.localQuestion, preferences: ingress.preferences, conversation, ...(archiveHint ? { archiveHint } : {}) }) : undefined;
     const deadlineSignal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(this.options.turnTimeoutMs ?? SEARCH_BUDGET.turnMs)]);
     const state = createTurnState({
       selfId: this.options.selfId, store, supplement, urlReader: this.options.urlReader, timeZone: this.options.timeZone,
@@ -362,6 +382,8 @@ export class Assistant {
       store.transition(question.key, 'processing', 'failed', memoryNow);
       return { kind: 'failed' };
     }
-    return deliverReply(state, transport, () => this.clockNow(), capture, resolvedConversation.overflow, historyReply, promptTurn);
+    const delivered = await deliverReply(state, transport, () => this.clockNow(), capture, resolvedConversation.overflow, historyReply, promptTurn, model, this.compaction);
+    if (capture && sessionKey) capture.body.conversationSeqAfter = store.conversationSeq(sessionKey);
+    return delivered;
   }
 }

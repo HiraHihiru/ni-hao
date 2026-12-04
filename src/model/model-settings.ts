@@ -14,6 +14,9 @@ export interface ModelConfig {
 
 export const DEFAULT_MODEL_TIMEOUT_MS = 45000;
 export const MAIN_REQUEST_LIMITS = { maxOutputTokens: 1800, maxRetries: 0 } as const;
+export const COMPACTION_REQUEST_LIMITS = { maxOutputTokens: 900, maxRetries: 0 } as const;
+export const COMPACTION_ASYNC_TIMEOUT_MS = 15_000;
+export const COMPACTION_SYNC_TIMEOUT_MS = 8_000;
 export const STREAM_REQUEST_LIMITS = { streamRetries: 0 } as const;
 export const NATIVE_REQUEST_OPTIONS = { parallelToolCalls: false } as const;
 

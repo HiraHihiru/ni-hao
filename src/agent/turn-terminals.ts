@@ -65,13 +65,14 @@ function handleChatOrClarify(
     const keepOffline = state.optionsPublicWeb === 'forbidden'
       || state.webDirectivePublicWeb === 'forbidden'
       || (current.task === 'pending' && state.conversation.pending?.publicWeb === 'forbidden');
-    const clarifyTainted = state.publicWebForbidden || ((state.resolvedConversation.selected || current.task === 'pending') && state.carriedPendingTaint) || loadedPrivateContext(state);
+    const compactionTainted = state.conversation.compaction?.taint === 'private';
+    const clarifyTainted = state.publicWebForbidden || ((state.resolvedConversation.selected || current.task === 'pending') && state.carriedPendingTaint) || loadedPrivateContext(state) || compactionTainted;
     state.pending = clarificationPending(state.effectiveText, state.conversation, state.resolvedConversation, {
       ...current,
       text: body.slice(0, 500),
       ...(keepOffline ? { publicWeb: 'forbidden' as const } : {}),
       ...(clarifyTainted ? { taint: 'private' as const } : {}),
-    });
+    }, state.memoryNow);
     if (!state.pending) {
       state.pendingCapacityExceeded = true;
       state.text = '澄清内容已超过短会话容量，请重新完整说明问题和已选条件。';
@@ -82,7 +83,7 @@ function handleChatOrClarify(
     state.text = renderClarify(body, current.options);
     state.turnTainted = clarifyTainted;
   } else {
-    state.turnTainted = state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || loadedPrivateContext(state);
+    state.turnTainted = state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || loadedPrivateContext(state) || state.conversation.compaction?.taint === 'private';
   }
   state.semantic = true;
   state.finished = true;
@@ -162,7 +163,7 @@ function handleUnknownOrNeedMore(
           : unknownNotice(state.effectiveText, state.toolsUsed.includes('local-search'));
   }
   state.semantic = !state.publicSearchFailed && !state.historySearchFailed && !state.publicSearchDenied;
-  state.turnTainted = state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || loadedPrivateContext(state);
+  state.turnTainted = state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || loadedPrivateContext(state) || state.conversation.compaction?.taint === 'private';
   outcome({
     semantic: state.semantic ? 'unknown' : 'failed',
     delivery: 'not-attempted',
@@ -202,13 +203,14 @@ function handleContextual(
   } else {
     state.text = formatReplyText(action.text, action.format);
     state.semantic = true;
+    const compactionTainted = state.conversation.compaction?.taint === 'private';
     state.turnTainted = action.basis === 'preferences'
       ? true
       : action.basis === 'self'
-        ? state.sourceListFetched || state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || loadedPrivateContext(state)
+        ? state.sourceListFetched || state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || loadedPrivateContext(state) || compactionTainted
         : action.basis === 'conversation'
-          ? state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || discussedReply?.taint === 'private'
-          : state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || loadedPrivateContext(state);
+          ? state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || discussedReply?.taint === 'private' || compactionTainted
+          : state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || loadedPrivateContext(state) || compactionTainted;
     outcome({ semantic: 'chat', delivery: 'not-attempted', reason: 'complete' });
   }
   state.finished = true;

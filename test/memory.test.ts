@@ -10,7 +10,7 @@ import { groupScope } from '../src/agent/domain.ts';
 import type { AgentContext, AnswerModel, Question, SendResult } from '../src/agent/domain.ts';
 import { asSlashCommand } from '../src/boundary/slash-command.ts';
 import { MEMORY_TTL_MS, memoryScope, memorySnapshotSchema, parseMemoryCommand, type MemoryScope } from '../src/memory/memory.ts';
-import { conversationKey } from '../src/memory/conversation.ts';
+import { CONVERSATION_TTL_MS, PENDING_TTL_MS, conversationKey } from '../src/memory/conversation.ts';
 import { historyDetailSchema, historyPageSchema } from '../src/memory/history-types.ts';
 import { SEARCH_BUDGET } from '../src/knowledge/search-budget.ts';
 import { OpenAIModel } from '../src/model/model.ts';
@@ -162,14 +162,17 @@ test('retention caps, snapshot/restore roundtrip, and readonly legacy opens', t 
     interactions: Array.from({ length: 200 }, (_, i) => ({ id: `m-r-${i}`, question: `query ${i}`, reply: 'reply', confirmedAt: now + i, messageId: `r-${i}`, replyMessageId: `rr-${i}`, evidenceIds: [], revision: 0 })),
   });
   assert.equal(f.store.memory.snapshot(owner).interactions.length, 200);
-  const q = question('conv', 'pending'); assert(f.store.claim(q, now + 200)); assert(f.store.transition(q.key, 'processing', 'sending', now + 200));
-  assert(f.store.confirmSent(q, '42', { history: [{ role: 'assistant', text: 'expired' }] }, now + 201));
+  const activeNow = now + 201 + MEMORY_TTL_MS - 1000;
+  const q = question('conv', 'pending'); assert(f.store.claim(q, activeNow)); assert(f.store.transition(q.key, 'processing', 'sending', activeNow));
+  assert(f.store.confirmSent(q, '42', { history: [{ role: 'assistant', text: 'active-turn' }] }, activeNow));
   const rev = f.store.memory.revision(owner);
+  const histRev = f.store.memory.historyRevision(owner);
   assert(f.store.observeConversation(convKey(owner)).history.length > 0);
   f.store.memory.prune(now + 201 + MEMORY_TTL_MS);
   assert.equal(f.store.memory.snapshot(owner).interactions.length, 0);
-  assert(f.store.memory.revision(owner) > rev);
-  assert.deepEqual(f.store.observeConversation(convKey(owner)), { history: [] });
+  assert.equal(f.store.memory.revision(owner), rev);
+  assert(f.store.memory.historyRevision(owner) > histRev);
+  assert.equal(f.store.observeConversation(convKey(owner)).history[0]?.text, 'active-turn');
 
   const scratch = dbFixture(t);
   const c = question('create', '记住，capture preference'); assert(f.store.claim(c, now));
@@ -371,4 +374,66 @@ test('model history-read prompt handle validation and context-search budget reco
   const lastWireBody = capturedBodies.at(-1)!;
   assert.match(lastWireBody, /local-search/);
   assert.match(lastWireBody, /empty/);
+});
+
+test('Phase 0: preference mutation refreshes base without wiping history/pending, and split TTL expires pending before history', async () => {
+  const store = new KnowledgeStore(':memory:');
+  let nowMs = 1_800_000_000_000;
+  const seenPrompts: string[] = [];
+  const seenQuestions: string[] = [];
+  const seenHistoryCounts: number[] = [];
+  let turn = 0;
+  const model: AnswerModel = {
+    promptIdentity: 'phase0-test-v1',
+    async answer() { return { kind: 'unknown' }; },
+    async act(q, _e, _s, context) {
+      turn++;
+      seenQuestions.push(q);
+      seenHistoryCounts.push(context.conversation?.history.length ?? 0);
+      seenPrompts.push(JSON.stringify(context.prompt ?? {}));
+      if (turn === 1) return { kind: 'clarify', task: 'current', text: '哪个环境？', options: ['测试环境', '生产环境'] };
+      return { kind: 'chat', text: '已确认。' };
+    },
+  };
+  const app = new Assistant({ store, model, groups: new Set([group]), selfId: '42', now: () => nowMs, transport: { async send() { return { kind: 'confirmed', messageId: `m-${nowMs}` }; } } });
+  try {
+    await app.handle(event(1, '帮我查一下部署步骤'));
+    await app.handle(event(2, '/偏好 新建 回答要简短'));
+    await app.handle(event(3, '2'));
+    assert.match(seenQuestions[1]!, /生产环境/);
+    assert(seenHistoryCounts[1]! >= 2);
+    assert.match(seenPrompts[1]!, /回答要简短/);
+
+    await app.handle(event(4, '再开一个澄清'));
+    turn = 0;
+    const splitModelApp = new Assistant({
+      store,
+      groups: new Set([group]),
+      selfId: '42',
+      now: () => nowMs,
+      transport: { async send() { return { kind: 'confirmed', messageId: `s-${nowMs}` }; } },
+      model: {
+        promptIdentity: 'phase0-test-v1',
+        async answer() { return { kind: 'unknown' }; },
+        async act(q, _e, _s, context) {
+          seenQuestions.push(q);
+          seenHistoryCounts.push(context.conversation?.history.length ?? 0);
+          return { kind: 'chat', text: '继续。' };
+        },
+      },
+    });
+    await splitModelApp.handle(event(5, '普通提问', 7));
+    assert(seenHistoryCounts.at(-1)! >= 4);
+
+    // Advance past PENDING_TTL_MS (20m) but within CONVERSATION_TTL_MS (4h)
+    nowMs += PENDING_TTL_MS + 1000;
+    await splitModelApp.handle(event(6, '2'));
+    assert.equal(seenQuestions.at(-1), '2');
+    assert(seenHistoryCounts.at(-1)! >= 4);
+
+    // Advance past CONVERSATION_TTL_MS (4h)
+    nowMs += CONVERSATION_TTL_MS + 1000;
+    await splitModelApp.handle(event(7, '超时后新问'));
+    assert.equal(seenHistoryCounts.at(-1), 0);
+  } finally { store.close(); }
 });

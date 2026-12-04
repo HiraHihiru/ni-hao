@@ -113,7 +113,11 @@ export function normalizeAgentActionDetailed(value: unknown, evidence: readonly 
   const turn = context.prompt.turn;
   if (answer.kind === 'history-read') {
     const item = context.recalled?.find(hit => promptHandle(turn, hit.id) === answer.id);
-    return item ? { action: { ...answer, id: item.id } } : invalid('Invalid history_read id: must match a current-turn handle from control.historyIds (keep turn prefix).');
+    const compactionId = context.conversation?.compaction?.referencedHistoryIds.find(id => promptHandle(turn, id) === answer.id);
+    const matched = item?.id ?? compactionId;
+    return matched
+      ? { action: { ...answer, id: matched } }
+      : invalid('Invalid history_read id: must match a current-turn handle from control.historyIds or control.compactionHistoryIds (keep turn prefix).');
   }
   if (answer.kind !== 'answered' && answer.kind !== 'recalled') return { action: answer };
   const current = answer.kind === 'answered' ? evidence : context.recalled ?? [];

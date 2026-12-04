@@ -5,6 +5,8 @@ import { generateText, Output, type ModelMessage } from 'ai';
 import { z } from 'zod';
 import type { AgentAction, AgentAnswerModel, AgentContext, Evidence, ModelResult } from '../agent/domain.ts';
 import { PROMPT_FORMAT } from '../agent/prompt-context.ts';
+import type { CompactionRequest, SessionCompactionDraft } from '../memory/compaction.ts';
+import { runCommandCodeCompaction } from './model-compaction.ts';
 import { observe, sdkTelemetry } from '../ops/turn-capture.ts';
 import { ModelFailureError, extractSafeHttpErrorMeta } from './model-failure.ts';
 import { boundedJson, classifyFormatFailure, groundedMessages, normalizeModelJson, readSafeErrorBody } from './model-helpers.ts';
@@ -69,6 +71,10 @@ export class CommandCodeModel implements AgentAnswerModel {
 
   async answer(question: string, evidence: readonly Evidence[], signal?: AbortSignal): Promise<ModelResult> {
     return await this.requestModel(question, evidence, false, 0, undefined, signal) as ModelResult;
+  }
+
+  async compactConversation(request: CompactionRequest, signal?: AbortSignal): Promise<SessionCompactionDraft> {
+    return await runCommandCodeCompaction(this.model, this.config, request, signal);
   }
 
   async act(question: string, evidence: readonly Evidence[], step: number, context: AgentContext, signal?: AbortSignal): Promise<AgentAction> {

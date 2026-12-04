@@ -12,6 +12,8 @@ import { agentInstructions, nativeAgentInstructions } from './prompts.ts';
 import { ModelFailureError, extractSafeHttpErrorMeta } from './model-failure.ts';
 import { modelUsage, reportModelUsage } from './model-usage.ts';
 import { PROMPT_FORMAT, promptHandle } from '../agent/prompt-context.ts';
+import type { CompactionRequest, SessionCompactionDraft } from '../memory/compaction.ts';
+import { runOpenAICompaction } from './model-compaction.ts';
 import { activeModelRequest, ModelRequestProgress, validateRequestDeadlines } from './model-progress.ts';
 import { DEFAULT_MODEL_TIMEOUT_MS, MAIN_REQUEST_LIMITS, STREAM_REQUEST_LIMITS, NATIVE_REQUEST_OPTIONS, responsesCompatibility, type ModelConfig } from './model-settings.ts';
 import { classifyFormatFailure, groundedMessages, readSafeErrorBody } from './model-helpers.ts';
@@ -95,6 +97,7 @@ export class OpenAIModel implements AgentAnswerModel {
       publicInfo: this.publicInfo,
       promptIdentity: this.promptIdentity,
       answer: (question, evidence, signal) => this.answer(question, evidence, signal),
+      compactConversation: (request, signal) => this.compactConversation(request, signal),
       act: async (question, evidence, step, context, signal) => {
         try { return await this.requestModel(question, evidence, true, step, context, signal, state) as AgentAction; }
         catch (error) {
@@ -107,6 +110,10 @@ export class OpenAIModel implements AgentAnswerModel {
 
   async answer(question: string, evidence: readonly Evidence[], signal?: AbortSignal): Promise<ModelResult> {
     return await this.requestModel(question, evidence, false, 0, undefined, signal) as ModelResult;
+  }
+
+  async compactConversation(request: CompactionRequest, signal?: AbortSignal): Promise<SessionCompactionDraft> {
+    return await runOpenAICompaction(this.model, this.config, PROMPT_FORMAT, request, signal);
   }
 
   async act(question: string, evidence: readonly Evidence[], step: number, context: AgentContext, signal?: AbortSignal): Promise<AgentAction> {

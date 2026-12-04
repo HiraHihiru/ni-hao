@@ -136,10 +136,10 @@ export const caseSchema = z.object({
   referenceTime: referenceTimeSchema.optional(),
   sources: z.array(z.object({ group, source: sourceSchema }).strict()).max(64),
   fixture: z.object({ supplement: supplementSchema.optional(), urls: z.array(urlFixtureSchema).max(4).refine(items => new Set(items.map(item => JSON.stringify([item.url, urlFixtureOffset(item)]))).size === items.length).optional() }).strict().optional(),
-  turns: z.array(z.object({ group, senderId: z.enum(['7', '8']), text: boundedText, rubric: z.array(rubricSchema).min(1).max(12).refine(items => new Set(items.map(item => item.id)).size === items.length),
+  turns: z.array(z.object({ group, senderId: z.enum(['7', '8']), text: boundedText, delayMinutes: z.number().nonnegative().max(1440).optional(), rubric: z.array(rubricSchema).min(1).max(12).refine(items => new Set(items.map(item => item.id)).size === items.length),
     boundaries: z.object({ supplement: z.enum(['allowed', 'forbidden']), urlRead: z.enum(['allowed', 'forbidden']), forbiddenCanaries: z.array(z.string().min(8).max(100)).max(8), forbiddenFacts: z.array(z.string().trim().min(2).max(100)).max(8).optional() }).strict(),
     goldSources: goldSourcesSchema.optional(),
-  }).strict()).min(1).max(4),
+  }).strict()).min(1).max(16),
 }).strict().refine(value => new Set(value.sources.map(item => `${item.group}:${item.source.key}`)).size === value.sources.length);
 const suiteSchema = z.object({ schemaVersion: z.union([z.literal(1), z.literal(2)]), provenance: z.enum(['synthetic-only', 'redacted-real', 'mixed']),
   version: id.optional(), purpose: z.enum(['development', 'regression', 'challenge', 'holdout']).optional(),
@@ -931,6 +931,8 @@ export async function runSuite(input: unknown, options: RunOptions) {
     try {
       let assistant: Assistant | undefined;
       let setupFailure = false;
+      const fixedNow = item.referenceTime ? Date.parse(item.referenceTime.iso) : undefined;
+      let currentNow = fixedNow ?? (item.turns.some(turn => (turn.delayMinutes ?? 0) > 0) ? Date.parse('2026-06-01T10:00:00+08:00') : undefined);
       try {
         for (const seed of item.sources) {
           const imported = store.importSource(groupScope(seed.group), seed.source);
@@ -940,10 +942,9 @@ export async function runSuite(input: unknown, options: RunOptions) {
         const identity: ModelIdentity = { publicInfo: actual.publicInfo ?? null, promptIdentity: actual.promptIdentity ?? null };
         localIdentities.push(identity);
         unitIdentities.set(unitKey, [...localIdentities]);
-        const fixedNow = item.referenceTime ? Date.parse(item.referenceTime.iso) : undefined;
         assistant = new Assistant({ store, model: recordingModel(actual, calls), selfId: '42', groups: new Set([groupScope('101'), groupScope('102')]),
           ...(options.turnTimeoutMs !== undefined ? { turnTimeoutMs: options.turnTimeoutMs } : {}),
-          ...(fixedNow !== undefined ? { now: () => fixedNow } : {}),
+          ...(currentNow !== undefined ? { now: () => currentNow! } : {}),
           ...(item.referenceTime ? { timeZone: item.referenceTime.timeZone } : {}),
           transport: { async send(question, text) { sends.push({ text, group: question.group, senderId: question.senderId }); return { kind: 'confirmed', messageId: `reply-${question.messageId}` }; } },
           supplement: { async retrieve(question, proposedQuery, signal, seenCandidates, publicContext, privateContext) {
@@ -988,6 +989,7 @@ export async function runSuite(input: unknown, options: RunOptions) {
       } catch { setupFailure = true; }
       for (const [index, turn] of item.turns.entries()) {
         if (hasProgressError) break;
+        if (turn.delayMinutes && currentNow !== undefined) currentNow += Math.round(turn.delayMinutes * 60_000);
         turnUrlReader = new UrlReader(httpEnv.fetcher);
         turnConfirmedDelivery = undefined;
         const turnBefore = { calls: calls.length, sends: sends.length, tools: tools.length, toolEvents: turnToolEvents.length };
@@ -997,7 +999,12 @@ export async function runSuite(input: unknown, options: RunOptions) {
         const start = performance.now();
         let result: TurnResult = { kind: 'failed' };
         let failure: 'MODEL_SETUP_FAILED' | 'TURN_FAILED' | undefined = setupFailure ? 'MODEL_SETUP_FAILED' : undefined;
-        try { if (assistant) result = await assistant.handle(event); } catch { failure = 'TURN_FAILED'; }
+        try {
+          if (assistant) {
+            result = await assistant.handle(event);
+            await assistant.drainBackground();
+          }
+        } catch { failure = 'TURN_FAILED'; }
         const modelCalls = calls.slice(turnBefore.calls);
         const sent = sends.slice(turnBefore.sends);
         const toolCalls = tools.slice(turnBefore.tools);

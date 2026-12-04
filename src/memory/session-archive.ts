@@ -240,7 +240,7 @@ export class SessionArchiveStore {
     this.db.prepare('DELETE FROM session_summaries WHERE scope=?').run(scopeKey(scope));
   }
 
-  deleteReferencing(scope: MemoryScope, historyId: string): void {
+  private deleteReferencing(scope: MemoryScope, historyId: string): void {
     if (this.readonlyMode || !this.hasTable()) return;
     const key = scopeKey(scope);
     const rows = this.db.prepare('SELECT id,value FROM session_summaries WHERE scope=?').all(key);
@@ -252,19 +252,105 @@ export class SessionArchiveStore {
     }
   }
 
+  deleteHistoryCascade(scope: MemoryScope, rootId: string): Array<Record<string, SQLOutputValue>> {
+    if (this.readonlyMode) return [];
+    const key = scopeKey(scope);
+    const rows = this.db.prepare('SELECT scope,id,operation_id,evidence_ids FROM history_entries WHERE scope=?').all(key);
+    const byId = new Map<string, Record<string, SQLOutputValue>>();
+    const derivedBySource = new Map<string, string[]>();
+    for (const row of rows) {
+      const id = String(row.id);
+      byId.set(id, row);
+      for (const target of parseRecallTargets(row.evidence_ids)) {
+        const list = derivedBySource.get(target) ?? [];
+        list.push(id);
+        derivedBySource.set(target, list);
+      }
+    }
+    if (!byId.has(rootId)) return [];
+    const queue = [rootId];
+    const visited = new Set<string>(queue);
+    while (queue.length) {
+      const current = queue.shift()!;
+      for (const childId of derivedBySource.get(current) ?? []) {
+        if (visited.has(childId)) continue;
+        visited.add(childId);
+        queue.push(childId);
+      }
+    }
+    const deleted: Array<Record<string, SQLOutputValue>> = [];
+    for (const id of visited) {
+      this.db.prepare('DELETE FROM history_entries WHERE scope=? AND id=?').run(key, id);
+      this.deleteReferencing(scope, id);
+      const entry = byId.get(id);
+      if (entry) deleted.push(entry);
+    }
+    return deleted;
+  }
+
   prune(now = Date.now()): void {
     if (this.readonlyMode || !this.hasTable()) return;
     this.db.prepare(`DELETE FROM session_summaries WHERE archived_at<=? OR id IN (SELECT id FROM (SELECT id,row_number() OVER(PARTITION BY scope ORDER BY archived_at DESC,id DESC) AS position FROM session_summaries) WHERE position>?)`).run(now - MEMORY_TTL_MS, ARCHIVE_SCOPE_CAP);
   }
 }
 
-function isRecalledRow(row: Record<string, SQLOutputValue>): boolean {
+function parseRecallTargets(evidenceIdsJson: SQLOutputValue | undefined): string[] {
   try {
-    const ids = JSON.parse(String(row.evidence_ids ?? '[]'));
-    return Array.isArray(ids) && ids.some(id => typeof id === 'string' && id.startsWith('recall:'));
+    const parsed = JSON.parse(String(evidenceIdsJson ?? '[]'));
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is string => typeof item === 'string' && item.startsWith('recall:'))
+      .map(item => item.slice('recall:'.length))
+      .filter(Boolean);
   } catch {
-    return false;
+    return [];
   }
+}
+
+function dedupeByRecallLineage(rows: readonly Record<string, SQLOutputValue>[], limit: number): Record<string, SQLOutputValue>[] {
+  const parentById = new Map<string, string>();
+  for (const row of rows) {
+    const targets = parseRecallTargets(row.evidence_ids);
+    if (targets.length === 1) parentById.set(String(row.id), targets[0]!);
+  }
+  const resolveRoot = (id: string) => {
+    let cur = id;
+    const seen = new Set<string>([cur]);
+    for (let hop = 0; hop < 8; hop++) {
+      const next = parentById.get(cur);
+      if (!next || seen.has(next)) break;
+      seen.add(next);
+      cur = next;
+    }
+    return cur;
+  };
+  const lineageKey = (row: Record<string, SQLOutputValue>) => {
+    const targets = parseRecallTargets(row.evidence_ids);
+    if (!targets.length) return String(row.id);
+    return targets.length === 1 ? resolveRoot(targets[0]!) : `multi:${targets.map(resolveRoot).sort().join(',')}`;
+  };
+
+  const selected: Record<string, SQLOutputValue>[] = [];
+  const seenPrimary = new Set<string>();
+  const overflow: Array<{ key: string; row: Record<string, SQLOutputValue> }> = [];
+  for (const row of rows) {
+    const key = lineageKey(row);
+    if (!seenPrimary.has(key)) {
+      seenPrimary.add(key);
+      selected.push(row);
+      if (selected.length >= limit) return selected;
+    } else {
+      overflow.push({ key, row });
+    }
+  }
+  const backfilled = new Set<string>();
+  for (const item of overflow) {
+    if (backfilled.has(item.key)) continue;
+    backfilled.add(item.key);
+    selected.push(item.row);
+    if (selected.length >= limit) break;
+  }
+  return selected;
 }
 
 export function hybridSearchHistoryRows(
@@ -299,5 +385,6 @@ export function hybridSearchHistoryRows(
     const id = String(row.id);
     if (!byId.has(id)) byId.set(id, row);
   }
-  return hybridRankCandidates([...byId.values()], normalized, row => `${String(row.question ?? '')}\n${String(row.reply ?? '')}`, row => ftsRanks.get(String(row.id)), row => Number(row.confirmed_at ?? 0), row => (isRecalledRow(row) ? 0.75 : 1)).slice(0, limit);
+  const ranked = hybridRankCandidates([...byId.values()], normalized, row => `${String(row.question ?? '')}\n${String(row.reply ?? '')}`, row => ftsRanks.get(String(row.id)), row => Number(row.confirmed_at ?? 0), row => (parseRecallTargets(row.evidence_ids).length > 0 ? 0.75 : 1));
+  return dedupeByRecallLineage(ranked, limit);
 }

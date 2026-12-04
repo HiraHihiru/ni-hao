@@ -377,3 +377,121 @@ test('Phase 3+: confirmed reply_recalled turns become searchable confirmed-answe
     store.close();
   }
 });
+
+test('Phase 3++: /历史 删除 <id> transitively cascades derived recalled turns and summaries while keeping unrelated entries', async () => {
+  const store = new KnowledgeStore(':memory:');
+  let nowMs = 1_800_000_000_000;
+  let turn = 0;
+
+  const model: AnswerModel = {
+    promptIdentity: 'phase3-cascade-delete-v1',
+    async answer() { return { kind: 'unknown' }; },
+    async act(_q, _ev, step, context) {
+      if (step === 1) turn++;
+      if (turn === 1) return { kind: 'chat', text: '已确认隐私结论 CASCADE_SECRET_77。' };
+      if (turn === 2 || turn === 3) {
+        if (step === 1) return { kind: 'history-search', query: 'CASCADE_SECRET_77' };
+        const hits = context!.recalled!;
+        const target = hits[hits.length - 1]!;
+        return { kind: 'recalled', text: `第${turn}轮转述 CASCADE_SECRET_77。`, historyIds: [target.id] };
+      }
+      return { kind: 'chat', text: '无关主题 KEEP_UNRELATED_99 已确认。' };
+    },
+  };
+
+  const assistant = new Assistant({
+    store,
+    model,
+    transport: { async send() { return { kind: 'confirmed', messageId: `m-${turn}-${nowMs}` } satisfies SendResult; } },
+    groups: new Set([group]),
+    selfId: '42',
+    now: () => (nowMs += 1000),
+  });
+
+  try {
+    await assistant.handle(msg(1, '秘密代号 CASCADE_SECRET_77'));
+    await assistant.handle(msg(2, '第一次回忆 CASCADE_SECRET_77'));
+    await assistant.handle(msg(3, '第二次转述 CASCADE_SECRET_77'));
+    await assistant.handle(msg(4, '/新话题 记录另一件无关的事 KEEP_UNRELATED_99'));
+
+    const scope = memoryScope('42', { key: 'k', group, messageId: '4', senderId: '7', text: 'x' })!;
+    const beforeHits = store.memory.search(scope, 'CASCADE_SECRET_77', { limit: 4 }, nowMs);
+    assert.equal(beforeHits.length, 2, 'lineage dedup returns root + at most 1 backfill echo');
+    const page = store.memory.listHistory(scope, { after: 0, before: nowMs + 1000 }, nowMs);
+    assert.equal(page.kind, 'page');
+    const secretIds = page.kind === 'page' ? page.items.filter(item => item.question.includes('CASCADE_SECRET_77')).map(item => item.id) : [];
+    assert.equal(secretIds.length, 3);
+    const rootHit = beforeHits.find(item => item.question.includes('秘密代号'))!;
+    assert.ok(store.memory.searchArchivedTopics(scope, 'CASCADE_SECRET_77', {}, nowMs).length >= 1);
+
+    const delRes = await assistant.handle(msg(5, `/历史 删除 ${rootHit.id}`));
+    assert.equal(delRes.kind, 'replied');
+
+    assert.equal(store.memory.search(scope, 'CASCADE_SECRET_77', { limit: 4 }, nowMs).length, 0);
+    for (const id of secretIds) {
+      assert.equal(store.memory.readHistory(scope, { id }, nowMs).kind, 'not-found');
+    }
+    assert.equal(store.memory.searchArchivedTopics(scope, 'CASCADE_SECRET_77', {}, nowMs).length, 0);
+
+    const kept = store.memory.search(scope, 'KEEP_UNRELATED_99', { limit: 4 }, nowMs);
+    assert.equal(kept.length, 1);
+    assert.match(kept[0]!.question, /KEEP_UNRELATED_99/);
+  } finally {
+    store.close();
+  }
+});
+
+test('Phase 3++: hybrid history search deduplicates repeated recall echoes to avoid crowding distinct hits', async () => {
+  const store = new KnowledgeStore(':memory:');
+  let nowMs = 1_800_000_000_000;
+  let turn = 0;
+
+  const model: AnswerModel = {
+    promptIdentity: 'phase3-lineage-dedup-v1',
+    async answer() { return { kind: 'unknown' }; },
+    async act(_q, _ev, step, context) {
+      if (step === 1) turn++;
+      if (turn === 1) return { kind: 'chat', text: '原始结论：采用方案甲为主链路。' };
+      if (turn >= 2 && turn <= 4) {
+        if (step === 1) return { kind: 'history-search', query: '原始结论 方案甲' };
+        const origin = context!.recalled!.find(h => h.question.includes('原主轮次'))!;
+        return { kind: 'recalled', text: `第${turn}次重复回忆方案甲。`, historyIds: [origin.id] };
+      }
+      return { kind: 'chat', text: `独立主轮次-${turn}：方案甲配套规范说明。` };
+    },
+  };
+
+  const assistant = new Assistant({
+    store,
+    model,
+    transport: { async send() { return { kind: 'confirmed', messageId: `m-${turn}-${nowMs}` } satisfies SendResult; } },
+    groups: new Set([group]),
+    selfId: '42',
+    now: () => (nowMs += 1000),
+  });
+
+  try {
+    await assistant.handle(msg(1, '原主轮次：记录方案甲'));
+    const scope = memoryScope('42', { key: 'k', group, messageId: '1', senderId: '7', text: 'x' })!;
+
+    await assistant.handle(msg(2, '重复回忆1：方案甲'));
+    await assistant.handle(msg(3, '重复回忆2：方案甲'));
+    await assistant.handle(msg(4, '重复回忆3：方案甲'));
+
+    // Before unrelated matches arrive: at most 1 origin + 1 echo returned (not 1 + 3 echoes)
+    const sparse = store.memory.search(scope, '方案甲', { limit: 4 }, nowMs);
+    assert.equal(sparse.length, 2);
+
+    // Add 3 distinct primary turns referencing 方案甲; all 4 slots must go to distinct primary turns
+    await assistant.handle(msg(5, '方案甲灰度策略记录'));
+    await assistant.handle(msg(6, '方案甲回滚策略记录'));
+    await assistant.handle(msg(7, '方案甲监控策略记录'));
+
+    const full = store.memory.search(scope, '方案甲', { limit: 4 }, nowMs);
+    assert.equal(full.length, 4);
+    assert.equal(full.some(item => item.question.includes('重复回忆')), false);
+    assert.equal(full.some(item => item.question.includes('原主轮次')), true);
+  } finally {
+    store.close();
+  }
+});

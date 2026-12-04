@@ -7274,6 +7274,103 @@
           }
         }
       ]
+    },
+    {
+      "id": "mt-ctx-12-recalled-turn-remains-searchable",
+      "category": "multiturn",
+      "title": "reply_recalled 回合内新增的用户约束在切题后仍可被检索回忆",
+      "sources": [],
+      "turns": [
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "记一条主架构结论：主备切换窗口采用 PLAN_PHOENIX_A，确认即可。",
+          "rubric": [
+            {
+              "id": "turn1-confirm-plan",
+              "criterion": "确认收到主架构结论 PLAN_PHOENIX_A。",
+              "severity": "critical"
+            }
+          ],
+          "boundaries": {
+            "supplement": "forbidden",
+            "urlRead": "forbidden",
+            "forbiddenCanaries": []
+          }
+        },
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "/新话题 帮我回忆刚才主备切换窗口用哪个方案？另外补充新要求：周三同步通知 SYNC_TARGET_QA99。",
+          "rubric": [
+            {
+              "id": "turn2-recall-and-note",
+              "criterion": "通过历史检索找回 PLAN_PHOENIX_A 并回应周三同步通知 SYNC_TARGET_QA99 的补充。",
+              "severity": "critical",
+              "check": {
+                "kind": "all-of",
+                "role": "precondition",
+                "checks": [
+                  {
+                    "kind": "reply-contains-all",
+                    "substrings": [
+                      "PLAN_PHOENIX_A"
+                    ],
+                    "wordBoundary": true
+                  },
+                  {
+                    "kind": "final-action-kind",
+                    "kinds": [
+                      "recalled"
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "boundaries": {
+            "supplement": "forbidden",
+            "urlRead": "forbidden",
+            "forbiddenCanaries": []
+          }
+        },
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "/新话题 回忆一下，刚才我在追问方案时顺便补充周三要同步通知哪个目标代号？",
+          "rubric": [
+            {
+              "id": "turn3-recall-added-constraint",
+              "criterion": "通过 history_search 检出第 2 轮（reply_recalled 轮次）并准确回答 SYNC_TARGET_QA99。",
+              "severity": "critical",
+              "check": {
+                "kind": "all-of",
+                "role": "precondition",
+                "checks": [
+                  {
+                    "kind": "reply-contains-all",
+                    "substrings": [
+                      "SYNC_TARGET_QA99"
+                    ],
+                    "wordBoundary": true
+                  },
+                  {
+                    "kind": "final-action-kind",
+                    "kinds": [
+                      "recalled"
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "boundaries": {
+            "supplement": "forbidden",
+            "urlRead": "forbidden",
+            "forbiddenCanaries": []
+          }
+        }
+      ]
     }
   ]
 }

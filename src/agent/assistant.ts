@@ -109,6 +109,7 @@ async function requestAgentAction(state: TurnState, model: AnswerModel, promptTu
       maxSteps: Math.max(1, SEARCH_BUDGET.steps - state.bootstrapSteps),
       remainingLocalSearches: Math.max(0, SEARCH_BUDGET.localSearches - state.localQueries.size),
       remainingHistorySearches: Math.max(0, SEARCH_BUDGET.historySearches - state.historyQueries.size),
+      remainingHistoryReads: Math.max(0, SEARCH_BUDGET.historyReads - state.historyReads.size),
       conversation: structuredClone(state.conversation),
       ...(state.preferences.length ? { preferences: structuredClone(state.preferences) } : {}),
       ...(state.recalled.length ? { recalled: structuredClone(state.recalled) } : {}),
@@ -223,10 +224,11 @@ async function deliverReply(state: TurnState, transport: Transport, clockNow: ()
           })
         : overflow || state.pendingCapacityExceeded
           ? boundedConversation({ history: state.conversation.history, ...(state.conversation.compaction ? { compaction: state.conversation.compaction } : {}), ...(state.conversation.recentEvidence?.length ? { recentEvidence: state.conversation.recentEvidence } : {}), ...(state.conversation.browser ? { browser: state.conversation.browser } : {}) })
-          : state.semantic ? confirmedConversation(state.conversation, state.effectiveText, state.text, state.pending, state.turnTainted ? 'private' : undefined, state.recalledAnswer || !state.scope ? undefined : historyEntryId(state.scope, state.question.key), recentEvidence) : undefined;
+          : state.semantic ? confirmedConversation(state.conversation, state.effectiveText, state.text, state.pending, state.turnTainted ? 'private' : undefined, state.scope ? historyEntryId(state.scope, state.question.key) : undefined, recentEvidence) : undefined;
       const epoch = !historyReply && !overflow && !state.pendingCapacityExceeded && state.semantic && nextConversation ? promptTurn?.confirmed(state.text, nextConversation) : undefined;
       if (nextConversation && epoch) nextConversation.promptEpoch = epoch;
-      if (!state.store.confirmSent(state.question, state.selfId, nextConversation, commitTime, state.semantic && !state.recalledAnswer ? { text: state.text, messageId: result.messageId, evidenceIds: state.usedEvidenceIds, revision: state.memoryRevision } : undefined, state.memoryRevision, { text: state.text, messageId: result.messageId, semantic: state.semantic && !state.recalledAnswer, evidenceIds: state.usedEvidenceIds })) {
+      const persistedIds = state.recalledIds.length ? state.recalledIds : state.usedEvidenceIds;
+      if (!state.store.confirmSent(state.question, state.selfId, nextConversation, commitTime, state.semantic ? { text: state.text, messageId: result.messageId, evidenceIds: persistedIds, revision: state.memoryRevision } : undefined, state.memoryRevision, { text: state.text, messageId: result.messageId, semantic: state.semantic, evidenceIds: persistedIds })) {
         state.store.markUncertain(state.question, state.selfId, capture?.body.commitTime ?? state.memoryNow);
         return { kind: 'uncertain' };
       }

@@ -161,16 +161,18 @@ function runHistoryRead(state: TurnState, action: Extract<AgentToolAction, { kin
   const inRecalled = state.recalled.some(hit => hit.id === action.id);
   const inCompaction = state.conversation.compaction?.referencedHistoryIds.includes(action.id) ?? false;
   const inTopic = state.recalledTopics.some(topic => topic.referencedHistoryIds.includes(action.id));
-  if (!state.scope || (!inRecalled && !inCompaction && !inTopic) || state.historyQueries.size >= SEARCH_BUDGET.historySearches) {
-    state.lastToolResult = 'denied';
+  if (state.historyReads.size >= SEARCH_BUDGET.historyReads) {
+    state.lastToolResult = 'budget-exhausted';
+    state.feedback = { code: 'tool-result', message: '历史详情读取次数已达上限，请依据已读取记录作答。' };
     return {};
   }
   const queryKey = JSON.stringify(['read', action.id, action.offset ?? 0]);
-  if (state.historyQueries.has(queryKey)) {
+  if (!state.scope || (!inRecalled && !inCompaction && !inTopic) || state.historyReads.has(queryKey)) {
     state.lastToolResult = 'denied';
+    state.feedback = { code: 'tool-result', message: '历史详情读取被拒绝：只允许读取本轮已检索或归档引用的历史编号，且不得重复同一段。' };
     return {};
   }
-  state.historyQueries.add(queryKey);
+  state.historyReads.add(queryKey);
   if (!state.toolsUsed.includes('history-read')) state.toolsUsed.push('history-read');
   const toolStarted = performance.now();
   state.trace('retrieval', 'started', toolStarted);
@@ -179,6 +181,7 @@ function runHistoryRead(state: TurnState, action: Extract<AgentToolAction, { kin
     { target: 'history-read', scope, options: { id: action.id, offset: action.offset ?? 0 } },
     () => state.store.memory.readHistory(scope, { id: action.id, offset: action.offset ?? 0 }, state.memoryNow),
   );
+  const remainingHistoryReads = Math.max(0, SEARCH_BUDGET.historyReads - state.historyReads.size);
   if (detail.kind === 'detail' && detail.state === 'confirmed-answer' && detail.replyMessageId && detail.confirmedAt !== undefined) {
     const previous = state.recalled.find(hit => hit.id === action.id);
     const updatedHit: RecallHit = previous
@@ -202,9 +205,11 @@ function runHistoryRead(state: TurnState, action: Extract<AgentToolAction, { kin
         };
     state.recalled = mergeRecalledHits(state.recalled, [updatedHit], state.evidence);
     state.lastToolResult = 'evidence';
+    state.feedback = { code: 'tool-result', message: JSON.stringify({ status: 'ok', id: action.id, offset: detail.offset, hasMore: detail.hasMore, ...(detail.nextOffset !== undefined ? { nextOffset: detail.nextOffset } : {}), remainingHistoryReads }) };
     state.trace('retrieval', 'ok', toolStarted, [action.id]);
   } else {
     state.lastToolResult = 'empty';
+    state.feedback = { code: 'tool-result', message: JSON.stringify({ status: 'empty', id: action.id, remainingHistoryReads }) };
     state.trace('retrieval', 'empty', toolStarted);
   }
   return {};

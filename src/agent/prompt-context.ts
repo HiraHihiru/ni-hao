@@ -66,6 +66,7 @@ type PromptExecution = Pick<
   | 'maxSteps'
   | 'remainingLocalSearches'
   | 'remainingHistorySearches'
+  | 'remainingHistoryReads'
   | 'now'
   | 'timeZone'
   | 'toolsUsed'
@@ -154,6 +155,7 @@ export class PromptTurn {
       ...(execution.maxSteps !== undefined ? { maxSteps: execution.maxSteps } : {}),
       ...(execution.remainingLocalSearches !== undefined ? { remainingLocalSearches: execution.remainingLocalSearches } : {}),
       ...(execution.remainingHistorySearches !== undefined ? { remainingHistorySearches: execution.remainingHistorySearches } : {}),
+      ...(execution.remainingHistoryReads !== undefined ? { remainingHistoryReads: execution.remainingHistoryReads } : {}),
       ...timing,
       toolsUsed: [...execution.toolsUsed],
       lastToolResult: execution.lastToolResult,

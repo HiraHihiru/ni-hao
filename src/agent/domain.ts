@@ -85,6 +85,7 @@ export interface AgentContext {
   maxSteps?: number;
   remainingLocalSearches?: number;
   remainingHistorySearches?: number;
+  remainingHistoryReads?: number;
   now?: number;
   timeZone?: string;
   prompt?: import('./prompt-context.ts').PromptRequest;

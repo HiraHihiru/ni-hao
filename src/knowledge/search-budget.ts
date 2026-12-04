@@ -2,6 +2,7 @@ export const SEARCH_BUDGET = Object.freeze({
   steps: 8,
   localSearches: 3,
   historySearches: 2,
+  historyReads: 4,
   recalledCount: 4,
   recalledChars: 12000,
   turnMs: 120_000,

@@ -128,6 +128,7 @@ export function hybridRankCandidates<T>(
   getText: (item: T) => string,
   getFtsRank: (item: T) => number | undefined,
   getTime: (item: T) => number,
+  getWeight: (item: T) => number = () => 1,
 ): T[] {
   const normalized = query.trim();
   if (!normalized) return [...items].sort((a, b) => getTime(b) - getTime(a));
@@ -138,7 +139,7 @@ export function hybridRankCandidates<T>(
     const cos = cosineScore(queryBag, ngramBag(text));
     const exact = text.toLocaleLowerCase().includes(lowerQuery);
     const ftsRank = getFtsRank(item);
-    return { item, cos, exact, ftsRank, time: getTime(item) };
+    return { item, cos, exact, ftsRank, time: getTime(item), weight: getWeight(item) };
   }).filter(entry => entry.ftsRank !== undefined || entry.cos > 0 || entry.exact);
 
   const byFts = [...scored].filter(e => e.ftsRank !== undefined).sort((a, b) => a.ftsRank! - b.ftsRank!);
@@ -150,8 +151,8 @@ export function hybridRankCandidates<T>(
     .map(entry => {
       const f = ftsIdx.get(entry.item);
       const c = cosIdx.get(entry.item);
-      const rrf = (f !== undefined ? 1 / (60 + f) : 0) + (c !== undefined ? 1 / (60 + c) : 0) + (entry.exact ? 0.02 : 0);
-      return { item: entry.item, rrf, time: entry.time };
+      const base = (f !== undefined ? 1 / (60 + f) : 0) + (c !== undefined ? 1 / (60 + c) : 0) + (entry.exact ? 0.02 : 0);
+      return { item: entry.item, rrf: base * entry.weight, time: entry.time };
     })
     .sort((a, b) => (b.rrf - a.rrf) || (b.time - a.time))
     .map(entry => entry.item);
@@ -257,6 +258,15 @@ export class SessionArchiveStore {
   }
 }
 
+function isRecalledRow(row: Record<string, SQLOutputValue>): boolean {
+  try {
+    const ids = JSON.parse(String(row.evidence_ids ?? '[]'));
+    return Array.isArray(ids) && ids.some(id => typeof id === 'string' && id.startsWith('recall:'));
+  } catch {
+    return false;
+  }
+}
+
 export function hybridSearchHistoryRows(
   db: DatabaseSync,
   hasHistory: boolean,
@@ -289,5 +299,5 @@ export function hybridSearchHistoryRows(
     const id = String(row.id);
     if (!byId.has(id)) byId.set(id, row);
   }
-  return hybridRankCandidates([...byId.values()], normalized, row => `${String(row.question ?? '')}\n${String(row.reply ?? '')}`, row => ftsRanks.get(String(row.id)), row => Number(row.confirmed_at ?? 0)).slice(0, limit);
+  return hybridRankCandidates([...byId.values()], normalized, row => `${String(row.question ?? '')}\n${String(row.reply ?? '')}`, row => ftsRanks.get(String(row.id)), row => Number(row.confirmed_at ?? 0), row => (isRecalledRow(row) ? 0.75 : 1)).slice(0, limit);
 }

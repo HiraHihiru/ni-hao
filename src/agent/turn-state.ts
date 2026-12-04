@@ -65,7 +65,7 @@ export interface TurnState {
   finished: boolean;
   turnTainted: boolean;
   usedEvidenceIds: string[];
-  recalledAnswer: boolean;
+  recalledIds: string[];
   pending?: PendingClarification;
   pendingCapacityExceeded: boolean;
   feedback?: AgentFeedback;
@@ -94,6 +94,7 @@ export interface TurnState {
   publicQueries: Set<string>;
   seenPublicCandidates: Set<string>;
   historyQueries: Set<string>;
+  historyReads: Set<string>;
   selfInfoQueries: Set<string>;
   urlReads: Set<string>;
   urlReadCount: number;
@@ -172,7 +173,7 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     finished: false,
     turnTainted: false,
     usedEvidenceIds: [],
-    recalledAnswer: false,
+    recalledIds: [],
     pendingCapacityExceeded: false,
     lastActionInvalid: false,
     failureReason: 'model-error',
@@ -195,6 +196,7 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     publicQueries: new Set<string>(),
     seenPublicCandidates: new Set<string>(),
     historyQueries: new Set<string>(),
+    historyReads: new Set<string>(),
     selfInfoQueries: new Set<string>(),
     urlReads: new Set<string>(),
     urlReadCount: 0,

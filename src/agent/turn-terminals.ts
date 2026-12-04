@@ -125,7 +125,7 @@ function handleRecalled(
   }
   state.text = valid ? renderRecalled(formatModelBody(action.text, action.format), selected) : '无法核实历史记录，暂时不能可靠回忆。';
   state.semantic = valid;
-  state.recalledAnswer = valid;
+  state.recalledIds = valid ? selected.map(item => `recall:${item.id}`) : [];
   if (valid) state.turnTainted = true;
   outcome({ semantic: valid ? 'answered' : 'failed', delivery: 'not-attempted', reason: valid ? 'complete' : 'citation' });
   state.finished = true;

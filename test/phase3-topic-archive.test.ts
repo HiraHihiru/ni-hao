@@ -249,3 +249,131 @@ test('Phase 3: hybridRankCandidates and SessionMemory.search rank paraphrases cl
     store.close();
   }
 });
+
+test('Phase 3+: history_search (2) and history_read (4) use independent per-turn budgets', async () => {
+  const store = new KnowledgeStore(':memory:');
+  store.importSource(group, { key: 'k1', title: '记录1', kind: 'local', text: '主记录1：' + '答'.repeat(3400) + ' TAIL_MARK_A' });
+  store.importSource(group, { key: 'k2', title: '记录2', kind: 'local', text: '主记录2：' + '答'.repeat(3400) + ' TAIL_MARK_B' });
+  let nowMs = 1_800_000_000_000;
+  let turn = 0;
+  let sawZeroSearchBudget = false;
+  let sawZeroReadBudget = false;
+  let fifthReadWasRejected = false;
+
+  const model: AnswerModel = {
+    promptIdentity: 'phase3-split-budget-v2',
+    async answer() { return { kind: 'unknown' }; },
+    async act(_q, evidence, step, context) {
+      if (step === 1) turn++;
+      if (turn === 1 || turn === 2) {
+        if (step === 1) return { kind: 'local-search', query: `主记录${turn}` };
+        const ev = evidence.find(e => e.text.includes(`主记录${turn}`))!;
+        return { kind: 'answered', text: ev.text, evidenceIds: [ev.id] };
+      }
+      const blocks = context?.prompt?.blocks.map(b => JSON.parse(b.json) as Record<string, unknown>) ?? [];
+      const ctrl = blocks.findLast(b => b.kind === 'control');
+      const exec = (ctrl?.execution ?? {}) as { remainingHistorySearches?: number; remainingHistoryReads?: number };
+      if (step === 1) return { kind: 'history-search', query: '完全不存在词XYZ' };
+      if (step === 2) return { kind: 'history-search', query: '主记录' };
+      if (step === 3) {
+        sawZeroSearchBudget = exec.remainingHistorySearches === 0;
+        return { kind: 'history-read', id: context!.recalled![0]!.id, offset: 0 };
+      }
+      if (step === 4) return { kind: 'history-read', id: context!.recalled![0]!.id, offset: 6000 };
+      if (step === 5) return { kind: 'history-read', id: context!.recalled![1]!.id, offset: 0 };
+      if (step === 6) return { kind: 'history-read', id: context!.recalled![1]!.id, offset: 6000 };
+      if (step === 7) {
+        sawZeroReadBudget = exec.remainingHistoryReads === 0;
+        return { kind: 'history-read', id: context!.recalled![0]!.id, offset: 12000 };
+      }
+      const ctxBlock = blocks.findLast(b => b.kind === 'context');
+      fifthReadWasRejected = JSON.stringify(ctxBlock ?? {}).includes('上限');
+      const ids = context!.recalled!.slice(0, 2).map(h => h.id);
+      return { kind: 'recalled', text: '两条分页详情TAIL_MARK_A与TAIL_MARK_B已全部读完。', historyIds: ids };
+    },
+  };
+
+  const assistant = new Assistant({
+    store,
+    model,
+    transport: { async send() { return { kind: 'confirmed', messageId: `m-${turn}-${nowMs}` } satisfies SendResult; } },
+    groups: new Set([group]),
+    selfId: '42',
+    now: () => (nowMs += 1000),
+  });
+
+  try {
+    const r1 = await assistant.handle(msg(1, '主记录1 ' + '问A'.repeat(1050)));
+    const r2 = await assistant.handle(msg(2, '主记录2 ' + '问B'.repeat(1050)));
+    assert.equal(r1.kind, 'replied');
+    assert.equal(r2.kind, 'replied');
+    const r3 = await assistant.handle(msg(3, '先搜两次，再把两条记录都翻页读完'));
+    assert.equal(r3.kind, 'replied');
+    assert.equal(sawZeroSearchBudget, true);
+    assert.equal(sawZeroReadBudget, true);
+    assert.equal(fifthReadWasRejected, true);
+    if (r3.kind === 'replied') assert.match(r3.text ?? '', /TAIL_MARK_A.*TAIL_MARK_B/);
+  } finally {
+    store.close();
+  }
+});
+
+test('Phase 3+: confirmed reply_recalled turns become searchable confirmed-answer with primary-over-echo damping', async () => {
+  const store = new KnowledgeStore(':memory:');
+  let nowMs = 1_800_000_000_000;
+  let turn = 0;
+  let turn2IdReadOk = false;
+  let answerRejectedRecalledHit = false;
+
+  const model: AnswerModel = {
+    promptIdentity: 'phase3-recalled-visible-v1',
+    async answer() { return { kind: 'unknown' }; },
+    async act(_q, _ev, step, context) {
+      if (step === 1) turn++;
+      if (turn === 1) return { kind: 'chat', text: '已确认主决策：采用方案甲部署网关。' };
+      if (turn === 2) {
+        if (step === 1) return { kind: 'history-search', query: '方案甲' };
+        return { kind: 'recalled', text: '此前决策采用方案甲，已记下下周二同步 QA_TEAM_88。', historyIds: [context!.recalled![0]!.id] };
+      }
+      if (step === 1) return { kind: 'history-search', query: '下周二 QA_TEAM_88' };
+      const hitId = context!.recalled?.[0]?.id;
+      assert.ok(hitId, 'Turn 2 recalled turn must be found via history_search');
+      if (step === 2) return { kind: 'history-read', id: hitId };
+      if (step === 3) {
+        turn2IdReadOk = context!.recalled!.some(h => h.question.includes('QA_TEAM_88'));
+        return { kind: 'answered', text: '试图把回忆当成最新知识证据：QA_TEAM_88。', evidenceIds: [hitId] };
+      }
+      const blocks = context?.prompt?.blocks.map(b => JSON.parse(b.json) as Record<string, unknown>) ?? [];
+      answerRejectedRecalledHit = blocks.some(b => b.kind === 'context' && JSON.stringify(b).includes('invalid-citation'));
+      return { kind: 'recalled', text: '你当时要求下周二同步给 QA_TEAM_88。', historyIds: [hitId] };
+    },
+  };
+
+  const assistant = new Assistant({
+    store,
+    model,
+    transport: { async send() { return { kind: 'confirmed', messageId: `m-${turn}-${nowMs}` } satisfies SendResult; } },
+    groups: new Set([group]),
+    selfId: '42',
+    now: () => (nowMs += 1000),
+  });
+
+  try {
+    await assistant.handle(msg(1, '记录主结论：方案甲'));
+    await assistant.handle(msg(2, '上次选的方案甲是啥？顺便记住下周二同步 QA_TEAM_88'));
+    const scope = memoryScope('42', { key: 'k', group, messageId: '2', senderId: '7', text: 'x' })!;
+    const ranked = store.memory.search(scope, '方案甲', {}, nowMs);
+    assert.ok(ranked.length >= 2);
+    assert.match(ranked[0]!.question, /记录主结论/);
+    assert.match(ranked[1]!.question, /QA_TEAM_88/);
+
+    await assistant.handle(msg(3, '/新话题'));
+    const r4 = await assistant.handle(msg(4, '我之前回忆时顺便让你下周二同步哪个团队？'));
+    assert.equal(r4.kind, 'replied');
+    assert.equal(turn2IdReadOk, true);
+    assert.equal(answerRejectedRecalledHit, true);
+    if (r4.kind === 'replied') assert.match(r4.text ?? '', /QA_TEAM_88/);
+  } finally {
+    store.close();
+  }
+});

@@ -69,7 +69,12 @@ export const recallHitSchema = z.object({
 export type RecallHit = z.infer<typeof recallHitSchema>;
 
 export interface ArchiveReply { text: string; messageId: string; evidenceIds: string[]; revision?: number }
-export interface ArchiveHint { recentArchivedCount: number; lastInteractionAt?: number }
+export interface ArchiveHint {
+  recentArchivedCount: number;
+  lastInteractionAt?: number;
+  archivedTopicCount?: number;
+  recentTopics?: Array<{ id: string; topic: string; archivedAt: number }>;
+}
 export const MEMORY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 export const scopeKey = (scope: MemoryScope) => JSON.stringify([scope.selfId, scope.group, scope.senderId]);

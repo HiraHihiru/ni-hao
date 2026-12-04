@@ -290,7 +290,9 @@
         "mt-ctx-06-grounding-no-summary-cite",
         "mt-ctx-07-pref-and-slash-history-interleave",
         "mt-ctx-08-cross-turn-url-continuation",
-        "mt-ctx-09-recent-local-title-no-public-leak"
+        "mt-ctx-09-recent-local-title-no-public-leak",
+        "mt-ctx-10-new-topic-clears-taint-and-recalls-archive",
+        "mt-ctx-11-idle-2h-archive-and-hybrid-recall"
       ],
       "holdoutV1": [],
       "finalTestV1": [],

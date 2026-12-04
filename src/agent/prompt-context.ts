@@ -72,6 +72,7 @@ type PromptExecution = Pick<
   | 'lastToolResult'
   | 'lastActionInvalid'
   | 'feedback'
+  | 'recalledTopics'
   | 'replies'
 >;
 
@@ -163,6 +164,17 @@ export class PromptTurn {
       .filter(id => !recalledIds.has(id))
       .map(id => promptHandle(this.turn, id));
     const recentSources = recentSourcesForControl(this.input.conversation.recentEvidence);
+    const archivedTopics = execution.recalledTopics?.length
+      ? execution.recalledTopics.map(item => ({
+          id: item.id,
+          topic: item.topic,
+          summary: item.summary,
+          decisions: item.decisions,
+          historyIds: item.referencedHistoryIds.map(id => promptHandle(this.turn, id)),
+          archivedAt: item.archivedAt,
+          ...(item.taint === 'private' ? { taint: 'private' as const } : {}),
+        }))
+      : undefined;
     this.append({
       kind: 'control',
       turn: this.turn,
@@ -171,6 +183,7 @@ export class PromptTurn {
       historyIds: recalled.map(item => promptHandle(this.turn, item.id)),
       ...(compactionHistoryIds.length ? { compactionHistoryIds } : {}),
       ...(recentSources.length ? { recentSources } : {}),
+      ...(archivedTopics?.length ? { archivedTopics } : {}),
     }, false);
   }
 

@@ -6,7 +6,7 @@ import { UrlCoverage } from '../knowledge/url-coverage.ts';
 import { UrlReader } from '../knowledge/url-reader.ts';
 import { hasPrivateCredential, hasPrivateSecret } from '../boundary/dlp.ts';
 import type { PendingClarification, resolveConversation } from '../memory/conversation.ts';
-import type { MemoryScope, RecallHit } from '../memory/memory.ts';
+import type { MemoryScope, RecallHit, SessionSummary } from '../memory/memory.ts';
 import { failureReply, ModelFailureError, sanitizePageFailures } from '../model/model-failure.ts';
 import type { FailureDetail } from '../model/model-failure.ts';
 import { extractUngroundedEmails, extractUrls } from './answer-evidence.ts';
@@ -84,6 +84,7 @@ export interface TurnState {
   historySearchFailed: boolean;
   evidence: Evidence[];
   recalled: RecallHit[];
+  recalledTopics: SessionSummary[];
   trustedSelfFacts: string[];
   selfInfoFetched: boolean;
   sourceListFetched: boolean;
@@ -184,6 +185,7 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     historySearchFailed: false,
     evidence: [],
     recalled: [],
+    recalledTopics: [],
     trustedSelfFacts: [],
     selfInfoFetched: false,
     sourceListFetched: false,

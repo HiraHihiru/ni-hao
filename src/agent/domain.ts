@@ -77,6 +77,7 @@ export interface AgentContext {
   conversation?: import('../memory/conversation.ts').ConversationState;
   preferences?: readonly import('../memory/memory.ts').Preference[];
   recalled?: readonly import('../memory/memory.ts').RecallHit[];
+  recalledTopics?: readonly import('../memory/memory.ts').SessionSummary[];
   toolsUsed: readonly string[];
   lastToolResult?: 'evidence' | 'empty' | 'denied' | 'failed' | 'budget-exhausted';
   lastActionInvalid?: boolean;

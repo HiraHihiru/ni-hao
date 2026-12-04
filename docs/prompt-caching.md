@@ -20,7 +20,7 @@
 
 ## 会话与失效边界
 
-精确块保存在 `conversations.prompt_epoch` 独立列中，拥有 32000 序列化字符独立预算；`conversations.value` 保存语义状态（24000 字符上限，包含 `history`、`compaction`、`recentEvidence`、`pending`、`browser`）。其中 `recentEvidence` 仅保存最近使用资料的导航书签（最多 10 条 / 2400 字符、含公开网页 canonical `url` / `readOffsets` / `nextOffset` 及强制 `private` 污点标记，不纳入 `historyDigest` 以避免每轮刷新 `prompt_epoch`），并仅在无断点缓存的尾部 `control.recentSources` 块中按需呈现。会话仍按机器人、群和用户隔离，工作会话保留 4 小时（`pending` 澄清选项独立 20 分钟过期），单次 Epoch 最多只追加 10 轮；达到 8 轮或 18000 字符软阈值时在送达确认后异步将较早回合折叠为结构化 `SessionCompaction`（保留最近 3 轮原文），超过 12 轮或 24000 字符硬阈值时在入口同步折叠或兜底裁剪。
+精确块保存在 `conversations.prompt_epoch` 独立列中，拥有 32000 序列化字符独立预算；`conversations.value` 保存语义状态（24000 字符上限，包含 `history`、`compaction`、`recentEvidence`、`pending`、`browser`）。其中 `recentEvidence` 仅保存最近使用资料的导航书签（最多 10 条 / 2400 字符、含公开网页 canonical `url` / `readOffsets` / `nextOffset` 及强制 `private` 污点标记，不纳入 `historyDigest` 以避免每轮刷新 `prompt_epoch`），并仅在无断点缓存的尾部 `control.recentSources` 块中按需呈现。会话按机器人、群和用户隔离，工作会话保留 4 小时（超过 2 小时闲置或执行 `/新话题` 时自动归档至 `session_summaries` 并开启新干净会话；`base.archiveHint` 仅暴露 `archivedTopicCount` 与未污染的话题预览；`pending` 澄清选项独立 20 分钟过期），单次 Epoch 最多只追加 10 轮；达到 8 轮或 18000 字符软阈值时在送达确认后异步将较早回合折叠为结构化 `SessionCompaction`（保留最近 3 轮原文），超过 12 轮或 24000 字符硬阈值时在入口同步折叠或兜底裁剪。
 
 只有语义回复确认送达后才提交精确块。持续公开查询拒绝是通知，不追加精确块或普通会话，也不刷新原期限。明确发送失败保留此前已确认状态且不刷新期限。发送结果不明清除语义历史、压缩摘要、待澄清项与精确块，但保留已确认的历史浏览状态及原期限。`/历史` 浏览保留当前工作上下文与精确块；修改偏好只清空 `prompt_epoch` 以重建 `base` 块，保留对话、待澄清与压缩摘要；过期/超限历史自动淘汰仅递增 `history_revision`，不清除活跃会话；显式 `/历史 删除` 清除对应会话。
 

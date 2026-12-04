@@ -15,6 +15,7 @@ export const COMMAND_HELP_TEXT = [
   '/历史 继续 查看下一页历史列表或继续展开当前详情。',
   '/历史 展开 <编号> 查看已显示历史记录的详情。',
   '/历史 搜索 <关键词> 查找你在本群的历史记录。',
+  '/新话题 [问题] 归档当前话题并开启干净新会话。',
   '/不联网 <问题> 或 /本地 <问题> 仅使用当前群本地资料，禁止公开检索与网页读取。',
   '/帮助 或 /指令 查看可用指令。',
 ].join('\n');
@@ -35,4 +36,14 @@ export function parseWebDirective(command: SlashCommandText): SlashWebDirective 
   const match = command.match(/^\/(?:不联网|本地)(?:[\s，,:：]+([\s\S]*))?$/u);
   if (!match) return undefined;
   return { publicWeb: 'forbidden', question: (match[1] ?? '').trim() };
+}
+
+export interface SlashNewTopicCommand {
+  readonly question: string;
+}
+
+export function parseNewTopicCommand(command: SlashCommandText): SlashNewTopicCommand | undefined {
+  // boundary-ok(explicit-command): explicit /新话题 or /重置会话 slash command | owner: qqbot
+  const match = command.match(/^\/(?:新话题|重置会话)(?:[\s，,:：]+([\s\S]*))?$/u);
+  return match ? { question: (match[1] ?? '').trim() } : undefined;
 }

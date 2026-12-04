@@ -20,7 +20,7 @@ import { overviewOffsets, UrlReader } from '../knowledge/url-reader.ts';
 import type { UrlReadEvidence } from '../knowledge/url-reader.ts';
 import { asSlashCommand, parseHelpCommand, parseWebDirective } from '../boundary/slash-command.ts';
 import { requestedUrls } from '../boundary/urls.ts';
-import { buildNextRecentEvidence, publicCapabilities, conversationReplies } from './task-context.ts';
+import { buildNextRecentEvidence, handleNewTopicIngress, publicCapabilities, conversationReplies } from './task-context.ts';
 import {
   assertTurnCurrent, cancellable, createTurnState, describeUrlReadFailure,
   publicDeniedNotice, publicFailureNotice, recordFailureNotice,
@@ -69,18 +69,22 @@ function resolveCommandIngress(store: KnowledgeStore, selfId: string, question: 
   const memoryRevision = scope ? store.memory.revision(scope) : 0;
   const preferences = scope ? store.memory.preferences(scope) : [];
   const sessionKey = conversationKey(selfId, question);
+  const newTopic = !commandHandled ? handleNewTopicIngress(store, sessionKey, scope, slashCommand, memoryNow) : { handled: false };
+  if (newTopic.handled) { commandHandled = true; commandText = newTopic.text; }
+  const activeText = newTopic.activeText ?? question.text;
+  const activeSlash = newTopic.activeText !== undefined ? newTopic.activeSlash : slashCommand;
   const conversation = sessionKey ? store.readConversation(sessionKey, memoryNow) : { history: [] };
-  const historyReply = scope && !commandHandled && slashCommand ? routeHistory(slashCommand, conversation.browser, {
+  const historyReply = scope && !commandHandled && activeSlash ? routeHistory(activeSlash, conversation.browser, {
     list: options => captureRetrieve({ target: 'history-list', scope, options }, () => store.memory.listHistory(scope, options, memoryNow)),
     read: options => captureRetrieve({ target: 'history-read', scope, options }, () => store.memory.readHistory(scope, options, memoryNow)),
     search: query => captureRetrieve({ target: 'history', scope, query }, () => store.memory.search(scope, query, {}, memoryNow)),
   }, store.memory.historyRevision(scope), question.key, memoryNow) : undefined;
   if (historyReply) { commandHandled = true; commandText = historyReply.text; }
-  const helpReply = !commandHandled && slashCommand ? parseHelpCommand(slashCommand) : undefined;
+  const helpReply = !commandHandled && activeSlash ? parseHelpCommand(activeSlash) : undefined;
   if (helpReply) { commandHandled = true; commandText = helpReply; }
-  const webDirective = !commandHandled && slashCommand ? parseWebDirective(slashCommand) : undefined;
+  const webDirective = !commandHandled && activeSlash ? parseWebDirective(activeSlash) : undefined;
   if (webDirective && !webDirective.question) { commandHandled = true; commandText = '请在 /不联网 或 /本地 后输入具体问题。'; }
-  const effectiveText = webDirective?.question ? webDirective.question : question.text;
+  const effectiveText = webDirective?.question ? webDirective.question : activeText;
   const resolvedConversation = resolveConversation(effectiveText, conversation);
   if (!commandHandled && resolvedConversation.overflow) { commandHandled = true; commandText = '澄清内容已超过短会话容量，请重新完整说明问题和已选条件。'; }
   return { commandHandled, commandFailed, commandText, memoryRevision, preferences, conversation, historyReply, webDirective, effectiveText, resolvedConversation };
@@ -108,6 +112,7 @@ async function requestAgentAction(state: TurnState, model: AnswerModel, promptTu
       conversation: structuredClone(state.conversation),
       ...(state.preferences.length ? { preferences: structuredClone(state.preferences) } : {}),
       ...(state.recalled.length ? { recalled: structuredClone(state.recalled) } : {}),
+      ...(state.recalledTopics.length ? { recalledTopics: structuredClone(state.recalledTopics) } : {}),
       ...(state.replies.length ? { replies: state.replies } : {}),
       ...(state.feedback ? { feedback: state.feedback } : {}),
       now: state.memoryNow, ...(state.timeZone ? { timeZone: state.timeZone } : {}),

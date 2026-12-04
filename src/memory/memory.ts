@@ -5,10 +5,12 @@ import { confirmedHistoryReplySchema, historyEntrySchema, historyCursorStateSche
 import type { ConfirmedHistoryReply, HistoryEntry, HistoryState, HistoryPage, HistoryDetail, HistoryCursorState } from './history-types.ts';
 export type { ConfirmedHistoryReply, HistoryEntry, HistoryState, HistoryPage, HistoryDetail, HistoryCursorState } from './history-types.ts';
 import { asSlashCommand, type SlashCommandText } from '../boundary/slash-command.ts';
-import { resultSchema, memorySnapshotSchema, MEMORY_TTL_MS, scopeKey, stableId, searchTerms, ftsExpression, parseInteractionRow, excerptText } from './memory-codec.ts';
+import { resultSchema, memorySnapshotSchema, MEMORY_TTL_MS, scopeKey, stableId, searchTerms, parseInteractionRow, excerptText } from './memory-codec.ts';
 import type { MemoryScope, Preference, MemoryCommand, MemoryCommandResult, MemorySnapshot, RecallHit, ArchiveReply, ArchiveHint } from './memory-codec.ts';
+import { hybridSearchHistoryRows, SessionArchiveStore, type SessionSummary } from './session-archive.ts';
 export { preferenceSchema, memorySnapshotSchema, recallHitSchema, MEMORY_TTL_MS, memoryScope, renderMemoryResult, historyEntryId } from './memory-codec.ts';
 export type { MemoryScope, Preference, MemoryCommand, MemoryCommandResult, MemorySnapshot, RecallHit, ArchiveReply, ArchiveHint } from './memory-codec.ts';
+export type { SessionSummary } from './session-archive.ts';
 
 export function parseMemoryCommand(command: SlashCommandText): MemoryCommand | undefined {
   const value = command;
@@ -34,12 +36,14 @@ export class SessionMemory {
   private available: boolean;
   private admissionCap: number;
   private operationCap: number;
+  private archives: SessionArchiveStore;
 
   constructor(db: DatabaseSync, options: { readonly?: boolean; admissionCap?: number; operationCap?: number } = {}) {
     this.db = db;
     this.readonlyMode = options.readonly ?? false;
     this.admissionCap = Math.max(1, Math.trunc(options.admissionCap ?? 1_000));
     this.operationCap = Math.max(1, Math.trunc(options.operationCap ?? 1_000));
+    this.archives = new SessionArchiveStore(this.db, this.readonlyMode);
     if (!this.readonlyMode) this.transaction(() => {
       this.db.exec(`
         CREATE TABLE IF NOT EXISTS memory_scopes(scope TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0, admission_counter INTEGER NOT NULL DEFAULT 0, last_mutation_order INTEGER NOT NULL DEFAULT 0, history_revision INTEGER NOT NULL DEFAULT 0);
@@ -121,6 +125,7 @@ export class SessionMemory {
       this.scrubRows(this.db.prepare('SELECT scope,operation_id FROM history_entries WHERE scope=?').all(key));
       this.db.prepare('DELETE FROM history_entries WHERE scope=?').run(key);
       this.db.prepare('DELETE FROM history_cursors WHERE scope=?').run(key);
+      this.archives.deleteAll(scope);
     }
     if (mode === 'preferences') this.db.prepare('UPDATE conversations SET prompt_epoch=NULL WHERE key=?').run(key);
     else this.db.prepare('DELETE FROM conversations WHERE key=?').run(key);
@@ -149,6 +154,7 @@ export class SessionMemory {
             if (!row) { result = { kind: 'not-found' }; break; }
             this.scrubRows([row]);
             this.db.prepare('DELETE FROM history_entries WHERE scope=? AND id=?').run(key, command.id);
+            this.archives.deleteReferencing(scope, command.id);
             this.invalidate(scope, 'delete-one-history');
             this.db.prepare('UPDATE memory_scopes SET history_revision=history_revision+1 WHERE scope=?').run(key);
             this.db.prepare('DELETE FROM history_cursors WHERE scope=?').run(key);
@@ -196,19 +202,7 @@ export class SessionMemory {
     const before = Math.min(now, options.before ?? now);
     if (after > before) return [];
     const normalized = query.trim();
-    const expression = ftsExpression(normalized);
-    const key = scopeKey(scope);
-    const table = this.hasHistory() ? 'history_entries' : 'memory_interactions';
-    const condition = this.hasHistory() ? "state='confirmed-answer' AND " : '';
-    const sql = (value: string) => this.hasHistory() ? value.replaceAll("i.state='confirmed-answer' AND ", `i.asked_at>${now - MEMORY_TTL_MS} AND i.state='confirmed-answer' AND `).replaceAll("WHERE state='confirmed-answer' AND ", `WHERE asked_at>${now - MEMORY_TTL_MS} AND state='confirmed-answer' AND `) : value.replaceAll('history_entries', table).replaceAll("i.state='confirmed-answer' AND ", '').replaceAll("state='confirmed-answer' AND ", condition);
-    const rows = expression
-      ? this.db.prepare(sql("SELECT i.*,bm25(memory_fts) AS rank FROM memory_fts JOIN history_entries i ON i.rowid=memory_fts.rowid WHERE memory_fts MATCH ? AND i.state='confirmed-answer' AND i.scope=? AND i.confirmed_at>=? AND i.confirmed_at<=? ORDER BY rank,i.confirmed_at DESC,i.id DESC LIMIT ?")).all(expression, key, after, before, limit)
-      : normalized ? [] : this.db.prepare(sql("SELECT * FROM history_entries WHERE state='confirmed-answer' AND scope=? AND confirmed_at>=? AND confirmed_at<=? ORDER BY confirmed_at DESC,id DESC LIMIT ?")).all(key, after, before, limit);
-    if (normalized && (/[\p{Script=Han}]/u.test(normalized) || !expression)) {
-      const literal = normalized.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_');
-      const fallback = this.db.prepare(sql("SELECT * FROM (SELECT * FROM history_entries WHERE state='confirmed-answer' AND scope=? AND confirmed_at>=? AND confirmed_at<=? ORDER BY confirmed_at DESC,id DESC LIMIT 200) WHERE question LIKE ? ESCAPE '\\' OR reply LIKE ? ESCAPE '\\' ORDER BY confirmed_at DESC,id DESC LIMIT ?")).all(key, after, before, `%${literal}%`, `%${literal}%`, limit);
-      for (const row of fallback) if (!rows.some(item => item.id === row.id)) rows.push(row);
-    }
+    const rows = hybridSearchHistoryRows(this.db, this.hasHistory(), scopeKey(scope), normalized, after, before, limit, now);
     let remaining = 6000;
     const selected = rows.slice(0, limit);
     return selected.map((row, index) => {
@@ -326,16 +320,32 @@ export class SessionMemory {
     return { kind: 'detail', id: item.id, askedAt: item.askedAt, timeSource: item.timeSource, state: item.state, messageId: item.messageId, question, questionOffset: Math.min(offset, item.question.length), replyOffset: Math.max(0, offset - item.question.length), ...(item.reply ? { reply: reply ?? '', replyMessageId: item.reply.messageId, confirmedAt: item.reply.confirmedAt, semantic: item.reply.semantic } : {}), offset, hasMore, ...(hasMore ? { nextOffset: end } : {}) };
   }
 
+  archiveTopic(scope: MemoryScope, summary: SessionSummary): void { if (this.available) this.archives.save(scope, summary); }
+
+  searchArchivedTopics(scope: MemoryScope, query: string, options: { after?: number; before?: number; limit?: number } = {}, now = Date.now()): SessionSummary[] {
+    if (!this.available) return [];
+    this.prune(now);
+    return this.archives.search(scope, query, options, now);
+  }
+
   archiveHint(scope: MemoryScope, now = Date.now()): ArchiveHint | undefined {
     if (!this.available || !this.hasHistory()) return undefined;
     const row = this.db.prepare("SELECT COUNT(*) AS n,MAX(confirmed_at) AS last FROM history_entries WHERE scope=? AND state='confirmed-answer' AND asked_at>?").get(scopeKey(scope), now - MEMORY_TTL_MS);
+    const meta = this.archives.hintMeta(scope, now);
     const count = Number(row?.n ?? 0);
-    return count > 0 ? { recentArchivedCount: count, ...(row?.last != null ? { lastInteractionAt: Number(row.last) } : {}) } : undefined;
+    if (count <= 0 && meta.archivedTopicCount <= 0) return undefined;
+    return {
+      recentArchivedCount: count,
+      ...(row?.last != null ? { lastInteractionAt: Number(row.last) } : {}),
+      ...(meta.archivedTopicCount > 0 ? { archivedTopicCount: meta.archivedTopicCount } : {}),
+      ...(meta.recentPublicTopics.length ? { recentTopics: meta.recentPublicTopics } : {}),
+    };
   }
 
   prune(now = Date.now()): void {
     if (!this.available || this.readonlyMode || !this.hasHistory()) return;
     this.transaction(() => {
+      this.archives.prune(now);
       const rows = this.db.prepare(`SELECT scope,id,operation_id FROM history_entries WHERE asked_at<=?
         OR id IN (SELECT id FROM (SELECT id,row_number() OVER(PARTITION BY scope ORDER BY asked_at DESC,id DESC) AS position FROM history_entries) WHERE position>200)
         OR id IN (SELECT id FROM history_entries ORDER BY asked_at DESC,id DESC LIMIT -1 OFFSET 20000)`).all(now - MEMORY_TTL_MS);

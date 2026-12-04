@@ -11,6 +11,7 @@ import { SEARCH_BUDGET, SEARCH_TRACE_LIMIT } from './search-budget.ts';
 import { asSlashCommand } from '../boundary/slash-command.ts';
 import { SessionMemory, memoryScope, parseMemoryCommand } from '../memory/memory.ts';
 import type { ArchiveReply, ConfirmedHistoryReply, MemoryScope } from '../memory/memory.ts';
+import { buildArchivedTopicSummary, IDLE_ARCHIVE_MS } from '../memory/session-archive.ts';
 import { modelUsageSchema } from '../model/model-usage.ts';
 import type { ModelUsage } from '../model/model-usage.ts';
 import { modelProgressSchema } from '../model/model-progress.ts';
@@ -285,13 +286,38 @@ export class KnowledgeStore {
     return this.db.prepare('PRAGMA table_info(conversations)').all().some(row => row.name === name);
   }
 
+  private archiveRow(key: string, scope: MemoryScope | undefined, decoded: ConversationState, reason: 'idle-gap' | 'expired' | 'manual-reset', keepBrowser: boolean, now: number): ConversationState {
+    const summary = scope ? buildArchivedTopicSummary(scope, decoded, reason, now) : undefined;
+    if (summary && scope && !this.readonlyMode) this.memory.archiveTopic(scope, summary);
+    const reset: ConversationState = { history: [], ...(keepBrowser && decoded.browser ? { browser: decoded.browser } : {}) };
+    if (!this.readonlyMode && reset.browser) this.db.prepare('UPDATE conversations SET value=?,prompt_epoch=NULL,conversation_seq=conversation_seq+1 WHERE key=?').run(JSON.stringify(reset), key);
+    else if (!this.readonlyMode) this.db.prepare('DELETE FROM conversations WHERE key=?').run(key);
+    return reset;
+  }
+
   readConversation(key: string, now = Date.now()): ConversationState {
-    if (!this.readonlyMode) this.db.prepare('DELETE FROM conversations WHERE updated_at<=?').run(now - CONVERSATION_TTL_MS);
-    const selectEpoch = this.hasConvColumn('prompt_epoch');
-    const row = this.db.prepare(selectEpoch ? 'SELECT value,updated_at,prompt_epoch FROM conversations WHERE key=?' : 'SELECT value,updated_at FROM conversations WHERE key=?').get(key);
-    if (!row || Number(row.updated_at) <= now - CONVERSATION_TTL_MS) return { history: [] };
-    try { return decodeConversationRow(row, now); }
-    catch { if (!this.readonlyMode) this.db.prepare('DELETE FROM conversations WHERE key=?').run(key); return { history: [] }; }
+    const row = this.db.prepare(this.hasConvColumn('prompt_epoch') ? 'SELECT value,updated_at,prompt_epoch FROM conversations WHERE key=?' : 'SELECT value,updated_at FROM conversations WHERE key=?').get(key);
+    let result: ConversationState = { history: [] };
+    if (row) {
+      try {
+        const updatedAt = Number(row.updated_at);
+        const decoded = decodeConversationRow(row, now);
+        if (updatedAt <= now - IDLE_ARCHIVE_MS) {
+          const p: unknown = JSON.parse(key);
+          const scope = Array.isArray(p) && p.length === 3 && typeof p[0] === 'string' && typeof p[1] === 'string' && typeof p[2] === 'string' ? { selfId: p[0], group: groupScope(p[1]), senderId: p[2] } : undefined;
+          result = this.archiveRow(key, scope, decoded, updatedAt <= now - CONVERSATION_TTL_MS ? 'expired' : 'idle-gap', updatedAt > now - CONVERSATION_TTL_MS, now);
+        } else result = decoded;
+      } catch { if (!this.readonlyMode) this.db.prepare('DELETE FROM conversations WHERE key=?').run(key); }
+    }
+    if (!this.readonlyMode) this.db.prepare('DELETE FROM conversations WHERE updated_at<=? AND key<>?').run(now - CONVERSATION_TTL_MS, key);
+    return result;
+  }
+
+  archiveAndResetConversation(key: string, scope: MemoryScope, reason: 'manual-reset' | 'idle-gap', now = Date.now()): boolean {
+    const current = this.readConversation(key, now);
+    if (!current.history.length && !current.compaction) return false;
+    this.archiveRow(key, scope, current, reason, true, now);
+    return true;
   }
 
   observeConversation(key: string): ConversationState {

@@ -1,9 +1,11 @@
+import { asSlashCommand, parseNewTopicCommand, type SlashCommandText } from '../boundary/slash-command.ts';
 import { createHash } from 'node:crypto';
+import type { KnowledgeStore } from '../knowledge/store.ts';
 import type { ConversationState } from '../memory/conversation.ts';
 import { canonicalWebUrl, mergeRecentEvidence, type EvidenceIndexEntry } from '../memory/evidence-index.ts';
 import type { UrlReadSnapshot } from '../knowledge/url-coverage.ts';
 import { SEARCH_EXCERPT_LOCATOR, type ConversationReply, type Evidence, type PublicModelInfo } from './domain.ts';
-import type { Preference } from '../memory/memory.ts';
+import type { MemoryScope, Preference } from '../memory/memory.ts';
 import { hasSafeConversationDiscussionText } from './answer-evidence.ts';
 
 export function publicCapabilities(webAvailable: boolean): string[] {
@@ -11,7 +13,7 @@ export function publicCapabilities(webAvailable: boolean): string[] {
 }
 
 export function renderCapabilities(webAvailable: boolean): string {
-  return `我可以提供：${publicCapabilities(webAvailable).join('、')}。\n可用斜杠指令：/帮助、/偏好、/历史、/不联网。\n未提供交互式站内搜索、登录或表单操作。`;
+  return `我可以提供：${publicCapabilities(webAvailable).join('、')}。\n可用斜杠指令：/帮助、/偏好、/历史、/新话题、/不联网。\n未提供交互式站内搜索、登录或表单操作。`;
 }
 
 export function renderPublicInfo(info: PublicModelInfo & { capabilities?: readonly string[] }): string {
@@ -88,4 +90,23 @@ export function buildNextRecentEvidence(input: {
     }
   }
   return mergeRecentEvidence(input.previous, additions);
+}
+
+export function handleNewTopicIngress(
+  store: KnowledgeStore,
+  sessionKey: string | undefined,
+  scope: MemoryScope | undefined,
+  slashCommand: SlashCommandText | undefined,
+  memoryNow: number,
+): { handled: boolean; text?: string; activeText?: string; activeSlash?: SlashCommandText } {
+  const parsed = slashCommand ? parseNewTopicCommand(slashCommand) : undefined;
+  if (!parsed) return { handled: false };
+  const archived = sessionKey && scope ? store.archiveAndResetConversation(sessionKey, scope, 'manual-reset', memoryNow) : false;
+  if (!parsed.question) {
+    return {
+      handled: true,
+      text: archived ? '已归档当前话题并开启新会话；历史记录仍保留，可随时通过 /历史 或提问回忆。' : '当前没有进行中的话题，可直接开始新提问。',
+    };
+  }
+  return { handled: false, activeText: parsed.question, activeSlash: asSlashCommand(parsed.question) };
 }

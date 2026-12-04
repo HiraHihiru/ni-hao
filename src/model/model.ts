@@ -17,6 +17,7 @@ import { runOpenAICompaction } from './model-compaction.ts';
 import { activeModelRequest, ModelRequestProgress, validateRequestDeadlines } from './model-progress.ts';
 import { DEFAULT_MODEL_TIMEOUT_MS, MAIN_REQUEST_LIMITS, STREAM_REQUEST_LIMITS, NATIVE_REQUEST_OPTIONS, responsesCompatibility, type ModelConfig } from './model-settings.ts';
 import { classifyFormatFailure, groundedMessages, readSafeErrorBody } from './model-helpers.ts';
+import { blockDedupKey, maskNativeMessages, NATIVE_MASK_THRESHOLD_BYTES } from './observation-masking.ts';
 export type { ModelConfig } from './model-settings.ts';
 export { CommandCodeModel } from './commandcode-model.ts';
 
@@ -163,17 +164,17 @@ export class OpenAIModel implements AgentAnswerModel {
       state.rejectedBatch = false;
       state.invalidFeedback = undefined;
     }
-    if (Buffer.byteLength(JSON.stringify(state.messages)) > 192000) {
-      state.messages = [];
-      state.blocks.clear();
-    }
     const explicit = explicitPromptCache(this.config);
     const blocks = context.prompt?.blocks ?? [{ json: grounded[1].content, checkpoint: false }];
     for (const block of blocks) {
-      if (!state.blocks.has(block.json)) {
+      const dedupKey = blockDedupKey(block.json);
+      if (!state.blocks.has(dedupKey)) {
         state.messages.push({ role: 'user', content: [{ type: 'text', text: block.json, ...(explicit && block.checkpoint ? { providerOptions: { openai: { promptCacheBreakpoint: { mode: 'explicit' } } } } : {}) }] });
-        state.blocks.add(block.json);
+        state.blocks.add(dedupKey);
       }
+    }
+    if (Buffer.byteLength(JSON.stringify(state.messages)) > NATIVE_MASK_THRESHOLD_BYTES) {
+      state.messages = maskNativeMessages(state.messages, NATIVE_MASK_THRESHOLD_BYTES).messages;
     }
     if (Buffer.byteLength(JSON.stringify(state.messages)) > 512 * 1024) throw new ModelFailureError({ kind: 'format', code: 'output-limit' });
     const instructions = nativeAgentInstructions();

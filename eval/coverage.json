@@ -288,7 +288,9 @@
         "mt-ctx-04-delayed-resume-cold-archive",
         "mt-ctx-05-taint-isolation-across-compaction",
         "mt-ctx-06-grounding-no-summary-cite",
-        "mt-ctx-07-pref-and-slash-history-interleave"
+        "mt-ctx-07-pref-and-slash-history-interleave",
+        "mt-ctx-08-cross-turn-url-continuation",
+        "mt-ctx-09-recent-local-title-no-public-leak"
       ],
       "holdoutV1": [],
       "finalTestV1": [],

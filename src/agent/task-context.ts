@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { ConversationState } from '../memory/conversation.ts';
-import type { ConversationReply, PublicModelInfo } from './domain.ts';
+import { canonicalWebUrl, mergeRecentEvidence, type EvidenceIndexEntry } from '../memory/evidence-index.ts';
+import type { UrlReadSnapshot } from '../knowledge/url-coverage.ts';
+import { SEARCH_EXCERPT_LOCATOR, type ConversationReply, type Evidence, type PublicModelInfo } from './domain.ts';
 import type { Preference } from '../memory/memory.ts';
 import { hasSafeConversationDiscussionText } from './answer-evidence.ts';
 
@@ -34,4 +36,56 @@ export function canDiscussReply(quote: string, reply: ConversationReply | undefi
   const normalizedQuote = normalizeQuote(quote);
   if (!reply || !normalizedQuote || !normalizeQuote(reply.text).includes(normalizedQuote)) return false;
   return text === undefined || hasSafeConversationDiscussionText(text, reply.text);
+}
+
+export function buildNextRecentEvidence(input: {
+  previous?: readonly EvidenceIndexEntry[];
+  evidence: readonly Evidence[];
+  usedEvidenceIds: readonly string[];
+  urlSnapshots: readonly UrlReadSnapshot[];
+  turnTainted: boolean;
+  publicWebForbidden: boolean;
+  now: number;
+}): EvidenceIndexEntry[] {
+  const taint = input.turnTainted || input.publicWebForbidden ? ('private' as const) : undefined;
+  const additions: EvidenceIndexEntry[] = [];
+  for (const snapshot of input.urlSnapshots) {
+    const url = canonicalWebUrl(snapshot.url);
+    if (!url) continue;
+    additions.push({
+      kind: 'web',
+      title: snapshot.title.slice(0, 160),
+      url,
+      readOffsets: snapshot.offsets.slice(0, 8),
+      ...(snapshot.nextOffset !== undefined ? { nextOffset: snapshot.nextOffset } : {}),
+      ...(snapshot.textLength !== undefined ? { textLength: snapshot.textLength } : {}),
+      ...(taint ? { taint } : {}),
+      recordedAt: input.now,
+    });
+  }
+  const used = new Set(input.usedEvidenceIds);
+  for (const item of input.evidence) {
+    if (!used.has(item.id)) continue;
+    if (item.kind === 'local') {
+      additions.push({
+        kind: 'local',
+        title: item.title.slice(0, 160),
+        ...(item.locator ? { locator: item.locator.slice(0, 160) } : {}),
+        taint: 'private',
+        recordedAt: input.now,
+      });
+    } else if (item.kind === 'web' && item.locator !== SEARCH_EXCERPT_LOCATOR) {
+      const url = canonicalWebUrl(item.url);
+      if (!url) continue;
+      additions.push({
+        kind: 'web',
+        title: item.title.slice(0, 160),
+        url,
+        ...(item.locator ? { locator: item.locator.slice(0, 160) } : {}),
+        ...(taint ? { taint } : {}),
+        recordedAt: input.now,
+      });
+    }
+  }
+  return mergeRecentEvidence(input.previous, additions);
 }

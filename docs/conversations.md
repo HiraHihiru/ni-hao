@@ -80,7 +80,7 @@ Assistant 拥有唯一的有界工具循环，SQLite 负责应用状态。Vercel
 
 Vercel 的[消息持久化指南](https://ai-sdk.dev/docs/ai-sdk-ui/chatbot-message-persistence)将数据库存储留给应用。LangGraph 的[检查点](https://docs.langchain.com/oss/javascript/langgraph/persistence)适合线程状态和工具中断恢复，但本任务无需再加入一套图执行器。OpenAI Agents SDK 的[Session 接口](https://openai.github.io/openai-agents-js/guides/sessions/)可以管理历史，内存实现不能跨进程保留；更换 runner 仍不能解决 QQ 发送确认与 SQLite 提交的一致性问题。
 
-原生工具会话仅属于当前回合，适配器将实际 assistant/tool 消息按调用 ID 配对。跨回合仅复用已确认的应用会话与有界提示词块，不复用未确认的工具执行状态。
+原生工具会话仅属于当前回合，适配器将实际 assistant/tool 消息按调用 ID 配对，并在单轮工具结果累积超过 192 KiB 时执行可恢复 Observation Masking（保留对话前缀、最新证据与调用配对）。跨回合仅复用已确认的应用会话、结构化 `SessionCompaction`、有界提示词块及只读导航书签 `recentEvidence`（`control.recentSources`：未污染公开网页可跨轮续读 `read_url`，但绝不能绕过本轮取证直接引用），不复用未确认的工具执行状态。
 
 ## 验证范围
 

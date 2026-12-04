@@ -20,7 +20,7 @@ import { overviewOffsets, UrlReader } from '../knowledge/url-reader.ts';
 import type { UrlReadEvidence } from '../knowledge/url-reader.ts';
 import { asSlashCommand, parseHelpCommand, parseWebDirective } from '../boundary/slash-command.ts';
 import { requestedUrls } from '../boundary/urls.ts';
-import { publicCapabilities, conversationReplies } from './task-context.ts';
+import { buildNextRecentEvidence, publicCapabilities, conversationReplies } from './task-context.ts';
 import {
   assertTurnCurrent, cancellable, createTurnState, describeUrlReadFailure,
   publicDeniedNotice, publicFailureNotice, recordFailureNotice,
@@ -206,17 +206,19 @@ async function deliverReply(state: TurnState, transport: Transport, clockNow: ()
     if (capture) capture.body.commitTime = commitTime;
     if (result.kind === 'confirmed') {
       state.trace('send', 'confirmed', sendStarted, [], undefined, undefined, result.diagnostic);
+      const recentEvidence = state.semantic ? buildNextRecentEvidence({ previous: state.conversation.recentEvidence, evidence: state.evidence, usedEvidenceIds: state.usedEvidenceIds, urlSnapshots: state.urlCoverage.readSnapshots(), turnTainted: state.turnTainted, publicWebForbidden: state.publicWebForbidden, now: commitTime }) : state.conversation.recentEvidence;
       const nextConversation = historyReply
         ? boundedConversation({
             history: state.conversation.history,
             ...(state.conversation.compaction ? { compaction: state.conversation.compaction } : {}),
+            ...(state.conversation.recentEvidence?.length ? { recentEvidence: state.conversation.recentEvidence } : {}),
             ...(state.conversation.pending ? { pending: state.conversation.pending } : {}),
             ...(state.conversation.promptEpoch ? { promptEpoch: state.conversation.promptEpoch } : {}),
             ...(historyReply.browser ? { browser: historyReply.browser } : {}),
           })
         : overflow || state.pendingCapacityExceeded
-          ? boundedConversation({ history: state.conversation.history, ...(state.conversation.compaction ? { compaction: state.conversation.compaction } : {}), ...(state.conversation.browser ? { browser: state.conversation.browser } : {}) })
-          : state.semantic ? confirmedConversation(state.conversation, state.effectiveText, state.text, state.pending, state.turnTainted ? 'private' : undefined, state.recalledAnswer || !state.scope ? undefined : historyEntryId(state.scope, state.question.key)) : undefined;
+          ? boundedConversation({ history: state.conversation.history, ...(state.conversation.compaction ? { compaction: state.conversation.compaction } : {}), ...(state.conversation.recentEvidence?.length ? { recentEvidence: state.conversation.recentEvidence } : {}), ...(state.conversation.browser ? { browser: state.conversation.browser } : {}) })
+          : state.semantic ? confirmedConversation(state.conversation, state.effectiveText, state.text, state.pending, state.turnTainted ? 'private' : undefined, state.recalledAnswer || !state.scope ? undefined : historyEntryId(state.scope, state.question.key), recentEvidence) : undefined;
       const epoch = !historyReply && !overflow && !state.pendingCapacityExceeded && state.semantic && nextConversation ? promptTurn?.confirmed(state.text, nextConversation) : undefined;
       if (nextConversation && epoch) nextConversation.promptEpoch = epoch;
       if (!state.store.confirmSent(state.question, state.selfId, nextConversation, commitTime, state.semantic && !state.recalledAnswer ? { text: state.text, messageId: result.messageId, evidenceIds: state.usedEvidenceIds, revision: state.memoryRevision } : undefined, state.memoryRevision, { text: state.text, messageId: result.messageId, semantic: state.semantic && !state.recalledAnswer, evidenceIds: state.usedEvidenceIds })) {

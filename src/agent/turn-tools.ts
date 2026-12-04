@@ -3,6 +3,7 @@ import { SafePublicQuery } from '../knowledge/public-web.ts';
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
 import type { UrlReadEvidence } from '../knowledge/url-reader.ts';
 import { compactionPrivateTexts } from '../memory/compaction.ts';
+import { evidenceIndexPrivateTexts, hasAllowedSessionWebUrl } from '../memory/evidence-index.ts';
 import type { RecallHit } from '../memory/memory.ts';
 import { sanitizeFailure, sanitizePageFailures } from '../model/model-failure.ts';
 import { SEARCH_EXCERPT_LOCATOR } from './domain.ts';
@@ -68,7 +69,8 @@ async function runReadUrl(
     return {};
   }
   const allowed = state.urls.includes(url)
-    || state.evidence.some(item => item.kind === 'web' && item.locator !== SEARCH_EXCERPT_LOCATOR && item.url?.split('#', 1)[0] === url);
+    || state.evidence.some(item => item.kind === 'web' && item.locator !== SEARCH_EXCERPT_LOCATOR && item.url?.split('#', 1)[0] === url)
+    || hasAllowedSessionWebUrl(state.conversation.recentEvidence, url);
   const effectiveFocus = focus ?? action.focus;
   const key = JSON.stringify(effectiveFocus ? [url, action.offset ?? 0, 'focus', effectiveFocus] : [url, action.offset ?? 0]);
   if (state.urlReadCount >= 4) {
@@ -78,7 +80,7 @@ async function runReadUrl(
   }
   if (state.toolPolicy.publicWeb === 'forbidden' || !allowed || state.urlReads.has(key)) {
     state.lastToolResult = 'denied';
-    state.feedback = { code: 'tool-result', message: '网页读取被拒绝：只允许本轮用户给出的链接或本轮已成功读取的公开检索链接，且不得重复同一段。' };
+    state.feedback = { code: 'tool-result', message: '网页读取被拒绝：只允许本轮用户给出的链接、本轮已成功读取的公开检索链接或会话 recentSources 中未污染的公开链接，且不得重复同一段。' };
     return {};
   }
   state.urlReads.add(key);
@@ -282,6 +284,7 @@ async function runPublicSearch(state: TurnState, action: Extract<AgentToolAction
       : []),
     ...taintedHistory,
     ...compactionPrivateTexts(state.conversation.compaction),
+    ...evidenceIndexPrivateTexts(state.conversation.recentEvidence),
   ];
   const plannedQuery = SafePublicQuery.planProposal(state.publicOrigin, action.query, publicContext, privateContext);
   if (!plannedQuery.ok) {

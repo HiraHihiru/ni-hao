@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { Question } from '../agent/domain.ts';
 import { historyBrowserSchema } from './history-browser.ts';
 import { historyIdSchema, sessionCompactionSchema, taintSchema, type ConversationTaint } from './compaction.ts';
+import { recentEvidenceSchema, type EvidenceIndexEntry } from './evidence-index.ts';
 export type { ConversationTaint, SessionCompaction } from './compaction.ts';
 
 export const PROMPT_REQUEST_CHARS = 96000;
@@ -29,6 +30,7 @@ const historyTurnSchema = z.object({ role: z.enum(['user', 'assistant']), text: 
 export const conversationSchema = z.object({
   history: z.array(historyTurnSchema).max(MAX_UNCOMPACTED_MESSAGES),
   compaction: sessionCompactionSchema.optional(),
+  recentEvidence: recentEvidenceSchema.optional(),
   pending: pendingSchema.optional(),
   promptEpoch: promptEpochSchema.optional(),
   browser: historyBrowserSchema.optional(),
@@ -36,6 +38,7 @@ export const conversationSchema = z.object({
   const semantic = {
     history: value.history,
     ...(value.compaction ? { compaction: value.compaction } : {}),
+    ...(value.recentEvidence?.length ? { recentEvidence: value.recentEvidence } : {}),
     ...(value.pending ? { pending: value.pending } : {}),
     ...(value.browser ? { browser: value.browser } : {}),
   };
@@ -53,6 +56,7 @@ function semanticJsonLength(value: ConversationState): number {
   return JSON.stringify({
     history: value.history,
     ...(value.compaction ? { compaction: value.compaction } : {}),
+    ...(value.recentEvidence?.length ? { recentEvidence: value.recentEvidence } : {}),
     ...(value.pending ? { pending: value.pending } : {}),
     ...(value.browser ? { browser: value.browser } : {}),
   }).length;
@@ -62,21 +66,28 @@ export function boundedConversation(value: ConversationState): ConversationState
   const result: ConversationState = {
     history: value.history.slice(-MAX_UNCOMPACTED_MESSAGES).map(item => ({ ...item })),
     ...(value.compaction ? { compaction: structuredClone(value.compaction) } : {}),
+    ...(value.recentEvidence?.length ? { recentEvidence: value.recentEvidence.map(item => ({ ...item, ...(item.readOffsets ? { readOffsets: [...item.readOffsets] } : {}) })) } : {}),
     ...(value.pending ? { pending: { ...value.pending, options: [...value.pending.options] } } : {}),
     ...(value.promptEpoch ? { promptEpoch: value.promptEpoch } : {}),
     ...(value.browser ? { browser: structuredClone(value.browser) } : {}),
   };
   if (result.promptEpoch && JSON.stringify(result.promptEpoch).length > PROMPT_EPOCH_CHARS) delete result.promptEpoch;
+  while (semanticJsonLength(result) > CONVERSATION_CHARS && result.recentEvidence?.length) {
+    result.recentEvidence.pop();
+    if (!result.recentEvidence.length) delete result.recentEvidence;
+  }
   while (semanticJsonLength(result) > CONVERSATION_CHARS && result.history.length) result.history.splice(0, 2);
   if (semanticJsonLength(result) > CONVERSATION_CHARS) delete result.pending;
   return result;
 }
 
-export function confirmedConversation(previous: ConversationState, user: string, assistant: string, pending?: PendingClarification, taint?: ConversationTaint, historyId?: string): ConversationState {
+export function confirmedConversation(previous: ConversationState, user: string, assistant: string, pending?: PendingClarification, taint?: ConversationTaint, historyId?: string, recentEvidence?: readonly EvidenceIndexEntry[]): ConversationState {
   const tag = taint === 'private' ? { taint } : {};
+  const nextEvidence = recentEvidence ?? previous.recentEvidence;
   return boundedConversation({
     history: [...previous.history, { role: 'user', text: user.slice(0, 4000), ...tag }, { role: 'assistant', text: assistant.slice(0, 6000), ...tag, ...(historyId ? { historyId } : {}) }],
     ...(previous.compaction ? { compaction: previous.compaction } : {}),
+    ...(nextEvidence?.length ? { recentEvidence: [...nextEvidence] } : {}),
     ...(pending ? { pending } : {}),
     ...(previous.browser ? { browser: previous.browser } : {}),
   });
@@ -102,5 +113,5 @@ export function clarificationPending(question: string, state: ConversationState,
   const localTask = resolved.selected ? resolved.localQuestion : action.task === 'pending' && state.pending ? `${state.pending.localTask ?? state.pending.originalQuestion}\n用户补充：${question}` : question;
   if (resolved.overflow || localTask.length > 4000) return undefined;
   const pending = { originalQuestion: resolved.originalQuestion, ...(localTask !== resolved.originalQuestion ? { localTask } : {}), prompt: action.text.slice(0, 500), options: [...action.options], ...(action.publicWeb === 'forbidden' ? { publicWeb: 'forbidden' as const } : {}), ...(action.taint === 'private' ? { taint: 'private' as const } : {}), expiresAt: now + PENDING_TTL_MS };
-  return JSON.stringify({ history: [], ...(state.compaction ? { compaction: state.compaction } : {}), pending, ...(state.browser ? { browser: state.browser } : {}) }).length <= CONVERSATION_CHARS ? pending : undefined;
+  return JSON.stringify({ history: [], ...(state.compaction ? { compaction: state.compaction } : {}), ...(state.recentEvidence?.length ? { recentEvidence: state.recentEvidence } : {}), pending, ...(state.browser ? { browser: state.browser } : {}) }).length <= CONVERSATION_CHARS ? pending : undefined;
 }

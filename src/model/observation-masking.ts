@@ -1,0 +1,286 @@
+import type { ModelMessage } from 'ai';
+import type { PromptBlock } from '../memory/conversation.ts';
+
+export const NATIVE_MASK_THRESHOLD_BYTES = 192_000;
+const DIALOGUE_BLOCK_KINDS = new Set(['base', 'round', 'confirmed-reply']);
+const EVIDENCE_TEXT_THRESHOLD = 400;
+
+interface ParsedBlock {
+  kind: string;
+  turn?: string;
+  items?: unknown[];
+}
+
+function parseJsonObject(raw: string): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function parseBlock(raw: string): ParsedBlock | undefined {
+  const obj = parseJsonObject(raw);
+  if (!obj || typeof obj.kind !== 'string') return undefined;
+  return {
+    kind: obj.kind,
+    ...(typeof obj.turn === 'string' ? { turn: obj.turn } : {}),
+    ...(Array.isArray(obj.items) ? { items: obj.items } : {}),
+  };
+}
+
+export function blockDedupKey(json: string): string {
+  const block = parseBlock(json);
+  if (!block || (block.kind !== 'evidence' && block.kind !== 'recalled') || !block.turn || !block.items) {
+    return json;
+  }
+  const ids = block.items
+    .map(item => (item !== null && typeof item === 'object' && 'id' in item ? String(item.id) : ''))
+    .join(',');
+  return `${block.kind}:${block.turn}:${ids}`;
+}
+
+function maskEvidenceItem(item: unknown, textThreshold: number): { item: unknown; changed: boolean } {
+  if (item === null || typeof item !== 'object' || Array.isArray(item)) return { item, changed: false };
+  const record = item as Record<string, unknown>;
+  if (typeof record.text !== 'string' || record.text.length <= textThreshold) return { item, changed: false };
+  return {
+    changed: true,
+    item: {
+      ...(record.id !== undefined ? { id: record.id } : {}),
+      ...(record.title !== undefined ? { title: record.title } : {}),
+      ...(record.locator !== undefined ? { locator: record.locator } : {}),
+      ...(record.kind !== undefined ? { kind: record.kind } : {}),
+      ...(record.url !== undefined ? { url: record.url } : {}),
+      text: '[masked: use read_url/local_search to re-fetch if exact text needed]',
+      masked: true,
+      omittedChars: record.text.length,
+    },
+  };
+}
+
+function maskRecalledItem(item: unknown, textThreshold: number): { item: unknown; changed: boolean } {
+  if (item === null || typeof item !== 'object' || Array.isArray(item)) return { item, changed: false };
+  const record = item as Record<string, unknown>;
+  const qLen = typeof record.question === 'string' ? record.question.length : 0;
+  const rLen = typeof record.reply === 'string' ? record.reply.length : 0;
+  if (qLen <= textThreshold && rLen <= textThreshold) return { item, changed: false };
+  const placeholder = '[masked: use history_read with id to re-fetch verbatim text]';
+  return {
+    changed: true,
+    item: {
+      ...(record.id !== undefined ? { id: record.id } : {}),
+      ...(record.confirmedAt !== undefined ? { confirmedAt: record.confirmedAt } : {}),
+      ...(record.at !== undefined ? { at: record.at } : {}),
+      ...(record.question !== undefined ? { question: qLen > textThreshold ? placeholder : record.question } : {}),
+      ...(record.reply !== undefined ? { reply: rLen > textThreshold ? placeholder : record.reply } : {}),
+      masked: true,
+      omittedChars: (qLen > textThreshold ? qLen : 0) + (rLen > textThreshold ? rLen : 0),
+    },
+  };
+}
+
+function maskBlockJson(json: string, textThreshold = EVIDENCE_TEXT_THRESHOLD): { json: string; changed: boolean } {
+  const obj = parseJsonObject(json);
+  if (!obj || (obj.kind !== 'evidence' && obj.kind !== 'recalled') || !Array.isArray(obj.items)) {
+    return { json, changed: false };
+  }
+  let changed = false;
+  const maskedItems = obj.items.map(item => {
+    const result = obj.kind === 'evidence'
+      ? maskEvidenceItem(item, textThreshold)
+      : maskRecalledItem(item, textThreshold);
+    if (result.changed) changed = true;
+    return result.item;
+  });
+  if (!changed) return { json, changed: false };
+  return { json: JSON.stringify({ ...obj, items: maskedItems }), changed: true };
+}
+
+function fitsPromptLimit(blocks: readonly PromptBlock[], maxChars: number, maxBytes: number): boolean {
+  const serialized = JSON.stringify(blocks);
+  return serialized.length <= maxChars && Buffer.byteLength(serialized) <= maxBytes;
+}
+
+export function maskPromptBlocks(
+  blocks: readonly PromptBlock[],
+  maxChars: number,
+  maxBytes: number,
+): { blocks: PromptBlock[]; masked: boolean } {
+  const next = blocks.map(block => ({ ...block }));
+  let lastEvidence = -1;
+  let lastRecalled = -1;
+  const maskable: Array<{ index: number; kind: string }> = [];
+  for (let i = 0; i < next.length; i++) {
+    const parsed = parseBlock(next[i]!.json);
+    if (parsed?.kind === 'evidence') { lastEvidence = i; maskable.push({ index: i, kind: 'evidence' }); }
+    else if (parsed?.kind === 'recalled') { lastRecalled = i; maskable.push({ index: i, kind: 'recalled' }); }
+  }
+  let masked = false;
+  const applyAt = (index: number) => {
+    const res = maskBlockJson(next[index]!.json);
+    if (!res.changed) return;
+    next[index] = { ...next[index]!, json: res.json };
+    masked = true;
+  };
+  for (const item of maskable) {
+    if (item.index === lastEvidence || item.index === lastRecalled) continue;
+    applyAt(item.index);
+    if (fitsPromptLimit(next, maxChars, maxBytes)) return { blocks: next, masked };
+  }
+  for (const idx of [lastRecalled, lastEvidence]) {
+    if (idx >= 0) {
+      applyAt(idx);
+      if (fitsPromptLimit(next, maxChars, maxBytes)) return { blocks: next, masked };
+    }
+  }
+  return { blocks: next, masked };
+}
+
+function userTextMessageJson(message: ModelMessage): string | undefined {
+  if (message.role !== 'user') return undefined;
+  if (typeof message.content === 'string') return message.content;
+  if (Array.isArray(message.content) && message.content.length === 1 && message.content[0]?.type === 'text') {
+    return message.content[0].text;
+  }
+  return undefined;
+}
+
+function withReplacedUserText(message: ModelMessage, json: string): ModelMessage {
+  if (message.role !== 'user') return message;
+  if (typeof message.content === 'string') return { ...message, content: json };
+  if (Array.isArray(message.content) && message.content.length === 1 && message.content[0]?.type === 'text') {
+    return { ...message, content: [{ ...message.content[0], text: json }] };
+  }
+  return message;
+}
+
+function maskToolMessage(message: ModelMessage): { message: ModelMessage; changed: boolean } {
+  if (message.role !== 'tool') return { message, changed: false };
+  let changed = false;
+  const content = message.content.map(part => {
+    if (part.type !== 'tool-result') return part;
+    const raw = JSON.stringify(part.output);
+    if (raw.length <= EVIDENCE_TEXT_THRESHOLD) return part;
+    changed = true;
+    return {
+      ...part,
+      output: {
+        type: 'text' as const,
+        value: JSON.stringify({ masked: true, toolName: part.toolName, omittedBytes: Buffer.byteLength(raw) }),
+      },
+    };
+  });
+  return changed ? { message: { ...message, content }, changed: true } : { message, changed: false };
+}
+
+function dropExtremeOverflow(messages: ModelMessage[], budgetBytes: number): ModelMessage[] {
+  const meta = messages.map(msg => {
+    const raw = userTextMessageJson(msg);
+    const kind = raw ? parseBlock(raw)?.kind : undefined;
+    return { role: msg.role, kind };
+  });
+  let lastControl = -1;
+  const pairs: Array<{ assistant: number; tool: number }> = [];
+  for (let i = 0; i < meta.length; i++) {
+    if (meta[i]!.kind === 'control') lastControl = i;
+    if (meta[i]!.role === 'assistant' && meta[i + 1]?.role === 'tool') {
+      pairs.push({ assistant: i, tool: i + 1 });
+    }
+  }
+  const dropped = new Set<number>();
+  const current = () => messages.filter((_, index) => !dropped.has(index));
+  for (let i = 0; i < meta.length; i++) {
+    if ((meta[i]!.kind === 'control' && i !== lastControl) || meta[i]!.kind === 'context') {
+      dropped.add(i);
+      if (Buffer.byteLength(JSON.stringify(current())) <= budgetBytes) return current();
+    }
+  }
+  const keepFromPair = Math.max(0, pairs.length - 2);
+  for (let p = 0; p < keepFromPair; p++) {
+    dropped.add(pairs[p]!.assistant);
+    dropped.add(pairs[p]!.tool);
+    if (Buffer.byteLength(JSON.stringify(current())) <= budgetBytes) return current();
+  }
+  for (let i = 0; i < meta.length; i++) {
+    if (dropped.has(i) || i === lastControl) continue;
+    if (meta[i]!.role === 'user' && (!meta[i]!.kind || !DIALOGUE_BLOCK_KINDS.has(meta[i]!.kind!))) {
+      dropped.add(i);
+      if (Buffer.byteLength(JSON.stringify(current())) <= budgetBytes) return current();
+    }
+  }
+  return current();
+}
+
+export function maskNativeMessages(
+  messages: readonly ModelMessage[],
+  budgetBytes = NATIVE_MASK_THRESHOLD_BYTES,
+): { messages: ModelMessage[]; masked: boolean; stagesApplied: number } {
+  const bytesOf = (list: readonly ModelMessage[]) => Buffer.byteLength(JSON.stringify(list));
+  if (bytesOf(messages) <= budgetBytes) return { messages: [...messages], masked: false, stagesApplied: 0 };
+
+  let next: ModelMessage[] = [...messages];
+  let masked = false;
+  let stagesApplied = 0;
+  let lastEvidence = -1;
+  let lastRecalled = -1;
+  let lastTool = -1;
+  const evidenceIndices: number[] = [];
+
+  for (let i = 0; i < next.length; i++) {
+    if (next[i]!.role === 'tool') lastTool = i;
+    const raw = userTextMessageJson(next[i]!);
+    const kind = raw ? parseBlock(raw)?.kind : undefined;
+    if (kind === 'evidence') { lastEvidence = i; evidenceIndices.push(i); }
+    else if (kind === 'recalled') { lastRecalled = i; evidenceIndices.push(i); }
+  }
+
+  for (const idx of evidenceIndices) {
+    if (idx === lastEvidence || idx === lastRecalled) continue;
+    const raw = userTextMessageJson(next[idx]!);
+    if (!raw) continue;
+    const res = maskBlockJson(raw);
+    if (res.changed) {
+      next[idx] = withReplacedUserText(next[idx]!, res.json);
+      masked = true;
+      stagesApplied = 1;
+      if (bytesOf(next) <= budgetBytes) return { messages: next, masked, stagesApplied };
+    }
+  }
+
+  for (let i = 0; i < next.length; i++) {
+    if (next[i]!.role !== 'tool' || i === lastTool) continue;
+    const res = maskToolMessage(next[i]!);
+    if (res.changed) {
+      next[i] = res.message;
+      masked = true;
+      stagesApplied = 2;
+      if (bytesOf(next) <= budgetBytes) return { messages: next, masked, stagesApplied };
+    }
+  }
+
+  for (const idx of [lastRecalled, lastEvidence]) {
+    if (idx < 0) continue;
+    const raw = userTextMessageJson(next[idx]!);
+    if (!raw) continue;
+    const res = maskBlockJson(raw);
+    if (res.changed) {
+      next[idx] = withReplacedUserText(next[idx]!, res.json);
+      masked = true;
+      stagesApplied = 3;
+      if (bytesOf(next) <= budgetBytes) return { messages: next, masked, stagesApplied };
+    }
+  }
+
+  const shrunk = dropExtremeOverflow(next, budgetBytes);
+  if (shrunk.length < next.length) {
+    next = shrunk;
+    masked = true;
+    stagesApplied = 3;
+  }
+  return { messages: next, masked, stagesApplied };
+}

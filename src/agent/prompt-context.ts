@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 import type { AgentContext, Evidence } from './domain.ts';
 import { EPOCH_MAX_ROUNDS, PROMPT_EPOCH_CHARS, PROMPT_REQUEST_CHARS, type ConversationState, type PromptBlock, type PromptEpoch } from '../memory/conversation.ts';
+import { recentSourcesForControl } from '../memory/evidence-index.ts';
 import type { ArchiveHint, RecallHit, Preference } from '../memory/memory.ts';
+import { maskPromptBlocks } from '../model/observation-masking.ts';
 
 export const PROMPT_FORMAT = 'qqbot-context-v9';
 export const PROMPT_REQUEST_BYTES = 256 * 1024;
@@ -114,11 +116,17 @@ export class PromptTurn {
         conversation: {
           history: this.input.conversation.history,
           ...(this.input.conversation.compaction ? { compaction: this.input.conversation.compaction } : {}),
+          ...(this.input.conversation.recentEvidence?.length ? { recentEvidence: this.input.conversation.recentEvidence } : {}),
           ...(this.input.conversation.pending ? { pending: this.input.conversation.pending } : {}),
         },
       });
       fresh.appendCurrent(evidence, recalled, execution);
       this.blocks = fresh.blocks; this.seen = fresh.seen; this.markers = fresh.markers; this.rounds = 1;
+      serialized = JSON.stringify(this.blocks);
+    }
+    if (serialized.length > PROMPT_REQUEST_CHARS || Buffer.byteLength(serialized) > PROMPT_REQUEST_BYTES) {
+      const masked = maskPromptBlocks(this.blocks, PROMPT_REQUEST_CHARS, PROMPT_REQUEST_BYTES);
+      this.blocks = masked.blocks;
       serialized = JSON.stringify(this.blocks);
     }
     if (serialized.length > PROMPT_REQUEST_CHARS || Buffer.byteLength(serialized) > PROMPT_REQUEST_BYTES) throw new Error('Prompt request exceeds context limit');
@@ -154,6 +162,7 @@ export class PromptTurn {
     const compactionHistoryIds = (this.input.conversation.compaction?.referencedHistoryIds ?? [])
       .filter(id => !recalledIds.has(id))
       .map(id => promptHandle(this.turn, id));
+    const recentSources = recentSourcesForControl(this.input.conversation.recentEvidence);
     this.append({
       kind: 'control',
       turn: this.turn,
@@ -161,6 +170,7 @@ export class PromptTurn {
       evidenceIds: evidence.map(item => promptHandle(this.turn, item.id)),
       historyIds: recalled.map(item => promptHandle(this.turn, item.id)),
       ...(compactionHistoryIds.length ? { compactionHistoryIds } : {}),
+      ...(recentSources.length ? { recentSources } : {}),
     }, false);
   }
 

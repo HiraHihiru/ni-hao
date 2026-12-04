@@ -10,6 +10,14 @@ export interface UrlCoverageEntry {
   partial: boolean;
 }
 
+export interface UrlReadSnapshot {
+  url: string;
+  title: string;
+  offsets: number[];
+  nextOffset?: number;
+  textLength?: number;
+}
+
 export class UrlCoverage {
   private pages = new Map<string, Map<string, UrlReadEvidence>>();
 
@@ -56,5 +64,31 @@ export class UrlCoverage {
 
   partial(evidence: readonly Evidence[], citedIds?: readonly string[]): boolean {
     return this.summaryFor(evidence, citedIds).some(entry => entry.partial);
+  }
+
+  readSnapshots(): UrlReadSnapshot[] {
+    const snapshots: UrlReadSnapshot[] = [];
+    for (const [url, page] of this.pages.entries()) {
+      const reads = [...page.values()].sort((first, second) => first.offset - second.offset);
+      if (!reads.length) continue;
+      const offsets = [...new Set(reads.map(read => read.offset))];
+      const offsetSet = new Set(offsets);
+      const reachedEnd = reads.some(read => !read.truncated && read.nextOffset === undefined);
+      const nextOffset = reachedEnd
+        ? undefined
+        : reads
+            .map(read => read.nextOffset)
+            .filter((next): next is number => next !== undefined && !offsetSet.has(next))
+            .sort((first, second) => second - first)[0];
+      const textLength = reads.find(read => read.textLength !== undefined)?.textLength;
+      snapshots.push({
+        url,
+        title: reads[0]!.evidence.title || url,
+        offsets,
+        ...(nextOffset !== undefined ? { nextOffset } : {}),
+        ...(textLength !== undefined ? { textLength } : {}),
+      });
+    }
+    return snapshots;
   }
 }

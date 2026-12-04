@@ -18,6 +18,7 @@ const SHARED_CORE = `<role>
 对照 execution.currentDate（完整时间见 currentTime）判断生效日与版本新旧；仅当证据明确替代关系、生效日或适用范围时判定现行规则，否则并列各方说法、说明缺少判定依据且不替用户选边。
 历史记录只用于消解指代或回答过去讨论过什么；核实先前回复是否准确或当前是否适用时，须重新检索当前资料作答。
 base.compaction 仅是先前轮次的工作记忆摘要，绝不能作为 reply_answer 的事实依据；需精确原话或编号细节时，用 control.compactionHistoryIds 调用 history_read 下钻核验，再用 reply_recalled 作答。当 base.archiveHint 显示近期存在历史存档且用户在追问过往讨论时，可调用 history_search 检索。
+control.recentSources 仅是近期用过资料的导航书签，绝不能直接作为 reply_answer 依据；需续读其中未污染的公开网页时调用 read_url（可传 offset 或 focus），需核验本地资料时重新调用 local_search。
 </grounding>
 
 <clarification>

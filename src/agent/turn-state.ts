@@ -1,5 +1,5 @@
 import type { SendDiagnostic } from '../ops/send-diagnostic.ts';
-import type { ChannelClearance, UserRole } from '../boundary/access.ts';
+import { DEFAULT_RECENT_GROUP_MAX_MINUTES, type ChannelClearance, type RecentGroupTaintMode, type UserRole } from '../boundary/access.ts';
 import { isPrivateEvidence } from '../knowledge/source-policy.ts';
 import type { KnowledgeStore } from '../knowledge/store.ts';
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
@@ -65,6 +65,8 @@ export interface TurnState {
   readonly self?: PublicModelInfo & { capabilities: ReturnType<typeof publicCapabilities> };
   readonly userRole: UserRole;
   readonly channelClearance: ChannelClearance;
+  readonly recentGroupMaxMinutes: number;
+  readonly recentGroupTaintMode: RecentGroupTaintMode;
   readonly replyContext?: ResolvedReplyContext;
   readonly images: readonly ResolvedImage[];
   readonly previousTurnAt?: number;
@@ -101,6 +103,10 @@ export interface TurnState {
   selfInfoFetched: boolean;
   sourceListFetched: boolean;
   recentGroupContextFetched: boolean;
+  recentGroupContextCalls: number;
+  recentGroupHasMore: boolean;
+  recentGroupNextCursor?: string;
+  recentGroupAliases: Map<string, string>;
   recentGroupContext: string[];
   toolsUsed: string[];
   urlCoverage: UrlCoverage;
@@ -144,6 +150,8 @@ export interface CreateTurnStateInput {
   self?: PublicModelInfo & { capabilities: ReturnType<typeof publicCapabilities> };
   userRole?: UserRole;
   channelClearance?: ChannelClearance;
+  recentGroupMaxMinutes?: number;
+  recentGroupTaintMode?: RecentGroupTaintMode;
   replyContext?: ResolvedReplyContext;
   images?: readonly ResolvedImage[];
   previousTurnAt?: number;
@@ -186,6 +194,8 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     self: input.self,
     userRole: input.userRole ?? 'member',
     channelClearance: input.channelClearance ?? 'private',
+    recentGroupMaxMinutes: input.recentGroupMaxMinutes ?? DEFAULT_RECENT_GROUP_MAX_MINUTES,
+    recentGroupTaintMode: input.recentGroupTaintMode ?? 'balanced',
     replyContext: input.replyContext,
     images: input.images ?? [],
     previousTurnAt: input.previousTurnAt,
@@ -215,6 +225,9 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     selfInfoFetched: false,
     sourceListFetched: false,
     recentGroupContextFetched: false,
+    recentGroupContextCalls: 0,
+    recentGroupHasMore: false,
+    recentGroupAliases: new Map<string, string>(),
     recentGroupContext: [],
     toolsUsed: [],
     urlCoverage: new UrlCoverage(),

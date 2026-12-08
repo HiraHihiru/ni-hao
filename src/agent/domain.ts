@@ -80,7 +80,7 @@ export type AgentToolAction =
   | { kind: 'read-url'; url: string; offset?: number; focus?: string }
   | { kind: 'self-info'; topic: 'runtime' | 'preferences' | 'capabilities' }
   | { kind: 'source-list' }
-  | { kind: 'recent-group-context'; minutes?: number; limit?: number };
+  | { kind: 'recent-group-context'; minutes?: number; limit?: number; cursor?: string };
 
 export type AgentAction =
   | AgentTerminal

@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 const historyStateSchema = z.enum(['processing', 'sending', 'failed', 'uncertain', 'confirmed-answer', 'confirmed-notice']);
 export type HistoryState = z.infer<typeof historyStateSchema>;
-export const confirmedHistoryReplySchema = z.object({ text: z.string().max(16000), messageId: z.string().max(200), semantic: z.boolean(), evidenceIds: z.array(z.string().max(200)).max(32).optional() }).strict();
+export const confirmedHistoryReplySchema = z.object({ text: z.string().max(16000), messageId: z.string().max(200), semantic: z.boolean(), evidenceIds: z.array(z.string().max(200)).max(32).optional(), ephemeral: z.boolean().optional() }).strict();
 export type ConfirmedHistoryReply = z.infer<typeof confirmedHistoryReplySchema>;
 export const historyEntrySchema = z.object({
   id: z.string().min(1).max(80), operationId: z.string().min(1).max(500), sequence: z.number().int().positive(),

@@ -26,7 +26,7 @@ export const CONVERSATION_CAP = 256;
 const CONVERSATION_CHARS = 24_000;
 const pendingOptions = z.array(z.string().trim().min(1).max(160));
 const pendingSchema = z.object({ originalQuestion: z.string().min(1).max(4000), localTask: z.string().min(1).max(4000).optional(), prompt: z.string().min(1).max(500), options: z.union([pendingOptions.length(0), pendingOptions.min(2).max(5)]).refine(values => new Set(values).size === values.length), publicWeb: z.literal('forbidden').optional(), taint: taintSchema.optional(), expiresAt: z.number().int().nonnegative().optional() }).strict();
-const historyTurnSchema = z.object({ role: z.enum(['user', 'assistant']), text: z.string().max(6000), taint: taintSchema.optional(), historyId: historyIdSchema.optional() }).strict();
+const historyTurnSchema = z.object({ role: z.enum(['user', 'assistant']), text: z.string().max(6000), taint: taintSchema.optional(), historyId: historyIdSchema.optional(), ephemeral: z.literal(true).optional() }).strict();
 export const conversationSchema = z.object({
   history: z.array(historyTurnSchema).max(MAX_UNCOMPACTED_MESSAGES),
   compaction: sessionCompactionSchema.optional(),
@@ -81,11 +81,11 @@ export function boundedConversation(value: ConversationState): ConversationState
   return result;
 }
 
-export function confirmedConversation(previous: ConversationState, user: string, assistant: string, pending?: PendingClarification, taint?: ConversationTaint, historyId?: string, recentEvidence?: readonly EvidenceIndexEntry[]): ConversationState {
-  const tag = taint === 'private' ? { taint } : {};
+export function confirmedConversation(previous: ConversationState, user: string, assistant: string, pending?: PendingClarification, taint?: ConversationTaint, historyId?: string, recentEvidence?: readonly EvidenceIndexEntry[], ephemeral?: boolean): ConversationState {
+  const tag = { ...(taint === 'private' ? { taint } : {}), ...(ephemeral ? { ephemeral: true as const } : {}) };
   const nextEvidence = recentEvidence ?? previous.recentEvidence;
   return boundedConversation({
-    history: [...previous.history, { role: 'user', text: user.slice(0, 4000), ...tag }, { role: 'assistant', text: assistant.slice(0, 6000), ...tag, ...(historyId ? { historyId } : {}) }],
+    history: [...previous.history, { role: 'user', text: user.slice(0, 4000), ...tag }, { role: 'assistant', text: assistant.slice(0, 6000), ...tag, ...(historyId && !ephemeral ? { historyId } : {}) }],
     ...(previous.compaction ? { compaction: previous.compaction } : {}),
     ...(nextEvidence?.length ? { recentEvidence: [...nextEvidence] } : {}),
     ...(pending ? { pending } : {}),

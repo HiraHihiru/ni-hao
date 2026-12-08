@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { ChannelClearance, SourceStatus, SourceType, SourceVisibility } from '../boundary/access.ts';
 import { hasPrivateCredential, hasPublicSearchSensitiveNumber } from '../boundary/dlp.ts';
-import type { Evidence, SourceInput } from '../agent/domain.ts';
+import type { Evidence, GroupScope, SourceInput } from '../agent/domain.ts';
 
 export interface NormalizedSourceMeta {
   readonly visibility: SourceVisibility;
@@ -36,7 +36,16 @@ export function isPrivateEvidence(item: Evidence): boolean {
   return item.visibility ? item.visibility === 'private' : item.kind !== 'web';
 }
 
-export function sourceVisibilityFilter(db: DatabaseSync, clearance: ChannelClearance, alias?: string): { hasVisibility: boolean; clause: string } {
+export function sanitizeCatalogTitle(raw: string): string {
+  return raw
+    .replace(/(?:https?|ftp|file):\/\/\S+|mailto:\S+/giu, '(链接已省略)')
+    .replace(/[\uE200-\uE202]|\b[a-f0-9]{16}\/[A-Za-z0-9:_-]+/gu, ' ')
+    .replace(/(?:[A-Za-z]:[\\/]|\\\\)[^\s]*/gu, '(本地资料)')
+    .replace(/[\r\n\x00-\x1f\u202a-\u202e\u2066-\u2069]/gu, ' ')
+    .slice(0, 160);
+}
+
+export function sourceVisibilityFilter(db: DatabaseSync, clearance: ChannelClearance, alias?: string): { hasVisibility: boolean; hasOrigin: boolean; clause: string } {
   const cols = new Set(db.prepare('PRAGMA table_info(sources)').all().map(row => String(row.name)));
   const prefix = alias ? `${alias}.` : '';
   const clauses: string[] = [];
@@ -44,6 +53,34 @@ export function sourceVisibilityFilter(db: DatabaseSync, clearance: ChannelClear
   if (cols.has('visibility') && clearance === 'public') clauses.push(`${prefix}visibility='public'`);
   return {
     hasVisibility: cols.has('visibility'),
+    hasOrigin: cols.has('origin'),
     clause: clauses.length ? ` AND ${clauses.join(' AND ')}` : '',
+  };
+}
+
+export function updateSourceStatusRecord(
+  db: DatabaseSync,
+  group: GroupScope,
+  sourceId: string,
+  status: SourceStatus,
+  visibility?: SourceVisibility,
+): { updated: boolean; title?: string; visibility?: SourceVisibility; status?: SourceStatus; origin?: string | null } {
+  const row = db.prepare('SELECT id,title,kind,visibility,origin FROM sources WHERE id=? AND scope=?').get(sourceId, group);
+  if (!row) return { updated: false };
+  const title = String(row.title);
+  const nextVisibility: SourceVisibility = visibility ?? (row.visibility === 'public' ? 'public' : 'private');
+  if (nextVisibility === 'public' && row.kind !== 'web') {
+    const chunkRows = db.prepare('SELECT text FROM chunks WHERE source_id=? ORDER BY rowid').all(sourceId);
+    const joinedText = chunkRows.map(chunk => String(chunk.text)).join('\n\n');
+    assertPublicSourceSafe(title, joinedText);
+  }
+  const changed = db.prepare('UPDATE sources SET status=?, visibility=? WHERE id=? AND scope=?').run(status, nextVisibility, sourceId, group).changes;
+  if (changed !== 1) return { updated: false };
+  return {
+    updated: true,
+    title,
+    visibility: nextVisibility,
+    status,
+    origin: typeof row.origin === 'string' ? row.origin : null,
   };
 }

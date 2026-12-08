@@ -17,6 +17,7 @@ import { importPdf } from './knowledge/pdf-importer.ts';
 import { extname, dirname, resolve } from 'node:path';
 import { diagnose } from './ops/diagnostics.ts';
 import { modelAcceptance } from './model/model-acceptance.ts';
+import { runDreamCli } from './ops/dream-cli.ts';
 import { PublicSupplement } from './knowledge/supplement.ts';
 import { modelRequestSettings } from './model/model-settings.ts';
 import { TavilySearch } from './knowledge/public-web.ts';
@@ -57,13 +58,14 @@ async function runImportCommand(store: KnowledgeStore, group: ReturnType<typeof 
 let stoppedBySignal = false;
 
 async function main(): Promise<void> {
+  if (process.argv[2] === 'dream' || process.argv[2] === 'dream-review') { await runDreamCli(process.argv.slice(2)); return; }
   const { values, positionals } = parseArgs({ options: {
     help: { type: 'boolean' }, db: { type: 'string' }, group: { type: 'string' }, self: { type: 'string' }, event: { type: 'string' }, demo: { type: 'boolean' }, 'agent-demo': { type: 'boolean' }, visibility: { type: 'string' },
     message: { type: 'string' }, 'capture-dir': { type: 'string' }, 'trace-endpoint': { type: 'string' }, capture: { type: 'string' }, content: { type: 'boolean' }, 'entry-offset': { type: 'string' }, 'entry-limit': { type: 'string' }, 'max-output-bytes': { type: 'string' }, inventory: { type: 'string' },
   }, allowPositionals: true, strict: true });
   const command = positionals[0];
   if (values.help || !command || command === 'help') {
-    console.log('群知识助手\nimport --db <file> --group <scope> [--visibility private|public] <document.md|document.txt|document.pdf>\nimport-pdf --db <file> --group <scope> [--visibility private|public] <document.pdf>\nimport-qa --db <file> --group <scope> [--visibility private|public] <qa.json>\nimport-links --db <file> --group <scope> <links.txt>\nimport-notion --db <file> --group <scope> [--visibility private|public] <notion-snapshot.json>\nreplay --db <file> --group <scope> --self <bot-id> --event <event.json> [--demo|--agent-demo]\ntrace-replay --capture <capture.json>\ntrace-inspect --capture <absolute-local-file> [--content --entry-offset 0 --entry-limit 8 --max-output-bytes 65536]\nservices-preflight --inventory <absolute-local-json>\nrun/replay tracing requires --capture-dir <absolute-private-dir> --trace-endpoint <http://127.0.0.1:port/v1/traces>\nmodel-check --db <file> --group <scope> <case.json> [--demo]\ndiagnose --db <file> --group <scope> --message <id>\nrun --db <file> --group <scope> --self <bot-id>\ndoctor\nDemo modes use synthetic models and transport, not a live QQ connection.');
+    console.log('群知识助手\nimport --db <file> --group <scope> [--visibility private|public] <document.md|document.txt|document.pdf>\nimport-pdf --db <file> --group <scope> [--visibility private|public] <document.pdf>\nimport-qa --db <file> --group <scope> [--visibility private|public] <qa.json>\nimport-links --db <file> --group <scope> <links.txt>\nimport-notion --db <file> --group <scope> [--visibility private|public] <notion-snapshot.json>\nreplay --db <file> --group <scope> --self <bot-id> --event <event.json> [--demo|--agent-demo]\ndream --db <file> --group <scope> [--mode all|gaps|group] [--since-hours 24] [--max-messages 200] [--max-gaps 100] [--max-llm-calls 4] [--dry-run] [--demo] [--report-out <file.md>]\ndream-review <list|approve|reject> --db <file> --group <scope> [--id <item-id>] [--visibility private|public] [--out <dir>]\ntrace-replay --capture <capture.json>\ntrace-inspect --capture <absolute-local-file> [--content --entry-offset 0 --entry-limit 8 --max-output-bytes 65536]\nservices-preflight --inventory <absolute-local-json>\nrun/replay tracing requires --capture-dir <absolute-private-dir> --trace-endpoint <http://127.0.0.1:port/v1/traces>\nmodel-check --db <file> --group <scope> <case.json> [--demo]\ndiagnose --db <file> --group <scope> --message <id>\nrun --db <file> --group <scope> --self <bot-id>\ndoctor\nDemo modes use synthetic models and transport, not a live QQ connection.');
     return;
   }
   if (command === 'trace-inspect') {

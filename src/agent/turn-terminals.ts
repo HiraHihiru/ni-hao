@@ -36,6 +36,7 @@ function handleChatOrClarify(
   if (current.kind === 'clarify' && current.task === 'pending' && !state.conversation.pending) {
     if (repair('invalid-action', '当前没有有效待澄清任务。若要澄清当前用户的新问题，请使用task=current；不能恢复过期或不存在的待澄清任务。')) return { done: false };
     state.text = '没有可接续的待澄清任务，请重新完整说明问题。';
+    state.terminalOutcome = 'failed';
     outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'budget' });
     state.finished = true;
     return { done: true };
@@ -45,6 +46,7 @@ function handleChatOrClarify(
     if (options.length === 1) {
       if (repair('invalid-action', '去重后仅剩 1 个澄清选项；请提供 2 至 5 个互不相同的选项，或设 options=[] 改为开放追问。')) return { done: false };
       state.text = '尚未形成明确的澄清选项，请补充需要查询的对象或条件。';
+      state.terminalOutcome = 'failed';
       outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'budget' });
       state.finished = true;
       return { done: true };
@@ -55,12 +57,14 @@ function handleChatOrClarify(
   if (hasUnsafeReplySyntax(state, current.text, replySourceTexts) || (current.kind === 'clarify' && current.options.some(option => hasUnsafeReplySyntax(state, option, replySourceTexts)))) {
     if (repair('invalid-citation', '回复不能包含敏感凭据、未核实邮箱或未在上下文中出现的链接，请修正后重试。')) return { done: false };
     state.text = '回复包含敏感凭据或未核实链接，已阻止发送。';
+    state.terminalOutcome = 'failed';
     outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'citation' });
     state.finished = true;
     return { done: true };
   }
   const body = formatModelBody(current.text, current.kind === 'chat' ? current.format : 'plain');
   state.text = body;
+  state.terminalOutcome = current.kind;
   outcome({ semantic: current.kind, delivery: 'not-attempted', reason: current.kind === 'clarify' && state.publicSearchFailed ? 'supplement-error' : 'complete' });
   if (current.kind === 'clarify') {
     const keepOffline = state.optionsPublicWeb === 'forbidden'
@@ -77,6 +81,7 @@ function handleChatOrClarify(
     if (!state.pending) {
       state.pendingCapacityExceeded = true;
       state.text = '澄清内容已超过短会话容量，请重新完整说明问题和已选条件。';
+      state.terminalOutcome = 'failed';
       outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'budget' });
       state.finished = true;
       return { done: true };
@@ -100,6 +105,7 @@ function handleAnswered(
   if (!valid && repair('invalid-citation', '答案引用不合法。只通过evidenceIds引用本轮来源，正文不要写未在已引用来源中出现的链接、cite标记或内部handle；讨论先前回复用contextual conversation及当前replyId。外部事实仍须检索。')) {
     return { done: false };
   }
+  state.terminalOutcome = valid ? 'answered' : 'failed';
   outcome({ semantic: valid ? 'answered' : 'failed', delivery: 'not-attempted', reason: valid ? 'complete' : 'citation' });
   state.text = renderAnswer(formatModelBody(action.text, action.format), action.evidenceIds, state.evidence);
   state.semantic = valid;
@@ -132,6 +138,7 @@ function handleRecalled(
   state.semantic = valid;
   state.recalledIds = valid ? selected.map(item => `recall:${item.id}`) : [];
   if (valid) state.turnTainted = true;
+  state.terminalOutcome = valid ? 'answered' : 'failed';
   outcome({ semantic: valid ? 'answered' : 'failed', delivery: 'not-attempted', reason: valid ? 'complete' : 'citation' });
   state.finished = true;
   return { done: true };
@@ -145,6 +152,7 @@ function handleUnknownOrNeedMore(
   if (action.kind === 'need-more' && !state.toolsUsed.length && !state.publicSearchDenied && state.step + state.bootstrapSteps < SEARCH_BUDGET.steps) {
     if (repair('acquisition-required', '尚未获取信息。知识问题请先使用允许的检索工具；私人历史使用历史工具；自身配置、偏好和用户文本使用对应 contextual 来源。')) return { done: false };
     state.text = '尚未执行必要的信息获取，暂时无法可靠完成请求。';
+    state.terminalOutcome = 'failed';
     outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'budget' });
     state.finished = true;
     return { done: true };
@@ -169,6 +177,7 @@ function handleUnknownOrNeedMore(
   }
   state.semantic = !state.publicSearchFailed && !state.historySearchFailed && !state.publicSearchDenied;
   state.turnTainted = state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || loadedPrivateContext(state) || state.conversation.compaction?.taint === 'private';
+  state.terminalOutcome = state.semantic ? 'unknown' : 'failed';
   outcome({
     semantic: state.semantic ? 'unknown' : 'failed',
     delivery: 'not-attempted',
@@ -188,6 +197,7 @@ function handleContextual(
   if (action.basis === 'self' && !state.selfInfoFetched && !state.sourceListFetched) {
     if (repair('acquisition-required', '回答自身配置、能力或群资料目录前，请先调用 self_info 或 source_list 获取真实数据，再使用 reply_contextual 作答。')) return { done: false };
     state.text = '尚未获取自身配置或资料目录，暂时无法确认。';
+    state.terminalOutcome = 'failed';
     outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'budget' });
     state.finished = true;
     return { done: true };
@@ -204,6 +214,7 @@ function handleContextual(
       return { done: false };
     }
     state.text = '无法确认这次回答的依据，请补充需要处理的文本或问题。';
+    state.terminalOutcome = 'failed';
     outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'citation' });
   } else {
     state.text = formatReplyText(action.text, action.format);
@@ -216,6 +227,7 @@ function handleContextual(
         : action.basis === 'conversation'
           ? state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || discussedReply?.taint === 'private' || compactionTainted
           : state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || loadedPrivateContext(state) || compactionTainted;
+    state.terminalOutcome = 'chat';
     outcome({ semantic: 'chat', delivery: 'not-attempted', reason: 'complete' });
   }
   state.finished = true;
@@ -243,6 +255,7 @@ function handleManagePreference(
   state.memoryRevision = state.store.memory.revision(state.scope);
   state.text = renderMemoryResult(mutationResult, state.store.memory.preferences(state.scope));
   state.semantic = false;
+  state.terminalOutcome = 'chat';
   outcome({ semantic: 'chat', delivery: 'not-attempted', reason: 'complete' });
   state.finished = true;
   return { done: true };
@@ -304,10 +317,12 @@ export async function runSinglePassTurn(state: TurnState, model: AnswerModel): P
       state.usedEvidenceIds = [...answer.evidenceIds];
       state.turnTainted = state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || state.usedEvidenceIds.some(id => state.evidence.find(item => item.id === id)?.kind === 'local');
     }
+    state.terminalOutcome = state.semantic ? 'answered' : 'failed';
     outcome({ semantic: state.semantic ? 'answered' : 'failed', delivery: 'not-attempted', reason: state.semantic ? 'complete' : 'citation' });
     return;
   }
-  if (state.publicWebForbidden) { outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'public-policy' }); state.text = '按照你的要求未联网，现有知识不足以回答。'; state.semantic = false; return; }
+  if (state.publicWebForbidden) { state.terminalOutcome = 'failed'; outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'public-policy' }); state.text = '按照你的要求未联网，现有知识不足以回答。'; state.semantic = false; return; }
+  state.terminalOutcome = 'unknown';
   outcome({ semantic: 'unknown', delivery: 'not-attempted', reason: state.supplement ? 'complete' : 'missing-service' });
   if (!state.supplement) { state.text = `${unknownNotice(state.effectiveText)}联网补充尚未配置。`; state.semantic = true; state.turnTainted = state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || state.evidence.some(isPrivateEvidence); return; }
   const supStarted = performance.now();
@@ -327,8 +342,8 @@ export async function runSinglePassTurn(state: TurnState, model: AnswerModel): P
   state.trace('supplement', result.kind === 'evidence' ? 'ok' : result.kind, supStarted, result.kind === 'evidence' ? result.evidence.map(item => item.id) : [], result.kind === 'failed' ? 'supplement' : undefined, detail, undefined, pageFailures);
   if (result.kind === 'failed') { state.failureReason = 'supplement-error'; state.failureNotice = detail ? failureReply(detail) : '公开检索服务暂时不可用，请稍后重试。'; throw new Error('Web supplement returned a failure'); }
   const insufficientNotice = pageFailures ? '公开搜索找到了结果，但有原网页未能读取。现有证据不足以回答。' : unknownNotice(state.effectiveText);
-  if (result.kind === 'denied') { outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'public-policy' }); state.text = '现有知识不足，而且无法形成符合数据边界的联网查询。暂时不知道。'; state.semantic = false; }
-  else if (result.kind === 'empty') { state.text = insufficientNotice; state.semantic = true; state.turnTainted = state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || state.evidence.some(isPrivateEvidence); }
+  if (result.kind === 'denied') { state.terminalOutcome = 'failed'; outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'public-policy' }); state.text = '现有知识不足，而且无法形成符合数据边界的联网查询。暂时不知道。'; state.semantic = false; }
+  else if (result.kind === 'empty') { state.text = insufficientNotice; state.semantic = true; state.terminalOutcome = 'unknown'; state.turnTainted = state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || state.evidence.some(isPrivateEvidence); }
   else {
     state.evidence = mergeEvidence(state.evidence, result.evidence);
     answer = await askSinglePassModel(state, model);
@@ -341,6 +356,7 @@ export async function runSinglePassTurn(state: TurnState, model: AnswerModel): P
         return found ? isPrivateEvidence(found) : false;
       });
     } else if (state.semantic) state.turnTainted = state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || state.evidence.some(isPrivateEvidence);
+    state.terminalOutcome = answer.kind === 'answered' ? state.semantic ? 'answered' : 'failed' : 'unknown';
     outcome({ semantic: answer.kind === 'answered' ? state.semantic ? 'answered' : 'failed' : 'unknown', delivery: 'not-attempted', reason: state.semantic ? 'complete' : 'citation' });
   }
 }

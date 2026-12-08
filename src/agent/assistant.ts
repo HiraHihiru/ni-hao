@@ -24,6 +24,7 @@ import { assertTurnCurrent, cancellable, createTurnState, describeUrlReadFailure
 import { executeToolAction } from './turn-tools.ts';
 import { isAgentToolAction } from './turn-group-context.ts';
 import { resolveTurnMedia } from './turn-media.ts';
+import { classifyAndRecordGap } from './turn-gap.ts';
 import { executeTerminalAction, runSinglePassTurn } from './turn-terminals.ts';
 
 interface AssistantOptions {
@@ -146,6 +147,7 @@ async function runAgentLoop(state: TurnState, model: AnswerModel, promptTurn?: P
   }
   if (state.urls.length && state.toolPolicy.publicWeb === 'allowed' && !state.evidence.length && !state.toolFailure) {
     state.text = `未能读取你提供的网页，原因：${describeUrlReadFailure(state.urlReadFailure)}。未能获取网页原文，当前没有可用依据确认你问的内容，也不会凭空猜测。请检查链接或直接提供正文。`;
+    state.terminalOutcome = 'failed';
     outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'supplement-error' });
     state.finished = true;
   }
@@ -155,6 +157,7 @@ async function runAgentLoop(state: TurnState, model: AnswerModel, promptTurn?: P
   }
   if (state.toolFailure) throw state.toolFailure.error;
   if (!state.finished) {
+    state.terminalOutcome = 'failed';
     outcome({ semantic: 'failed', delivery: 'not-attempted', reason: !state.lastActionInvalid && state.supplementUnavailable ? 'missing-service' : !state.lastActionInvalid && state.publicSearchFailed ? 'supplement-error' : !state.lastActionInvalid && state.publicSearchDenied ? 'public-policy' : 'budget' });
     if (!state.lastActionInvalid) {
       if (state.supplementUnavailable) state.text = '公开检索尚未配置，现有证据不足以回答。';
@@ -316,9 +319,10 @@ export class Assistant {
         else capture.incomplete('initial-memory-quota');
       } catch { capture.incomplete('initial-memory-unavailable'); }
     }
-    if (capture) { const session = conversationKey(this.options.selfId, question); capture.body.conversation = structuredClone(session ? store.readConversation(session, memoryNow) : { history: [] }); }
-    const ingress = resolveCommandIngress(store, this.options.selfId, question, scope, memoryNow);
     const sessionKey = conversationKey(this.options.selfId, question);
+    const previousTurnAt = sessionKey ? store.lastConversationTime(sessionKey) : undefined;
+    if (capture) { capture.body.conversation = structuredClone(sessionKey ? store.readConversation(sessionKey, memoryNow) : { history: [] }); }
+    const ingress = resolveCommandIngress(store, this.options.selfId, question, scope, memoryNow);
     if (capture && sessionKey) capture.body.conversationSeqBefore = store.conversationSeq(sessionKey);
     const conversation = !ingress.commandHandled && scope && sessionKey
       ? await this.compaction.maybeCompactBeforeTurn({ key: sessionKey, scope, conversation: ingress.conversation, memoryRevision: ingress.memoryRevision, historyRevision: store.memory.historyRevision(scope), conversationSeq: store.conversationSeq(sessionKey), model, store, now: memoryNow, timeZone: this.options.timeZone, signal })
@@ -343,6 +347,7 @@ export class Assistant {
       channelClearance: this.options.access?.channelClearance ?? 'private',
       replyContext: mediaRes.replyContext,
       images: mediaRes.images,
+      previousTurnAt,
       trace: createTraceFn(store, question.key),
     });
     try {
@@ -358,6 +363,7 @@ export class Assistant {
     } catch {
       if (signal?.aborted) { outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'cancel' }); return { kind: 'failed' }; }
       state.semantic = false;
+      state.terminalOutcome = 'failed';
       outcome({ semantic: 'failed', delivery: 'not-attempted', reason: deadlineSignal.aborted ? 'timeout' : state.failureReason });
       state.text = state.failureNotice ?? failureReply(state.failure ?? { kind: 'internal', code: 'unexpected' });
     }
@@ -368,6 +374,7 @@ export class Assistant {
       return { kind: 'failed' };
     }
     const delivered = await deliverReply(state, transport, () => this.clockNow(), capture, resolvedConversation.overflow, historyReply, promptTurn, model, this.compaction);
+    if (!ingress.commandHandled && !mediaRes.fatal) classifyAndRecordGap(state, memoryNow);
     if (capture && sessionKey) capture.body.conversationSeqAfter = store.conversationSeq(sessionKey);
     return delivered;
   }

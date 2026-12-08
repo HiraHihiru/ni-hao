@@ -36,6 +36,8 @@ export type TurnTraceFn = (
   pageFailures?: ReturnType<typeof sanitizePageFailures>,
 ) => void;
 
+export type TurnTerminalOutcome = 'answered' | 'chat' | 'clarify' | 'unknown' | 'failed';
+
 export interface TurnState {
   readonly selfId: string;
   readonly store: KnowledgeStore;
@@ -65,11 +67,13 @@ export interface TurnState {
   readonly channelClearance: ChannelClearance;
   readonly replyContext?: ResolvedReplyContext;
   readonly images: readonly ResolvedImage[];
+  readonly previousTurnAt?: number;
   readonly trace: TurnTraceFn;
   readonly classifyFailure: (error: unknown) => FailureDetail;
   memoryRevision: number;
   text: string;
   semantic: boolean;
+  terminalOutcome?: TurnTerminalOutcome;
   finished: boolean;
   turnTainted: boolean;
   usedEvidenceIds: string[];
@@ -142,6 +146,7 @@ export interface CreateTurnStateInput {
   channelClearance?: ChannelClearance;
   replyContext?: ResolvedReplyContext;
   images?: readonly ResolvedImage[];
+  previousTurnAt?: number;
   trace: TurnTraceFn;
 }
 
@@ -183,6 +188,7 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     channelClearance: input.channelClearance ?? 'private',
     replyContext: input.replyContext,
     images: input.images ?? [],
+    previousTurnAt: input.previousTurnAt,
     trace: input.trace,
     classifyFailure,
     memoryRevision: input.memoryRevision,

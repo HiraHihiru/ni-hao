@@ -20,6 +20,7 @@ export interface Evidence {
   kind: 'local' | 'web';
   url?: string;
   visibility?: SourceVisibility;
+  origin?: string;
 }
 
 export const SEARCH_EXCERPT_LOCATOR = '公开搜索摘录（原网页未读取）';

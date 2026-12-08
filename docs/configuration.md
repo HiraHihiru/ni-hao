@@ -86,6 +86,15 @@ Agent 可以提出一般主题的公开查询。外发前检查明显凭据、�
 - `QQBOT_CHANNEL_CLEARANCE`：当前群的信道密级上限（`private` 默认，或 `public`）。设为 `public` 时，`local_search` 与 `source_list` 仅返回 `status='verified'` 且 `visibility='public'` 的资料。
 - `--visibility private|public`：`import`、`import-qa`、`import-notion` 默认按 `private` 入库；显式指定 `--visibility public` 时会在入库前执行 DLP 敏感检查（拦截密钥、邮箱、敏感长数字与本地路径）。`import-links` 默认 `public`。
 
+## 离线 Dreaming 配置
+
+离线 `dream` 任务与在线主服务隔离模型配置，详细使用与 `dream-review` 审核流程见[离线 Dreaming 与沉淀](dreaming.md)：
+
+- `QQBOT_DREAM_API_KEY`：离线 Dreaming 专用 API key；未设置时回退到 `OPENAI_API_KEY`。
+- `QQBOT_DREAM_MODEL`：离线 Dreaming 专用模型名；未设置时回退到 `OPENAI_MODEL`（默认 `gpt-6-luna`）。
+- `QQBOT_DREAM_BASE_URL`：离线 Dreaming 自定义 HTTPS 接口；未设置时回退到 `OPENAI_BASE_URL`。
+- 离线演示与单测支持 `dream --demo`（使用 `DemoDreamModel`，不发起外部网络请求）。
+
 精选问答使用 JSON 数组。`origin` 为可选的原始出处说明。
 
 ```json

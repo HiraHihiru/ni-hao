@@ -34,7 +34,7 @@ node src/cli.ts import --db "$env:LOCALAPPDATA/GroupKnowledgeAssistant/knowledge
 ./scripts/with-pi.ps1 run --db "$env:LOCALAPPDATA/GroupKnowledgeAssistant/knowledge.sqlite" --group 101 --self 42
 ```
 
-看到 `connected` 和 `ready` 后，在指定测试群 @ 机器人提问。正文后应出现实际使用的来源。普通聊天、其他群和机器人自己的消息不触发回答。按 Ctrl+C 停止。
+看到 `connected` 和 `ready` 后，在指定测试群 @ 机器人提问（支持引用 `reply` 消息和附带群截图）。正文后应出现实际使用的来源。普通聊天、其他群和机器人自己的消息不触发回答。按 Ctrl+C 停止。
 
 ## 验证与故障
 

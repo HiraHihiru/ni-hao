@@ -301,7 +301,8 @@ async function runPublicSearch(state: TurnState, action: Extract<AgentToolAction
     ...evidenceIndexPrivateTexts(state.conversation.recentEvidence),
     ...state.recalledTopics.flatMap(topic => [topic.topic, topic.summary, ...topic.decisions]),
   ];
-  const plannedQuery = SafePublicQuery.planProposal(state.publicOrigin, action.query, publicContext, privateContext);
+  const sensitiveSources = state.replyContext?.text ? [state.replyContext.text] : undefined;
+  const plannedQuery = SafePublicQuery.planProposal(state.publicOrigin, action.query, publicContext, privateContext, sensitiveSources);
   if (!plannedQuery.ok) {
     state.lastToolResult = 'denied';
     state.publicSearchDenied = true;

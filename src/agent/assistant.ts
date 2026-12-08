@@ -1,17 +1,16 @@
 import { sanitizeSendResultDiagnostic } from '../ops/send-diagnostic.ts';
 import type { SendDiagnostic } from '../ops/send-diagnostic.ts';
-import { captureManager, capturePort, captureRetrieve, observe, outcome, turnContext } from '../ops/turn-capture.ts';
+import { captureManager, capturePort, observe, outcome, turnContext } from '../ops/turn-capture.ts';
 import type { TurnCapture } from '../ops/turn-capture.ts';
 import { agentActionSchema } from '../model/model-schema.ts';
-import { boundedConversation, conversationKey, confirmedConversation, resolveConversation } from '../memory/conversation.ts';
-import type { AgentAction, AnswerModel, GroupScope, Question, Supplement, TraceEvent, Transport, TurnResult } from './domain.ts';
+import { boundedConversation, conversationKey, confirmedConversation } from '../memory/conversation.ts';
+import type { AgentAction, AnswerModel, GroupScope, MediaPort, Question, Supplement, TraceEvent, Transport, TurnResult } from './domain.ts';
 import { KnowledgeStore } from '../knowledge/store.ts';
 import { resolveUserRole, type AccessConfig } from '../boundary/access.ts';
 import { parseGroupEvent, parseGroupMessageLog } from '../onebot/onebot.ts';
-import { historyEntryId, memoryScope, memorySnapshotSchema, parseMemoryCommand, renderMemoryResult } from '../memory/memory.ts';
+import { historyEntryId, memoryScope, memorySnapshotSchema } from '../memory/memory.ts';
 import { modelUsageContext } from '../model/model-usage.ts';
 import { modelProgressContext } from '../model/model-progress.ts';
-import { routeHistory } from '../memory/history-browser.ts';
 import { PromptTurn } from './prompt-context.ts';
 import { CompactionRunner } from './compaction-runner.ts';
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
@@ -19,12 +18,12 @@ import { failureReply, ModelFailureError, sanitizeFailure, sanitizePageFailures 
 import type { FailureDetail } from '../model/model-failure.ts';
 import { overviewOffsets, UrlReader } from '../knowledge/url-reader.ts';
 import type { UrlReadEvidence } from '../knowledge/url-reader.ts';
-import { asSlashCommand, parseHelpCommand, parseWebDirective } from '../boundary/slash-command.ts';
 import { requestedUrls } from '../boundary/urls.ts';
-import { buildNextRecentEvidence, handleNewTopicIngress, publicCapabilities, conversationReplies } from './task-context.ts';
+import { buildNextRecentEvidence, conversationReplies, publicCapabilities, resolveCommandIngress } from './task-context.ts';
 import { assertTurnCurrent, cancellable, createTurnState, describeUrlReadFailure, publicDeniedNotice, publicFailureNotice, recordFailureNotice, type TurnState, type TurnTraceFn } from './turn-state.ts';
 import { executeToolAction } from './turn-tools.ts';
 import { isAgentToolAction } from './turn-group-context.ts';
+import { resolveTurnMedia } from './turn-media.ts';
 import { executeTerminalAction, runSinglePassTurn } from './turn-terminals.ts';
 
 interface AssistantOptions {
@@ -40,6 +39,7 @@ interface AssistantOptions {
   now?: () => number;
   timeZone?: string;
   access?: AccessConfig;
+  media?: MediaPort;
   rateLimit?: { maxRequests: number; windowMs: number };
 }
 
@@ -50,43 +50,6 @@ function createTraceFn(store: KnowledgeStore, questionKey: string): TurnTraceFn 
     try { store.recordTrace(questionKey, { ...payload, durationMs: performance.now() - started }); }
     catch { console.error(JSON.stringify({ type: 'diagnostic-write', status: 'failed' })); }
   };
-}
-
-function resolveCommandIngress(store: KnowledgeStore, selfId: string, question: Question, scope: ReturnType<typeof memoryScope>, memoryNow: number) {
-  const slashCommand = asSlashCommand(question.text);
-  const command = slashCommand ? parseMemoryCommand(slashCommand) : undefined;
-  const previousOperation = scope ? store.memory.operation(scope, question.key) : undefined;
-  const staleRequest = scope ? store.memory.isStale(scope, question.key) : false;
-  let commandHandled = Boolean(previousOperation || command || staleRequest);
-  let commandFailed = false;
-  let commandText: string | undefined;
-  try {
-    if (scope && (previousOperation || command)) commandText = renderMemoryResult(previousOperation ?? store.memory.execute(scope, question.key, command!, memoryNow), store.memory.preferences(scope));
-    else if (staleRequest) commandText = '这条旧请求早于最近一次记忆变更，请重新提问。';
-    else if (command) commandText = '缺少提问者身份，不能管理个人记忆。';
-  } catch { commandText = '记忆操作失败，请稍后重试。'; commandHandled = true; commandFailed = true; }
-  const memoryRevision = scope ? store.memory.revision(scope) : 0;
-  const preferences = scope ? store.memory.preferences(scope) : [];
-  const sessionKey = conversationKey(selfId, question);
-  const newTopic = !commandHandled ? handleNewTopicIngress(store, sessionKey, scope, slashCommand, memoryNow) : { handled: false };
-  if (newTopic.handled) { commandHandled = true; commandText = newTopic.text; }
-  const activeText = newTopic.activeText ?? question.text;
-  const activeSlash = newTopic.activeText !== undefined ? newTopic.activeSlash : slashCommand;
-  const conversation = sessionKey ? store.readConversation(sessionKey, memoryNow) : { history: [] };
-  const historyReply = scope && !commandHandled && activeSlash ? routeHistory(activeSlash, conversation.browser, {
-    list: options => captureRetrieve({ target: 'history-list', scope, options }, () => store.memory.listHistory(scope, options, memoryNow)),
-    read: options => captureRetrieve({ target: 'history-read', scope, options }, () => store.memory.readHistory(scope, options, memoryNow)),
-    search: query => captureRetrieve({ target: 'history', scope, query }, () => store.memory.search(scope, query, {}, memoryNow)),
-  }, store.memory.historyRevision(scope), question.key, memoryNow) : undefined;
-  if (historyReply) { commandHandled = true; commandText = historyReply.text; }
-  const helpReply = !commandHandled && activeSlash ? parseHelpCommand(activeSlash) : undefined;
-  if (helpReply) { commandHandled = true; commandText = helpReply; }
-  const webDirective = !commandHandled && activeSlash ? parseWebDirective(activeSlash) : undefined;
-  if (webDirective && !webDirective.question) { commandHandled = true; commandText = '请在 /不联网 或 /本地 后输入具体问题。'; }
-  const effectiveText = webDirective?.question ? webDirective.question : activeText;
-  const resolvedConversation = resolveConversation(effectiveText, conversation);
-  if (!commandHandled && resolvedConversation.overflow) { commandHandled = true; commandText = '澄清内容已超过短会话容量，请重新完整说明问题和已选条件。'; }
-  return { commandHandled, commandFailed, commandText, memoryRevision, preferences, conversation, historyReply, webDirective, effectiveText, resolvedConversation };
 }
 
 function traceModelError(state: TurnState, started: number, error: unknown): never {
@@ -114,6 +77,8 @@ async function requestAgentAction(state: TurnState, model: AnswerModel, promptTu
       ...(state.recalled.length ? { recalled: structuredClone(state.recalled) } : {}),
       ...(state.recalledTopics.length ? { recalledTopics: structuredClone(state.recalledTopics) } : {}),
       ...(state.replies.length ? { replies: state.replies } : {}),
+      ...(state.replyContext ? { replyContext: state.replyContext } : {}),
+      ...(state.images.length ? { images: state.images } : {}),
       ...(state.feedback ? { feedback: state.feedback } : {}),
       now: state.memoryNow, ...(state.timeZone ? { timeZone: state.timeZone } : {}),
       ...(state.lastToolResult ? { lastToolResult: state.lastToolResult } : {}),
@@ -122,7 +87,10 @@ async function requestAgentAction(state: TurnState, model: AnswerModel, promptTu
     if (state.scope && (state.store.memory.revision(state.scope) !== state.memoryRevision || state.store.memory.isStale(state.scope, state.question.key))) throw new Error('Memory changed during turn');
     const prompt = promptTurn?.request(state.evidence, state.recalled, { ...context, step: state.step });
     const modelContext = { ...context, ...(prompt ? { prompt } : {}) };
-    const result = await cancellable(() => capturePort('act', { question: state.localQuestion, evidence: state.evidence, step: state.step, context: modelContext }, () => model.act!(state.localQuestion, state.evidence.map(item => ({ ...item })), state.step, structuredClone(modelContext), state.deadlineSignal)), state.deadlineSignal);
+    const captureContext = state.images.length
+      ? { ...modelContext, images: state.images.map(item => ({ mediaType: item.mediaType, byteLength: item.byteLength, source: item.source })) }
+      : modelContext;
+    const result = await cancellable(() => capturePort('act', { question: state.localQuestion, evidence: state.evidence, step: state.step, context: captureContext }, () => model.act!(state.localQuestion, state.evidence.map(item => ({ ...item })), state.step, structuredClone(modelContext), state.deadlineSignal)), state.deadlineSignal);
     if (result.kind === 'invalid') {
       const safe = sanitizeFailure(result.failure);
       action = { kind: 'invalid', ...(safe?.kind === 'format' ? { failure: safe } : {}) };
@@ -199,7 +167,7 @@ async function runAgentLoop(state: TurnState, model: AnswerModel, promptTurn?: P
   }
 }
 
-async function deliverReply(state: TurnState, transport: Transport, clockNow: () => number, capture: TurnCapture | undefined, overflow: boolean, historyReply: ReturnType<typeof routeHistory>, promptTurn?: PromptTurn, model?: AnswerModel, compaction?: CompactionRunner): Promise<TurnResult> {
+async function deliverReply(state: TurnState, transport: Transport, clockNow: () => number, capture: TurnCapture | undefined, overflow: boolean, historyReply: ReturnType<typeof resolveCommandIngress>['historyReply'], promptTurn?: PromptTurn, model?: AnswerModel, compaction?: CompactionRunner): Promise<TurnResult> {
   const sendStarted = performance.now();
   if (!state.store.transition(state.question.key, 'processing', 'sending', state.memoryNow)) return { kind: 'duplicate' };
   state.trace('send', 'started', sendStarted);
@@ -358,22 +326,28 @@ export class Assistant {
     const { resolvedConversation, effectiveText, historyReply, webDirective } = ingress;
     const archiveHint = conversation.history.length === 0 && !conversation.compaction && scope ? store.memory.archiveHint(scope, memoryNow) : undefined;
     if (capture && archiveHint) capture.body.archiveHint = archiveHint;
-    const promptTurn = model.promptIdentity && model.act ? new PromptTurn({ format: model.promptIdentity, revision: ingress.memoryRevision, key: question.key, question: resolvedConversation.localQuestion, preferences: ingress.preferences, conversation, ...(archiveHint ? { archiveHint } : {}) }) : undefined;
     const deadlineSignal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(this.options.turnTimeoutMs ?? SEARCH_BUDGET.turnMs)]);
+    const mediaRes = !ingress.commandHandled
+      ? await resolveTurnMedia({ question, media: this.options.media, supportsVision: model.supportsVision !== false, signal: deadlineSignal })
+      : { images: [] };
+    const promptTurn = model.promptIdentity && model.act ? new PromptTurn({ format: model.promptIdentity, revision: ingress.memoryRevision, key: question.key, question: resolvedConversation.localQuestion, preferences: ingress.preferences, conversation, ...(archiveHint ? { archiveHint } : {}), ...(mediaRes.replyContext ? { replyContext: mediaRes.replyContext } : {}), ...(mediaRes.images.length ? { imageCount: mediaRes.images.length } : {}) }) : undefined;
     const state = createTurnState({
       selfId: this.options.selfId, store, supplement, urlReader: this.options.urlReader, timeZone: this.options.timeZone,
       optionsPublicWeb: this.options.publicWeb, webDirectivePublicWeb: webDirective?.publicWeb, question, effectiveText,
       localQuestion: resolvedConversation.localQuestion, publicOrigin: resolvedConversation.publicOrigin, scope, conversation,
       resolvedConversation, preferences: ingress.preferences, memoryRevision: ingress.memoryRevision, memoryNow, signal, deadlineSignal,
-      initialText: ingress.commandText ?? '现有证据不足以支持可靠答案，暂时不知道。',
+      initialText: mediaRes.fatal ? mediaRes.notice! : ingress.commandText ?? '现有证据不足以支持可靠答案，暂时不知道。',
       urls: requestedUrls(effectiveText), replies: conversationReplies(question.key, conversation),
       self: model.publicInfo ? { ...model.publicInfo, capabilities: publicCapabilities(Boolean(supplement)) } : undefined,
       userRole: resolveUserRole(question.senderId, this.options.access),
       channelClearance: this.options.access?.channelClearance ?? 'private',
+      replyContext: mediaRes.replyContext,
+      images: mediaRes.images,
       trace: createTraceFn(store, question.key),
     });
     try {
       if (ingress.commandHandled) outcome({ semantic: ingress.commandFailed ? 'failed' : 'chat', delivery: 'not-attempted', reason: ingress.commandFailed ? 'retrieval-error' : 'complete' });
+      else if (mediaRes.fatal) outcome({ semantic: 'chat', delivery: 'not-attempted', reason: 'complete' });
       else if (this.options.model.act && !model.act) {
         const detail = { kind: 'format' as const, code: 'invalid-action' as const };
         state.trace('model', 'invalid', performance.now(), [], 'model', detail);

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { AgentContext, Evidence } from './domain.ts';
+import type { AgentContext, Evidence, ResolvedReplyContext } from './domain.ts';
 import { EPOCH_MAX_ROUNDS, PROMPT_EPOCH_CHARS, PROMPT_REQUEST_CHARS, type ConversationState, type PromptBlock, type PromptEpoch } from '../memory/conversation.ts';
 import { recentSourcesForControl } from '../memory/evidence-index.ts';
 import type { ArchiveHint, RecallHit, Preference } from '../memory/memory.ts';
@@ -83,7 +83,7 @@ export class PromptTurn {
   private rounds: number;
   private markers: number;
   readonly turn: string;
-  private input: { format: string; revision: number; key: string; question: string; preferences: readonly Preference[]; conversation: ConversationState; archiveHint?: ArchiveHint };
+  private input: { format: string; revision: number; key: string; question: string; preferences: readonly Preference[]; conversation: ConversationState; archiveHint?: ArchiveHint; replyContext?: ResolvedReplyContext; imageCount?: number };
 
   constructor(input: PromptTurn['input']) {
     this.input = input;
@@ -100,7 +100,7 @@ export class PromptTurn {
       ...(input.archiveHint ? { archiveHint: input.archiveHint } : {}),
       conversation: { history: input.conversation.history },
     }, false);
-    this.append({ kind: 'round', turn: this.turn, question: input.question, pending: input.conversation.pending ?? null }, true);
+    this.append({ kind: 'round', turn: this.turn, question: input.question, pending: input.conversation.pending ?? null, ...(input.replyContext ? { reply: input.replyContext } : {}), ...(input.imageCount ? { imageCount: input.imageCount } : {}) }, true);
   }
 
   private append(value: unknown, reusable: boolean): void {

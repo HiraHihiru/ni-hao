@@ -141,6 +141,33 @@ export function maskPromptBlocks(
   return { blocks: next, masked };
 }
 
+function hasImagePart(message: ModelMessage): boolean {
+  return message.role === 'user' && Array.isArray(message.content) && message.content.some(part => part.type === 'image' || part.type === 'file');
+}
+
+export function redactImagesForObserve(messages: readonly ModelMessage[]): unknown[] {
+  return messages.map(message => {
+    if (message.role !== 'user' || !Array.isArray(message.content)) return message;
+    return {
+      ...message,
+      content: message.content.map(part => {
+        if (part.type !== 'image' && part.type !== 'file') return part;
+        const payload = part.type === 'image' ? part.image : part.data;
+        const byteLength = payload instanceof Uint8Array
+          ? payload.byteLength
+          : typeof payload === 'string'
+            ? payload.length
+            : 0;
+        return { type: 'image', ...(part.mediaType ? { mediaType: part.mediaType } : {}), byteLength };
+      }),
+    };
+  });
+}
+
+export function messageTextBytes(messages: readonly ModelMessage[]): number {
+  return Buffer.byteLength(JSON.stringify(redactImagesForObserve(messages)));
+}
+
 function userTextMessageJson(message: ModelMessage): string | undefined {
   if (message.role !== 'user') return undefined;
   if (typeof message.content === 'string') return message.content;
@@ -197,20 +224,20 @@ function dropExtremeOverflow(messages: ModelMessage[], budgetBytes: number): Mod
   for (let i = 0; i < meta.length; i++) {
     if ((meta[i]!.kind === 'control' && i !== lastControl) || meta[i]!.kind === 'context') {
       dropped.add(i);
-      if (Buffer.byteLength(JSON.stringify(current())) <= budgetBytes) return current();
+      if (messageTextBytes(current()) <= budgetBytes) return current();
     }
   }
   const keepFromPair = Math.max(0, pairs.length - 2);
   for (let p = 0; p < keepFromPair; p++) {
     dropped.add(pairs[p]!.assistant);
     dropped.add(pairs[p]!.tool);
-    if (Buffer.byteLength(JSON.stringify(current())) <= budgetBytes) return current();
+    if (messageTextBytes(current()) <= budgetBytes) return current();
   }
   for (let i = 0; i < meta.length; i++) {
-    if (dropped.has(i) || i === lastControl) continue;
+    if (dropped.has(i) || i === lastControl || hasImagePart(messages[i]!)) continue;
     if (meta[i]!.role === 'user' && (!meta[i]!.kind || !DIALOGUE_BLOCK_KINDS.has(meta[i]!.kind!))) {
       dropped.add(i);
-      if (Buffer.byteLength(JSON.stringify(current())) <= budgetBytes) return current();
+      if (messageTextBytes(current()) <= budgetBytes) return current();
     }
   }
   return current();
@@ -220,8 +247,7 @@ export function maskNativeMessages(
   messages: readonly ModelMessage[],
   budgetBytes = NATIVE_MASK_THRESHOLD_BYTES,
 ): { messages: ModelMessage[]; masked: boolean; stagesApplied: number } {
-  const bytesOf = (list: readonly ModelMessage[]) => Buffer.byteLength(JSON.stringify(list));
-  if (bytesOf(messages) <= budgetBytes) return { messages: [...messages], masked: false, stagesApplied: 0 };
+  if (messageTextBytes(messages) <= budgetBytes) return { messages: [...messages], masked: false, stagesApplied: 0 };
 
   let next: ModelMessage[] = [...messages];
   let masked = false;
@@ -248,7 +274,7 @@ export function maskNativeMessages(
       next[idx] = withReplacedUserText(next[idx]!, res.json);
       masked = true;
       stagesApplied = 1;
-      if (bytesOf(next) <= budgetBytes) return { messages: next, masked, stagesApplied };
+      if (messageTextBytes(next) <= budgetBytes) return { messages: next, masked, stagesApplied };
     }
   }
 
@@ -259,7 +285,7 @@ export function maskNativeMessages(
       next[i] = res.message;
       masked = true;
       stagesApplied = 2;
-      if (bytesOf(next) <= budgetBytes) return { messages: next, masked, stagesApplied };
+      if (messageTextBytes(next) <= budgetBytes) return { messages: next, masked, stagesApplied };
     }
   }
 
@@ -272,7 +298,7 @@ export function maskNativeMessages(
       next[idx] = withReplacedUserText(next[idx]!, res.json);
       masked = true;
       stagesApplied = 3;
-      if (bytesOf(next) <= budgetBytes) return { messages: next, masked, stagesApplied };
+      if (messageTextBytes(next) <= budgetBytes) return { messages: next, masked, stagesApplied };
     }
   }
 

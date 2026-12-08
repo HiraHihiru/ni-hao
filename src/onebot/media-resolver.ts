@@ -1,0 +1,150 @@
+import { lstatSync, readFileSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
+import type { ImageMediaType, IncomingImageRef, MediaPort, ResolvedImage, ResolvedReplyContext } from '../agent/domain.ts';
+import { PublicHttpFetcher } from '../knowledge/http-fetcher.ts';
+import type { OneBotClient } from './onebot-client.ts';
+import { parseMessageSegments } from './onebot.ts';
+
+const MAX_TURN_IMAGES = 2;
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+const DEFAULT_MEDIA_TIMEOUT_MS = 10_000;
+const TENCENT_IMAGE_HOSTS = ['qpic.cn', 'qq.com', 'gtimg.cn'] as const;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function senderIdOf(value: unknown): string | undefined {
+  if (typeof value === 'string' && /^-?\d{1,20}$/.test(value)) return value;
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return String(value);
+  return undefined;
+}
+
+function detectImageMediaType(bytes: Uint8Array): ImageMediaType | undefined {
+  if (bytes.byteLength >= 8
+    && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+    && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) {
+    return 'image/png';
+  }
+  if (bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (bytes.byteLength >= 12
+    && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+    && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
+    return 'image/webp';
+  }
+  return undefined;
+}
+
+function readSafeLocalImage(filePath: string): { data: Uint8Array; mediaType: ImageMediaType } | undefined {
+  if (!filePath || filePath.includes('\0') || filePath.startsWith('\\\\') || !isAbsolute(filePath)) {
+    return undefined;
+  }
+  try {
+    const stat = lstatSync(filePath);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_IMAGE_BYTES) return undefined;
+    const data = new Uint8Array(readFileSync(filePath));
+    if (data.byteLength <= 0 || data.byteLength > MAX_IMAGE_BYTES) return undefined;
+    const mediaType = detectImageMediaType(data);
+    return mediaType ? { data, mediaType } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export class OneBotMediaResolver implements MediaPort {
+  private readonly client: Pick<OneBotClient, 'getMsg' | 'getImage'>;
+  private readonly fetcher: PublicHttpFetcher;
+  private readonly timeoutMs: number;
+
+  constructor(options: {
+    client: Pick<OneBotClient, 'getMsg' | 'getImage'>;
+    fetcher?: PublicHttpFetcher;
+    timeoutMs?: number;
+  }) {
+    this.client = options.client;
+    this.fetcher = options.fetcher ?? new PublicHttpFetcher({ timeoutMs: options.timeoutMs ?? DEFAULT_MEDIA_TIMEOUT_MS });
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_MEDIA_TIMEOUT_MS;
+  }
+
+  async resolveReply(
+    messageId: string,
+    currentSenderId: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<{ reply?: ResolvedReplyContext; images: readonly IncomingImageRef[] }> {
+    if (signal?.aborted) return { images: [] };
+    try {
+      const res = await this.client.getMsg(messageId);
+      if (!res.ok || !isRecord(res.data)) return { images: [] };
+      const parsed = parseMessageSegments(res.data.message);
+      const rawSender = isRecord(res.data.sender) ? senderIdOf(res.data.sender.user_id) : senderIdOf(res.data.user_id);
+      const senderAlias = currentSenderId && rawSender === currentSenderId ? '当前提问者' : '被引用群友';
+      const text = parsed.text.slice(0, 2000);
+      const images = parsed.images.slice(0, MAX_TURN_IMAGES);
+      if (!text && !images.length) return { images: [] };
+      return {
+        reply: { messageId, senderAlias, text: text || `[图片x${images.length}]`, imageCount: images.length },
+        images,
+      };
+    } catch {
+      return { images: [] };
+    }
+  }
+
+  async loadImages(
+    refs: readonly (IncomingImageRef & { source: 'current' | 'reply' })[],
+    signal?: AbortSignal,
+  ): Promise<{ images: readonly ResolvedImage[]; warnings: readonly string[] }> {
+    const images: ResolvedImage[] = [];
+    const warnings: string[] = [];
+    const deadline = Date.now() + this.timeoutMs;
+    for (const ref of refs.slice(0, MAX_TURN_IMAGES)) {
+      if (signal?.aborted || Date.now() >= deadline) break;
+      let candidateUrl = ref.url;
+      let resolved: { data: Uint8Array; mediaType: ImageMediaType } | undefined;
+      if (ref.file) {
+        try {
+          const info = await this.client.getImage(ref.file);
+          if (info.ok && isRecord(info.data)) {
+            if (typeof info.data.file === 'string') {
+              resolved = readSafeLocalImage(info.data.file);
+            }
+            if (!resolved && typeof info.data.url === 'string' && info.data.url.trim()) {
+              candidateUrl = info.data.url.trim();
+            }
+          }
+        } catch {
+          // Fall back to candidate URL below
+        }
+      }
+      if (!resolved && candidateUrl) {
+        try {
+          const downloaded = await this.fetcher.fetchBinaryByDeadline(
+            candidateUrl,
+            deadline,
+            { maxBytes: MAX_IMAGE_BYTES, allowedHosts: TENCENT_IMAGE_HOSTS },
+            signal,
+          );
+          if (downloaded.bytes.byteLength > 0 && downloaded.bytes.byteLength <= MAX_IMAGE_BYTES) {
+            const mediaType = detectImageMediaType(downloaded.bytes);
+            if (mediaType) resolved = { data: downloaded.bytes, mediaType };
+          }
+        } catch {
+          resolved = undefined;
+        }
+      }
+      if (resolved) {
+        images.push({
+          mediaType: resolved.mediaType,
+          data: resolved.data,
+          source: ref.source,
+          byteLength: resolved.data.byteLength,
+        });
+      } else {
+        warnings.push('无法读取一张群聊图片（仅支持 4 MiB 以内的 PNG/JPEG/WEBP 图片）。');
+      }
+    }
+    return { images, warnings };
+  }
+}

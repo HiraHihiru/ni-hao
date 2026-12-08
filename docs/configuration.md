@@ -74,6 +74,12 @@ Agent 可以提出一般主题的公开查询。外发前检查明显凭据、�
 
 文档导入支持 UTF-8 Markdown 和纯文本，最大 4 MiB。链接清单每行一个公开 HTTPS URL，每批最多 20 个，网页只读取 HTML 或纯文本。其他格式会明确失败。
 
+## 权限与资料密级配置
+
+- `QQBOT_ADMIN_IDS` 与 `QQBOT_TRUSTED_IDS`：仓库外配置的逗号/空格分隔 QQ 号白名单，用于授权 `admin` 与可选 `trusted` 角色，不自动信任 QQ 群上报的 `sender.role`。
+- `QQBOT_CHANNEL_CLEARANCE`：当前群的信道密级上限（`private` 默认，或 `public`）。设为 `public` 时，`local_search` 与 `source_list` 仅返回 `status='verified'` 且 `visibility='public'` 的资料。
+- `--visibility private|public`：`import`、`import-qa`、`import-notion` 默认按 `private` 入库；显式指定 `--visibility public` 时会在入库前执行 DLP 敏感检查（拦截密钥、邮箱、敏感长数字与本地路径）。`import-links` 默认 `public`。
+
 精选问答使用 JSON 数组。`origin` 为可选的原始出处说明。
 
 ```json

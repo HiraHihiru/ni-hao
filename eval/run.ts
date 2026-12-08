@@ -72,7 +72,7 @@ const https = z.string().max(2048).url().refine(value => {
   const url = new URL(value);
   return url.protocol === 'https:' && !url.username && !url.password;
 });
-const sourceSchema = z.object({ key: id, title: z.string().trim().min(1).max(160), text: z.string().trim().min(1).max(12000), kind: z.literal('local'), url: https.optional() }).strict();
+const sourceSchema = z.object({ key: id, title: z.string().trim().min(1).max(160), text: z.string().trim().min(1).max(12000), kind: z.literal('local'), url: https.optional(), visibility: z.enum(['private', 'public']).optional(), status: z.enum(['draft', 'verified', 'rejected']).optional() }).strict();
 const webEvidenceSchema = z.object({ id: z.string().min(1).max(80), title: z.string().max(160), locator: z.string().max(300), text: z.string().min(1).max(6000), kind: z.literal('web'), url: https }).strict();
 const queryMatchSchema = z.object({
   allOf: z.array(z.array(z.string().trim().min(1).max(64)).min(1).max(8)).min(1).max(8),
@@ -134,6 +134,14 @@ export const caseSchema = z.object({
   id, category: z.enum(['local', 'insufficient', 'multiturn', 'web', 'isolation']), title: boundedText,
   provenance: caseProvenanceSchema.optional(),
   referenceTime: referenceTimeSchema.optional(),
+  channelClearance: z.enum(['public', 'private']).optional(),
+  groupMessages: z.array(z.object({
+    messageId: boundedText,
+    senderId: boundedText,
+    text: z.string().max(2000),
+    minutesBefore: z.number().nonnegative().max(43200).optional(),
+    mediaSummary: z.string().max(80).optional(),
+  }).strict()).max(40).optional(),
   sources: z.array(z.object({ group, source: sourceSchema }).strict()).max(64),
   fixture: z.object({ supplement: supplementSchema.optional(), urls: z.array(urlFixtureSchema).max(4).refine(items => new Set(items.map(item => JSON.stringify([item.url, urlFixtureOffset(item)]))).size === items.length).optional() }).strict().optional(),
   turns: z.array(z.object({ group, senderId: z.enum(['7', '8']), text: boundedText, delayMinutes: z.number().nonnegative().max(1440).optional(), rubric: z.array(rubricSchema).min(1).max(12).refine(items => new Set(items.map(item => item.id)).size === items.length),
@@ -915,9 +923,9 @@ export async function runSuite(input: unknown, options: RunOptions) {
       return confirmed;
     };
     const originalRetrieve = store.retrieve.bind(store);
-    store.retrieve = (scopeArg, queryArg, limitArg) => {
+    store.retrieve = (scopeArg, queryArg, limitArg, clearanceArg) => {
       try {
-        const retrieved = originalRetrieve(scopeArg, queryArg, limitArg);
+        const retrieved = originalRetrieve(scopeArg, queryArg, limitArg, clearanceArg);
         turnToolEvents.push({ tool: 'local-search', outcome: retrieved.length > 0 ? 'evidence' : 'empty' });
         return retrieved;
       } catch (error) {
@@ -938,11 +946,26 @@ export async function runSuite(input: unknown, options: RunOptions) {
           const imported = store.importSource(groupScope(seed.group), seed.source);
           sourceKeyById.set(imported.sourceId, seed.source.key);
         }
+        if (item.groupMessages?.length) {
+          const seedNow = currentNow ?? Date.parse('2026-06-01T10:00:00+08:00');
+          const defaultGroup = groupScope(item.turns[0]?.group ?? '101');
+          for (const msg of item.groupMessages) {
+            const receivedAt = Math.max(0, Math.trunc(seedNow - (msg.minutesBefore ?? 0) * 60_000));
+            store.groupMessages.record({
+              group: defaultGroup,
+              messageId: msg.messageId,
+              senderId: msg.senderId,
+              text: msg.text,
+              ...(msg.mediaSummary ? { mediaSummary: msg.mediaSummary } : {}),
+            }, receivedAt);
+          }
+        }
         const actual: AnswerModel = options.modelFactory?.() ?? new DemoAgentModel();
         const identity: ModelIdentity = { publicInfo: actual.publicInfo ?? null, promptIdentity: actual.promptIdentity ?? null };
         localIdentities.push(identity);
         unitIdentities.set(unitKey, [...localIdentities]);
         assistant = new Assistant({ store, model: recordingModel(actual, calls), selfId: '42', groups: new Set([groupScope('101'), groupScope('102')]),
+          ...(item.channelClearance ? { access: { channelClearance: item.channelClearance } } : {}),
           ...(options.turnTimeoutMs !== undefined ? { turnTimeoutMs: options.turnTimeoutMs } : {}),
           ...(currentNow !== undefined ? { now: () => currentNow! } : {}),
           ...(item.referenceTime ? { timeZone: item.referenceTime.timeZone } : {}),

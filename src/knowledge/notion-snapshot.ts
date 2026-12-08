@@ -1,5 +1,6 @@
 import { readFileSync, statSync } from 'node:fs';
 import type { GroupScope } from '../agent/domain.ts';
+import type { SourceVisibility } from '../boundary/access.ts';
 import { KnowledgeStore } from './store.ts';
 
 const MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024;
@@ -128,7 +129,7 @@ function preparedPages(value: unknown): PreparedPage[] {
   });
 }
 
-export function importNotionSnapshot(store: KnowledgeStore, group: GroupScope, filename: string): NotionImportReport {
+export function importNotionSnapshot(store: KnowledgeStore, group: GroupScope, filename: string, options?: { visibility?: SourceVisibility }): NotionImportReport {
   if (statSync(filename).size > MAX_SNAPSHOT_BYTES) throw new Error('Notion snapshot exceeds 4 MiB');
   let content: string;
   try { content = readFileSync(filename, 'utf8'); } catch { throw new Error('Cannot read Notion snapshot'); }
@@ -139,7 +140,7 @@ export function importNotionSnapshot(store: KnowledgeStore, group: GroupScope, f
   const failures: NotionImportFailure[] = [];
   for (const page of pages) {
     try {
-      const result = store.importSource(group, { key: `notion:${page.id}`, title: page.title, text: page.text, kind: 'local', url: page.url });
+      const result = store.importSource(group, { key: `notion:${page.id}`, title: page.title, text: page.text, kind: 'local', url: page.url, visibility: options?.visibility ?? 'private', sourceType: 'notion' });
       imported.push({ pageId: page.id, kind: result.kind, sourceId: result.sourceId, chunks: result.chunks });
     } catch { failures.push({ pageId: page.id, error: 'source-write-failed' }); }
   }

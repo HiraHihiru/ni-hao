@@ -1,4 +1,3 @@
-import type { SendDiagnostic } from '../ops/send-diagnostic.ts';
 import WebSocket from 'ws';
 import type { Question, SendResult, Transport } from '../agent/domain.ts';
 
@@ -14,9 +13,14 @@ export interface OneBotClientConfig {
   maxEventAgeMs?: number;
 }
 
+export type OneBotActionFailureReason = 'unavailable' | 'timeout' | 'disconnected' | 'closed' | 'write-error' | 'rejected' | 'invalid-ack';
+export type OneBotActionResult =
+  | { ok: true; data: unknown; echo: string; retcode: 0 }
+  | { ok: false; reason: OneBotActionFailureReason; retcode?: number; echo?: string };
+
 type PendingAction = {
   socket: WebSocket;
-  resolve: (result: SendResult) => void;
+  resolve: (result: OneBotActionResult) => void;
   timer: NodeJS.Timeout;
 };
 
@@ -99,32 +103,56 @@ export class OneBotClient implements Transport {
     return attempt;
   }
 
-  send(question: Question, text: string): Promise<SendResult> {
+  callAction(action: string, params: Record<string, unknown>, timeoutMs?: number): Promise<OneBotActionResult> {
     const socket = this.socket;
-    if (this.closed || !socket || socket.readyState !== WebSocket.OPEN) return Promise.resolve({ kind: 'failed', diagnostic: { reason: 'unavailable' } });
+    if (this.closed || !socket || socket.readyState !== WebSocket.OPEN) {
+      return Promise.resolve({ ok: false, reason: 'unavailable' });
+    }
+    const timeout = timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 30_000) : this.actionTimeoutMs;
     const echo = `onebot-${Date.now().toString(36)}-${(++this.nextEcho).toString(36)}`;
-    const payload = JSON.stringify({
-      action: 'send_group_msg',
-      params: {
-        group_id: question.group,
-        message: [
-          { type: 'reply', data: { id: question.messageId } },
-          { type: 'text', data: { text } },
-        ],
-      },
-      echo,
-    });
-    return new Promise<SendResult>(resolve => {
-      const timer = setTimeout(() => this.finish(echo, { kind: 'unknown', diagnostic: { reason: 'timeout' } }), this.actionTimeoutMs);
+    const payload = JSON.stringify({ action, params, echo });
+    return new Promise<OneBotActionResult>(resolve => {
+      const timer = setTimeout(() => this.finish(echo, { ok: false, reason: 'timeout' }), timeout);
       this.pending.set(echo, { resolve, timer, socket });
       try {
         socket.send(payload, error => {
-          if (error) this.finish(echo, { kind: 'unknown', diagnostic: { reason: 'write-error' } });
+          if (error) this.finish(echo, { ok: false, reason: 'write-error' });
         });
       } catch {
-        this.finish(echo, { kind: 'unknown', diagnostic: { reason: 'write-error' } });
+        this.finish(echo, { ok: false, reason: 'write-error' });
       }
     });
+  }
+
+  getMsg(id: string): Promise<OneBotActionResult> {
+    return this.callAction('get_msg', { message_id: id });
+  }
+
+  getImage(file: string): Promise<OneBotActionResult> {
+    return this.callAction('get_image', { file });
+  }
+
+  async send(question: Question, text: string): Promise<SendResult> {
+    const result = await this.callAction('send_group_msg', {
+      group_id: question.group,
+      message: [
+        { type: 'reply', data: { id: question.messageId } },
+        { type: 'text', data: { text } },
+      ],
+    });
+    if (!result.ok) {
+      const meta = {
+        ...(result.retcode !== undefined ? { retcode: result.retcode } : {}),
+        ...(result.echo ? { echo: result.echo } : {}),
+      };
+      if (result.reason === 'unavailable' || result.reason === 'rejected') {
+        return { kind: 'failed', diagnostic: { reason: result.reason, ...meta } };
+      }
+      return { kind: 'unknown', diagnostic: { reason: result.reason, ...meta } };
+    }
+    const id = isRecord(result.data) ? messageId(result.data.message_id) : null;
+    if (id) return { kind: 'confirmed', messageId: id, diagnostic: { reason: 'acknowledged', retcode: 0, echo: result.echo } };
+    return { kind: 'unknown', diagnostic: { reason: 'invalid-ack', echo: result.echo } };
   }
 
   async close(): Promise<void> {
@@ -136,7 +164,7 @@ export class OneBotClient implements Transport {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    for (const echo of [...this.pending.keys()]) this.finish(echo, { kind: 'unknown', diagnostic: { reason: 'closed' } });
+    for (const echo of [...this.pending.keys()]) this.finish(echo, { ok: false, reason: 'closed' });
     const socket = this.socket;
     this.socket = null;
     if (socket && socket.readyState !== WebSocket.CLOSED) await new Promise<void>(resolve => {
@@ -156,7 +184,7 @@ export class OneBotClient implements Transport {
       const handshakeTimeout = Math.max(1000, Math.min(this.actionTimeoutMs, 10000));
       const socket = new WebSocket(this.url, {
         headers: { Authorization: `Bearer ${this.token}` },
-        maxPayload: 256 * 1024,
+        maxPayload: 512 * 1024,
         handshakeTimeout,
       });
       this.socket = socket;
@@ -201,7 +229,7 @@ export class OneBotClient implements Transport {
         if (this.socket === socket) this.socket = null;
         if (!opened) rejectHandshake();
         if (opened) {
-          for (const [echo, action] of this.pending) if (action.socket === socket) this.finish(echo, { kind: 'unknown', diagnostic: { reason: 'disconnected' } });
+          for (const [echo, action] of this.pending) if (action.socket === socket) this.finish(echo, { ok: false, reason: 'disconnected' });
           if (!this.closed) this.report('disconnected');
         }
         if (!this.closed && this.openedOnce) this.scheduleReconnect();
@@ -219,10 +247,9 @@ export class OneBotClient implements Transport {
     }
     if (isRecord(raw) && Object.hasOwn(raw, 'echo')) {
       if (typeof raw.echo === 'string' && this.pending.has(raw.echo)) {
-        const id = isRecord(raw.data) ? messageId(raw.data.message_id) : null;
-        if (raw.status === 'ok' && raw.retcode === 0 && id) this.finish(raw.echo, { kind: 'confirmed', messageId: id, diagnostic: { reason: 'acknowledged', retcode: 0 } });
-        else if (raw.status === 'failed' || (typeof raw.retcode === 'number' && raw.retcode !== 0)) this.finish(raw.echo, { kind: 'failed', diagnostic: { reason: 'rejected', ...(Number.isInteger(raw.retcode) && Number(raw.retcode) >= -2147483648 && Number(raw.retcode) <= 2147483647 ? { retcode: Number(raw.retcode) } : {}) } });
-        else this.finish(raw.echo, { kind: 'unknown', diagnostic: { reason: 'invalid-ack' } });
+        if (raw.status === 'ok' && raw.retcode === 0) this.finish(raw.echo, { ok: true, data: raw.data, retcode: 0, echo: raw.echo });
+        else if (raw.status === 'failed' || (typeof raw.retcode === 'number' && raw.retcode !== 0)) this.finish(raw.echo, { ok: false, reason: 'rejected', ...(Number.isInteger(raw.retcode) && Number(raw.retcode) >= -2147483648 && Number(raw.retcode) <= 2147483647 ? { retcode: Number(raw.retcode) } : {}) });
+        else this.finish(raw.echo, { ok: false, reason: 'invalid-ack' });
       }
       return;
     }
@@ -248,13 +275,12 @@ export class OneBotClient implements Transport {
     });
   }
 
-  private finish(echo: string, result: SendResult & { diagnostic: SendDiagnostic }): void {
+  private finish(echo: string, result: OneBotActionResult): void {
     const action = this.pending.get(echo);
     if (!action) return;
     this.pending.delete(echo);
     clearTimeout(action.timer);
-    result.diagnostic.echo = echo;
-    action.resolve(result);
+    action.resolve({ ...result, echo });
   }
 
   private scheduleReconnect(): void {

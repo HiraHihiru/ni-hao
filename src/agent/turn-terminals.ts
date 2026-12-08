@@ -2,6 +2,7 @@ import { capturePort, captureRetrieve, outcome } from '../ops/turn-capture.ts';
 import { clarificationPending } from '../memory/conversation.ts';
 import { renderMemoryResult } from '../memory/memory.ts';
 import type { MemoryCommand } from '../memory/memory.ts';
+import { isPrivateEvidence } from '../knowledge/source-policy.ts';
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
 import { failureReply, sanitizeFailure, sanitizePageFailures } from '../model/model-failure.ts';
 import { hasSafeContextualText, hasValidAnswerEvidence, hasValidReferences } from './answer-evidence.ts';
@@ -106,7 +107,11 @@ function handleAnswered(
     state.usedEvidenceIds = [...action.evidenceIds];
     state.turnTainted = state.publicWebForbidden
       || (state.resolvedConversation.selected && state.carriedPendingTaint)
-      || state.usedEvidenceIds.some(id => state.evidence.find(item => item.id === id)?.kind === 'local');
+      || state.recentGroupContext.length > 0
+      || state.usedEvidenceIds.some(id => {
+        const found = state.evidence.find(item => item.id === id);
+        return found ? isPrivateEvidence(found) : false;
+      });
   }
   state.finished = true;
   return { done: true };
@@ -282,7 +287,7 @@ async function askSinglePassModel(state: TurnState, model: AnswerModel) {
 
 export async function runSinglePassTurn(state: TurnState, model: AnswerModel): Promise<void> {
   const started = performance.now();
-  try { state.evidence = mergeEvidence([], captureRetrieve({ group: state.question.group, question: state.localQuestion, limit: 4 }, () => state.store.retrieve(state.question.group, state.localQuestion, 4))); }
+  try { state.evidence = mergeEvidence([], captureRetrieve({ group: state.question.group, question: state.localQuestion, limit: 4, ...(state.channelClearance !== 'private' ? { clearance: state.channelClearance } : {}) }, () => state.store.retrieve(state.question.group, state.localQuestion, 4, state.channelClearance))); }
   catch (error) {
     const detail = state.classifyFailure(error);
     state.trace('retrieval', detail.kind === 'cancelled' ? 'cancelled' : 'failed', started, [], detail.kind === 'cancelled' ? 'cancelled' : 'retrieval', detail);
@@ -304,7 +309,7 @@ export async function runSinglePassTurn(state: TurnState, model: AnswerModel): P
   }
   if (state.publicWebForbidden) { outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'public-policy' }); state.text = '按照你的要求未联网，现有知识不足以回答。'; state.semantic = false; return; }
   outcome({ semantic: 'unknown', delivery: 'not-attempted', reason: state.supplement ? 'complete' : 'missing-service' });
-  if (!state.supplement) { state.text = `${unknownNotice(state.effectiveText)}联网补充尚未配置。`; state.semantic = true; state.turnTainted = state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || state.evidence.some(item => item.kind === 'local'); return; }
+  if (!state.supplement) { state.text = `${unknownNotice(state.effectiveText)}联网补充尚未配置。`; state.semantic = true; state.turnTainted = state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || state.evidence.some(isPrivateEvidence); return; }
   const supStarted = performance.now();
   state.trace('supplement', 'started', supStarted);
   const supplement = state.supplement;
@@ -323,7 +328,7 @@ export async function runSinglePassTurn(state: TurnState, model: AnswerModel): P
   if (result.kind === 'failed') { state.failureReason = 'supplement-error'; state.failureNotice = detail ? failureReply(detail) : '公开检索服务暂时不可用，请稍后重试。'; throw new Error('Web supplement returned a failure'); }
   const insufficientNotice = pageFailures ? '公开搜索找到了结果，但有原网页未能读取。现有证据不足以回答。' : unknownNotice(state.effectiveText);
   if (result.kind === 'denied') { outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'public-policy' }); state.text = '现有知识不足，而且无法形成符合数据边界的联网查询。暂时不知道。'; state.semantic = false; }
-  else if (result.kind === 'empty') { state.text = insufficientNotice; state.semantic = true; state.turnTainted = state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || state.evidence.some(item => item.kind === 'local'); }
+  else if (result.kind === 'empty') { state.text = insufficientNotice; state.semantic = true; state.turnTainted = state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || state.evidence.some(isPrivateEvidence); }
   else {
     state.evidence = mergeEvidence(state.evidence, result.evidence);
     answer = await askSinglePassModel(state, model);
@@ -331,8 +336,11 @@ export async function runSinglePassTurn(state: TurnState, model: AnswerModel): P
     state.semantic = answer.kind !== 'answered' || hasValidAnswerEvidence(answer.text, answer.evidenceIds, state.evidence);
     if (answer.kind === 'answered' && state.semantic) {
       state.usedEvidenceIds = [...answer.evidenceIds];
-      state.turnTainted = state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || state.usedEvidenceIds.some(id => state.evidence.find(item => item.id === id)?.kind === 'local');
-    } else if (state.semantic) state.turnTainted = state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || state.evidence.some(item => item.kind === 'local');
+      state.turnTainted = state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || state.usedEvidenceIds.some(id => {
+        const found = state.evidence.find(item => item.id === id);
+        return found ? isPrivateEvidence(found) : false;
+      });
+    } else if (state.semantic) state.turnTainted = state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || state.evidence.some(isPrivateEvidence);
     outcome({ semantic: answer.kind === 'answered' ? state.semantic ? 'answered' : 'failed' : 'unknown', delivery: 'not-attempted', reason: state.semantic ? 'complete' : 'citation' });
   }
 }

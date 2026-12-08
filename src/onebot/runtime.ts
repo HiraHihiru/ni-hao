@@ -1,3 +1,4 @@
+import type { AccessConfig } from '../boundary/access.ts';
 import { Assistant } from '../agent/assistant.ts';
 import { OneBotClient } from './onebot-client.ts';
 import { databaseIdentity, KnowledgeStore } from '../knowledge/store.ts';
@@ -26,6 +27,7 @@ interface RuntimeOptions {
   token: string;
   managedStartupId?: string;
   supplement?: Supplement;
+  access?: AccessConfig;
   rateLimit?: { maxRequests: number; windowMs: number } | false;
   onStatus?: (status: string) => void;
 }
@@ -59,7 +61,7 @@ export async function startRuntime(options: RuntimeOptions): Promise<{ close(): 
   },
     onEvent: async (raw, signal) => { await ready; if (!closed) await app.handle(raw, signal); },
   });
-  const app = new Assistant({ store: options.store, model: options.model, groups: new Set([options.group]), selfId: options.selfId, supplement: options.supplement, transport: client, ...(options.rateLimit === false ? {} : { rateLimit: options.rateLimit ?? { maxRequests: 6, windowMs: 60_000 } }) });
+  const app = new Assistant({ store: options.store, model: options.model, groups: new Set([options.group]), selfId: options.selfId, supplement: options.supplement, access: options.access, transport: client, ...(options.rateLimit === false ? {} : { rateLimit: options.rateLimit ?? { maxRequests: 6, windowMs: 60_000 } }) });
   const heartbeat = setInterval(updateSnapshot, 2000); heartbeat.unref();
   try { await client.connect(); await app.recover(); lifecycle = 'ready'; updateSnapshot(); releaseEvents(); }
   catch (error) { closed = true; clearInterval(heartbeat); lifecycle = 'stopping'; updateSnapshot(); releaseEvents(); await client.close(); throw error; }

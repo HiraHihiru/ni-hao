@@ -19,7 +19,8 @@ import { readCapture, sameCaptured, Transcript, TurnCapture, turnContext } from 
 import type { CaptureBody } from './turn-capture.ts';
 import { readUrlResultSchema } from '../knowledge/url-reader.ts';
 
-const evidenceSchema = z.object({ id: z.string().max(100), title: z.string().max(200), locator: z.string().max(300), text: z.string().max(100000), kind: z.enum(['web', 'local']), url: z.url().optional() }).strict();
+const evidenceSchema = z.object({ id: z.string().max(100), title: z.string().max(200), locator: z.string().max(300), text: z.string().max(100000), kind: z.enum(['web', 'local']), url: z.url().optional(), visibility: z.enum(['private', 'public']).optional() }).strict();
+const recentGroupMessageSchema = z.object({ speaker: z.string().max(40), text: z.string().max(2000), media: z.string().max(80).optional(), minutesAgo: z.number().int().nonnegative() }).strict();
 const pageFailures = z.unknown().optional().refine(value => value === undefined || sameCaptured(sanitizePageFailures(value), value));
 const supplementSchema = z.union([
   z.object({ kind: z.literal('evidence'), evidence: z.array(evidenceSchema).max(128), pageFailures }).strict(),
@@ -46,6 +47,7 @@ export function validateTranscript(body: CaptureBody): void {
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'history-read') historyDetailSchema.parse(entry.result);
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'history') z.array(recallHitSchema).max(4).parse(entry.result);
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'source-list') z.object({ total: z.number().int().nonnegative(), titles: z.array(z.string().max(160)).max(20) }).strict().parse(entry.result);
+      else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'recent-group-context') z.array(recentGroupMessageSchema).max(20).parse(entry.result);
       else z.array(evidenceSchema).max(8).parse(entry.result);
     }
     else if (entry.port === 'supplement') supplementSchema.parse(entry.result);
@@ -78,8 +80,9 @@ export async function replayCapture(filename: string): Promise<{ status: 'matche
           .run(session, JSON.stringify(semantic), promptEpoch ? JSON.stringify(promptEpoch) : null, body.memoryTime, body.conversationSeqBefore ?? 0);
       } finally { db.close(); }
     }
-    store.retrieve = (group, question, limit = 4) => transcript.consume<Evidence[]>('retrieve', { group, question, limit });
-    store.sourceCatalog = group => transcript.consume('retrieve', { target: 'source-list', group });
+    store.retrieve = (group, question, limit = 4, clearance = 'private') => transcript.consume<Evidence[]>('retrieve', { group, question, limit, ...(clearance !== 'private' ? { clearance } : {}) });
+    store.sourceCatalog = (group, clearance = 'private') => transcript.consume('retrieve', { target: 'source-list', group, ...(clearance !== 'private' ? { clearance } : {}) });
+    store.groupMessages.recentContext = (group, _currentMessageId, _currentSenderId, _now, options) => transcript.consume('retrieve', { target: 'recent-group-context', group, ...(options?.minutes !== undefined ? { minutes: options.minutes } : {}), ...(options?.limit !== undefined ? { limit: options.limit } : {}) });
     store.memory.search = (scope, query, options = {}) => transcript.consume('retrieve', { target: 'history', scope, query, ...(options.after !== undefined ? { after: options.after } : {}), ...(options.before !== undefined ? { before: options.before } : {}) });
     const listHistory = store.memory.listHistory.bind(store.memory);
     const readHistory = store.memory.readHistory.bind(store.memory);

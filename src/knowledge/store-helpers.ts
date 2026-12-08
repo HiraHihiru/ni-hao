@@ -35,6 +35,42 @@ export function decodeConversationRow(row: Record<string, unknown>, now?: number
   return parsed;
 }
 
+export function ensureKnowledgeStoreSchema(db: DatabaseSync): void {
+  db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
+    CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, scope TEXT NOT NULL, revision TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL, url TEXT);
+    CREATE TABLE IF NOT EXISTS chunks(id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE, text TEXT NOT NULL, locator TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS source_scope ON sources(scope);
+    CREATE TABLE IF NOT EXISTS messages(key TEXT PRIMARY KEY, scope TEXT NOT NULL, message_id TEXT NOT NULL, question TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 1);
+    CREATE TABLE IF NOT EXISTS message_diagnostics(message_key TEXT NOT NULL REFERENCES messages(key) ON DELETE CASCADE, sequence INTEGER NOT NULL, stage TEXT NOT NULL, result TEXT NOT NULL, duration_ms INTEGER NOT NULL, evidence_ids TEXT NOT NULL, error_category TEXT, recorded_at INTEGER NOT NULL, failure_json TEXT, PRIMARY KEY(message_key,sequence));
+    CREATE TABLE IF NOT EXISTS runtime_diagnostic(id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS conversations(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS model_usage(message_key TEXT NOT NULL REFERENCES messages(key) ON DELETE CASCADE, sequence INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(message_key,sequence));
+    CREATE TABLE IF NOT EXISTS model_progress(message_key TEXT NOT NULL REFERENCES messages(key) ON DELETE CASCADE, sequence INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(message_key,sequence));`);
+  const sourceColumns = new Set(db.prepare('PRAGMA table_info(sources)').all().map(row => row.name));
+  if (!sourceColumns.has('visibility')) {
+    db.exec("ALTER TABLE sources ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private'");
+    db.exec("UPDATE sources SET visibility='public' WHERE kind='web'");
+  }
+  if (!sourceColumns.has('status')) db.exec("ALTER TABLE sources ADD COLUMN status TEXT NOT NULL DEFAULT 'verified'");
+  if (!sourceColumns.has('source_type')) {
+    db.exec("ALTER TABLE sources ADD COLUMN source_type TEXT NOT NULL DEFAULT 'document'");
+    db.exec("UPDATE sources SET source_type='web' WHERE kind='web'");
+  }
+  if (!sourceColumns.has('origin')) db.exec('ALTER TABLE sources ADD COLUMN origin TEXT');
+  const columns = new Set(db.prepare('PRAGMA table_info(messages)').all().map(row => row.name));
+  if (!columns.has('sender_id')) db.exec('ALTER TABLE messages ADD COLUMN sender_id TEXT');
+  const diagnosticColumns = new Set(db.prepare('PRAGMA table_info(message_diagnostics)').all().map(row => row.name));
+  if (!diagnosticColumns.has('send_diagnostic_json')) db.exec('ALTER TABLE message_diagnostics ADD COLUMN send_diagnostic_json TEXT');
+  if (!diagnosticColumns.has('failure_json')) db.exec('ALTER TABLE message_diagnostics ADD COLUMN failure_json TEXT');
+  if (!diagnosticColumns.has('page_failures_json')) db.exec('ALTER TABLE message_diagnostics ADD COLUMN page_failures_json TEXT');
+  const convColumns = new Set(db.prepare('PRAGMA table_info(conversations)').all().map(row => row.name));
+  if (!convColumns.has('prompt_epoch')) {
+    db.exec('ALTER TABLE conversations ADD COLUMN prompt_epoch TEXT');
+    db.exec("UPDATE conversations SET prompt_epoch=json_extract(value,'$.promptEpoch'),value=json_remove(value,'$.promptEpoch') WHERE json_type(value,'$.promptEpoch') IS NOT NULL");
+  }
+  if (!convColumns.has('conversation_seq')) db.exec('ALTER TABLE conversations ADD COLUMN conversation_seq INTEGER NOT NULL DEFAULT 0');
+}
+
 export function databaseIdentity(filename: string): string {
   const canonical = realpathSync(filename);
   return hash(process.platform === 'win32' ? canonical.toLowerCase() : canonical);

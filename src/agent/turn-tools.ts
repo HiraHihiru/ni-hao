@@ -1,5 +1,6 @@
 import { capturePort, captureRetrieve } from '../ops/turn-capture.ts';
 import { SafePublicQuery } from '../knowledge/public-web.ts';
+import { isPrivateEvidence } from '../knowledge/source-policy.ts';
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
 import type { UrlReadEvidence } from '../knowledge/url-reader.ts';
 import { compactionPrivateTexts } from '../memory/compaction.ts';
@@ -9,6 +10,7 @@ import { sanitizeFailure, sanitizePageFailures } from '../model/model-failure.ts
 import { SEARCH_EXCERPT_LOCATOR } from './domain.ts';
 import type { AgentToolAction, Evidence } from './domain.ts';
 import { renderCapabilities, renderPreferences, renderPublicInfo } from './task-context.ts';
+import { runRecentGroupContext } from './turn-group-context.ts';
 import { addEvidence, assertTurnCurrent, cancellable, createRepairHelper, describePublicQueryDenial, recordSuppressedFailure } from './turn-state.ts';
 import type { TurnState } from './turn-state.ts';
 
@@ -39,7 +41,7 @@ function runSourceList(state: TurnState): { page?: UrlReadEvidence } {
     state.feedback = { code: 'tool-result', message: '当前群资料目录已获取，请直接依据已返回数据用 reply_contextual 作答。' };
     return {};
   }
-  const catalog = captureRetrieve({ target: 'source-list', group: state.question.group }, () => state.store.sourceCatalog(state.question.group));
+  const catalog = captureRetrieve({ target: 'source-list', group: state.question.group, ...(state.channelClearance !== 'private' ? { clearance: state.channelClearance } : {}) }, () => state.store.sourceCatalog(state.question.group, state.channelClearance));
   state.sourceListFetched = true;
   if (!state.toolsUsed.includes('source-list')) state.toolsUsed.push('source-list');
   state.lastToolResult = catalog.total ? 'evidence' : 'empty';
@@ -127,7 +129,7 @@ function runLocalSearch(state: TurnState, action: Extract<AgentToolAction, { kin
   let localEvidence: Evidence[];
   const beforeIds = new Set(state.evidence.map(item => item.id));
   try {
-    localEvidence = captureRetrieve({ group: state.question.group, question: query, limit: 4 }, () => state.store.retrieve(state.question.group, query, 4));
+    localEvidence = captureRetrieve({ group: state.question.group, question: query, limit: 4, ...(state.channelClearance !== 'private' ? { clearance: state.channelClearance } : {}) }, () => state.store.retrieve(state.question.group, query, 4, state.channelClearance));
     state.evidence = addEvidence(state, localEvidence);
   } catch (error) {
     const detail = state.classifyFailure(error);
@@ -282,11 +284,12 @@ async function runPublicSearch(state: TurnState, action: Extract<AgentToolAction
     state.feedback = { code: 'tool-result', message: '公开检索尚未配置，请使用本地资料或说明限制。' };
     return {};
   }
-  const publicContext = state.evidence.filter(item => item.kind === 'web').flatMap(item => [item.title, item.text]);
+  const publicContext = state.evidence.filter(item => !isPrivateEvidence(item)).flatMap(item => [item.title, item.text]);
   const taintedHistory = state.conversation.history.filter(turn => turn.taint === 'private').map(turn => turn.text);
   const privateContext: string[] = [
-    ...state.evidence.filter(item => item.kind !== 'web').flatMap(item => [item.title, item.text]),
+    ...state.evidence.filter(isPrivateEvidence).flatMap(item => [item.title, item.text]),
     ...state.recalled.flatMap(item => [item.question, item.reply]),
+    ...state.recentGroupContext,
     ...state.preferences.flatMap(item => (item.text.match(/[a-z0-9][a-z0-9_-]{2,}/giu) ?? []).filter(token => /_/u.test(token))),
     ...(state.conversation.pending
       ? state.conversation.pending.taint === 'private'
@@ -385,5 +388,6 @@ export async function executeToolAction(state: TurnState, action: AgentToolActio
     case 'history-read': return runHistoryRead(state, action);
     case 'history-search': return runHistorySearch(state, action);
     case 'search': return runPublicSearch(state, action);
+    case 'recent-group-context': return runRecentGroupContext(state, action);
   }
 }

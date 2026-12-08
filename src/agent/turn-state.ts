@@ -1,4 +1,6 @@
 import type { SendDiagnostic } from '../ops/send-diagnostic.ts';
+import type { ChannelClearance, UserRole } from '../boundary/access.ts';
+import { isPrivateEvidence } from '../knowledge/source-policy.ts';
 import type { KnowledgeStore } from '../knowledge/store.ts';
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
 import type { PublicQueryDenyReason } from '../knowledge/public-web.ts';
@@ -57,6 +59,8 @@ export interface TurnState {
   readonly urls: string[];
   readonly replies: ReturnType<typeof conversationReplies>;
   readonly self?: PublicModelInfo & { capabilities: ReturnType<typeof publicCapabilities> };
+  readonly userRole: UserRole;
+  readonly channelClearance: ChannelClearance;
   readonly trace: TurnTraceFn;
   readonly classifyFailure: (error: unknown) => FailureDetail;
   memoryRevision: number;
@@ -88,6 +92,8 @@ export interface TurnState {
   trustedSelfFacts: string[];
   selfInfoFetched: boolean;
   sourceListFetched: boolean;
+  recentGroupContextFetched: boolean;
+  recentGroupContext: string[];
   toolsUsed: string[];
   urlCoverage: UrlCoverage;
   localQueries: Set<string>;
@@ -128,6 +134,8 @@ export interface CreateTurnStateInput {
   urls: string[];
   replies: ReturnType<typeof conversationReplies>;
   self?: PublicModelInfo & { capabilities: ReturnType<typeof publicCapabilities> };
+  userRole?: UserRole;
+  channelClearance?: ChannelClearance;
   trace: TurnTraceFn;
 }
 
@@ -165,6 +173,8 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     urls: input.urls,
     replies: input.replies,
     self: input.self,
+    userRole: input.userRole ?? 'member',
+    channelClearance: input.channelClearance ?? 'private',
     trace: input.trace,
     classifyFailure,
     memoryRevision: input.memoryRevision,
@@ -190,6 +200,8 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     trustedSelfFacts: [],
     selfInfoFetched: false,
     sourceListFetched: false,
+    recentGroupContextFetched: false,
+    recentGroupContext: [],
     toolsUsed: [],
     urlCoverage: new UrlCoverage(),
     localQueries: new Set<string>(),
@@ -300,7 +312,7 @@ export function addEvidence(state: TurnState, added: readonly Evidence[]): Evide
 }
 
 export function loadedPrivateContext(state: TurnState): boolean {
-  return state.evidence.some(item => item.kind === 'local') || state.recalled.length > 0;
+  return state.evidence.some(isPrivateEvidence) || state.recalled.length > 0 || state.recentGroupContext.length > 0;
 }
 
 export function createRepairHelper(state: TurnState): (code: AgentFeedback['code'], message: string) => boolean {

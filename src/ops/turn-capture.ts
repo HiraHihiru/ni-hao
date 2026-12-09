@@ -235,7 +235,7 @@ class CaptureManager {
     this.active++;
     const runId = randomUUID();
     const span = this.provider.getTracer('qqbot-turn').startSpan('qqbot.turn', { attributes: { 'openinference.span.kind': 'AGENT', 'qqbot.run_id': runId, 'input.value': question.text, 'qqbot.provenance': provenance } });
-    return new TurnCapture({ schemaVersion: 12, runId, revision: this.revision, question: { ...question }, selfId, agent, supplement, provenance, complete: true, replayable: false, entries: [], observations: [] }, span);
+    return new TurnCapture({ schemaVersion: 12, runId, revision: this.revision, question: { key: question.key, group: question.group, messageId: question.messageId, ...(question.senderId ? { senderId: question.senderId } : {}), text: question.text }, selfId, agent, supplement, provenance, complete: true, replayable: false, entries: [], observations: [] }, span);
   }
   run<T>(capture: TurnCapture, call: () => T): T { return turnContext.run(capture, () => context.with(trace.setSpan(context.active(), capture.span!), call)); }
   queue(): Span | undefined {

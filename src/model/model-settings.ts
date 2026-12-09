@@ -10,6 +10,7 @@ export interface ModelConfig {
   promptCacheKey?: string;
   structuredOutput?: 'schema' | 'prompt';
   toolMode?: 'native' | 'json';
+  supportsVision?: boolean;
 }
 
 export const DEFAULT_MODEL_TIMEOUT_MS = 45000;
@@ -44,12 +45,18 @@ export function candidateRequestSettings(provider: 'openai' | 'commandcode', con
   };
 }
 
-export function modelRequestSettings(env: Record<string, string | undefined>): Pick<ModelConfig, 'toolMode' | 'structuredOutput' | 'timeoutMs' | 'firstEventTimeoutMs' | 'progressTimeoutMs'> {
+export function modelRequestSettings(env: Record<string, string | undefined>): Pick<ModelConfig, 'toolMode' | 'structuredOutput' | 'timeoutMs' | 'firstEventTimeoutMs' | 'progressTimeoutMs' | 'supportsVision'> {
   const structuredOutput = env.OPENAI_STRUCTURED_OUTPUT ?? 'schema';
   if (structuredOutput !== 'schema' && structuredOutput !== 'prompt') throw new Error('OPENAI_STRUCTURED_OUTPUT must be schema or prompt');
   const toolMode = env.QQBOT_MODEL_TOOL_MODE ?? 'native';
   if (toolMode !== 'native' && toolMode !== 'json') throw new Error('QQBOT_MODEL_TOOL_MODE must be native or json');
-  const result: ReturnType<typeof modelRequestSettings> = { structuredOutput, toolMode };
+  const visionRaw = env.QQBOT_MODEL_VISION;
+  if (visionRaw !== undefined && visionRaw !== 'on' && visionRaw !== 'off') throw new Error('QQBOT_MODEL_VISION must be on or off');
+  const result: ReturnType<typeof modelRequestSettings> = {
+    structuredOutput,
+    toolMode,
+    ...(visionRaw !== undefined ? { supportsVision: visionRaw === 'on' } : {}),
+  };
   for (const [name, key] of [
     ['QQBOT_MODEL_TIMEOUT_MS', 'timeoutMs'],
     ['QQBOT_MODEL_FIRST_EVENT_TIMEOUT_MS', 'firstEventTimeoutMs'],

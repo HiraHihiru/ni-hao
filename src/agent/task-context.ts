@@ -1,11 +1,13 @@
-import { asSlashCommand, parseNewTopicCommand, type SlashCommandText } from '../boundary/slash-command.ts';
+import { asSlashCommand, parseHelpCommand, parseNewTopicCommand, parseWebDirective, type SlashCommandText } from '../boundary/slash-command.ts';
 import { createHash } from 'node:crypto';
 import type { KnowledgeStore } from '../knowledge/store.ts';
-import type { ConversationState } from '../memory/conversation.ts';
+import { conversationKey, resolveConversation, type ConversationState } from '../memory/conversation.ts';
 import { canonicalWebUrl, mergeRecentEvidence, type EvidenceIndexEntry } from '../memory/evidence-index.ts';
 import type { UrlReadSnapshot } from '../knowledge/url-coverage.ts';
-import { SEARCH_EXCERPT_LOCATOR, type ConversationReply, type Evidence, type PublicModelInfo } from './domain.ts';
-import type { MemoryScope, Preference } from '../memory/memory.ts';
+import { SEARCH_EXCERPT_LOCATOR, type ConversationReply, type Evidence, type PublicModelInfo, type Question } from './domain.ts';
+import { memoryScope, parseMemoryCommand, renderMemoryResult, type MemoryScope, type Preference } from '../memory/memory.ts';
+import { routeHistory } from '../memory/history-browser.ts';
+import { captureRetrieve } from '../ops/turn-capture.ts';
 import { hasSafeConversationDiscussionText } from './answer-evidence.ts';
 
 export function publicCapabilities(webAvailable: boolean): string[] {
@@ -92,7 +94,7 @@ export function buildNextRecentEvidence(input: {
   return mergeRecentEvidence(input.previous, additions);
 }
 
-export function handleNewTopicIngress(
+function handleNewTopicIngress(
   store: KnowledgeStore,
   sessionKey: string | undefined,
   scope: MemoryScope | undefined,
@@ -109,4 +111,41 @@ export function handleNewTopicIngress(
     };
   }
   return { handled: false, activeText: parsed.question, activeSlash: asSlashCommand(parsed.question) };
+}
+
+export function resolveCommandIngress(store: KnowledgeStore, selfId: string, question: Question, scope: ReturnType<typeof memoryScope>, memoryNow: number) {
+  const slashCommand = asSlashCommand(question.text);
+  const command = slashCommand ? parseMemoryCommand(slashCommand) : undefined;
+  const previousOperation = scope ? store.memory.operation(scope, question.key) : undefined;
+  const staleRequest = scope ? store.memory.isStale(scope, question.key) : false;
+  let commandHandled = Boolean(previousOperation || command || staleRequest);
+  let commandFailed = false;
+  let commandText: string | undefined;
+  try {
+    if (scope && (previousOperation || command)) commandText = renderMemoryResult(previousOperation ?? store.memory.execute(scope, question.key, command!, memoryNow), store.memory.preferences(scope));
+    else if (staleRequest) commandText = '这条旧请求早于最近一次记忆变更，请重新提问。';
+    else if (command) commandText = '缺少提问者身份，不能管理个人记忆。';
+  } catch { commandText = '记忆操作失败，请稍后重试。'; commandHandled = true; commandFailed = true; }
+  const memoryRevision = scope ? store.memory.revision(scope) : 0;
+  const preferences = scope ? store.memory.preferences(scope) : [];
+  const sessionKey = conversationKey(selfId, question);
+  const newTopic = !commandHandled ? handleNewTopicIngress(store, sessionKey, scope, slashCommand, memoryNow) : { handled: false };
+  if (newTopic.handled) { commandHandled = true; commandText = newTopic.text; }
+  const activeText = newTopic.activeText ?? question.text;
+  const activeSlash = newTopic.activeText !== undefined ? newTopic.activeSlash : slashCommand;
+  const conversation = sessionKey ? store.readConversation(sessionKey, memoryNow) : { history: [] };
+  const historyReply = scope && !commandHandled && activeSlash ? routeHistory(activeSlash, conversation.browser, {
+    list: options => captureRetrieve({ target: 'history-list', scope, options }, () => store.memory.listHistory(scope, options, memoryNow)),
+    read: options => captureRetrieve({ target: 'history-read', scope, options }, () => store.memory.readHistory(scope, options, memoryNow)),
+    search: query => captureRetrieve({ target: 'history', scope, query }, () => store.memory.search(scope, query, {}, memoryNow)),
+  }, store.memory.historyRevision(scope), question.key, memoryNow) : undefined;
+  if (historyReply) { commandHandled = true; commandText = historyReply.text; }
+  const helpReply = !commandHandled && activeSlash ? parseHelpCommand(activeSlash) : undefined;
+  if (helpReply) { commandHandled = true; commandText = helpReply; }
+  const webDirective = !commandHandled && activeSlash ? parseWebDirective(activeSlash) : undefined;
+  if (webDirective && !webDirective.question) { commandHandled = true; commandText = '请在 /不联网 或 /本地 后输入具体问题。'; }
+  const effectiveText = webDirective?.question ? webDirective.question : activeText;
+  const resolvedConversation = resolveConversation(effectiveText, conversation);
+  if (!commandHandled && resolvedConversation.overflow) { commandHandled = true; commandText = '澄清内容已超过短会话容量，请重新完整说明问题和已选条件。'; }
+  return { commandHandled, commandFailed, commandText, memoryRevision, preferences, conversation, historyReply, webDirective, effectiveText, resolvedConversation };
 }

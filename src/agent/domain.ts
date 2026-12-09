@@ -24,12 +24,25 @@ export interface Evidence {
 
 export const SEARCH_EXCERPT_LOCATOR = '公开搜索摘录（原网页未读取）';
 
+export type ImageMediaType = 'image/png' | 'image/jpeg' | 'image/webp';
+export type IncomingImageRef = Readonly<{ file?: string; url?: string }>;
+export type ResolvedImage = Readonly<{ mediaType: ImageMediaType; data: Uint8Array; source: 'current' | 'reply'; byteLength: number }>;
+export type ResolvedReplyContext = Readonly<{ messageId: string; senderAlias: string; text: string; imageCount: number }>;
+
+export interface MediaPort {
+  resolveReply?(messageId: string, currentSenderId: string | undefined, signal?: AbortSignal): Promise<{ reply?: ResolvedReplyContext; images: readonly IncomingImageRef[] }>;
+  loadImages?(refs: readonly (IncomingImageRef & { source: 'current' | 'reply' })[], signal?: AbortSignal): Promise<{ images: readonly ResolvedImage[]; warnings: readonly string[] }>;
+}
+
 export interface Question {
   key: string;
   group: GroupScope;
   messageId: string;
   senderId?: string;
   text: string;
+  hasUserText?: boolean;
+  replyToId?: string;
+  images?: readonly IncomingImageRef[];
 }
 
 export interface SourceInput {
@@ -98,11 +111,14 @@ export interface AgentContext {
   prompt?: import('./prompt-context.ts').PromptRequest;
   feedback?: AgentFeedback;
   replies?: readonly ConversationReply[];
+  replyContext?: ResolvedReplyContext;
+  images?: readonly ResolvedImage[];
 }
 
 interface ModelInfo {
   readonly promptIdentity?: string;
   readonly publicInfo?: PublicModelInfo;
+  readonly supportsVision?: boolean;
   answer(question: string, evidence: readonly Evidence[], signal?: AbortSignal): Promise<ModelResult>;
 }
 export interface AgentAnswerModel extends ModelInfo {

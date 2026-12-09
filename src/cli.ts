@@ -4,7 +4,6 @@ import { servicesPreflight } from './ops/services-preflight.ts';
 import { configureCapture } from './ops/turn-capture.ts';
 import { replayCapture } from './ops/captured-replay.ts';
 import { readFileSync, statSync, mkdirSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { groupScope } from './agent/domain.ts';
 import { KnowledgeStore } from './knowledge/store.ts';
@@ -14,6 +13,8 @@ import type { AnswerModel, Supplement } from './agent/domain.ts';
 import { RuntimeLease } from './ops/runtime-lease.ts';
 import { importDocument, importLinks, importQa } from './knowledge/importer.ts';
 import { importNotionSnapshot } from './knowledge/notion-snapshot.ts';
+import { importPdf } from './knowledge/pdf-importer.ts';
+import { extname, dirname, resolve } from 'node:path';
 import { diagnose } from './ops/diagnostics.ts';
 import { modelAcceptance } from './model/model-acceptance.ts';
 import { PublicSupplement } from './knowledge/supplement.ts';
@@ -41,6 +42,18 @@ function fileText(filename: string, maxBytes: number): string {
   return readFileSync(filename, 'utf8');
 }
 
+async function runImportCommand(store: KnowledgeStore, group: ReturnType<typeof groupScope>, command: string, input: string, visibility?: ReturnType<typeof parseSourceVisibility>): Promise<void> {
+  if (command === 'import-links') {
+    const report = await importLinks(store, group, input); console.log(JSON.stringify(report)); if (report.failed) process.exitCode = 1;
+  } else if (command === 'import-notion') {
+    const report = importNotionSnapshot(store, group, input, { visibility }); console.log(JSON.stringify(report)); if (report.failed) process.exitCode = 1;
+  } else if (command === 'import-pdf' || (command === 'import' && extname(input).toLowerCase() === '.pdf')) {
+    console.log(JSON.stringify(await importPdf(store, group, input, { visibility })));
+  } else {
+    console.log(JSON.stringify(command === 'import-qa' ? importQa(store, group, input, { visibility }) : importDocument(store, group, input, { visibility })));
+  }
+}
+
 let stoppedBySignal = false;
 
 async function main(): Promise<void> {
@@ -50,7 +63,7 @@ async function main(): Promise<void> {
   }, allowPositionals: true, strict: true });
   const command = positionals[0];
   if (values.help || !command || command === 'help') {
-    console.log('群知识助手\nimport --db <file> --group <scope> [--visibility private|public] <document.md|document.txt>\nimport-qa --db <file> --group <scope> [--visibility private|public] <qa.json>\nimport-links --db <file> --group <scope> <links.txt>\nimport-notion --db <file> --group <scope> [--visibility private|public] <notion-snapshot.json>\nreplay --db <file> --group <scope> --self <bot-id> --event <event.json> [--demo|--agent-demo]\ntrace-replay --capture <capture.json>\ntrace-inspect --capture <absolute-local-file> [--content --entry-offset 0 --entry-limit 8 --max-output-bytes 65536]\nservices-preflight --inventory <absolute-local-json>\nrun/replay tracing requires --capture-dir <absolute-private-dir> --trace-endpoint <http://127.0.0.1:port/v1/traces>\nmodel-check --db <file> --group <scope> <case.json> [--demo]\ndiagnose --db <file> --group <scope> --message <id>\nrun --db <file> --group <scope> --self <bot-id>\ndoctor\nDemo modes use synthetic models and transport, not a live QQ connection.');
+    console.log('群知识助手\nimport --db <file> --group <scope> [--visibility private|public] <document.md|document.txt|document.pdf>\nimport-pdf --db <file> --group <scope> [--visibility private|public] <document.pdf>\nimport-qa --db <file> --group <scope> [--visibility private|public] <qa.json>\nimport-links --db <file> --group <scope> <links.txt>\nimport-notion --db <file> --group <scope> [--visibility private|public] <notion-snapshot.json>\nreplay --db <file> --group <scope> --self <bot-id> --event <event.json> [--demo|--agent-demo]\ntrace-replay --capture <capture.json>\ntrace-inspect --capture <absolute-local-file> [--content --entry-offset 0 --entry-limit 8 --max-output-bytes 65536]\nservices-preflight --inventory <absolute-local-json>\nrun/replay tracing requires --capture-dir <absolute-private-dir> --trace-endpoint <http://127.0.0.1:port/v1/traces>\nmodel-check --db <file> --group <scope> <case.json> [--demo]\ndiagnose --db <file> --group <scope> --message <id>\nrun --db <file> --group <scope> --self <bot-id>\ndoctor\nDemo modes use synthetic models and transport, not a live QQ connection.');
     return;
   }
   if (command === 'trace-inspect') {
@@ -76,8 +89,8 @@ async function main(): Promise<void> {
     console.log(JSON.stringify({ node: process.version, modelProvider: identity.provider, model: identity.model, modelConfigured: Boolean(identity.provider === 'openai' ? process.env.OPENAI_API_KEY : process.env.COMMANDCODE_API_KEY), searchConfigured: Boolean(process.env.TAVILY_API_KEY), oneBotConfigured: Boolean(process.env.ONEBOT_WS_URL), note: 'Configuration presence is not live verification.' }));
     return;
   }
-  if (!['import', 'import-qa', 'import-links', 'import-notion', 'replay', 'run', 'model-check', 'diagnose'].includes(command)) throw new Error('Unknown command. Use --help');
-  if (values.visibility !== undefined && !['import', 'import-qa', 'import-notion'].includes(command)) throw new Error('--visibility is supported only for import, import-qa, and import-notion');
+  if (!['import', 'import-pdf', 'import-qa', 'import-links', 'import-notion', 'replay', 'run', 'model-check', 'diagnose'].includes(command)) throw new Error('Unknown command. Use --help');
+  if (values.visibility !== undefined && !['import', 'import-pdf', 'import-qa', 'import-notion'].includes(command)) throw new Error('--visibility is supported only for import, import-pdf, import-qa, and import-notion');
   const visibility = values.visibility !== undefined ? parseSourceVisibility(values.visibility) : undefined;
   if (!values.db || !values.group) throw new Error('--db and --group are required');
   const group = groupScope(values.group);
@@ -106,11 +119,7 @@ async function main(): Promise<void> {
     if (command.startsWith('import')) {
       const input = positionals[1];
       if (!input || positionals.length !== 2) throw new Error('Provide one document');
-      if (command === 'import-links') {
-        const report = await importLinks(store, group, input); console.log(JSON.stringify(report)); if (report.failed) process.exitCode = 1;
-      } else if (command === 'import-notion') {
-        const report = importNotionSnapshot(store, group, input, { visibility }); console.log(JSON.stringify(report)); if (report.failed) process.exitCode = 1;
-      } else console.log(JSON.stringify(command === 'import-qa' ? importQa(store, group, input, { visibility }) : importDocument(store, group, input, { visibility })));
+      await runImportCommand(store, group, command, input, visibility);
       return;
     }
     if (!values.self || !/^\d{1,20}$/.test(values.self)) throw new Error('--self is required');

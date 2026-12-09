@@ -20,6 +20,7 @@ import { agentInstructions } from './prompts.ts';
 export class CommandCodeModel implements AgentAnswerModel {
   readonly publicInfo: { provider: string; configuredModel: string };
   readonly promptIdentity: string;
+  readonly supportsVision = false;
   private config: ModelConfig;
   private model: LanguageModelV4;
   private request: typeof fetch;

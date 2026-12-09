@@ -115,6 +115,7 @@ export class SafePublicQuery {
     proposal: string,
     publicContext?: readonly string[],
     privateContext?: readonly string[],
+    sensitiveSources?: readonly string[],
   ): SafePublicQueryPlan {
     if (typeof question !== "string" || typeof proposal !== "string") return { ok: false, reason: "empty" };
     const query = proposal.replace(/\s+/gu, " ").trim();
@@ -122,10 +123,12 @@ export class SafePublicQuery {
     if (hasPrivateCredential(query)) return { ok: false, reason: "credential" };
     if (/https?:\/\/|[A-Za-z]:[\\/]|\\\\/iu.test(query)) return { ok: false, reason: "url-or-path" };
     if (hasPublicSearchSensitiveNumber(query)) return { ok: false, reason: "long-number" };
-    const sensitive = extractSensitiveQuestionLiterals(question);
     const queryLower = query.toLowerCase();
-    if (sensitive.credentials.some(lit => queryEchoesLiteral(queryLower, lit))) return { ok: false, reason: "credential" };
-    if (sensitive.numbers.some(lit => queryEchoesLiteral(queryLower, lit))) return { ok: false, reason: "long-number" };
+    for (const sourceText of [question, ...(sensitiveSources ?? [])]) {
+      const sensitive = extractSensitiveQuestionLiterals(sourceText);
+      if (sensitive.credentials.some(lit => queryEchoesLiteral(queryLower, lit))) return { ok: false, reason: "credential" };
+      if (sensitive.numbers.some(lit => queryEchoesLiteral(queryLower, lit))) return { ok: false, reason: "long-number" };
+    }
     const normalizedQuestionText = question.replace(/\s+/gu, " ").trim();
     if (privateContext?.length && leaksPrivateContext(query, normalizedQuestionText, publicContext, privateContext)) {
       return { ok: false, reason: "private-context" };
@@ -141,8 +144,9 @@ export class SafePublicQuery {
     proposal: string,
     publicContext?: readonly string[],
     privateContext?: readonly string[],
+    sensitiveSources?: readonly string[],
   ): SafePublicQuery | undefined {
-    const plan = SafePublicQuery.planProposal(question, proposal, publicContext, privateContext);
+    const plan = SafePublicQuery.planProposal(question, proposal, publicContext, privateContext, sensitiveSources);
     return plan.ok ? plan.query : undefined;
   }
 }

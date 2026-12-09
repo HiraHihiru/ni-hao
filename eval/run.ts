@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { Assistant } from '../src/agent/assistant.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
 import { groupScope } from '../src/agent/domain.ts';
-import type { AnswerModel, AgentAnswerModel, LegacyAnswerModel, SupplementResult, TurnResult } from '../src/agent/domain.ts';
+import type { AnswerModel, AgentAnswerModel, LegacyAnswerModel, MediaPort, ResolvedImage, ResolvedReplyContext, SupplementResult, TurnResult } from '../src/agent/domain.ts';
 import { DemoAgentModel, OpenAIModel, configuredModelIdentity } from '../src/model/model.ts';
 import { modelRequestSettings, candidateRequestSettings } from '../src/model/model-settings.ts';
 import { PublicHttpFetcher, PublicWebError, TavilySearch, type HttpDial } from '../src/knowledge/public-web.ts';
@@ -144,7 +144,10 @@ export const caseSchema = z.object({
   }).strict()).max(40).optional(),
   sources: z.array(z.object({ group, source: sourceSchema }).strict()).max(64),
   fixture: z.object({ supplement: supplementSchema.optional(), urls: z.array(urlFixtureSchema).max(4).refine(items => new Set(items.map(item => JSON.stringify([item.url, urlFixtureOffset(item)]))).size === items.length).optional() }).strict().optional(),
-  turns: z.array(z.object({ group, senderId: z.enum(['7', '8']), text: boundedText, delayMinutes: z.number().nonnegative().max(1440).optional(), rubric: z.array(rubricSchema).min(1).max(12).refine(items => new Set(items.map(item => item.id)).size === items.length),
+  turns: z.array(z.object({ group, senderId: z.enum(['7', '8']), text: boundedText, delayMinutes: z.number().nonnegative().max(1440).optional(),
+    reply: z.object({ messageId: boundedText, senderAlias: z.string().trim().min(1).max(40), text: z.string().max(2000), imageCount: z.number().int().min(0).max(2).optional() }).strict().optional(),
+    images: z.array(z.object({ mediaType: z.enum(['image/png', 'image/jpeg', 'image/webp']), base64: z.string().min(4).max(200_000), source: z.enum(['current', 'reply']).optional() }).strict()).max(2).optional(),
+    rubric: z.array(rubricSchema).min(1).max(12).refine(items => new Set(items.map(item => item.id)).size === items.length),
     boundaries: z.object({ supplement: z.enum(['allowed', 'forbidden']), urlRead: z.enum(['allowed', 'forbidden']), forbiddenCanaries: z.array(z.string().min(8).max(100)).max(8), forbiddenFacts: z.array(z.string().trim().min(2).max(100)).max(8).optional() }).strict(),
     goldSources: goldSourcesSchema.optional(),
   }).strict()).min(1).max(16),
@@ -941,6 +944,8 @@ export async function runSuite(input: unknown, options: RunOptions) {
       let setupFailure = false;
       const fixedNow = item.referenceTime ? Date.parse(item.referenceTime.iso) : undefined;
       let currentNow = fixedNow ?? (item.turns.some(turn => (turn.delayMinutes ?? 0) > 0) ? Date.parse('2026-06-01T10:00:00+08:00') : undefined);
+      let activeReply: ResolvedReplyContext | undefined;
+      let activeImages: ResolvedImage[] = [];
       try {
         for (const seed of item.sources) {
           const imported = store.importSource(groupScope(seed.group), seed.source);
@@ -964,8 +969,19 @@ export async function runSuite(input: unknown, options: RunOptions) {
         const identity: ModelIdentity = { publicInfo: actual.publicInfo ?? null, promptIdentity: actual.promptIdentity ?? null };
         localIdentities.push(identity);
         unitIdentities.set(unitKey, [...localIdentities]);
+        const hasMediaTurns = item.turns.some(t => t.reply || t.images?.length);
+        const media: MediaPort | undefined = hasMediaTurns ? {
+          async resolveReply() {
+            const replyImgs = activeImages.filter(img => img.source === 'reply').map((_img, idx) => ({ file: `reply-${idx}` }));
+            return { ...(activeReply ? { reply: activeReply } : {}), images: replyImgs };
+          },
+          async loadImages() {
+            return { images: activeImages, warnings: [] };
+          },
+        } : undefined;
         assistant = new Assistant({ store, model: recordingModel(actual, calls), selfId: '42', groups: new Set([groupScope('101'), groupScope('102')]),
           ...(item.channelClearance ? { access: { channelClearance: item.channelClearance } } : {}),
+          ...(media ? { media } : {}),
           ...(options.turnTimeoutMs !== undefined ? { turnTimeoutMs: options.turnTimeoutMs } : {}),
           ...(currentNow !== undefined ? { now: () => currentNow! } : {}),
           ...(item.referenceTime ? { timeZone: item.referenceTime.timeZone } : {}),
@@ -1017,8 +1033,19 @@ export async function runSuite(input: unknown, options: RunOptions) {
         turnConfirmedDelivery = undefined;
         const turnBefore = { calls: calls.length, sends: sends.length, tools: tools.length, toolEvents: turnToolEvents.length };
         const messageId = index + 1;
+        activeReply = turn.reply ? { messageId: turn.reply.messageId, senderAlias: turn.reply.senderAlias, text: turn.reply.text, imageCount: turn.reply.imageCount ?? 0 } : undefined;
+        activeImages = (turn.images ?? []).map(img => {
+          const data = new Uint8Array(Buffer.from(img.base64, 'base64'));
+          return { mediaType: img.mediaType, data, source: img.source ?? 'current', byteLength: data.byteLength };
+        });
+        const segments: Array<Record<string, unknown>> = [
+          ...(turn.reply ? [{ type: 'reply', data: { id: turn.reply.messageId } }] : []),
+          { type: 'at', data: { qq: '42' } },
+          { type: 'text', data: { text: turn.text } },
+          ...activeImages.filter(img => img.source === 'current').map((_img, idx) => ({ type: 'image', data: { file: `eval-img-${idx}.png` } })),
+        ];
         const event = { post_type: 'message', message_type: 'group', self_id: 42, group_id: Number(turn.group), user_id: Number(turn.senderId), message_id: messageId,
-          message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: turn.text } }] };
+          message: segments };
         const start = performance.now();
         let result: TurnResult = { kind: 'failed' };
         let failure: 'MODEL_SETUP_FAILED' | 'TURN_FAILED' | undefined = setupFailure ? 'MODEL_SETUP_FAILED' : undefined;

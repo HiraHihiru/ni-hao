@@ -84,6 +84,14 @@ async function withSignal<T>(promise: Promise<T>, deadline: number, signal?: Abo
   });
 }
 
+function hostMatchesAllowlist(hostname: string, allowlist: readonly string[]): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/u, "");
+  return allowlist.some(entry => {
+    const suffix = entry.toLowerCase().replace(/^\.+|\.+$/gu, "");
+    return host === suffix || host.endsWith(`.${suffix}`);
+  });
+}
+
 function validateUrl(text: string): URL {
   let url: URL;
   try { url = new URL(text); } catch { throw new PublicWebError("denied", "Invalid public URL"); }
@@ -218,6 +226,31 @@ export class PublicHttpFetcher {
     return extractReadablePage(raw, response.url, type);
   }
 
+  async fetchBinaryByDeadline(
+    url: string,
+    deadline: number,
+    options?: { maxBytes?: number; accept?: string; allowedHosts?: readonly string[] },
+    signal?: AbortSignal,
+  ): Promise<{ url: string; contentType: string; bytes: Uint8Array }> {
+    const limit = options?.maxBytes ?? this.#maxBytes;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 4 * 1024 * 1024) {
+      throw new PublicWebError("denied", "Invalid binary response limit");
+    }
+    const response = await this.#send(
+      url,
+      "GET",
+      { accept: options?.accept ?? "image/png,image/jpeg,image/webp" },
+      undefined,
+      deadline,
+      0,
+      signal,
+      options?.allowedHosts,
+    );
+    rejectCompression(response);
+    const bytes = await readBounded(response, limit, deadline, signal);
+    return { url: response.url, contentType: contentType(response.headers), bytes };
+  }
+
   async postJson(url: string, headers: Readonly<Record<string, string>>, body: unknown, deadline: number, signal?: AbortSignal): Promise<unknown> {
     const encoded = new TextEncoder().encode(JSON.stringify(body));
     const response = await this.#send(url, "POST", { ...headers, "content-type": "application/json" }, encoded, deadline, 0, signal);
@@ -242,10 +275,14 @@ export class PublicHttpFetcher {
     deadline: number,
     redirects: number,
     signal?: AbortSignal,
+    allowedHosts?: readonly string[],
   ): Promise<WireResponse & { url: string }> {
     if (signal?.aborted) throw new PublicWebError("timeout", "Public request was cancelled");
     ensureTime(deadline);
     const url = validateUrl(urlText);
+    if (allowedHosts && !hostMatchesAllowlist(url.hostname, allowedHosts)) {
+      throw new PublicWebError("denied", "Destination host is not in allowlist");
+    }
     const addresses = await withSignal(this.#resolver(url.hostname), deadline, signal);
     if (signal?.aborted) throw new PublicWebError("timeout", "Public request was cancelled");
     if (addresses.length === 0 || addresses.some((entry) => entry.family !== isIP(entry.address) || !isPublicIp(entry.address))) {
@@ -311,7 +348,7 @@ export class PublicHttpFetcher {
       if (method !== "GET" || !location || redirects >= this.#maxRedirects) {
         throw new PublicWebError("http-status", "Invalid or excessive redirect", response.statusCode);
       }
-      return this.#send(new URL(location, url).href, method, headers, body, deadline, redirects + 1, signal);
+      return this.#send(new URL(location, url).href, method, headers, body, deadline, redirects + 1, signal, allowedHosts);
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       response.destroy();

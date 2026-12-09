@@ -18,6 +18,8 @@ import type {
   Evidence,
   PublicModelInfo,
   Question,
+  ResolvedImage,
+  ResolvedReplyContext,
   Supplement,
   TraceEvent,
 } from './domain.ts';
@@ -61,6 +63,8 @@ export interface TurnState {
   readonly self?: PublicModelInfo & { capabilities: ReturnType<typeof publicCapabilities> };
   readonly userRole: UserRole;
   readonly channelClearance: ChannelClearance;
+  readonly replyContext?: ResolvedReplyContext;
+  readonly images: readonly ResolvedImage[];
   readonly trace: TurnTraceFn;
   readonly classifyFailure: (error: unknown) => FailureDetail;
   memoryRevision: number;
@@ -136,6 +140,8 @@ export interface CreateTurnStateInput {
   self?: PublicModelInfo & { capabilities: ReturnType<typeof publicCapabilities> };
   userRole?: UserRole;
   channelClearance?: ChannelClearance;
+  replyContext?: ResolvedReplyContext;
+  images?: readonly ResolvedImage[];
   trace: TurnTraceFn;
 }
 
@@ -175,6 +181,8 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     self: input.self,
     userRole: input.userRole ?? 'member',
     channelClearance: input.channelClearance ?? 'private',
+    replyContext: input.replyContext,
+    images: input.images ?? [],
     trace: input.trace,
     classifyFailure,
     memoryRevision: input.memoryRevision,

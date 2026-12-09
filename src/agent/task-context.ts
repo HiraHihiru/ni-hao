@@ -10,12 +10,13 @@ import { routeHistory } from '../memory/history-browser.ts';
 import { captureRetrieve } from '../ops/turn-capture.ts';
 import { hasSafeConversationDiscussionText } from './answer-evidence.ts';
 
-export function publicCapabilities(webAvailable: boolean): string[] {
-  return ['当前群资料检索', '本人在当前群的历史对话检索', '受限的近期群聊上下文理解', '引用消息与群截图识图', '本人在当前群的显式偏好', '公开 HTTPS 网页正文读取', ...(webAvailable ? ['公开网页搜索'] : []), '用户提供文本的改写与总结', '创作'];
+export function publicCapabilities(webAvailable: boolean, visionSupported = true): string[] {
+  return ['当前群资料检索', '本人在当前群的历史对话检索', '受限的近期群聊上下文理解', visionSupported ? '引用消息与群截图识图' : '引用消息理解', '本人在当前群的显式偏好', '公开 HTTPS 网页正文读取', ...(webAvailable ? ['公开网页搜索'] : []), '用户提供文本的改写与总结', '创作'];
 }
 
-export function renderCapabilities(webAvailable: boolean): string {
-  return `我可以提供：${publicCapabilities(webAvailable).join('、')}。\n可用斜杠指令：/帮助、/偏好、/历史、/新话题、/不联网。\n未提供交互式站内搜索、登录或表单操作。`;
+export function renderCapabilities(webAvailable: boolean, visionSupported = true): string {
+  const visionNote = visionSupported ? '' : '\n当前配置的模型不支持图片/截图读取。';
+  return `我可以提供：${publicCapabilities(webAvailable, visionSupported).join('、')}。${visionNote}\n可用斜杠指令：/帮助、/偏好、/历史、/新话题、/不联网。\n未提供交互式站内搜索、登录或表单操作。`;
 }
 
 export function renderPublicInfo(info: PublicModelInfo & { capabilities?: readonly string[] }): string {

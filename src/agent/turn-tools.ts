@@ -27,7 +27,7 @@ function runSelfInfo(state: TurnState, action: Extract<AgentToolAction, { kind: 
   const payload = action.topic === 'preferences'
     ? { topic: 'preferences', preferences: state.preferences.map(item => ({ id: item.id, text: item.text })), summary: renderPreferences(state.preferences) }
     : action.topic === 'capabilities'
-      ? { topic: 'capabilities', publicWebConfigured: Boolean(state.supplement), publicWebPolicy: state.toolPolicy.publicWeb, summary: renderCapabilities(Boolean(state.supplement)) }
+      ? { topic: 'capabilities', publicWebConfigured: Boolean(state.supplement), publicWebPolicy: state.toolPolicy.publicWeb, visionSupported: state.supportsVision, summary: renderCapabilities(Boolean(state.supplement), state.supportsVision) }
       : { topic: 'runtime', configured: Boolean(state.self), ...(state.self ? { provider: state.self.provider, configuredModel: state.self.configuredModel, summary: renderPublicInfo(state.self) } : { summary: '当前会话没有可公开的模型配置。' }) };
   const serialized = JSON.stringify(payload);
   state.trustedSelfFacts.push(serialized);

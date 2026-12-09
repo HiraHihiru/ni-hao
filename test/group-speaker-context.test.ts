@@ -439,3 +439,39 @@ test('control.recentGroupActivity signals unread group activity since last reply
   await app.handle(mentionEvent(704, '继续讲', 7, { card: '小明' }));
   assert.equal(controlSnapshots[0]!.recentGroupActivity, undefined);
 });
+
+test('self_info capabilities omits vision claim and reports unsupported notice when model.supportsVision is false', async t => {
+  const { store } = fixture(t);
+  let payloadText = '';
+  const sent: string[] = [];
+
+  const nonVisionModel: AnswerModel = {
+    promptIdentity: 'qqbot-context-v9',
+    publicInfo: { provider: 'deepseek', configuredModel: 'deepseek-flash' },
+    supportsVision: false,
+    async answer() { return { kind: 'unknown' }; },
+    async act(_q, _e, step, context) {
+      if (context.feedback?.message.includes('"capabilities"')) payloadText = context.feedback.message;
+      if (step === 1) return { kind: 'self-info', topic: 'capabilities' };
+      return { kind: 'contextual', basis: 'self', text: '当前模型不支持看图，只支持文字引用理解。' };
+    },
+  };
+
+  const app = new Assistant({
+    store,
+    groups: new Set([group]),
+    selfId: '42',
+    now: () => baseNow,
+    model: nonVisionModel,
+    transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: 'nv-1' }; } },
+  });
+
+  await app.handle(mentionEvent(801, '你能看图片吗？', 7, { card: '小明' }));
+  assert.ok(payloadText);
+  const parsed = JSON.parse(payloadText) as { visionSupported: boolean; summary: string };
+  assert.equal(parsed.visionSupported, false);
+  assert.equal(parsed.summary.includes('群截图识图'), false);
+  assert.match(parsed.summary, /引用消息理解/);
+  assert.match(parsed.summary, /当前配置的模型不支持图片\/截图读取/);
+  assert.match(sent[0] ?? '', /不支持看图/);
+});

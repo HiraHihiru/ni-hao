@@ -334,8 +334,9 @@ export class Assistant {
     const archiveHint = conversation.history.length === 0 && !conversation.compaction && scope ? store.memory.archiveHint(scope, memoryNow) : undefined;
     if (capture && archiveHint) capture.body.archiveHint = archiveHint;
     const deadlineSignal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(this.options.turnTimeoutMs ?? SEARCH_BUDGET.turnMs)]);
+    const supportsVision = model.supportsVision !== false;
     const mediaRes = !ingress.commandHandled
-      ? await resolveTurnMedia({ question, media: this.options.media, supportsVision: model.supportsVision !== false, signal: deadlineSignal })
+      ? await resolveTurnMedia({ question, media: this.options.media, supportsVision, signal: deadlineSignal })
       : { images: [] };
     const recentGroupActivity = !ingress.commandHandled ? store.groupMessages.recentActivity(question.group, question.messageId, question.senderId, memoryNow, { after: previousTurnAt, maxMinutes: this.options.access?.recentGroupMaxMinutes }) : undefined;
     const promptTurn = model.promptIdentity && model.act ? new PromptTurn({ format: model.promptIdentity, revision: ingress.memoryRevision, key: question.key, question: resolvedConversation.localQuestion, preferences: ingress.preferences, conversation, ...(archiveHint ? { archiveHint } : {}), ...(mediaRes.replyContext ? { replyContext: mediaRes.replyContext } : {}), ...(mediaRes.images.length ? { imageCount: mediaRes.images.length } : {}) }) : undefined;
@@ -346,12 +347,13 @@ export class Assistant {
       resolvedConversation, preferences: ingress.preferences, memoryRevision: ingress.memoryRevision, memoryNow, signal, deadlineSignal,
       initialText: mediaRes.fatal ? mediaRes.notice! : ingress.commandText ?? '现有证据不足以支持可靠答案，暂时不知道。',
       urls: requestedUrls(effectiveText), replies: conversationReplies(question.key, conversation),
-      self: model.publicInfo ? { ...model.publicInfo, capabilities: publicCapabilities(Boolean(supplement)) } : undefined,
+      self: model.publicInfo ? { ...model.publicInfo, capabilities: publicCapabilities(Boolean(supplement), supportsVision) } : undefined,
       userRole: resolveUserRole(question.senderId, this.options.access),
       channelClearance: this.options.access?.channelClearance ?? 'private',
       recentGroupMaxMinutes: this.options.access?.recentGroupMaxMinutes,
       recentGroupTaintMode: this.options.access?.recentGroupTaintMode,
       recentGroupActivity,
+      supportsVision,
       replyContext: mediaRes.replyContext,
       images: mediaRes.images,
       previousTurnAt,

@@ -6,6 +6,10 @@ import { historyCursorStateSchema, historyEntrySchema } from './history-types.ts
 
 export interface MemoryScope { selfId: string; group: GroupScope; senderId: string }
 
+export const PREFERENCE_MAX_COUNT = 5;
+export const PREFERENCE_MAX_ITEM_CHARS = 40;
+export const PREFERENCE_MAX_TOTAL_CHARS = 200;
+
 export const preferenceSchema = z.object({ id: z.string().min(1).max(80), text: z.string().min(1).max(2000) }).strict();
 export type Preference = z.infer<typeof preferenceSchema>;
 
@@ -97,7 +101,7 @@ export function renderMemoryResult(result: MemoryCommandResult, preferences: rea
     case 'listed': return preferences.length ? `本人的偏好：\n${preferences.map(item => `${item.id} ${item.text}`).join('\n')}` : '本人在本群尚无已保存偏好。';
     case 'not-found': return '未找到该偏好。可用 /偏好 查看本人的偏好编号。';
     case 'ambiguous': return '有多条相同偏好，请使用 /偏好 查看编号后再忘记。';
-    case 'full': return '未保存。偏好最多 16 条，合计最多 2000 字符。请先更新或忘记现有偏好。';
+    case 'full': return `未保存。偏好最多 ${PREFERENCE_MAX_COUNT} 条，单条最多 ${PREFERENCE_MAX_ITEM_CHARS} 字符，合计最多 ${PREFERENCE_MAX_TOTAL_CHARS} 字符。请先更新或忘记现有偏好。`;
     case 'stale': return '该旧命令早于最近一次偏好或历史变更，未重新执行。请发送新的命令。';
   }
 }

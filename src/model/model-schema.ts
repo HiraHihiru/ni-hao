@@ -71,12 +71,12 @@ const contextualSchema = z.discriminatedUnion('basis', [
 ]);
 
 export const rememberPreferenceInputSchema = z.object({
-  text: z.string().trim().min(1).max(500).describe('Exact expression preference text in the user’s original language (do not translate).'),
+  text: z.string().trim().min(1).max(40).describe('Exact expression preference text in the user’s original language (do not translate, max 40 chars).'),
 }).strict();
 
 export const updatePreferenceInputSchema = z.object({
   id: z.string().trim().min(1).max(80).describe('Existing preference ID from base.preferences to modify.'),
-  text: z.string().trim().min(1).max(500).describe('Updated preference text in the user’s original language (do not translate).'),
+  text: z.string().trim().min(1).max(40).describe('Updated preference text in the user’s original language (do not translate, max 40 chars).'),
 }).strict();
 
 export const forgetPreferenceInputSchema = z.object({
@@ -84,8 +84,8 @@ export const forgetPreferenceInputSchema = z.object({
 }).strict();
 
 const managePreferenceSchema = z.discriminatedUnion('operation', [
-  z.object({ kind: z.literal('manage-preference'), operation: z.literal('remember'), text: z.string().trim().min(1).max(500) }).strict(),
-  z.object({ kind: z.literal('manage-preference'), operation: z.literal('update'), id: z.string().trim().min(1).max(80), text: z.string().trim().min(1).max(500) }).strict(),
+  z.object({ kind: z.literal('manage-preference'), operation: z.literal('remember'), text: z.string().trim().min(1).max(40) }).strict(),
+  z.object({ kind: z.literal('manage-preference'), operation: z.literal('update'), id: z.string().trim().min(1).max(80), text: z.string().trim().min(1).max(40) }).strict(),
   z.object({ kind: z.literal('manage-preference'), operation: z.literal('forget'), target: z.string().trim().min(1).max(500) }).strict(),
 ]);
 
@@ -101,6 +101,7 @@ export const agentActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('read-url'), url: z.string().min(1).max(2048), offset: z.number().int().min(0).max(48000).optional(), focus: z.string().trim().min(1).max(200).optional() }).strict(),
   z.object({ kind: z.literal('self-info'), topic: z.enum(['runtime', 'preferences', 'capabilities']) }).strict(),
   z.object({ kind: z.literal('source-list') }).strict(),
+  z.object({ kind: z.literal('recent-group-context'), minutes: z.number().int().min(1).max(30).optional(), limit: z.number().int().min(1).max(20).optional() }).strict(),
   managePreferenceSchema,
   z.object({ kind: z.literal('invalid') }),
 ]);

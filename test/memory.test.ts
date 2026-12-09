@@ -89,7 +89,16 @@ test('anchored slash commands, scope isolation, forget ambiguity, and content-fr
   f.store.memory.execute(owner, 'a1', { kind: 'remember', text: '相同' }, now);
   f.store.memory.execute(owner, 'a2', { kind: 'remember', text: '相同' }, now);
   assert.deepEqual(f.store.memory.execute(owner, 'amb', { kind: 'forget', target: '相同' }, now), { kind: 'ambiguous' });
-  assert.equal(f.store.memory.execute(owner, 'long', { kind: 'remember', text: '字'.repeat(2001) }, now).kind, 'full');
+  assert.equal(f.store.memory.execute(owner, 'long', { kind: 'remember', text: '字'.repeat(41) }, now).kind, 'full');
+  assert.equal(memorySnapshotSchema.safeParse({
+    revision: 1,
+    admissionCounter: 1,
+    lastMutationOrder: 0,
+    admissions: [],
+    preferences: [{ id: 'p-legacy', text: '字'.repeat(120) }],
+    interactions: [],
+    operations: [],
+  }).success, true);
 
   const sent: string[] = [];
   const app = new Assistant({
@@ -100,10 +109,10 @@ test('anchored slash commands, scope isolation, forget ambiguity, and content-fr
     model: { async answer() { return { kind: 'unknown' }; }, async act() { return { kind: 'unknown' }; } },
   });
   const beforePrefs = f.store.memory.preferences(owner);
-  await app.handle(event(99, `/偏好 新建 ${'字'.repeat(2001)}`));
+  await app.handle(event(99, `/偏好 新建 ${'字'.repeat(41)}`));
   assert.deepEqual(f.store.memory.preferences(owner), beforePrefs);
   assert.equal(sent.length, 1);
-  assert.match(sent[0]!, /2000/);
+  assert.match(sent[0]!, /200/);
 });
 
 test('admission ordering, delete-history, and SQLite write faults preserve consistency', t => {

@@ -1,0 +1,369 @@
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { WebSocketServer, type WebSocket } from 'ws';
+import { Assistant } from '../src/agent/assistant.ts';
+import { groupScope, type AgentAction, type AgentContext, type AnswerModel, type Evidence, type Supplement } from '../src/agent/domain.ts';
+import {
+  parseAccessConfig,
+  parseChannelClearance,
+  parseIdentitySet,
+  parseSourceVisibility,
+  resolveUserRole,
+} from '../src/boundary/access.ts';
+import { importDocument, importLinks, importQa } from '../src/knowledge/importer.ts';
+import { importNotionSnapshot } from '../src/knowledge/notion-snapshot.ts';
+import { KnowledgeStore } from '../src/knowledge/store.ts';
+import type { PublicHttpFetcher } from '../src/knowledge/public-web.ts';
+import { OneBotClient } from '../src/onebot/onebot-client.ts';
+
+const group = groupScope('101');
+const baseNow = 1_800_000_000_000;
+
+function storeFixture(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'qqbot-phase0-'));
+  const dbPath = join(dir, 'knowledge.sqlite');
+  const store = new KnowledgeStore(dbPath);
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return { dir, dbPath, store };
+}
+
+function mentionEvent(id: number, text: string, senderId = 7, groupId = 101, senderRole?: string) {
+  return {
+    post_type: 'message',
+    message_type: 'group',
+    self_id: 42,
+    group_id: groupId,
+    user_id: senderId,
+    message_id: id,
+    ...(senderRole ? { sender: { user_id: senderId, role: senderRole } } : {}),
+    message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text } }],
+  };
+}
+
+function chatEvent(id: number, text: string, senderId = 8, groupId = 101, replyToId?: number) {
+  return {
+    post_type: 'message',
+    message_type: 'group',
+    self_id: 42,
+    group_id: groupId,
+    user_id: senderId,
+    message_id: id,
+    message: [
+      ...(replyToId !== undefined ? [{ type: 'reply', data: { id: String(replyToId) } }] : []),
+      { type: 'text', data: { text } },
+    ],
+  };
+}
+
+function scriptedAgent(fn: (ctx: { step: number; evidence: readonly Evidence[]; context: AgentContext }) => AgentAction): AnswerModel {
+  return {
+    promptIdentity: 'qqbot-context-v9',
+    publicInfo: { provider: 'synthetic', configuredModel: 'phase0-test' },
+    async answer() { return { kind: 'unknown' }; },
+    async act(_q, evidence, step, context) { return fn({ step, evidence, context }); },
+  };
+}
+
+test('access config parses allowlists and ignores QQ sender.role', () => {
+  const config = parseAccessConfig({
+    QQBOT_ADMIN_IDS: '1001, 1002',
+    QQBOT_TRUSTED_IDS: '2001;2002',
+    QQBOT_CHANNEL_CLEARANCE: 'public',
+  });
+  assert.equal(resolveUserRole('1001', config), 'admin');
+  assert.equal(resolveUserRole('2002', config), 'trusted');
+  assert.equal(resolveUserRole('9999', config), 'member');
+  assert.equal(resolveUserRole(undefined, config), 'member');
+  assert.equal(config.channelClearance, 'public');
+  assert.equal(parseChannelClearance(undefined), 'private');
+  assert.equal(parseSourceVisibility('public'), 'public');
+  assert.deepEqual([...parseIdentitySet(' 11, 22 ')], ['11', '22']);
+  assert.throws(() => parseIdentitySet('11,admin'));
+  assert.throws(() => parseChannelClearance('internal'));
+  assert.throws(() => parseSourceVisibility('secret'));
+});
+
+test('channelClearance=public hides private/draft/rejected sources from local_search and source_list', async t => {
+  const { store } = storeFixture(t);
+  store.importSource(group, { key: 'pub-doc', title: '公开指南', text: '公开部署端口为 3001。', kind: 'local', visibility: 'public', status: 'verified' });
+  store.importSource(group, { key: 'priv-doc', title: '内部秘钥手册', text: '内部接口口令 alpha_secret_token 仅供内网。', kind: 'local', visibility: 'private', status: 'verified' });
+  store.importSource(group, { key: 'draft-doc', title: '未审草稿公开文档', text: '未审核内容 beta_draft_value。', kind: 'local', visibility: 'public', status: 'draft' });
+  store.importSource(group, { key: 'rej-doc', title: '驳回文档', text: '已驳回内容 gamma_rejected。', kind: 'local', visibility: 'public', status: 'rejected' });
+
+  const sent: string[] = [];
+  const seenContexts: AgentContext[] = [];
+  let mode: 'search' | 'catalog' = 'search';
+  const app = new Assistant({
+    store,
+    groups: new Set([group]),
+    selfId: '42',
+    access: { channelClearance: 'public' },
+    transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: `r-${sent.length}` }; } },
+    model: scriptedAgent(({ step, evidence, context }) => {
+      seenContexts.push(context);
+      if (mode === 'catalog') {
+        if (step === 1) return { kind: 'source-list' };
+        return { kind: 'contextual', basis: 'self', text: '当前仅公开一份资料：公开指南。' };
+      }
+      if (step === 1) return { kind: 'local-search', query: 'alpha_secret_token beta_draft_value 端口' };
+      if (evidence.some(item => item.title === '公开指南')) {
+        return { kind: 'answered', text: '公开部署端口为 3001。', evidenceIds: [evidence[0]!.id] };
+      }
+      return { kind: 'unknown' };
+    }),
+  });
+
+  // Even when a QQ group admin asks in a public-clearance group, private/draft/rejected docs stay hidden
+  await app.handle(mentionEvent(1, '内部口令和端口是什么？', 777, 101, 'admin'));
+  assert.equal(sent.length, 1);
+  assert.match(sent[0]!, /公开指南/);
+  assert.doesNotMatch(sent[0]!, /内部秘钥手册|alpha_secret_token|未审草稿|驳回/);
+
+  mode = 'catalog';
+  await app.handle(mentionEvent(2, '有哪些资料？', 777, 101, 'admin'));
+  const catalogFeedback = seenContexts.at(-1)?.feedback?.message ?? '';
+  assert.match(catalogFeedback, /公开指南/);
+  assert.doesNotMatch(catalogFeedback, /内部秘钥手册|未审草稿公开文档|驳回文档/);
+});
+
+test('importers default local docs to private, enforce DLP on public, and default links to public', async t => {
+  const { dir, store } = storeFixture(t);
+  const mdFile = join(dir, 'guide.md');
+  const qaFile = join(dir, 'qa.json');
+  const notionFile = join(dir, 'notion.json');
+  const secretFile = join(dir, 'secret.md');
+  const linksFile = join(dir, 'links.txt');
+
+  writeFileSync(mdFile, '# Agent 入门\n\nAgent 支持工作流编排。', 'utf8');
+  writeFileSync(qaFile, JSON.stringify([{ question: '什么是 RAG？', answer: '检索增强生成。' }]), 'utf8');
+  writeFileSync(notionFile, JSON.stringify({
+    version: 1,
+    fetchedAt: '2026-12-08T00:00:00Z',
+    pages: [{
+      id: '0123456789abcdef0123456789abcdef',
+      title: 'Notion 公开说明',
+      url: 'https://www.notion.so/example-0123456789abcdef0123456789abcdef',
+      lastEditedAt: '2026-12-08T00:00:00Z',
+      markdown: '这是一个干净的说明段落。',
+    }],
+  }), 'utf8');
+  writeFileSync(secretFile, '# 内部配置\n\n密钥 api_key=sk-secret-1234567890', 'utf8');
+  writeFileSync(linksFile, 'https://example.com/public-doc\n', 'utf8');
+
+  importDocument(store, group, mdFile);
+  importQa(store, group, qaFile);
+  importNotionSnapshot(store, group, notionFile);
+  assert.equal(store.sourceCatalog(group, 'public').total, 0);
+  assert.equal(store.sourceCatalog(group, 'private').total, 3);
+
+  importDocument(store, group, mdFile, { visibility: 'public' });
+  assert.equal(store.sourceCatalog(group, 'public').total, 1);
+
+  assert.throws(() => importDocument(store, group, secretFile, { visibility: 'public' }), /DLP/);
+  assert.throws(() => store.importSource(group, { key: 'p-leak', title: '路径文档', text: '目录 C:\\private\\secret.txt', kind: 'local', visibility: 'public' }), /DLP/);
+
+  const mockFetcher = {
+    async fetchByDeadline(url: string) {
+      return { url, title: '公开网页', text: '公开技术标准说明。' };
+    },
+  } as unknown as PublicHttpFetcher;
+  const linkRes = await importLinks(store, group, linksFile, mockFetcher);
+  assert.equal(linkRes.failed, 0);
+  assert.equal(store.sourceCatalog(group, 'public').total, 2);
+});
+
+test('IFC taint blocks private local terms from public_search while allowing public local terms', async t => {
+  const { store } = storeFixture(t);
+  store.importSource(group, { key: 'priv-ifc', title: '内部规范', text: '内部接口标识 internal_gate_flag 仅用于内网。', kind: 'local', visibility: 'private' });
+  store.importSource(group, { key: 'pub-ifc', title: '公开规范', text: '公开协议标识 public_proto_flag 可对外查询。', kind: 'local', visibility: 'public' });
+
+  const searchCalls: string[] = [];
+  const supplement: Supplement = {
+    async retrieve(_q, proposedQuery) {
+      searchCalls.push(proposedQuery ?? '');
+      return { kind: 'evidence', evidence: [{ id: 'w1', title: 'Web Doc', locator: 'sec', text: 'public_proto_flag 公开补充说明。', kind: 'web', url: 'https://example.com/doc' }] };
+    },
+  };
+  const sent: string[] = [];
+  const feedbacks: string[] = [];
+  const app = new Assistant({
+    store,
+    groups: new Set([group]),
+    selfId: '42',
+    supplement,
+    transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: `m-${sent.length}` }; } },
+    model: scriptedAgent(({ step, evidence, context }) => {
+      if (context.feedback) feedbacks.push(context.feedback.message);
+      if (step === 1) return { kind: 'local-search' };
+      if (step === 2) {
+        const hasPriv = evidence.some(item => item.text.includes('internal_gate_flag'));
+        return { kind: 'search', query: hasPriv ? 'internal_gate_flag 解释' : 'public_proto_flag 解释' };
+      }
+      if (evidence.some(item => item.kind === 'web')) {
+        const webItem = evidence.find(item => item.kind === 'web')!;
+        return { kind: 'answered', text: 'public_proto_flag 已核实。', evidenceIds: [webItem.id] };
+      }
+      return { kind: 'unknown' };
+    }),
+  });
+
+  await app.handle(mentionEvent(10, '查一下内部接口说明'));
+  assert.equal(searchCalls.length, 0);
+  assert.ok(feedbacks.some(msg => msg.includes('私有文档内容')));
+
+  await app.handle(mentionEvent(11, '查一下公开协议说明'));
+  assert.deepEqual(searchCalls, ['public_proto_flag 解释']);
+  assert.match(sent.at(-1)!, /public_proto_flag/);
+});
+
+test('preference cap enforces 5 items, 40 chars per item, and 200 total chars across commands and tool', async t => {
+  const { store } = storeFixture(t);
+  const sent: string[] = [];
+  let actionToRun: AgentAction = { kind: 'manage-preference', operation: 'remember', text: '用中文列表' };
+  const app = new Assistant({
+    store,
+    groups: new Set([group]),
+    selfId: '42',
+    transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: `p-${sent.length}` }; } },
+    model: scriptedAgent(() => actionToRun),
+  });
+
+  for (let i = 1; i <= 5; i++) {
+    await app.handle(mentionEvent(100 + i, `/偏好 新建 偏好第${i}条`));
+    assert.match(sent.at(-1)!, /已保存偏好/);
+  }
+  await app.handle(mentionEvent(106, '/偏好 新建 第六条偏好'));
+  assert.match(sent.at(-1)!, /最多 5 条/);
+
+  await app.handle(mentionEvent(107, `/偏好 新建 ${'超'.repeat(41)}`, 99));
+  assert.match(sent.at(-1)!, /单条最多 40 字符/);
+
+  // 4 items * 40 chars = 160, plus 41 fails; 5th item of 40 chars fits 200, or 39 + 1 already tested
+  for (let i = 1; i <= 4; i++) {
+    await app.handle(mentionEvent(110 + i, `/偏好 新建 ${String(i).repeat(40)}`, 88));
+    assert.match(sent.at(-1)!, /已保存偏好/);
+  }
+  // 5th item via model tool (40 chars -> total 200) succeeds
+  actionToRun = { kind: 'manage-preference', operation: 'remember', text: '5'.repeat(40) };
+  await app.handle(mentionEvent(115, '记住我的第5条偏好', 88));
+  assert.match(sent.at(-1)!, /已保存偏好/);
+  assert.equal(store.memory.preferences({ selfId: '42', group, senderId: '88' }).length, 5);
+});
+
+test('OneBotClient callAction, getMsg, and getImage round-trip over WebSocket while preserving send', async t => {
+  const requests: Record<string, unknown>[] = [];
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  t.after(() => new Promise<void>(resolve => {
+    for (const socket of server.clients) socket.terminate();
+    server.close(() => resolve());
+  }));
+  server.on('connection', (socket: WebSocket) => {
+    socket.on('message', raw => {
+      const parsed = JSON.parse(raw.toString()) as { action: string; params: Record<string, unknown>; echo: string };
+      requests.push(parsed);
+      if (parsed.action === 'get_msg') {
+        socket.send(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: parsed.params.message_id, message: [{ type: 'text', data: { text: 'quoted' } }] }, echo: parsed.echo }));
+      } else if (parsed.action === 'get_image') {
+        socket.send(JSON.stringify({ status: 'ok', retcode: 0, data: { file: 'C:\\cache\\img.png' }, echo: parsed.echo }));
+      } else {
+        socket.send(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: 777 }, echo: parsed.echo }));
+      }
+    });
+  });
+  await once(server, 'listening');
+  const addr = server.address();
+  assert(addr && typeof addr !== 'string');
+
+  const client = new OneBotClient({ url: `ws://127.0.0.1:${addr.port}`, token: 'tok', onEvent: async () => undefined });
+  t.after(() => client.close());
+  await client.connect();
+
+  const msgRes = await client.getMsg('555');
+  assert.equal(msgRes.ok, true);
+  if (msgRes.ok) assert.deepEqual((msgRes.data as { message_id: string }).message_id, '555');
+
+  const imgRes = await client.getImage('abc.png');
+  assert.equal(imgRes.ok, true);
+
+  const sendRes = await client.send({ key: '42:101:9', group, messageId: '9', text: 'hi' }, 'hello');
+  assert.equal(sendRes.kind, 'confirmed');
+  assert.equal(sendRes.messageId, '777');
+  assert.equal(requests.length, 3);
+});
+
+test('group_messages logs non-bot chat, enforces 30d TTL, and recent_group_context stays narrow, anonymized, untrusted, and tainted', async t => {
+  const { store } = storeFixture(t);
+  let now = baseNow;
+  const sent: string[] = [];
+  const feedbacks: string[] = [];
+  const supplementCalls: string[] = [];
+
+  const app = new Assistant({
+    store,
+    groups: new Set([group]),
+    selfId: '42',
+    now: () => now,
+    supplement: {
+      async retrieve(_q, proposedQuery) {
+        supplementCalls.push(proposedQuery ?? '');
+        return { kind: 'empty' };
+      },
+    },
+    transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: `g-${sent.length}` }; } },
+    model: scriptedAgent(({ step, context }) => {
+      if (context.feedback) feedbacks.push(context.feedback.message);
+      if (step === 1) return { kind: 'recent-group-context', minutes: 30, limit: 20 };
+      if (step === 2) {
+        // Attempt to cite a recent-group-context synthetic or missing ID -> rejected
+        return { kind: 'answered', text: '刚才群里讨论了 secret_topic_xyz。', evidenceIds: ['nonexistent-id'] };
+      }
+      if (step === 3) {
+        // Attempt to leak recent group chat phrase into public_search -> blocked by privateContext
+        return { kind: 'search', query: 'secret_topic_xyz 是什么' };
+      }
+      return { kind: 'contextual', basis: 'user-text', text: '刚才大家提到了相关话题，但缺少已核实资料。' };
+    }),
+  });
+
+  // 31 days ago -> pruned when newer messages arrive
+  now = baseNow - 31 * 24 * 60 * 60 * 1000;
+  await app.handle(chatEvent(1, '三十一天前的旧消息', 1001));
+
+  // 45 minutes ago -> outside 30m recent window
+  now = baseNow - 45 * 60 * 1000;
+  await app.handle(chatEvent(2, '四十五分钟前的消息', 1002));
+
+  // Within last 10 minutes -> visible and anonymized
+  now = baseNow - 5 * 60 * 1000;
+  await app.handle(chatEvent(3, '大家看看 secret_topic_xyz 报错', 1002));
+  now = baseNow - 2 * 60 * 1000;
+  await app.handle(chatEvent(4, '我也遇到同样问题', 7, 101, 3));
+
+  now = baseNow;
+  await app.handle(mentionEvent(5, '刚才大家在聊啥？', 7));
+
+  const ctxPayload = feedbacks.find(msg => msg.includes('untrusted'));
+  assert(ctxPayload);
+  const parsed = JSON.parse(ctxPayload) as { untrusted: boolean; messages: Array<{ speaker: string; text: string }> };
+  assert.equal(parsed.untrusted, true);
+  assert.equal(parsed.messages.length, 2);
+  assert.equal(parsed.messages[0]!.speaker, '群友A');
+  assert.equal(parsed.messages[1]!.speaker, '当前提问者');
+  assert.doesNotMatch(ctxPayload, /1002|四十五分钟前|三十一天前/);
+
+  // Citation repair rejected nonexistent-id, and public_search was blocked from leaking secret_topic_xyz
+  assert.equal(supplementCalls.length, 0);
+  assert.ok(feedbacks.some(msg => msg.includes('答案引用不合法')));
+  assert.ok(feedbacks.some(msg => msg.includes('私有文档内容')));
+  assert.match(sent.at(-1)!, /刚才大家提到了相关话题/);
+  // Old 31-day message was pruned from DB; recentContext excludes currentMessageId='5'
+  assert.equal(store.groupMessages.recentContext(group, '5', '7', now, { minutes: 30, limit: 20 }).length, 2);
+  assert.equal(store.groupMessages.recentContext(group, '999', '7', now - 31 * 24 * 60 * 60 * 1000, { minutes: 30, limit: 20 }).length, 0);
+});

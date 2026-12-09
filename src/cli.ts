@@ -1,3 +1,4 @@
+import { parseAccessConfig, parseSourceVisibility } from './boundary/access.ts';
 import { inspectCapture } from './ops/trace-inspect.ts';
 import { servicesPreflight } from './ops/services-preflight.ts';
 import { configureCapture } from './ops/turn-capture.ts';
@@ -44,12 +45,12 @@ let stoppedBySignal = false;
 
 async function main(): Promise<void> {
   const { values, positionals } = parseArgs({ options: {
-    help: { type: 'boolean' }, db: { type: 'string' }, group: { type: 'string' }, self: { type: 'string' }, event: { type: 'string' }, demo: { type: 'boolean' }, 'agent-demo': { type: 'boolean' },
+    help: { type: 'boolean' }, db: { type: 'string' }, group: { type: 'string' }, self: { type: 'string' }, event: { type: 'string' }, demo: { type: 'boolean' }, 'agent-demo': { type: 'boolean' }, visibility: { type: 'string' },
     message: { type: 'string' }, 'capture-dir': { type: 'string' }, 'trace-endpoint': { type: 'string' }, capture: { type: 'string' }, content: { type: 'boolean' }, 'entry-offset': { type: 'string' }, 'entry-limit': { type: 'string' }, 'max-output-bytes': { type: 'string' }, inventory: { type: 'string' },
   }, allowPositionals: true, strict: true });
   const command = positionals[0];
   if (values.help || !command || command === 'help') {
-    console.log('群知识助手\nimport --db <file> --group <scope> <document.md|document.txt>\nimport-qa --db <file> --group <scope> <qa.json>\nimport-links --db <file> --group <scope> <links.txt>\nimport-notion --db <file> --group <scope> <notion-snapshot.json>\nreplay --db <file> --group <scope> --self <bot-id> --event <event.json> [--demo|--agent-demo]\ntrace-replay --capture <capture.json>\ntrace-inspect --capture <absolute-local-file> [--content --entry-offset 0 --entry-limit 8 --max-output-bytes 65536]\nservices-preflight --inventory <absolute-local-json>\nrun/replay tracing requires --capture-dir <absolute-private-dir> --trace-endpoint <http://127.0.0.1:port/v1/traces>\nmodel-check --db <file> --group <scope> <case.json> [--demo]\ndiagnose --db <file> --group <scope> --message <id>\nrun --db <file> --group <scope> --self <bot-id>\ndoctor\nDemo modes use synthetic models and transport, not a live QQ connection.');
+    console.log('群知识助手\nimport --db <file> --group <scope> [--visibility private|public] <document.md|document.txt>\nimport-qa --db <file> --group <scope> [--visibility private|public] <qa.json>\nimport-links --db <file> --group <scope> <links.txt>\nimport-notion --db <file> --group <scope> [--visibility private|public] <notion-snapshot.json>\nreplay --db <file> --group <scope> --self <bot-id> --event <event.json> [--demo|--agent-demo]\ntrace-replay --capture <capture.json>\ntrace-inspect --capture <absolute-local-file> [--content --entry-offset 0 --entry-limit 8 --max-output-bytes 65536]\nservices-preflight --inventory <absolute-local-json>\nrun/replay tracing requires --capture-dir <absolute-private-dir> --trace-endpoint <http://127.0.0.1:port/v1/traces>\nmodel-check --db <file> --group <scope> <case.json> [--demo]\ndiagnose --db <file> --group <scope> --message <id>\nrun --db <file> --group <scope> --self <bot-id>\ndoctor\nDemo modes use synthetic models and transport, not a live QQ connection.');
     return;
   }
   if (command === 'trace-inspect') {
@@ -76,6 +77,8 @@ async function main(): Promise<void> {
     return;
   }
   if (!['import', 'import-qa', 'import-links', 'import-notion', 'replay', 'run', 'model-check', 'diagnose'].includes(command)) throw new Error('Unknown command. Use --help');
+  if (values.visibility !== undefined && !['import', 'import-qa', 'import-notion'].includes(command)) throw new Error('--visibility is supported only for import, import-qa, and import-notion');
+  const visibility = values.visibility !== undefined ? parseSourceVisibility(values.visibility) : undefined;
   if (!values.db || !values.group) throw new Error('--db and --group are required');
   const group = groupScope(values.group);
   const filename = resolve(values.db);
@@ -106,8 +109,8 @@ async function main(): Promise<void> {
       if (command === 'import-links') {
         const report = await importLinks(store, group, input); console.log(JSON.stringify(report)); if (report.failed) process.exitCode = 1;
       } else if (command === 'import-notion') {
-        const report = importNotionSnapshot(store, group, input); console.log(JSON.stringify(report)); if (report.failed) process.exitCode = 1;
-      } else console.log(JSON.stringify(command === 'import-qa' ? importQa(store, group, input) : importDocument(store, group, input)));
+        const report = importNotionSnapshot(store, group, input, { visibility }); console.log(JSON.stringify(report)); if (report.failed) process.exitCode = 1;
+      } else console.log(JSON.stringify(command === 'import-qa' ? importQa(store, group, input, { visibility }) : importDocument(store, group, input, { visibility })));
       return;
     }
     if (!values.self || !/^\d{1,20}$/.test(values.self)) throw new Error('--self is required');
@@ -121,10 +124,12 @@ async function main(): Promise<void> {
       const lease = new RuntimeLease(filename);
       const { startRuntime } = await import('./onebot/runtime.ts');
       let runtime: Awaited<ReturnType<typeof startRuntime>> | undefined;
+      const access = parseAccessConfig(process.env);
       try {
         runtime = await startRuntime({ store, model, group, selfId: values.self, url, token,
           managedStartupId: process.env.QQBOT_MANAGED_STARTUP_ID,
           supplement: configuredSupplement(),
+          access,
           onStatus(status) { console.log(JSON.stringify({ type: 'connection', status })); },
         });
         await new Promise<void>(resolveStop => {
@@ -140,7 +145,8 @@ async function main(): Promise<void> {
     const raw: unknown = JSON.parse(fileText(values.event, 256 * 1024));
     if (values.demo && values['agent-demo']) throw new Error('Choose one synthetic replay mode');
     const agentDemo = Boolean(values['agent-demo']);
-    const app = new Assistant({ store, model: agentDemo ? new DemoAgentModel() : values.demo ? new DemoModel() : configuredModel(), groups: new Set([group]), selfId: values.self,
+    const access = parseAccessConfig(process.env);
+    const app = new Assistant({ store, model: agentDemo ? new DemoAgentModel() : values.demo ? new DemoModel() : configuredModel(), groups: new Set([group]), selfId: values.self, access,
       ...(values.demo || agentDemo ? {} : { supplement: configuredSupplement() }),
       transport: { async send() { return { kind: 'confirmed', messageId: 'synthetic-reply' }; } },
     });

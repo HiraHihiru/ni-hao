@@ -16,7 +16,10 @@ import { modelUsageSchema } from '../model/model-usage.ts';
 import type { ModelUsage } from '../model/model-usage.ts';
 import { modelProgressSchema } from '../model/model-progress.ts';
 import type { ModelProgress } from '../model/model-progress.ts';
-import { localPassageCharLimit, terms, chunks, splitConversationState, decodeConversationRow } from './store-helpers.ts';
+import type { ChannelClearance } from '../boundary/access.ts';
+import { GroupMessageStore } from '../memory/group-messages.ts';
+import { assertPublicSourceSafe, normalizeSourceMeta, sourceVisibilityFilter } from './source-policy.ts';
+import { ensureKnowledgeStoreSchema, localPassageCharLimit, terms, chunks, splitConversationState, decodeConversationRow } from './store-helpers.ts';
 export { databaseIdentity, finalizeStoppedRuntime } from './store-helpers.ts';
 export type { StoppedRuntimeIdentity, StopFinalization } from './store-helpers.ts';
 
@@ -29,6 +32,7 @@ export class KnowledgeStore {
   private readonlyMode: boolean;
   private messageLedgerCap: number;
   readonly memory: SessionMemory;
+  readonly groupMessages: GroupMessageStore;
 
   constructor(filename: string, options: { readonly?: boolean; messageLedgerCap?: number; admissionCap?: number; operationCap?: number } = {}) {
     this.filename = filename;
@@ -38,31 +42,9 @@ export class KnowledgeStore {
     this.db = new DatabaseSync(filename, options.readonly ? { readOnly: true } : {});
     try {
       this.db.exec('PRAGMA busy_timeout=5000;');
-      if (!options.readonly) this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
-        CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, scope TEXT NOT NULL, revision TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL, url TEXT);
-        CREATE TABLE IF NOT EXISTS chunks(id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE, text TEXT NOT NULL, locator TEXT NOT NULL);
-        CREATE INDEX IF NOT EXISTS source_scope ON sources(scope);
-        CREATE TABLE IF NOT EXISTS messages(key TEXT PRIMARY KEY, scope TEXT NOT NULL, message_id TEXT NOT NULL, question TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 1);
-        CREATE TABLE IF NOT EXISTS message_diagnostics(message_key TEXT NOT NULL REFERENCES messages(key) ON DELETE CASCADE, sequence INTEGER NOT NULL, stage TEXT NOT NULL, result TEXT NOT NULL, duration_ms INTEGER NOT NULL, evidence_ids TEXT NOT NULL, error_category TEXT, recorded_at INTEGER NOT NULL, failure_json TEXT, PRIMARY KEY(message_key,sequence));
-        CREATE TABLE IF NOT EXISTS runtime_diagnostic(id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS conversations(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);`);
-      if (!options.readonly) this.db.exec('CREATE TABLE IF NOT EXISTS model_usage(message_key TEXT NOT NULL REFERENCES messages(key) ON DELETE CASCADE, sequence INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(message_key,sequence));');
-      if (!options.readonly) this.db.exec('CREATE TABLE IF NOT EXISTS model_progress(message_key TEXT NOT NULL REFERENCES messages(key) ON DELETE CASCADE, sequence INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(message_key,sequence));');
-      if (!options.readonly) {
-        const columns = new Set(this.db.prepare('PRAGMA table_info(messages)').all().map(row => row.name));
-        if (!columns.has('sender_id')) this.db.exec('ALTER TABLE messages ADD COLUMN sender_id TEXT');
-        const diagnosticColumns = new Set(this.db.prepare('PRAGMA table_info(message_diagnostics)').all().map(row => row.name));
-        if (!diagnosticColumns.has('send_diagnostic_json')) this.db.exec('ALTER TABLE message_diagnostics ADD COLUMN send_diagnostic_json TEXT');
-        if (!diagnosticColumns.has('failure_json')) this.db.exec('ALTER TABLE message_diagnostics ADD COLUMN failure_json TEXT');
-        if (!diagnosticColumns.has('page_failures_json')) this.db.exec('ALTER TABLE message_diagnostics ADD COLUMN page_failures_json TEXT');
-        const convColumns = new Set(this.db.prepare('PRAGMA table_info(conversations)').all().map(row => row.name));
-        if (!convColumns.has('prompt_epoch')) {
-          this.db.exec('ALTER TABLE conversations ADD COLUMN prompt_epoch TEXT');
-          this.db.exec("UPDATE conversations SET prompt_epoch=json_extract(value,'$.promptEpoch'),value=json_remove(value,'$.promptEpoch') WHERE json_type(value,'$.promptEpoch') IS NOT NULL");
-        }
-        if (!convColumns.has('conversation_seq')) this.db.exec('ALTER TABLE conversations ADD COLUMN conversation_seq INTEGER NOT NULL DEFAULT 0');
-      }
+      if (!options.readonly) ensureKnowledgeStoreSchema(this.db);
       this.memory = new SessionMemory(this.db, options);
+      this.groupMessages = new GroupMessageStore(this.db, options);
     } catch (error) {
       this.db.close();
       throw error;
@@ -71,9 +53,10 @@ export class KnowledgeStore {
 
   databasePath(): string { return this.filename; }
 
-  sourceCatalog(group: GroupScope): { total: number; titles: string[] } {
-    const total = Number(this.db.prepare('SELECT count(*) AS total FROM sources WHERE scope=?').get(group)?.total ?? 0);
-    const titles = this.db.prepare('SELECT title FROM sources WHERE scope=? ORDER BY title,id LIMIT 20').all(group).map(row => String(row.title)
+  sourceCatalog(group: GroupScope, clearance: ChannelClearance = 'private'): { total: number; titles: string[] } {
+    const { clause } = sourceVisibilityFilter(this.db, clearance);
+    const total = Number(this.db.prepare(`SELECT count(*) AS total FROM sources WHERE scope=?${clause}`).get(group)?.total ?? 0);
+    const titles = this.db.prepare(`SELECT title FROM sources WHERE scope=?${clause} ORDER BY title,id LIMIT 20`).all(group).map(row => String(row.title)
       .replace(/(?:https?|ftp|file):\/\/\S+|mailto:\S+/giu, '(链接已省略)')
       .replace(/[\uE200-\uE202]|\b[a-f0-9]{16}\/[A-Za-z0-9:_-]+/gu, ' ')
       .replace(/(?:[A-Za-z]:[\\/]|\\\\)[^\s]*/gu, '(本地资料)')
@@ -114,15 +97,17 @@ export class KnowledgeStore {
       const url = new URL(input.url);
       if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Invalid source URL');
     }
+    const meta = normalizeSourceMeta(input);
+    if (meta.visibility === 'public' && input.kind !== 'web') assertPublicSourceSafe(input.title, input.text);
     const parts = chunks(input.text);
     if (!parts.length) throw new Error('Document has no text content');
     const sourceId = hash(`${group}\0${input.key}`).slice(0, 24);
-    const revision = hash(JSON.stringify([input.title, input.text, input.kind, input.url]));
+    const revision = hash(JSON.stringify([input.title, input.text, input.kind, input.url, meta.visibility, meta.status, meta.sourceType, meta.origin]));
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const existing = this.db.prepare('SELECT revision FROM sources WHERE id=?').get(sourceId);
       if (existing?.revision === revision) { this.db.exec('COMMIT'); return { kind: 'unchanged', sourceId, chunks: parts.length }; }
-      this.db.prepare('INSERT INTO sources(id,scope,revision,title,kind,url) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,title=excluded.title,kind=excluded.kind,url=excluded.url').run(sourceId, group, revision, input.title.trim().slice(0, 160), input.kind, input.url ?? null);
+      this.db.prepare('INSERT INTO sources(id,scope,revision,title,kind,url,visibility,status,source_type,origin) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,title=excluded.title,kind=excluded.kind,url=excluded.url,visibility=excluded.visibility,status=excluded.status,source_type=excluded.source_type,origin=excluded.origin').run(sourceId, group, revision, input.title.trim().slice(0, 160), input.kind, input.url ?? null, meta.visibility, meta.status, meta.sourceType, meta.origin);
       this.db.prepare('DELETE FROM chunks WHERE source_id=?').run(sourceId);
       const insert = this.db.prepare('INSERT INTO chunks(id,source_id,text,locator) VALUES(?,?,?,?)');
       parts.forEach((part, index) => insert.run(`${sourceId}:${revision.slice(0, 8)}:${index}`, sourceId, part.text, part.locator));
@@ -131,10 +116,12 @@ export class KnowledgeStore {
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
 
-  retrieve(group: GroupScope, question: string, limit = 4): Evidence[] {
+  retrieve(group: GroupScope, question: string, limit = 4, clearance: ChannelClearance = 'private'): Evidence[] {
     if (!Number.isInteger(limit) || limit < 1 || limit > 8) throw new Error('Invalid evidence limit');
     const query = terms(question);
-    const rows = this.db.prepare('SELECT c.id,c.source_id,c.text,c.locator,s.title,s.kind,s.url FROM chunks c JOIN sources s ON c.source_id=s.id WHERE s.scope=? ORDER BY c.rowid').all(group);
+    const { hasVisibility, clause } = sourceVisibilityFilter(this.db, clearance, 's');
+    const visCol = hasVisibility ? 's.visibility' : 'NULL AS visibility';
+    const rows = this.db.prepare(`SELECT c.id,c.source_id,c.text,c.locator,s.title,s.kind,s.url,${visCol} FROM chunks c JOIN sources s ON c.source_id=s.id WHERE s.scope=?${clause} ORDER BY c.rowid`).all(group);
     const indexed = rows.map(row => ({ row, contentTerms: terms(String(row.text)), headingTerms: terms(String(row.locator).replace(/ · 行 \d+-\d+$/, '')), titleTerms: terms(String(row.title)) })); // boundary-ok(format-syntax): chunk locator line-range format | owner: qqbot
     const weights = new Map([...query].map(term => {
       const df = indexed.filter(item => item.contentTerms.has(term)).length;
@@ -146,7 +133,9 @@ export class KnowledgeStore {
       let score = 0;
       const lengthWeight = 1 / Math.sqrt(1 + contentTerms.size / 80);
       for (const term of query) score += weights.get(term)! * ((contentTerms.has(term) ? 2 * lengthWeight : 0) + (headingTerms.has(term) ? 1 : 0) + (titleTerms.has(term) ? 0.25 : 0));
-      const item: Evidence = { id: String(row.id), text, title, locator: String(row.locator), kind: row.kind === 'web' ? 'web' : 'local' };
+      const kind = row.kind === 'web' ? 'web' : 'local';
+      const visibility = row.visibility === 'public' ? 'public' : row.visibility === 'private' ? 'private' : (kind === 'web' ? 'public' : 'private');
+      const item: Evidence = { id: String(row.id), text, title, locator: String(row.locator), kind, visibility };
       if (typeof row.url === 'string') item.url = row.url;
       return { item, score, index };
     }).filter(row => row.score > 0).sort((a, b) => b.score - a.score || a.index - b.index);

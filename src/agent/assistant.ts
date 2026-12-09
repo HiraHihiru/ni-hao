@@ -6,7 +6,8 @@ import { agentActionSchema } from '../model/model-schema.ts';
 import { boundedConversation, conversationKey, confirmedConversation, resolveConversation } from '../memory/conversation.ts';
 import type { AgentAction, AnswerModel, GroupScope, Question, Supplement, TraceEvent, Transport, TurnResult } from './domain.ts';
 import { KnowledgeStore } from '../knowledge/store.ts';
-import { parseGroupEvent } from '../onebot/onebot.ts';
+import { resolveUserRole, type AccessConfig } from '../boundary/access.ts';
+import { parseGroupEvent, parseGroupMessageLog } from '../onebot/onebot.ts';
 import { historyEntryId, memoryScope, memorySnapshotSchema, parseMemoryCommand, renderMemoryResult } from '../memory/memory.ts';
 import { modelUsageContext } from '../model/model-usage.ts';
 import { modelProgressContext } from '../model/model-progress.ts';
@@ -21,12 +22,9 @@ import type { UrlReadEvidence } from '../knowledge/url-reader.ts';
 import { asSlashCommand, parseHelpCommand, parseWebDirective } from '../boundary/slash-command.ts';
 import { requestedUrls } from '../boundary/urls.ts';
 import { buildNextRecentEvidence, handleNewTopicIngress, publicCapabilities, conversationReplies } from './task-context.ts';
-import {
-  assertTurnCurrent, cancellable, createTurnState, describeUrlReadFailure,
-  publicDeniedNotice, publicFailureNotice, recordFailureNotice,
-} from './turn-state.ts';
-import type { TurnState, TurnTraceFn } from './turn-state.ts';
+import { assertTurnCurrent, cancellable, createTurnState, describeUrlReadFailure, publicDeniedNotice, publicFailureNotice, recordFailureNotice, type TurnState, type TurnTraceFn } from './turn-state.ts';
 import { executeToolAction } from './turn-tools.ts';
+import { isAgentToolAction } from './turn-group-context.ts';
 import { executeTerminalAction, runSinglePassTurn } from './turn-terminals.ts';
 
 interface AssistantOptions {
@@ -41,6 +39,7 @@ interface AssistantOptions {
   urlReader?: Pick<UrlReader, 'read'>;
   now?: () => number;
   timeZone?: string;
+  access?: AccessConfig;
   rateLimit?: { maxRequests: number; windowMs: number };
 }
 
@@ -134,7 +133,7 @@ async function requestAgentAction(state: TurnState, model: AnswerModel, promptTu
   } catch (error) { return traceModelError(state, modelStarted, error); }
   const invalid = action.kind === 'invalid';
   const detail = action.kind === 'invalid' ? action.failure ?? { kind: 'format', code: 'invalid-action' } : undefined;
-  const traceResult = invalid ? 'invalid' : action.kind === 'search' || action.kind === 'local-search' || action.kind === 'history-search' || action.kind === 'history-read' || action.kind === 'read-url' || action.kind === 'self-info' || action.kind === 'source-list' ? 'need-more' : action.kind === 'chat' || action.kind === 'clarify' || action.kind === 'recalled' || action.kind === 'contextual' || action.kind === 'manage-preference' ? 'answered' : action.kind;
+  const traceResult = invalid ? 'invalid' : isAgentToolAction(action) ? 'need-more' : action.kind === 'chat' || action.kind === 'clarify' || action.kind === 'recalled' || action.kind === 'contextual' || action.kind === 'manage-preference' ? 'answered' : action.kind;
   state.trace('model', traceResult, modelStarted, action.kind === 'answered' ? action.evidenceIds : state.evidence.map(item => item.id), invalid ? 'model' : undefined, detail);
   state.failure = detail;
   if (detail) state.failureNotice = failureReply(detail);
@@ -154,7 +153,7 @@ async function dispatchAgentAction(state: TurnState, action: AgentAction): Promi
     const recoveredInvalid = state.lastActionInvalid;
     state.lastActionInvalid = false;
     if (recoveredInvalid) { state.text = '现有证据不足以支持可靠答案，暂时不知道。'; state.failure = undefined; state.failureNotice = undefined; }
-    if (action.kind === 'self-info' || action.kind === 'source-list' || action.kind === 'read-url' || action.kind === 'local-search' || action.kind === 'history-read' || action.kind === 'history-search' || action.kind === 'search') {
+    if (isAgentToolAction(action)) {
       const { page } = await executeToolAction(state, action);
       return { done: false, page };
     }
@@ -276,9 +275,10 @@ export class Assistant {
 
   async handle(raw: unknown, signal?: AbortSignal): Promise<TurnResult> {
     if (signal?.aborted) return { kind: 'ignored' };
+    const claimedAt = turnContext.getStore()?.body.memoryTime ?? this.clockNow();
+    try { const logEntry = parseGroupMessageLog(raw, this.options.groups, this.options.selfId); if (logEntry) this.options.store.groupMessages.record(logEntry, claimedAt); } catch {}
     const question = parseGroupEvent(raw, this.options.groups, this.options.selfId);
     if (!question) return { kind: 'ignored' };
-    const claimedAt = turnContext.getStore()?.body.memoryTime ?? this.clockNow();
     if (!this.allowSender(question, claimedAt)) return { kind: 'ignored' };
     if (!this.options.store.claim(question, claimedAt)) return { kind: 'duplicate' };
     return this.enqueue(question, signal, 'incoming');
@@ -368,6 +368,8 @@ export class Assistant {
       initialText: ingress.commandText ?? '现有证据不足以支持可靠答案，暂时不知道。',
       urls: requestedUrls(effectiveText), replies: conversationReplies(question.key, conversation),
       self: model.publicInfo ? { ...model.publicInfo, capabilities: publicCapabilities(Boolean(supplement)) } : undefined,
+      userRole: resolveUserRole(question.senderId, this.options.access),
+      channelClearance: this.options.access?.channelClearance ?? 'private',
       trace: createTraceFn(store, question.key),
     });
     try {

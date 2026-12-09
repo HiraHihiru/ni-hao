@@ -2,6 +2,7 @@ export type { SendResult } from '../ops/send-diagnostic.ts';
 import type { SendResult } from '../ops/send-diagnostic.ts';
 import type { SendDiagnostic } from '../ops/send-diagnostic.ts';
 import type { FailureDetail, FormatFailureDetail, SupplementFailureDetail } from '../model/model-failure.ts';
+import type { SourceStatus, SourceType, SourceVisibility } from '../boundary/access.ts';
 import type { PageReadFailure } from '../knowledge/public-web.ts';
 
 export type GroupScope = string & { readonly __group: unique symbol };
@@ -18,6 +19,7 @@ export interface Evidence {
   text: string;
   kind: 'local' | 'web';
   url?: string;
+  visibility?: SourceVisibility;
 }
 
 export const SEARCH_EXCERPT_LOCATOR = '公开搜索摘录（原网页未读取）';
@@ -36,6 +38,10 @@ export interface SourceInput {
   text: string;
   kind: 'local' | 'web';
   url?: string;
+  visibility?: SourceVisibility;
+  status?: SourceStatus;
+  sourceType?: SourceType;
+  origin?: string;
 }
 
 export type ReplyFormat = 'plain' | 'raw';
@@ -59,7 +65,8 @@ export type AgentToolAction =
   | { kind: 'history-read'; id: string; offset?: number }
   | { kind: 'read-url'; url: string; offset?: number; focus?: string }
   | { kind: 'self-info'; topic: 'runtime' | 'preferences' | 'capabilities' }
-  | { kind: 'source-list' };
+  | { kind: 'source-list' }
+  | { kind: 'recent-group-context'; minutes?: number; limit?: number };
 
 export type AgentAction =
   | AgentTerminal

@@ -5,7 +5,7 @@ import { confirmedHistoryReplySchema, historyEntrySchema, historyCursorStateSche
 import type { ConfirmedHistoryReply, HistoryEntry, HistoryState, HistoryPage, HistoryDetail, HistoryCursorState } from './history-types.ts';
 export type { ConfirmedHistoryReply, HistoryEntry, HistoryState, HistoryPage, HistoryDetail, HistoryCursorState } from './history-types.ts';
 import { asSlashCommand, type SlashCommandText } from '../boundary/slash-command.ts';
-import { resultSchema, memorySnapshotSchema, MEMORY_TTL_MS, scopeKey, stableId, searchTerms, parseInteractionRow, excerptText } from './memory-codec.ts';
+import { resultSchema, memorySnapshotSchema, MEMORY_TTL_MS, PREFERENCE_MAX_COUNT, PREFERENCE_MAX_ITEM_CHARS, PREFERENCE_MAX_TOTAL_CHARS, scopeKey, stableId, searchTerms, parseInteractionRow, excerptText } from './memory-codec.ts';
 import type { MemoryScope, Preference, MemoryCommand, MemoryCommandResult, MemorySnapshot, RecallHit, ArchiveReply, ArchiveHint } from './memory-codec.ts';
 import { hybridSearchHistoryRows, SessionArchiveStore, type SessionSummary } from './session-archive.ts';
 export { preferenceSchema, memorySnapshotSchema, recallHitSchema, MEMORY_TTL_MS, memoryScope, renderMemoryResult, historyEntryId } from './memory-codec.ts';
@@ -159,7 +159,7 @@ export class SessionMemory {
           } else this.invalidate(scope, 'delete-all-history');
           result = { kind: 'history-deleted' }; break;
         case 'remember': {
-          if (!command.text.trim() || preferences.length >= 16 || preferences.reduce((sum, item) => sum + item.text.length, 0) + command.text.length > 2000) { result = { kind: 'full' }; break; }
+          if (!command.text.trim() || command.text.length > PREFERENCE_MAX_ITEM_CHARS || preferences.length >= PREFERENCE_MAX_COUNT || preferences.reduce((sum, item) => sum + item.text.length, 0) + command.text.length > PREFERENCE_MAX_TOTAL_CHARS) { result = { kind: 'full' }; break; }
           const id = stableId('p-', scope, operationId);
           this.db.prepare('INSERT INTO memory_preferences(scope,id,text) VALUES(?,?,?)').run(key, id, command.text);
           this.invalidate(scope);
@@ -168,7 +168,7 @@ export class SessionMemory {
         case 'update': {
           const old = preferences.find(item => item.id === command.id);
           if (!old) { result = { kind: 'not-found' }; break; }
-          if (!command.text.trim() || preferences.reduce((sum, item) => sum + item.text.length, 0) - old.text.length + command.text.length > 2000) { result = { kind: 'full' }; break; }
+          if (!command.text.trim() || command.text.length > PREFERENCE_MAX_ITEM_CHARS || preferences.reduce((sum, item) => sum + item.text.length, 0) - old.text.length + command.text.length > PREFERENCE_MAX_TOTAL_CHARS) { result = { kind: 'full' }; break; }
           this.db.prepare('UPDATE memory_preferences SET text=? WHERE scope=? AND id=?').run(command.text, key, old.id);
           this.invalidate(scope);
           result = { kind: 'updated', preferenceId: old.id }; break;

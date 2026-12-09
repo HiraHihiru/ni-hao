@@ -1,3 +1,4 @@
+import { extractSenderDisplayName, sanitizeGroupDisplayName } from '../boundary/display-name.ts';
 import { groupScope } from '../agent/domain.ts';
 import type { GroupScope, IncomingImageRef, Question } from '../agent/domain.ts';
 
@@ -37,6 +38,7 @@ export interface GroupMessageRecord {
   readonly group: GroupScope;
   readonly messageId: string;
   readonly senderId: string;
+  readonly senderName?: string;
   readonly replyToId?: string;
   readonly text: string;
   readonly mediaSummary?: string;
@@ -50,22 +52,41 @@ export function parseGroupMessageLog(raw: unknown, allowed: ReadonlySet<GroupSco
   if (!groupId || !messageId || !senderId || identity(raw.self_id) !== selfId || senderId === selfId) return null;
   const group = groupScope(groupId);
   if (!allowed.has(group) || !Array.isArray(raw.message)) return null;
+  const senderName = extractSenderDisplayName(raw.sender);
   const parts: string[] = [];
   let replyToId: string | undefined;
   let imageCount = 0;
   for (const segment of raw.message) {
     if (!record(segment) || !record(segment.data)) continue;
-    if (segment.type === 'text' && typeof segment.data.text === 'string') parts.push(segment.data.text);
-    else if (segment.type === 'reply' && !replyToId) replyToId = identity(segment.data.id) ?? undefined;
-    else if (segment.type === 'image') imageCount++;
+    if (segment.type === 'text' && typeof segment.data.text === 'string') {
+      parts.push(segment.data.text);
+    } else if (segment.type === 'at') {
+      if (segment.data.qq === 'all') {
+        parts.push(' @全体成员 ');
+      } else {
+        const atQq = identity(segment.data.qq);
+        if (atQq === selfId) {
+          parts.push(' @助手 ');
+        } else {
+          const atName = typeof segment.data.name === 'string' ? sanitizeGroupDisplayName(segment.data.name) : undefined;
+          if (atName) parts.push(` @${atName} `);
+          else if (atQq) parts.push(` [@at:${atQq}] `);
+        }
+      }
+    } else if (segment.type === 'reply' && !replyToId) {
+      replyToId = identity(segment.data.id) ?? undefined;
+    } else if (segment.type === 'image') {
+      imageCount++;
+    }
   }
-  const text = parts.join('').trim().slice(0, 2000);
+  const text = parts.join('').replace(/[ \t]+/gu, ' ').trim().slice(0, 2000);
   const mediaSummary = imageCount > 0 ? `[图片x${imageCount}]` : undefined;
   if (!text && !mediaSummary) return null;
   return {
     group,
     messageId,
     senderId,
+    ...(senderName ? { senderName } : {}),
     ...(replyToId ? { replyToId } : {}),
     text,
     ...(mediaSummary ? { mediaSummary } : {}),

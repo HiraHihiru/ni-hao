@@ -7,6 +7,7 @@ import type { PublicQueryDenyReason } from '../knowledge/public-web.ts';
 import { UrlCoverage } from '../knowledge/url-coverage.ts';
 import { UrlReader } from '../knowledge/url-reader.ts';
 import { hasPrivateCredential, hasPrivateSecret } from '../boundary/dlp.ts';
+import { requestedUrls } from '../boundary/urls.ts';
 import type { PendingClarification, resolveConversation } from '../memory/conversation.ts';
 import type { MemoryScope, RecallHit, SessionSummary } from '../memory/memory.ts';
 import { failureReply, ModelFailureError, sanitizePageFailures } from '../model/model-failure.ts';
@@ -61,6 +62,7 @@ export interface TurnState {
   readonly signal?: AbortSignal;
   readonly deadlineSignal: AbortSignal;
   readonly urls: string[];
+  readonly contextualUrls: Set<string>;
   readonly replies: ReturnType<typeof conversationReplies>;
   readonly self?: PublicModelInfo & { capabilities: ReturnType<typeof publicCapabilities> };
   readonly userRole: UserRole;
@@ -190,6 +192,7 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     signal: input.signal,
     deadlineSignal: input.deadlineSignal,
     urls: input.urls,
+    contextualUrls: new Set(input.replyContext ? requestedUrls(input.replyContext.text) : []),
     replies: input.replies,
     self: input.self,
     userRole: input.userRole ?? 'member',

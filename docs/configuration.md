@@ -84,8 +84,8 @@ Agent 可以提出一般主题的公开查询。外发前检查明显凭据、�
 
 - `QQBOT_ADMIN_IDS` 与 `QQBOT_TRUSTED_IDS`：仓库外配置的逗号/空格分隔 QQ 号白名单，用于授权 `admin` 与可选 `trusted` 角色，不自动信任 QQ 群上报的 `sender.role`。
 - `QQBOT_CHANNEL_CLEARANCE`：当前群的信道密级上限（`private` 默认，或 `public`）。设为 `public` 时，`local_search` 与 `source_list` 仅返回 `status='verified'` 且 `visibility='public'` 的资料。
-- `QQBOT_RECENT_GROUP_MAX_MINUTES`：在线 `recent_group_context` 回看时间上限（整数 1–1440 分钟，默认 `120`，即 2 小时）；单页最多 20 条，支持通过 `nextCursor` 最多向前翻 1 页（每轮最多 2 次、合计至多 40 条不重复匿名文本），调用过该工具的回复仅留短会话、不写入 30 天个人长期历史。
-- `QQBOT_RECENT_GROUP_TAINT`：近期群聊上下文进入 `public_search` 的防泄露策略，默认 `balanced`（拦截其中凭据、邮箱、敏感长数字，允许提炼脱敏通用技术词查证；私密知识库仍严格全文拦截）；设为 `strict` 时对整段近期群聊做全文黑名单拦截。
+- `QQBOT_RECENT_GROUP_MAX_MINUTES`：在线 `recent_group_context` 回看时间上限（整数 1–1440 分钟，默认 `120`，即 2 小时）；单页最多 20 条，支持通过 `nextCursor` 最多向前翻 1 页（每轮最多 2 次、合计至多 40 条不重复上下文）。在线返回展示经 DLP 脱敏截断的群显示名（优先 `card`，其次 `nickname`，缺省时退回 `当前提问者` / `群友A`）、消息关联编号 `ref`/`replyTo`、解析后的 `@提及` 与助手历史回复（`助手`）；调用过该工具的回复仅留短会话、不写入 30 天个人长期历史。离线 Dreaming、知识库沉淀与本地日报继续严格匿名化为 `User_A` / `User_B`。
+- `QQBOT_RECENT_GROUP_TAINT`：近期群聊上下文进入联网工具的防泄露策略，默认 `balanced`（拦截其中的凭据、邮箱、敏感长数字，允许提炼脱敏通用技术词走 `public_search` 或用 `read_url` 读取上下文中出现的公开 HTTPS 链接；私密知识库仍严格全文拦截）；设为 `strict` 时对整段近期群聊做全文黑名单拦截并禁止从中读取网页。
 - `--visibility private|public`：`import`、`import-qa`、`import-notion` 默认按 `private` 入库；显式指定 `--visibility public` 时会在入库前执行 DLP 敏感检查（拦截密钥、邮箱、敏感长数字与本地路径）。`import-links` 默认 `public`。
 
 ## 离线 Dreaming 配置

@@ -22,7 +22,7 @@ import { requestedUrls } from '../boundary/urls.ts';
 import { buildNextRecentEvidence, conversationReplies, publicCapabilities, resolveCommandIngress } from './task-context.ts';
 import { assertTurnCurrent, cancellable, createTurnState, describeUrlReadFailure, publicDeniedNotice, publicFailureNotice, recordFailureNotice, type TurnState, type TurnTraceFn } from './turn-state.ts';
 import { executeToolAction } from './turn-tools.ts';
-import { isAgentToolAction } from './turn-group-context.ts';
+import { isAgentToolAction, recordAssistantGroupReply } from './turn-group-context.ts';
 import { resolveTurnMedia } from './turn-media.ts';
 import { classifyAndRecordGap } from './turn-gap.ts';
 import { executeTerminalAction, runSinglePassTurn } from './turn-terminals.ts';
@@ -203,6 +203,7 @@ async function deliverReply(state: TurnState, transport: Transport, clockNow: ()
         state.store.markUncertain(state.question, state.selfId, capture?.body.commitTime ?? state.memoryNow);
         return { kind: 'uncertain' };
       }
+      recordAssistantGroupReply(state, result.messageId, commitTime);
       const sessionKey = conversationKey(state.selfId, state.question);
       if (compaction && model && nextConversation && state.scope && sessionKey && state.semantic && !ephemeralGroupTurn && !historyReply && !overflow && !state.pendingCapacityExceeded) {
         compaction.schedulePostConfirmCompaction({ key: sessionKey, scope: state.scope, triggerQuestionKey: state.question.key, conversation: nextConversation, memoryRevision: state.memoryRevision, historyRevision: state.store.memory.historyRevision(state.scope), conversationSeq: state.store.conversationSeq(sessionKey), model, store: state.store, now: commitTime, timeZone: state.timeZone });

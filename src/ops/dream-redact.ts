@@ -35,6 +35,10 @@ export function redactForDream(text: string): string {
   return out.trim();
 }
 
+function anonymizeMentions(text: string, anonymizer: SpeakerAnonymizer): string {
+  return text.replace(/\[@at:(\d{1,20})\]/gu, (_full, qq: string) => `@${anonymizer.alias(qq)}`);
+}
+
 export interface RedactedGapForDream {
   readonly gapId: number;
   readonly signal: KnowledgeGapSignal;
@@ -64,8 +68,8 @@ export function anonymizeGapRecords(
     gapId: record.id,
     signal: record.signal,
     speaker: anonymizer.alias(record.senderId),
-    question: redactForDream(record.question),
-    ...(record.replyExcerpt ? { replyExcerpt: redactForDream(record.replyExcerpt) } : {}),
+    question: redactForDream(anonymizeMentions(record.question, anonymizer)),
+    ...(record.replyExcerpt ? { replyExcerpt: redactForDream(anonymizeMentions(record.replyExcerpt, anonymizer)) } : {}),
     localQueries: record.localQueries.map(redactForDream).filter(Boolean),
     toolsUsed: [...record.toolsUsed],
     evidenceCount: record.evidenceCount,
@@ -88,7 +92,7 @@ export function anonymizeGroupMessages(
       ref,
       ...(replyToRef ? { replyToRef } : {}),
       speaker: anonymizer.alias(msg.senderId),
-      text: redactForDream(msg.text),
+      text: redactForDream(anonymizeMentions(msg.text, anonymizer)),
       ...(msg.mediaSummary ? { mediaSummary: msg.mediaSummary } : {}),
       receivedAt: msg.receivedAt,
     };

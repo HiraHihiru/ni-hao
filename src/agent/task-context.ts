@@ -11,7 +11,7 @@ import { captureRetrieve } from '../ops/turn-capture.ts';
 import { hasSafeConversationDiscussionText } from './answer-evidence.ts';
 
 export function publicCapabilities(webAvailable: boolean): string[] {
-  return ['当前群资料检索', '本人在当前群的历史对话检索', '本人在当前群的显式偏好', '公开 HTTPS 网页正文读取', ...(webAvailable ? ['公开网页搜索'] : []), '用户提供文本的改写与总结', '创作'];
+  return ['当前群资料检索', '本人在当前群的历史对话检索', '受限的近期群聊上下文理解', '引用消息与群截图识图', '本人在当前群的显式偏好', '公开 HTTPS 网页正文读取', ...(webAvailable ? ['公开网页搜索'] : []), '用户提供文本的改写与总结', '创作'];
 }
 
 export function renderCapabilities(webAvailable: boolean): string {

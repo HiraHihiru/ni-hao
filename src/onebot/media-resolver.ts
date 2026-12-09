@@ -1,5 +1,6 @@
 import { lstatSync, readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
+import { extractSenderDisplayName } from '../boundary/display-name.ts';
 import type { ImageMediaType, IncomingImageRef, MediaPort, ResolvedImage, ResolvedReplyContext } from '../agent/domain.ts';
 import { PublicHttpFetcher } from '../knowledge/http-fetcher.ts';
 import type { OneBotClient } from './onebot-client.ts';
@@ -57,15 +58,18 @@ export class OneBotMediaResolver implements MediaPort {
   private readonly client: Pick<OneBotClient, 'getMsg' | 'getImage'>;
   private readonly fetcher: PublicHttpFetcher;
   private readonly timeoutMs: number;
+  private readonly selfId?: string;
 
   constructor(options: {
     client: Pick<OneBotClient, 'getMsg' | 'getImage'>;
     fetcher?: PublicHttpFetcher;
     timeoutMs?: number;
+    selfId?: string;
   }) {
     this.client = options.client;
     this.fetcher = options.fetcher ?? new PublicHttpFetcher({ timeoutMs: options.timeoutMs ?? DEFAULT_MEDIA_TIMEOUT_MS });
     this.timeoutMs = options.timeoutMs ?? DEFAULT_MEDIA_TIMEOUT_MS;
+    this.selfId = options.selfId;
   }
 
   async resolveReply(
@@ -79,7 +83,12 @@ export class OneBotMediaResolver implements MediaPort {
       if (!res.ok || !isRecord(res.data)) return { images: [] };
       const parsed = parseMessageSegments(res.data.message);
       const rawSender = isRecord(res.data.sender) ? senderIdOf(res.data.sender.user_id) : senderIdOf(res.data.user_id);
-      const senderAlias = currentSenderId && rawSender === currentSenderId ? '当前提问者' : '被引用群友';
+      const safeName = extractSenderDisplayName(res.data.sender);
+      const senderAlias = this.selfId && rawSender === this.selfId
+        ? '助手'
+        : currentSenderId && rawSender === currentSenderId
+          ? (safeName ? `${safeName}(当前提问者)` : '当前提问者')
+          : (safeName ?? '被引用群友');
       const text = parsed.text.slice(0, 2000);
       const images = parsed.images.slice(0, MAX_TURN_IMAGES);
       if (!text && !images.length) return { images: [] };

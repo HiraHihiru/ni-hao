@@ -71,6 +71,7 @@ async function runReadUrl(
     return {};
   }
   const allowed = state.urls.includes(url)
+    || state.contextualUrls.has(url)
     || state.evidence.some(item => item.kind === 'web' && item.locator !== SEARCH_EXCERPT_LOCATOR && item.url?.split('#', 1)[0] === url)
     || hasAllowedSessionWebUrl(state.conversation.recentEvidence, url);
   const effectiveFocus = focus ?? action.focus;

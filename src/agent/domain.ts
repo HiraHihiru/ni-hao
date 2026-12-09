@@ -25,7 +25,7 @@ export interface Evidence {
 
 export const SEARCH_EXCERPT_LOCATOR = '公开搜索摘录（原网页未读取）';
 
-export type ImageMediaType = 'image/png' | 'image/jpeg' | 'image/webp';
+export type ImageMediaType = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
 export type IncomingImageRef = Readonly<{ file?: string; url?: string }>;
 export type ResolvedImage = Readonly<{ mediaType: ImageMediaType; data: Uint8Array; source: 'current' | 'reply'; byteLength: number }>;
 export type ResolvedReplyContext = Readonly<{ messageId: string; senderAlias: string; text: string; imageCount: number }>;

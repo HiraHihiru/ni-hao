@@ -2,14 +2,20 @@ import { lstatSync, readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { extractSenderDisplayName } from '../boundary/display-name.ts';
 import type { ImageMediaType, IncomingImageRef, MediaPort, ResolvedImage, ResolvedReplyContext } from '../agent/domain.ts';
-import { PublicHttpFetcher } from '../knowledge/http-fetcher.ts';
+import { PublicHttpFetcher, PublicWebError } from '../knowledge/http-fetcher.ts';
 import type { OneBotClient } from './onebot-client.ts';
 import { parseMessageSegments } from './onebot.ts';
 
 const MAX_TURN_IMAGES = 2;
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+const MAX_BASE64_CHARS = Math.ceil(MAX_IMAGE_BYTES * 4 / 3) + 64;
 const DEFAULT_MEDIA_TIMEOUT_MS = 10_000;
-const TENCENT_IMAGE_HOSTS = ['qpic.cn', 'qq.com', 'gtimg.cn'] as const;
+const TENCENT_IMAGE_HOSTS = ['qpic.cn', 'qq.com', 'qq.com.cn', 'gtimg.cn'] as const;
+
+type ImageFailureReason = 'too-large' | 'unsupported-format' | 'host-denied' | 'download-failed';
+type ImageAttempt =
+  | { ok: true; data: Uint8Array; mediaType: ImageMediaType }
+  | { ok: false; reason: ImageFailureReason };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -35,22 +41,57 @@ function detectImageMediaType(bytes: Uint8Array): ImageMediaType | undefined {
     && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
     return 'image/webp';
   }
+  if (bytes.byteLength >= 6
+    && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38
+    && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61) {
+    return 'image/gif';
+  }
   return undefined;
 }
 
-function readSafeLocalImage(filePath: string): { data: Uint8Array; mediaType: ImageMediaType } | undefined {
+function readSafeLocalImage(filePath: string): ImageAttempt | undefined {
   if (!filePath || filePath.includes('\0') || filePath.startsWith('\\\\') || !isAbsolute(filePath)) {
     return undefined;
   }
   try {
     const stat = lstatSync(filePath);
-    if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_IMAGE_BYTES) return undefined;
+    if (!stat.isFile() || stat.size <= 0) return undefined;
+    if (stat.size > MAX_IMAGE_BYTES) return { ok: false, reason: 'too-large' };
     const data = new Uint8Array(readFileSync(filePath));
-    if (data.byteLength <= 0 || data.byteLength > MAX_IMAGE_BYTES) return undefined;
+    if (data.byteLength <= 0) return undefined;
+    if (data.byteLength > MAX_IMAGE_BYTES) return { ok: false, reason: 'too-large' };
     const mediaType = detectImageMediaType(data);
-    return mediaType ? { data, mediaType } : undefined;
+    return mediaType ? { ok: true, data, mediaType } : { ok: false, reason: 'unsupported-format' };
   } catch {
     return undefined;
+  }
+}
+
+function decodeSafeBase64Image(raw: string): ImageAttempt | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const payload = trimmed.startsWith('base64://')
+    ? trimmed.slice('base64://'.length)
+    : trimmed.replace(/^data:image\/[a-z0-9.+-]+;base64,/iu, '');
+  if (!payload) return undefined;
+  if (payload.length > MAX_BASE64_CHARS) return { ok: false, reason: 'too-large' };
+  const data = new Uint8Array(Buffer.from(payload, 'base64'));
+  if (data.byteLength <= 0) return undefined;
+  if (data.byteLength > MAX_IMAGE_BYTES) return { ok: false, reason: 'too-large' };
+  const mediaType = detectImageMediaType(data);
+  return mediaType ? { ok: true, data, mediaType } : { ok: false, reason: 'unsupported-format' };
+}
+
+function formatImageWarning(reason?: ImageFailureReason): string {
+  switch (reason) {
+    case 'too-large':
+      return '无法读取一张群聊图片：文件超过 4 MiB 上限。';
+    case 'unsupported-format':
+      return '无法读取一张群聊图片：图片格式不受支持（仅支持 PNG/JPEG/WebP/GIF）。';
+    case 'host-denied':
+      return '无法读取一张群聊图片：图片下载域名不在允许范围内。';
+    default:
+      return '无法读取一张群聊图片：本地缓存不可用且下载失败（仅支持 4 MiB 以内的 PNG/JPEG/WebP/GIF）。';
   }
 }
 
@@ -112,12 +153,20 @@ export class OneBotMediaResolver implements MediaPort {
       if (signal?.aborted || Date.now() >= deadline) break;
       let candidateUrl = ref.url;
       let resolved: { data: Uint8Array; mediaType: ImageMediaType } | undefined;
+      let failureReason: ImageFailureReason | undefined;
       if (ref.file) {
         try {
           const info = await this.client.getImage(ref.file);
           if (info.ok && isRecord(info.data)) {
             if (typeof info.data.file === 'string') {
-              resolved = readSafeLocalImage(info.data.file);
+              const localAttempt = readSafeLocalImage(info.data.file);
+              if (localAttempt?.ok) resolved = localAttempt;
+              else if (localAttempt) failureReason = localAttempt.reason;
+            }
+            if (!resolved && typeof info.data.base64 === 'string') {
+              const b64Attempt = decodeSafeBase64Image(info.data.base64);
+              if (b64Attempt?.ok) resolved = b64Attempt;
+              else if (b64Attempt && !failureReason) failureReason = b64Attempt.reason;
             }
             if (!resolved && typeof info.data.url === 'string' && info.data.url.trim()) {
               candidateUrl = info.data.url.trim();
@@ -127,7 +176,7 @@ export class OneBotMediaResolver implements MediaPort {
           // Fall back to candidate URL below
         }
       }
-      if (!resolved && candidateUrl) {
+      if (!resolved && !failureReason && candidateUrl) {
         try {
           const downloaded = await this.fetcher.fetchBinaryByDeadline(
             candidateUrl,
@@ -138,9 +187,12 @@ export class OneBotMediaResolver implements MediaPort {
           if (downloaded.bytes.byteLength > 0 && downloaded.bytes.byteLength <= MAX_IMAGE_BYTES) {
             const mediaType = detectImageMediaType(downloaded.bytes);
             if (mediaType) resolved = { data: downloaded.bytes, mediaType };
+            else failureReason = 'unsupported-format';
           }
-        } catch {
-          resolved = undefined;
+        } catch (error) {
+          if (error instanceof PublicWebError && error.code === 'too-large') failureReason = 'too-large';
+          else if (error instanceof PublicWebError && error.code === 'denied') failureReason = 'host-denied';
+          else failureReason = 'download-failed';
         }
       }
       if (resolved) {
@@ -151,7 +203,7 @@ export class OneBotMediaResolver implements MediaPort {
           byteLength: resolved.data.byteLength,
         });
       } else {
-        warnings.push('无法读取一张群聊图片（仅支持 4 MiB 以内的 PNG/JPEG/WEBP 图片）。');
+        warnings.push(formatImageWarning(failureReason));
       }
     }
     return { images, warnings };

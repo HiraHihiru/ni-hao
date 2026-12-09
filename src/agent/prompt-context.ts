@@ -84,7 +84,7 @@ export class PromptTurn {
   private rounds: number;
   private markers: number;
   readonly turn: string;
-  private input: { format: string; revision: number; key: string; question: string; preferences: readonly Preference[]; conversation: ConversationState; archiveHint?: ArchiveHint; replyContext?: ResolvedReplyContext; imageCount?: number };
+  private input: { format: string; revision: number; key: string; question: string; preferences: readonly Preference[]; conversation: ConversationState; archiveHint?: ArchiveHint; replyContext?: ResolvedReplyContext; imageCount?: number; mediaWarnings?: readonly string[] };
 
   constructor(input: PromptTurn['input']) {
     this.input = input;
@@ -101,7 +101,7 @@ export class PromptTurn {
       ...(input.archiveHint ? { archiveHint: input.archiveHint } : {}),
       conversation: { history: input.conversation.history },
     }, false);
-    this.append({ kind: 'round', turn: this.turn, question: input.question, pending: input.conversation.pending ?? null, ...(input.replyContext ? { reply: input.replyContext } : {}), ...(input.imageCount ? { imageCount: input.imageCount } : {}) }, true);
+    this.append({ kind: 'round', turn: this.turn, question: input.question, pending: input.conversation.pending ?? null, ...(input.replyContext ? { reply: input.replyContext } : {}), ...(input.imageCount ? { imageCount: input.imageCount } : {}), ...(input.mediaWarnings?.length ? { mediaWarnings: input.mediaWarnings } : {}) }, true);
   }
 
   private append(value: unknown, reusable: boolean): void {

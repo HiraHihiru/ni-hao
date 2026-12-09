@@ -339,7 +339,7 @@ export class Assistant {
       ? await resolveTurnMedia({ question, media: this.options.media, supportsVision, signal: deadlineSignal })
       : { images: [] };
     const recentGroupActivity = !ingress.commandHandled ? store.groupMessages.recentActivity(question.group, question.messageId, question.senderId, memoryNow, { after: previousTurnAt, maxMinutes: this.options.access?.recentGroupMaxMinutes }) : undefined;
-    const promptTurn = model.promptIdentity && model.act ? new PromptTurn({ format: model.promptIdentity, revision: ingress.memoryRevision, key: question.key, question: resolvedConversation.localQuestion, preferences: ingress.preferences, conversation, ...(archiveHint ? { archiveHint } : {}), ...(mediaRes.replyContext ? { replyContext: mediaRes.replyContext } : {}), ...(mediaRes.images.length ? { imageCount: mediaRes.images.length } : {}) }) : undefined;
+    const promptTurn = model.promptIdentity && model.act ? new PromptTurn({ format: model.promptIdentity, revision: ingress.memoryRevision, key: question.key, question: resolvedConversation.localQuestion, preferences: ingress.preferences, conversation, ...(archiveHint ? { archiveHint } : {}), ...(mediaRes.replyContext ? { replyContext: mediaRes.replyContext } : {}), ...(mediaRes.images.length ? { imageCount: mediaRes.images.length } : {}), ...(mediaRes.warnings?.length ? { mediaWarnings: mediaRes.warnings } : {}) }) : undefined;
     const state = createTurnState({
       selfId: this.options.selfId, store, supplement, urlReader: this.options.urlReader, timeZone: this.options.timeZone,
       optionsPublicWeb: this.options.publicWeb, webDirectivePublicWeb: webDirective?.publicWeb, question, effectiveText,

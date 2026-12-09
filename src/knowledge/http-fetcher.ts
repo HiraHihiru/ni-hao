@@ -239,7 +239,7 @@ export class PublicHttpFetcher {
     const response = await this.#send(
       url,
       "GET",
-      { accept: options?.accept ?? "image/png,image/jpeg,image/webp" },
+      { accept: options?.accept ?? "image/png,image/jpeg,image/webp,image/gif" },
       undefined,
       deadline,
       0,

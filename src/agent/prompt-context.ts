@@ -75,6 +75,7 @@ type PromptExecution = Pick<
   | 'feedback'
   | 'recalledTopics'
   | 'replies'
+  | 'recentGroupActivity'
 >;
 
 export class PromptTurn {
@@ -186,6 +187,7 @@ export class PromptTurn {
       ...(compactionHistoryIds.length ? { compactionHistoryIds } : {}),
       ...(recentSources.length ? { recentSources } : {}),
       ...(archivedTopics?.length ? { archivedTopics } : {}),
+      ...(execution.recentGroupActivity ? { recentGroupActivity: execution.recentGroupActivity } : {}),
     }, false);
   }
 

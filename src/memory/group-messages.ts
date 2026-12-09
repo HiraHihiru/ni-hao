@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { GroupScope } from '../agent/domain.ts';
 import { DEFAULT_RECENT_GROUP_MAX_MINUTES } from '../boundary/access.ts';
 import { sanitizeGroupDisplayName } from '../boundary/display-name.ts';
+import { requestedUrls } from '../boundary/urls.ts';
 
 const GROUP_MESSAGE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const GROUP_MESSAGE_MAX_ROWS = 50_000;
@@ -29,6 +30,13 @@ export interface RecentGroupMessage {
   readonly text: string;
   readonly media?: string;
   readonly minutesAgo: number;
+}
+
+export interface RecentGroupActivity {
+  readonly newMessagesSinceLastReply: number;
+  readonly latestSecondsAgo: number;
+  readonly byCurrentSender: boolean;
+  readonly hasPublicLink: boolean;
 }
 
 export interface StoredGroupMessage {
@@ -300,5 +308,34 @@ export class GroupMessageStore {
       ...(typeof row.media_summary === 'string' && row.media_summary ? { mediaSummary: row.media_summary } : {}),
       receivedAt: Number(row.received_at),
     }));
+  }
+
+  recentActivity(
+    group: GroupScope,
+    currentMessageId: string,
+    currentSenderId: string | undefined,
+    now = Date.now(),
+    options?: { after?: number; maxMinutes?: number },
+  ): RecentGroupActivity | undefined {
+    if (!this.hasTable()) return undefined;
+    const maxMinutes = clampInt(options?.maxMinutes, DEFAULT_RECENT_GROUP_MAX_MINUTES, 1, RECENT_GROUP_MAX_MINUTES_CAP);
+    const windowCutoff = Math.max(0, now - maxMinutes * 60_000);
+    const clauses = ['scope=?', 'message_id<>?', 'received_at>=?', 'received_at<=?'];
+    const params: (string | number)[] = [group, currentMessageId, windowCutoff, now];
+    if (options?.after !== undefined && Number.isFinite(options.after)) {
+      clauses.push('received_at>?');
+      params.push(Math.trunc(options.after));
+    }
+    if (this.columns().has('is_bot')) clauses.push('is_bot=0');
+    const rows = this.db.prepare(
+      `SELECT sender_id,text,received_at FROM group_messages WHERE ${clauses.join(' AND ')} ORDER BY received_at DESC, rowid DESC LIMIT 40`,
+    ).all(...params);
+    if (!rows.length) return undefined;
+    return {
+      newMessagesSinceLastReply: rows.length,
+      latestSecondsAgo: Math.max(0, Math.round((now - Number(rows[0]!.received_at)) / 1000)),
+      byCurrentSender: Boolean(currentSenderId && rows.some(row => String(row.sender_id) === currentSenderId)),
+      hasPublicLink: rows.some(row => requestedUrls(String(row.text)).length > 0),
+    };
   }
 }

@@ -371,3 +371,71 @@ test('offline Dreaming stays strictly anonymized (User_A/User_B) and excludes bo
   assert.match(capturedPayload, /User_B/);
   assert.match(capturedPayload, /@User_A/);
 });
+
+test('control.recentGroupActivity signals unread group activity since last reply and clears once fetched or caught up', async t => {
+  const { store } = fixture(t);
+  let now = baseNow;
+  const controlSnapshots: Array<{
+    recentGroupActivity?: { newMessagesSinceLastReply: number; latestSecondsAgo: number; byCurrentSender: boolean; hasPublicLink: boolean };
+    rawJson: string;
+  }> = [];
+  let turnIndex = 0;
+
+  const app = new Assistant({
+    store,
+    groups: new Set([group]),
+    selfId: '42',
+    now: () => now,
+    transport: { async send() { return { kind: 'confirmed', messageId: `act-${turnIndex}` }; } },
+    model: scriptedAgent(({ step, context }) => {
+      const controlBlock = context.prompt?.blocks.findLast(b => b.json.includes('"kind":"control"'));
+      if (controlBlock) {
+        const parsed = JSON.parse(controlBlock.json) as {
+          recentGroupActivity?: { newMessagesSinceLastReply: number; latestSecondsAgo: number; byCurrentSender: boolean; hasPublicLink: boolean };
+        };
+        controlSnapshots.push({ recentGroupActivity: parsed.recentGroupActivity, rawJson: controlBlock.json });
+      }
+      if (turnIndex === 1) {
+        return { kind: 'chat', text: '收到，第一轮已完成。' };
+      }
+      if (turnIndex === 2) {
+        if (step === 1) return { kind: 'recent-group-context' };
+        return { kind: 'contextual', basis: 'user-text', text: '已结合新发的链接上下文回复。' };
+      }
+      return { kind: 'chat', text: '这轮没有新的群消息。' };
+    }),
+  });
+
+  // Turn 1: initial question
+  turnIndex = 1;
+  await app.handle(mentionEvent(701, '你好', 7, { card: '小明' }));
+  assert.equal(controlSnapshots.at(-1)?.recentGroupActivity, undefined);
+
+  // User posts an unmentioned public link 5 seconds before Turn 2
+  now += 20_000;
+  await app.handle(chatEvent(702, [{ type: 'text', data: { text: 'https://example.com/news' } }], 7, { card: '小明' }));
+
+  now += 5_000;
+  turnIndex = 2;
+  controlSnapshots.length = 0;
+  await app.handle(mentionEvent(703, '讲一下这个', 7, { card: '小明' }));
+
+  assert.equal(controlSnapshots.length, 2);
+  assert.deepEqual(controlSnapshots[0]!.recentGroupActivity, {
+    newMessagesSinceLastReply: 1,
+    latestSecondsAgo: 5,
+    byCurrentSender: true,
+    hasPublicLink: true,
+  });
+  // Control block contains zero message text or URLs
+  assert.equal(controlSnapshots[0]!.rawJson.includes('example.com'), false);
+  // Clears once recent_group_context has been called in step 1
+  assert.equal(controlSnapshots[1]!.recentGroupActivity, undefined);
+
+  // Turn 3: no new messages since Turn 2 -> omitted
+  now += 10_000;
+  turnIndex = 3;
+  controlSnapshots.length = 0;
+  await app.handle(mentionEvent(704, '继续讲', 7, { card: '小明' }));
+  assert.equal(controlSnapshots[0]!.recentGroupActivity, undefined);
+});

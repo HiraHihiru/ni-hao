@@ -78,6 +78,7 @@ async function requestAgentAction(state: TurnState, model: AnswerModel, promptTu
       ...(state.recalled.length ? { recalled: structuredClone(state.recalled) } : {}),
       ...(state.recalledTopics.length ? { recalledTopics: structuredClone(state.recalledTopics) } : {}),
       ...(state.replies.length ? { replies: state.replies } : {}),
+      ...(state.recentGroupActivity && !state.recentGroupContextFetched ? { recentGroupActivity: state.recentGroupActivity } : {}),
       ...(state.replyContext ? { replyContext: state.replyContext } : {}),
       ...(state.images.length ? { images: state.images } : {}),
       ...(state.feedback ? { feedback: state.feedback } : {}),
@@ -336,6 +337,7 @@ export class Assistant {
     const mediaRes = !ingress.commandHandled
       ? await resolveTurnMedia({ question, media: this.options.media, supportsVision: model.supportsVision !== false, signal: deadlineSignal })
       : { images: [] };
+    const recentGroupActivity = !ingress.commandHandled ? store.groupMessages.recentActivity(question.group, question.messageId, question.senderId, memoryNow, { after: previousTurnAt, maxMinutes: this.options.access?.recentGroupMaxMinutes }) : undefined;
     const promptTurn = model.promptIdentity && model.act ? new PromptTurn({ format: model.promptIdentity, revision: ingress.memoryRevision, key: question.key, question: resolvedConversation.localQuestion, preferences: ingress.preferences, conversation, ...(archiveHint ? { archiveHint } : {}), ...(mediaRes.replyContext ? { replyContext: mediaRes.replyContext } : {}), ...(mediaRes.images.length ? { imageCount: mediaRes.images.length } : {}) }) : undefined;
     const state = createTurnState({
       selfId: this.options.selfId, store, supplement, urlReader: this.options.urlReader, timeZone: this.options.timeZone,
@@ -349,6 +351,7 @@ export class Assistant {
       channelClearance: this.options.access?.channelClearance ?? 'private',
       recentGroupMaxMinutes: this.options.access?.recentGroupMaxMinutes,
       recentGroupTaintMode: this.options.access?.recentGroupTaintMode,
+      recentGroupActivity,
       replyContext: mediaRes.replyContext,
       images: mediaRes.images,
       previousTurnAt,

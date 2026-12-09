@@ -112,6 +112,7 @@ export interface AgentContext {
   prompt?: import('./prompt-context.ts').PromptRequest;
   feedback?: AgentFeedback;
   replies?: readonly ConversationReply[];
+  recentGroupActivity?: import('../memory/group-messages.ts').RecentGroupActivity;
   replyContext?: ResolvedReplyContext;
   images?: readonly ResolvedImage[];
 }

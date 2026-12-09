@@ -69,6 +69,7 @@ export interface TurnState {
   readonly channelClearance: ChannelClearance;
   readonly recentGroupMaxMinutes: number;
   readonly recentGroupTaintMode: RecentGroupTaintMode;
+  readonly recentGroupActivity?: import('../memory/group-messages.ts').RecentGroupActivity;
   readonly replyContext?: ResolvedReplyContext;
   readonly images: readonly ResolvedImage[];
   readonly previousTurnAt?: number;
@@ -154,6 +155,7 @@ export interface CreateTurnStateInput {
   channelClearance?: ChannelClearance;
   recentGroupMaxMinutes?: number;
   recentGroupTaintMode?: RecentGroupTaintMode;
+  recentGroupActivity?: import('../memory/group-messages.ts').RecentGroupActivity;
   replyContext?: ResolvedReplyContext;
   images?: readonly ResolvedImage[];
   previousTurnAt?: number;
@@ -199,6 +201,7 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     channelClearance: input.channelClearance ?? 'private',
     recentGroupMaxMinutes: input.recentGroupMaxMinutes ?? DEFAULT_RECENT_GROUP_MAX_MINUTES,
     recentGroupTaintMode: input.recentGroupTaintMode ?? 'balanced',
+    recentGroupActivity: input.recentGroupActivity,
     replyContext: input.replyContext,
     images: input.images ?? [],
     previousTurnAt: input.previousTurnAt,

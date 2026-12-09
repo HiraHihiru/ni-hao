@@ -16,9 +16,10 @@ import { modelUsageSchema } from '../model/model-usage.ts';
 import type { ModelUsage } from '../model/model-usage.ts';
 import { modelProgressSchema } from '../model/model-progress.ts';
 import type { ModelProgress } from '../model/model-progress.ts';
-import type { ChannelClearance } from '../boundary/access.ts';
+import type { ChannelClearance, SourceStatus, SourceVisibility } from '../boundary/access.ts';
 import { GroupMessageStore } from '../memory/group-messages.ts';
-import { assertPublicSourceSafe, normalizeSourceMeta, sourceVisibilityFilter } from './source-policy.ts';
+import { KnowledgeGapStore } from '../memory/knowledge-gaps.ts';
+import { assertPublicSourceSafe, normalizeSourceMeta, sanitizeCatalogTitle, sourceVisibilityFilter, updateSourceStatusRecord } from './source-policy.ts';
 import { ensureKnowledgeStoreSchema, localPassageCharLimit, terms, chunks, splitConversationState, decodeConversationRow } from './store-helpers.ts';
 export { databaseIdentity, finalizeStoppedRuntime } from './store-helpers.ts';
 export type { StoppedRuntimeIdentity, StopFinalization } from './store-helpers.ts';
@@ -33,6 +34,7 @@ export class KnowledgeStore {
   private messageLedgerCap: number;
   readonly memory: SessionMemory;
   readonly groupMessages: GroupMessageStore;
+  readonly gaps: KnowledgeGapStore;
 
   constructor(filename: string, options: { readonly?: boolean; messageLedgerCap?: number; admissionCap?: number; operationCap?: number } = {}) {
     this.filename = filename;
@@ -45,6 +47,7 @@ export class KnowledgeStore {
       if (!options.readonly) ensureKnowledgeStoreSchema(this.db);
       this.memory = new SessionMemory(this.db, options);
       this.groupMessages = new GroupMessageStore(this.db, options);
+      this.gaps = new KnowledgeGapStore(this.db, options);
     } catch (error) {
       this.db.close();
       throw error;
@@ -56,13 +59,18 @@ export class KnowledgeStore {
   sourceCatalog(group: GroupScope, clearance: ChannelClearance = 'private'): { total: number; titles: string[] } {
     const { clause } = sourceVisibilityFilter(this.db, clearance);
     const total = Number(this.db.prepare(`SELECT count(*) AS total FROM sources WHERE scope=?${clause}`).get(group)?.total ?? 0);
-    const titles = this.db.prepare(`SELECT title FROM sources WHERE scope=?${clause} ORDER BY title,id LIMIT 20`).all(group).map(row => String(row.title)
-      .replace(/(?:https?|ftp|file):\/\/\S+|mailto:\S+/giu, '(链接已省略)')
-      .replace(/[\uE200-\uE202]|\b[a-f0-9]{16}\/[A-Za-z0-9:_-]+/gu, ' ')
-      .replace(/(?:[A-Za-z]:[\\/]|\\\\)[^\s]*/gu, '(本地资料)')
-      .replace(/[\r\n\x00-\x1f\u202a-\u202e\u2066-\u2069]/gu, ' ')
-      .slice(0, 160));
+    const titles = this.db.prepare(`SELECT title FROM sources WHERE scope=?${clause} ORDER BY title,id LIMIT 20`).all(group).map(row => sanitizeCatalogTitle(String(row.title)));
     return { total, titles };
+  }
+
+  updateSourceStatus(group: GroupScope, sourceId: string, status: SourceStatus, visibility?: SourceVisibility) {
+    if (this.readonlyMode) throw new Error('Store is read-only');
+    return updateSourceStatusRecord(this.db, group, sourceId, status, visibility);
+  }
+
+  lastConversationTime(key: string): number | undefined {
+    const row = this.db.prepare('SELECT updated_at FROM conversations WHERE key=?').get(key);
+    return row && Number.isFinite(Number(row.updated_at)) ? Number(row.updated_at) : undefined;
   }
 
   recordModelProgress(key: string, progress: ModelProgress): void {
@@ -119,9 +127,10 @@ export class KnowledgeStore {
   retrieve(group: GroupScope, question: string, limit = 4, clearance: ChannelClearance = 'private'): Evidence[] {
     if (!Number.isInteger(limit) || limit < 1 || limit > 8) throw new Error('Invalid evidence limit');
     const query = terms(question);
-    const { hasVisibility, clause } = sourceVisibilityFilter(this.db, clearance, 's');
+    const { hasVisibility, hasOrigin, clause } = sourceVisibilityFilter(this.db, clearance, 's');
     const visCol = hasVisibility ? 's.visibility' : 'NULL AS visibility';
-    const rows = this.db.prepare(`SELECT c.id,c.source_id,c.text,c.locator,s.title,s.kind,s.url,${visCol} FROM chunks c JOIN sources s ON c.source_id=s.id WHERE s.scope=?${clause} ORDER BY c.rowid`).all(group);
+    const originCol = hasOrigin ? 's.origin' : 'NULL AS origin';
+    const rows = this.db.prepare(`SELECT c.id,c.source_id,c.text,c.locator,s.title,s.kind,s.url,${visCol},${originCol} FROM chunks c JOIN sources s ON c.source_id=s.id WHERE s.scope=?${clause} ORDER BY c.rowid`).all(group);
     const indexed = rows.map(row => ({ row, contentTerms: terms(String(row.text)), headingTerms: terms(String(row.locator).replace(/ · 行 \d+-\d+$/, '')), titleTerms: terms(String(row.title)) })); // boundary-ok(format-syntax): chunk locator line-range format | owner: qqbot
     const weights = new Map([...query].map(term => {
       const df = indexed.filter(item => item.contentTerms.has(term)).length;
@@ -135,7 +144,8 @@ export class KnowledgeStore {
       for (const term of query) score += weights.get(term)! * ((contentTerms.has(term) ? 2 * lengthWeight : 0) + (headingTerms.has(term) ? 1 : 0) + (titleTerms.has(term) ? 0.25 : 0));
       const kind = row.kind === 'web' ? 'web' : 'local';
       const visibility = row.visibility === 'public' ? 'public' : row.visibility === 'private' ? 'private' : (kind === 'web' ? 'public' : 'private');
-      const item: Evidence = { id: String(row.id), text, title, locator: String(row.locator), kind, visibility };
+      const origin = typeof row.origin === 'string' && row.origin ? row.origin : undefined;
+      const item: Evidence = { id: String(row.id), text, title, locator: String(row.locator), kind, visibility, ...(origin ? { origin } : {}) };
       if (typeof row.url === 'string') item.url = row.url;
       return { item, score, index };
     }).filter(row => row.score > 0).sort((a, b) => b.score - a.score || a.index - b.index);

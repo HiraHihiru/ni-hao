@@ -24,6 +24,7 @@ import { assertTurnCurrent, cancellable, createTurnState, describeUrlReadFailure
 import { executeToolAction } from './turn-tools.ts';
 import { isAgentToolAction } from './turn-group-context.ts';
 import { resolveTurnMedia } from './turn-media.ts';
+import { classifyAndRecordGap } from './turn-gap.ts';
 import { executeTerminalAction, runSinglePassTurn } from './turn-terminals.ts';
 
 interface AssistantOptions {
@@ -146,6 +147,7 @@ async function runAgentLoop(state: TurnState, model: AnswerModel, promptTurn?: P
   }
   if (state.urls.length && state.toolPolicy.publicWeb === 'allowed' && !state.evidence.length && !state.toolFailure) {
     state.text = `未能读取你提供的网页，原因：${describeUrlReadFailure(state.urlReadFailure)}。未能获取网页原文，当前没有可用依据确认你问的内容，也不会凭空猜测。请检查链接或直接提供正文。`;
+    state.terminalOutcome = 'failed';
     outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'supplement-error' });
     state.finished = true;
   }
@@ -155,6 +157,7 @@ async function runAgentLoop(state: TurnState, model: AnswerModel, promptTurn?: P
   }
   if (state.toolFailure) throw state.toolFailure.error;
   if (!state.finished) {
+    state.terminalOutcome = 'failed';
     outcome({ semantic: 'failed', delivery: 'not-attempted', reason: !state.lastActionInvalid && state.supplementUnavailable ? 'missing-service' : !state.lastActionInvalid && state.publicSearchFailed ? 'supplement-error' : !state.lastActionInvalid && state.publicSearchDenied ? 'public-policy' : 'budget' });
     if (!state.lastActionInvalid) {
       if (state.supplementUnavailable) state.text = '公开检索尚未配置，现有证据不足以回答。';
@@ -180,6 +183,7 @@ async function deliverReply(state: TurnState, transport: Transport, clockNow: ()
     if (result.kind === 'confirmed') {
       state.trace('send', 'confirmed', sendStarted, [], undefined, undefined, result.diagnostic);
       const recentEvidence = state.semantic ? buildNextRecentEvidence({ previous: state.conversation.recentEvidence, evidence: state.evidence, usedEvidenceIds: state.usedEvidenceIds, urlSnapshots: state.urlCoverage.readSnapshots(), turnTainted: state.turnTainted, publicWebForbidden: state.publicWebForbidden, now: commitTime }) : state.conversation.recentEvidence;
+      const ephemeralGroupTurn = state.recentGroupContextFetched;
       const nextConversation = historyReply
         ? boundedConversation({
             history: state.conversation.history,
@@ -191,16 +195,16 @@ async function deliverReply(state: TurnState, transport: Transport, clockNow: ()
           })
         : overflow || state.pendingCapacityExceeded
           ? boundedConversation({ history: state.conversation.history, ...(state.conversation.compaction ? { compaction: state.conversation.compaction } : {}), ...(state.conversation.recentEvidence?.length ? { recentEvidence: state.conversation.recentEvidence } : {}), ...(state.conversation.browser ? { browser: state.conversation.browser } : {}) })
-          : state.semantic ? confirmedConversation(state.conversation, state.effectiveText, state.text, state.pending, state.turnTainted ? 'private' : undefined, state.scope ? historyEntryId(state.scope, state.question.key) : undefined, recentEvidence) : undefined;
+          : state.semantic ? confirmedConversation(state.conversation, state.effectiveText, state.text, state.pending, state.turnTainted ? 'private' : undefined, !ephemeralGroupTurn && state.scope ? historyEntryId(state.scope, state.question.key) : undefined, recentEvidence, ephemeralGroupTurn) : undefined;
       const epoch = !historyReply && !overflow && !state.pendingCapacityExceeded && state.semantic && nextConversation ? promptTurn?.confirmed(state.text, nextConversation) : undefined;
       if (nextConversation && epoch) nextConversation.promptEpoch = epoch;
       const persistedIds = state.recalledIds.length ? state.recalledIds : state.usedEvidenceIds;
-      if (!state.store.confirmSent(state.question, state.selfId, nextConversation, commitTime, state.semantic ? { text: state.text, messageId: result.messageId, evidenceIds: persistedIds, revision: state.memoryRevision } : undefined, state.memoryRevision, { text: state.text, messageId: result.messageId, semantic: state.semantic, evidenceIds: persistedIds })) {
+      if (!state.store.confirmSent(state.question, state.selfId, nextConversation, commitTime, state.semantic && !ephemeralGroupTurn ? { text: state.text, messageId: result.messageId, evidenceIds: persistedIds, revision: state.memoryRevision } : undefined, state.memoryRevision, { text: state.text, messageId: result.messageId, semantic: state.semantic && !ephemeralGroupTurn, evidenceIds: persistedIds, ...(ephemeralGroupTurn ? { ephemeral: true } : {}) })) {
         state.store.markUncertain(state.question, state.selfId, capture?.body.commitTime ?? state.memoryNow);
         return { kind: 'uncertain' };
       }
       const sessionKey = conversationKey(state.selfId, state.question);
-      if (compaction && model && nextConversation && state.scope && sessionKey && state.semantic && !historyReply && !overflow && !state.pendingCapacityExceeded) {
+      if (compaction && model && nextConversation && state.scope && sessionKey && state.semantic && !ephemeralGroupTurn && !historyReply && !overflow && !state.pendingCapacityExceeded) {
         compaction.schedulePostConfirmCompaction({ key: sessionKey, scope: state.scope, triggerQuestionKey: state.question.key, conversation: nextConversation, memoryRevision: state.memoryRevision, historyRevision: state.store.memory.historyRevision(state.scope), conversationSeq: state.store.conversationSeq(sessionKey), model, store: state.store, now: commitTime, timeZone: state.timeZone });
       }
       return { kind: 'replied', text: state.text };
@@ -316,9 +320,10 @@ export class Assistant {
         else capture.incomplete('initial-memory-quota');
       } catch { capture.incomplete('initial-memory-unavailable'); }
     }
-    if (capture) { const session = conversationKey(this.options.selfId, question); capture.body.conversation = structuredClone(session ? store.readConversation(session, memoryNow) : { history: [] }); }
-    const ingress = resolveCommandIngress(store, this.options.selfId, question, scope, memoryNow);
     const sessionKey = conversationKey(this.options.selfId, question);
+    const previousTurnAt = sessionKey ? store.lastConversationTime(sessionKey) : undefined;
+    if (capture) { capture.body.conversation = structuredClone(sessionKey ? store.readConversation(sessionKey, memoryNow) : { history: [] }); }
+    const ingress = resolveCommandIngress(store, this.options.selfId, question, scope, memoryNow);
     if (capture && sessionKey) capture.body.conversationSeqBefore = store.conversationSeq(sessionKey);
     const conversation = !ingress.commandHandled && scope && sessionKey
       ? await this.compaction.maybeCompactBeforeTurn({ key: sessionKey, scope, conversation: ingress.conversation, memoryRevision: ingress.memoryRevision, historyRevision: store.memory.historyRevision(scope), conversationSeq: store.conversationSeq(sessionKey), model, store, now: memoryNow, timeZone: this.options.timeZone, signal })
@@ -341,8 +346,11 @@ export class Assistant {
       self: model.publicInfo ? { ...model.publicInfo, capabilities: publicCapabilities(Boolean(supplement)) } : undefined,
       userRole: resolveUserRole(question.senderId, this.options.access),
       channelClearance: this.options.access?.channelClearance ?? 'private',
+      recentGroupMaxMinutes: this.options.access?.recentGroupMaxMinutes,
+      recentGroupTaintMode: this.options.access?.recentGroupTaintMode,
       replyContext: mediaRes.replyContext,
       images: mediaRes.images,
+      previousTurnAt,
       trace: createTraceFn(store, question.key),
     });
     try {
@@ -358,6 +366,7 @@ export class Assistant {
     } catch {
       if (signal?.aborted) { outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'cancel' }); return { kind: 'failed' }; }
       state.semantic = false;
+      state.terminalOutcome = 'failed';
       outcome({ semantic: 'failed', delivery: 'not-attempted', reason: deadlineSignal.aborted ? 'timeout' : state.failureReason });
       state.text = state.failureNotice ?? failureReply(state.failure ?? { kind: 'internal', code: 'unexpected' });
     }
@@ -368,6 +377,7 @@ export class Assistant {
       return { kind: 'failed' };
     }
     const delivered = await deliverReply(state, transport, () => this.clockNow(), capture, resolvedConversation.overflow, historyReply, promptTurn, model, this.compaction);
+    if (!ingress.commandHandled && !mediaRes.fatal) classifyAndRecordGap(state, memoryNow);
     if (capture && sessionKey) capture.body.conversationSeqAfter = store.conversationSeq(sessionKey);
     return delivered;
   }

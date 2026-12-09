@@ -1,12 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { GroupScope } from '../agent/domain.ts';
+import { DEFAULT_RECENT_GROUP_MAX_MINUTES } from '../boundary/access.ts';
 
 const GROUP_MESSAGE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const GROUP_MESSAGE_MAX_ROWS = 50_000;
-export const RECENT_GROUP_DEFAULT_MINUTES = 20;
-const RECENT_GROUP_MAX_MINUTES = 30;
-export const RECENT_GROUP_DEFAULT_LIMIT = 15;
+const RECENT_GROUP_MAX_MINUTES_CAP = 1440;
+export const RECENT_GROUP_DEFAULT_LIMIT = 20;
 const RECENT_GROUP_MAX_LIMIT = 20;
+const CURSOR_PATTERN = /^(\d{1,16}):(\d{1,16})$/u;
 
 export interface GroupMessageEntry {
   readonly group: GroupScope;
@@ -24,6 +25,15 @@ export interface RecentGroupMessage {
   readonly minutesAgo: number;
 }
 
+export interface StoredGroupMessage {
+  readonly messageId: string;
+  readonly senderId: string;
+  readonly replyToId?: string;
+  readonly text: string;
+  readonly mediaSummary?: string;
+  readonly receivedAt: number;
+}
+
 function clampInt(value: number | undefined, fallback: number, min: number, max: number): number {
   if (value === undefined || !Number.isFinite(value)) return fallback;
   return Math.max(min, Math.min(max, Math.trunc(value)));
@@ -31,6 +41,24 @@ function clampInt(value: number | undefined, fallback: number, min: number, max:
 
 function speakerAlias(index: number): string {
   return index < 26 ? `群友${String.fromCharCode(65 + index)}` : `群友${index + 1}`;
+}
+
+export interface RecentGroupPage {
+  readonly messages: RecentGroupMessage[];
+  readonly windowMinutes: number;
+  readonly hasMore: boolean;
+  readonly nextCursor?: string;
+}
+
+function parseCursor(cursor: string): { beforeTs: number; beforeRowId: number } {
+  const match = CURSOR_PATTERN.exec(cursor);
+  if (!match) throw new Error('Invalid recent group context cursor');
+  const beforeTs = Number(match[1]);
+  const beforeRowId = Number(match[2]);
+  if (!Number.isSafeInteger(beforeTs) || !Number.isSafeInteger(beforeRowId) || beforeRowId <= 0) {
+    throw new Error('Invalid recent group context cursor');
+  }
+  return { beforeTs, beforeRowId };
 }
 
 export class GroupMessageStore {
@@ -82,24 +110,37 @@ export class GroupMessageStore {
     catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
 
-  recentContext(
+  recentContextPage(
     group: GroupScope,
     currentMessageId: string,
     currentSenderId: string | undefined,
     now = Date.now(),
-    options?: { minutes?: number; limit?: number },
-  ): RecentGroupMessage[] {
-    if (!this.hasTable()) return [];
-    const minutes = clampInt(options?.minutes, RECENT_GROUP_DEFAULT_MINUTES, 1, RECENT_GROUP_MAX_MINUTES);
+    options?: { minutes?: number; maxMinutes?: number; limit?: number; cursor?: string; aliases?: Map<string, string> },
+  ): RecentGroupPage {
+    const maxMinutes = clampInt(options?.maxMinutes, DEFAULT_RECENT_GROUP_MAX_MINUTES, 1, RECENT_GROUP_MAX_MINUTES_CAP);
+    const minutes = clampInt(options?.minutes, maxMinutes, 1, maxMinutes);
+    if (!this.hasTable()) return { messages: [], windowMinutes: minutes, hasMore: false };
     const limit = clampInt(options?.limit, RECENT_GROUP_DEFAULT_LIMIT, 1, RECENT_GROUP_MAX_LIMIT);
     const cutoff = Math.max(0, now - minutes * 60_000);
-    const rows = this.db.prepare(
-      'SELECT sender_id,text,media_summary,received_at FROM group_messages WHERE scope=? AND message_id<>? AND received_at>=? AND received_at<=? ORDER BY received_at DESC, rowid DESC LIMIT ?',
-    ).all(group, currentMessageId, cutoff, now, limit).reverse();
+    const clauses = ['scope=?', 'message_id<>?', 'received_at>=?', 'received_at<=?'];
+    const params: (string | number)[] = [group, currentMessageId, cutoff, now];
+    if (options?.cursor) {
+      const { beforeTs, beforeRowId } = parseCursor(options.cursor);
+      clauses.push('(received_at<? OR (received_at=? AND rowid<?))');
+      params.push(beforeTs, beforeTs, beforeRowId);
+    }
+    params.push(limit + 1);
+    const fetched = this.db.prepare(
+      `SELECT rowid,sender_id,text,media_summary,received_at FROM group_messages WHERE ${clauses.join(' AND ')} ORDER BY received_at DESC, rowid DESC LIMIT ?`,
+    ).all(...params);
+    const hasMore = fetched.length > limit;
+    const pageDesc = fetched.slice(0, limit);
+    const oldest = pageDesc.at(-1);
+    const nextCursor = hasMore && oldest ? `${Number(oldest.received_at)}:${Number(oldest.rowid)}` : undefined;
+    const rows = pageDesc.reverse();
 
-    const aliases = new Map<string, string>();
-    let nextAliasIndex = 0;
-    return rows.map(row => {
+    const aliases = options?.aliases ?? new Map<string, string>();
+    const messages = rows.map(row => {
       const senderId = String(row.sender_id);
       let speaker: string;
       if (currentSenderId && senderId === currentSenderId) {
@@ -107,7 +148,7 @@ export class GroupMessageStore {
       } else {
         let existing = aliases.get(senderId);
         if (!existing) {
-          existing = speakerAlias(nextAliasIndex++);
+          existing = speakerAlias(aliases.size);
           aliases.set(senderId, existing);
         }
         speaker = existing;
@@ -117,5 +158,43 @@ export class GroupMessageStore {
       const minutesAgo = Math.max(0, Math.round((now - Number(row.received_at)) / 60_000));
       return { speaker, text, ...(media ? { media } : {}), minutesAgo };
     });
+    return { messages, windowMinutes: minutes, hasMore, ...(nextCursor ? { nextCursor } : {}) };
+  }
+
+  recentContext(
+    group: GroupScope,
+    currentMessageId: string,
+    currentSenderId: string | undefined,
+    now = Date.now(),
+    options?: { minutes?: number; maxMinutes?: number; limit?: number },
+  ): RecentGroupMessage[] {
+    return this.recentContextPage(group, currentMessageId, currentSenderId, now, options).messages;
+  }
+
+  listWindow(group: GroupScope, options: { after?: number; before?: number; limit: number }): StoredGroupMessage[] {
+    if (!this.hasTable()) return [];
+    const limit = clampInt(options.limit, 200, 1, 500);
+    const clauses = ['scope=?'];
+    const params: (string | number)[] = [group];
+    if (options.after !== undefined && Number.isFinite(options.after)) {
+      clauses.push('received_at>=?');
+      params.push(Math.trunc(options.after));
+    }
+    if (options.before !== undefined && Number.isFinite(options.before)) {
+      clauses.push('received_at<=?');
+      params.push(Math.trunc(options.before));
+    }
+    params.push(limit);
+    const rows = this.db.prepare(
+      `SELECT message_id,sender_id,reply_to_id,text,media_summary,received_at FROM group_messages WHERE ${clauses.join(' AND ')} ORDER BY received_at DESC, rowid DESC LIMIT ?`,
+    ).all(...params).reverse();
+    return rows.map(row => ({
+      messageId: String(row.message_id),
+      senderId: String(row.sender_id),
+      ...(typeof row.reply_to_id === 'string' && row.reply_to_id ? { replyToId: row.reply_to_id } : {}),
+      text: String(row.text),
+      ...(typeof row.media_summary === 'string' && row.media_summary ? { mediaSummary: row.media_summary } : {}),
+      receivedAt: Number(row.received_at),
+    }));
   }
 }

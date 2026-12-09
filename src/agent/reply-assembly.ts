@@ -23,8 +23,10 @@ export function renderAnswer(body: ModelAuthoredBody, ids: readonly string[], ev
     grouped.set(key, entry);
   }
   const label = (value: string) => value.replace(/https?:\/\/\S+/gi, '(链接已省略)').replace(/(?:[A-Za-z]:[\\/]|\\\\)[^\s|]*/g, '(本地路径已省略)').replace(/[|\r\n\x00-\x1f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 200);
-  const references = [...grouped.values()].map(({ source, locators }, index) =>
-    `[${index + 1}] ${label(source.title)} | ${[...locators].map(label).join('、')}${source.url ? ` | ${source.url}` : ''}`);
+  const references = [...grouped.values()].map(({ source, locators }, index) => {
+    const originPart = source.origin ? ` | ${label(source.origin)}` : '';
+    return `[${index + 1}] ${label(source.title)}${originPart} | ${[...locators].map(label).join('、')}${source.url ? ` | ${source.url}` : ''}`;
+  });
   const excerptDisclosure = used.some(id => sources.get(id)?.locator === SEARCH_EXCERPT_LOCATOR)
     ? '以下用到了公开搜索摘录，对应原网页未读取。\n\n' : '';
   const content = excerptDisclosure + body.trim();

@@ -36,7 +36,7 @@ function dedupeCapped(items: readonly string[], maxItems: number, maxChars: numb
 }
 
 interface ArchivableConversation {
-  history: ReadonlyArray<{ role: 'user' | 'assistant'; text: string; taint?: 'private'; historyId?: string }>;
+  history: ReadonlyArray<{ role: 'user' | 'assistant'; text: string; taint?: 'private'; historyId?: string; ephemeral?: true }>;
   compaction?: Pick<SessionCompaction, 'taint' | 'activeGoals' | 'decisions' | 'establishedConstraints' | 'referencedHistoryIds'>;
   pending?: { taint?: 'private' };
   recentEvidence?: ReadonlyArray<{ taint?: 'private' }>;
@@ -48,19 +48,20 @@ export function buildArchivedTopicSummary(
   reason: SessionSummary['reason'],
   now: number,
 ): SessionSummary | undefined {
-  if (!conversation.history.length && !conversation.compaction) return undefined;
+  const history = conversation.history.filter(turn => !turn.ephemeral);
+  if (!history.length && !conversation.compaction) return undefined;
   const compaction = conversation.compaction;
   const tainted = compaction?.taint === 'private'
-    || conversation.history.some(turn => turn.taint === 'private')
+    || history.some(turn => turn.taint === 'private')
     || conversation.pending?.taint === 'private'
     || Boolean(conversation.recentEvidence?.some(item => item.taint === 'private'));
-  const firstUser = conversation.history.find(turn => turn.role === 'user')?.text ?? '';
+  const firstUser = history.find(turn => turn.role === 'user')?.text ?? '';
   const topic = (compaction?.activeGoals[0] ?? firstUser).trim().slice(0, 120) || '历史对话归档';
   const decisions = dedupeCapped([
     ...(compaction?.decisions.map(item => item.summary) ?? []),
     ...(compaction?.establishedConstraints ?? []),
   ], 8, 160);
-  const tailSnippets = conversation.history.slice(-4).map(turn => `${turn.role === 'user' ? '问' : '答'}: ${turn.text.slice(0, 140)}`);
+  const tailSnippets = history.slice(-4).map(turn => `${turn.role === 'user' ? '问' : '答'}: ${turn.text.slice(0, 140)}`);
   const rawParts = [
     ...(compaction?.activeGoals.length ? [`目标: ${compaction.activeGoals.join('；')}`] : []),
     ...(decisions.length ? [`结论/约束: ${decisions.join('；')}`] : []),
@@ -69,7 +70,7 @@ export function buildArchivedTopicSummary(
   let summary = rawParts.join('\n').trim().slice(0, 780) || topic;
   const historyIds = dedupeCapped([
     ...(compaction?.referencedHistoryIds ?? []),
-    ...conversation.history.map(turn => turn.historyId ?? '').filter(Boolean),
+    ...history.map(turn => turn.historyId ?? '').filter(Boolean),
   ], 16, 40);
   const id = stableId('s-', scope, JSON.stringify([reason, now, historyIds, topic, createHash('sha256').update(summary).digest('hex').slice(0, 12)]));
   let draft: SessionSummary = {

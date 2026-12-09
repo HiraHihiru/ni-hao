@@ -101,7 +101,7 @@ export const agentActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('read-url'), url: z.string().min(1).max(2048), offset: z.number().int().min(0).max(48000).optional(), focus: z.string().trim().min(1).max(200).optional() }).strict(),
   z.object({ kind: z.literal('self-info'), topic: z.enum(['runtime', 'preferences', 'capabilities']) }).strict(),
   z.object({ kind: z.literal('source-list') }).strict(),
-  z.object({ kind: z.literal('recent-group-context'), minutes: z.number().int().min(1).max(30).optional(), limit: z.number().int().min(1).max(20).optional() }).strict(),
+  z.object({ kind: z.literal('recent-group-context'), minutes: z.number().int().min(1).max(1440).optional(), limit: z.number().int().min(1).max(20).optional(), cursor: z.string().regex(/^\d{1,16}:\d{1,16}$/u).optional() }).strict(),
   managePreferenceSchema,
   z.object({ kind: z.literal('invalid') }),
 ]);

@@ -239,6 +239,7 @@ export class SessionMemory {
       const key = scopeKey(scope);
       const existing = this.db.prepare('SELECT rowid,state,question FROM history_entries WHERE scope=? AND operation_id=?').get(key, question.key);
       if (!existing || String(existing.state).startsWith('confirmed-')) return;
+      if (reply?.ephemeral) { this.db.prepare('DELETE FROM memory_fts WHERE rowid=?').run(existing.rowid!); this.db.prepare('DELETE FROM history_entries WHERE rowid=?').run(existing.rowid!); return; }
       this.db.prepare('UPDATE history_entries SET state=?,reply=?,confirmed_at=?,reply_message_id=?,evidence_ids=? WHERE scope=? AND operation_id=?').run(state, reply?.text ?? null, reply ? now : null, reply?.messageId ?? null, JSON.stringify(reply?.evidenceIds ?? []), key, question.key);
       this.db.prepare('DELETE FROM memory_fts WHERE rowid=?').run(existing.rowid!);
       this.db.prepare('INSERT INTO memory_fts(rowid,tokens) VALUES(?,?)').run(existing.rowid!, searchTerms(`${existing.question}\n${reply?.text ?? ''}`).join(' '));

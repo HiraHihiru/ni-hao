@@ -11,6 +11,8 @@ import {
   parseAccessConfig,
   parseChannelClearance,
   parseIdentitySet,
+  parseRecentGroupMaxMinutes,
+  parseRecentGroupTaintMode,
   parseSourceVisibility,
   resolveUserRole,
 } from '../src/boundary/access.ts';
@@ -76,17 +78,26 @@ test('access config parses allowlists and ignores QQ sender.role', () => {
     QQBOT_ADMIN_IDS: '1001, 1002',
     QQBOT_TRUSTED_IDS: '2001;2002',
     QQBOT_CHANNEL_CLEARANCE: 'public',
+    QQBOT_RECENT_GROUP_MAX_MINUTES: '360',
+    QQBOT_RECENT_GROUP_TAINT: 'strict',
   });
   assert.equal(resolveUserRole('1001', config), 'admin');
   assert.equal(resolveUserRole('2002', config), 'trusted');
   assert.equal(resolveUserRole('9999', config), 'member');
   assert.equal(resolveUserRole(undefined, config), 'member');
   assert.equal(config.channelClearance, 'public');
+  assert.equal(config.recentGroupMaxMinutes, 360);
+  assert.equal(config.recentGroupTaintMode, 'strict');
   assert.equal(parseChannelClearance(undefined), 'private');
+  assert.equal(parseRecentGroupMaxMinutes(undefined), 120);
+  assert.equal(parseRecentGroupTaintMode(undefined), 'balanced');
   assert.equal(parseSourceVisibility('public'), 'public');
   assert.deepEqual([...parseIdentitySet(' 11, 22 ')], ['11', '22']);
   assert.throws(() => parseIdentitySet('11,admin'));
   assert.throws(() => parseChannelClearance('internal'));
+  assert.throws(() => parseRecentGroupMaxMinutes('0'));
+  assert.throws(() => parseRecentGroupMaxMinutes('1441'));
+  assert.throws(() => parseRecentGroupTaintMode('open'));
   assert.throws(() => parseSourceVisibility('secret'));
 });
 
@@ -310,6 +321,7 @@ test('group_messages logs non-bot chat, enforces 30d TTL, and recent_group_conte
     groups: new Set([group]),
     selfId: '42',
     now: () => now,
+    access: { recentGroupMaxMinutes: 30, recentGroupTaintMode: 'strict' },
     supplement: {
       async retrieve(_q, proposedQuery) {
         supplementCalls.push(proposedQuery ?? '');
@@ -366,4 +378,141 @@ test('group_messages logs non-bot chat, enforces 30d TTL, and recent_group_conte
   // Old 31-day message was pruned from DB; recentContext excludes currentMessageId='5'
   assert.equal(store.groupMessages.recentContext(group, '5', '7', now, { minutes: 30, limit: 20 }).length, 2);
   assert.equal(store.groupMessages.recentContext(group, '999', '7', now - 31 * 24 * 60 * 60 * 1000, { minutes: 30, limit: 20 }).length, 0);
+});
+
+test('recent_group_context supports 2-page cursor pagination, balanced taint, and stays in short session without entering 30d history', async t => {
+  const { store } = storeFixture(t);
+  store.importSource(group, {
+    key: 'priv-kb',
+    title: '内部保密文档',
+    text: '内部研发代号 omega_internal_codename 仅供内部。',
+    kind: 'local',
+    visibility: 'private',
+  });
+
+  let now = baseNow;
+  const sent: string[] = [];
+  const supplementQueries: string[] = [];
+  let page1Cursor: string | undefined;
+  let page2Payload: { page: number; count: number; hasMore: boolean; messages: Array<{ speaker: string; text: string }> } | undefined;
+  let sawShortSessionHistoryOnFollowup = false;
+  let blockedSecretFeedback = false;
+  let blockedBadCursorFeedback = false;
+  let blockedThirdPageFeedback = false;
+
+  const app = new Assistant({
+    store,
+    groups: new Set([group]),
+    selfId: '42',
+    now: () => now,
+    supplement: {
+      async retrieve(_q, proposedQuery) {
+        supplementQueries.push(proposedQuery ?? '');
+        return {
+          kind: 'evidence',
+          evidence: [{
+            id: 'web-nginx',
+            title: 'Nginx 504 Guide',
+            locator: 'Section 1',
+            text: 'Nginx 504 表示上游网关超时。',
+            kind: 'web',
+            url: 'https://example.com/nginx-504',
+          }],
+        };
+      },
+    },
+    transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: `b-${sent.length}` }; } },
+    model: scriptedAgent(({ step, evidence, context }) => {
+      if (context.feedback?.message.includes('敏感凭据')) blockedSecretFeedback = true;
+      if (context.feedback?.message.includes('必须传入上一次返回的 nextCursor')) blockedBadCursorFeedback = true;
+      if (context.feedback?.message.includes('最多读取 2 页')) blockedThirdPageFeedback = true;
+
+      if (sent.length === 0) {
+        if (step === 1) return { kind: 'recent-group-context' };
+        if (step === 2) {
+          const p1 = JSON.parse(context.feedback!.message) as { hasMore: boolean; nextCursor?: string };
+          assert.equal(p1.hasMore, true);
+          page1Cursor = p1.nextCursor;
+          // Missing cursor on 2nd call -> denied
+          return { kind: 'recent-group-context' };
+        }
+        if (step === 3) {
+          // Valid cursor -> fetches remaining older page without overlap
+          return { kind: 'recent-group-context', cursor: page1Cursor };
+        }
+        if (step === 4) {
+          page2Payload = JSON.parse(context.feedback!.message) as typeof page2Payload;
+          // 3rd call -> blocked by 2-page budget
+          return { kind: 'recent-group-context', cursor: page1Cursor };
+        }
+        if (step === 5) {
+          // Attempt to leak API key from recent_group_context -> blocked by sensitiveSources
+          return { kind: 'search', query: 'nginx sk-groupsecret123456' };
+        }
+        if (step === 6) {
+          // Sanitized generic tech term from recent_group_context -> allowed in balanced mode
+          return { kind: 'search', query: 'nginx 504 gateway timeout' };
+        }
+        return { kind: 'answered', text: '刚才大家讨论的 Nginx 504 属于上游网关超时。', evidenceIds: evidence.map(e => e.id) };
+      }
+
+      // Second user turn within 2h short session: sees prior ephemeral reply in short-session replies
+      sawShortSessionHistoryOnFollowup = Boolean(context.replies?.some(r => r.text.includes('Nginx 504')));
+      return { kind: 'contextual', basis: 'user-text', text: '收到，已承接刚才的短会话上下文。' };
+    }),
+  });
+
+  // 3 hours ago -> outside default 120m window
+  now = baseNow - 180 * 60 * 1000;
+  await app.handle(chatEvent(10, '三小时前的超窗消息', 2001));
+
+  // 25 messages within last 90 minutes (45m–90m old included in default 120m window)
+  for (let i = 1; i <= 25; i++) {
+    now = baseNow - (90 - i * 2) * 60 * 1000;
+    const sender = i % 2 === 1 ? 2001 : 2002;
+    const text = i === 1
+      ? '最早的一条：nginx 504 报错且密钥 sk-groupsecret123456'
+      : `近期群聊消息编号 ${i}`;
+    await app.handle(chatEvent(100 + i, text, sender));
+  }
+
+  // Turn 1: uses 2-page recent_group_context + balanced public_search
+  now = baseNow;
+  await app.handle(mentionEvent(501, '刚才大家聊的报错官方怎么解释？', 7));
+
+  assert.ok(page1Cursor);
+  assert.ok(page2Payload);
+  assert.equal(page2Payload.page, 2);
+  assert.equal(page2Payload.count, 5);
+  assert.equal(page2Payload.hasMore, false);
+  // Speaker alias consistency across pages (sender 2001 and 2002 keep stable 群友A / 群友B labels)
+  const page2Speakers = new Set(page2Payload.messages.map(m => m.speaker));
+  assert.deepEqual([...page2Speakers].sort(), ['群友A', '群友B']);
+  assert.ok(page2Payload.messages.some(m => m.text.includes('最早的一条')));
+  assert.equal(page2Payload.messages.some(m => m.text.includes('三小时前')), false);
+  assert.equal(blockedBadCursorFeedback, true);
+  assert.equal(blockedThirdPageFeedback, true);
+  assert.equal(blockedSecretFeedback, true);
+  assert.deepEqual(supplementQueries, ['nginx 504 gateway timeout']);
+
+  // Turn 2: follow-up within 2h still sees the ephemeral reply in short session
+  now = baseNow + 60_000;
+  await app.handle(mentionEvent(502, '那具体怎么调超时参数？', 7));
+  assert.equal(sawShortSessionHistoryOnFollowup, true);
+
+  // Verify Turn 1 never entered 30-day long-term history (search OR /历史 list)
+  const memScope = { selfId: '42', group, senderId: '7' };
+  const searchHits = store.memory.search(memScope, 'Nginx 504', { limit: 4 }, now + 1000);
+  assert.equal(searchHits.length, 0);
+  const listed = store.memory.listHistory(memScope, { after: 0, before: now + 10_000 }, now + 1000);
+  assert.equal(listed.kind, 'page');
+  if (listed.kind === 'page') {
+    assert.equal(listed.items.some(item => item.messageId === '501'), false);
+  }
+
+  // Trigger /新话题 archive and verify ephemeral group-chat turn is excluded from archived topic summaries
+  now = baseNow + 120_000;
+  await app.handle(mentionEvent(503, '/新话题', 7));
+  const archived = store.memory.searchArchivedTopics(memScope, 'Nginx 504', { limit: 4 }, now + 1000);
+  assert.equal(archived.some(topic => topic.summary.includes('Nginx 504')), false);
 });

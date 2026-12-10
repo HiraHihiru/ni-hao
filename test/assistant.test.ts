@@ -361,7 +361,7 @@ test('clarify text is preserved, transient search flags reset on clean hit, and 
   let readCalls = 0;
   const fRead = fixture({
     act: (_q, e, step) => {
-      if (step <= 4) return { kind: 'read-url', url, offset: step * 100 };
+      if (step <= SEARCH_BUDGET.urlReads) return { kind: 'read-url', url, offset: step * 100 };
       return { kind: 'answered', text: '已读取完毕。', evidenceIds: e.map(i => i.id) };
     },
     urlReader: {
@@ -374,7 +374,7 @@ test('clarify text is preserved, transient search flags reset on clean hit, and 
   });
   try {
     await fRead.app.handle(event(`查看 ${url}`));
-    assert.equal(readCalls, 4);
+    assert.equal(readCalls, SEARCH_BUDGET.urlReads);
     assert.match(fRead.sent[0]!, /^已读取完毕。/u);
   } finally { fRead.store.close(); }
 });

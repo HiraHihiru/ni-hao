@@ -5,6 +5,8 @@ import type { GroupScope } from '../agent/domain.ts';
 import type { SourceVisibility } from '../boundary/access.ts';
 import { KnowledgeStore } from './store.ts';
 
+export class ScannedPdfError extends Error {}
+
 const MAX_PDF_BYTES = 16 * 1024 * 1024;
 const MAX_PDF_PAGES = 200;
 const MIN_TOTAL_CHARS = 20;
@@ -27,21 +29,14 @@ function normalizePageText(value: string): string {
     .trim();
 }
 
-export async function importPdf(
-  store: KnowledgeStore,
-  group: GroupScope,
+export async function extractPdfMarkdownFromBytes(
+  bytes: Uint8Array,
   filename: string,
-  options?: { visibility?: SourceVisibility },
-) {
-  if (extname(filename).toLowerCase() !== '.pdf') {
-    throw new Error('Unsupported document format. Use a .pdf file');
-  }
-  const size = statSync(filename).size;
-  if (size <= 0 || size > MAX_PDF_BYTES) {
+): Promise<{ title: string; markdown: string }> {
+  if (bytes.byteLength <= 0 || bytes.byteLength > MAX_PDF_BYTES) {
     throw new Error('PDF file is empty or exceeds 16 MiB limit');
   }
-  const bytes = readFileSync(filename);
-  if (bytes.byteLength < 5 || bytes.subarray(0, 5).toString('ascii') !== '%PDF-') {
+  if (bytes.byteLength < 5 || Buffer.from(bytes.subarray(0, 5)).toString('ascii') !== '%PDF-') {
     throw new Error('Invalid PDF file header');
   }
 
@@ -85,25 +80,42 @@ export async function importPdf(
       || (totalNonSpace / totalPages < MIN_AVG_PAGE_CHARS && sparsePages / totalPages > 0.5)
       || garbleCount / totalNonSpace > MAX_GARBLE_RATIO
     ) {
-      throw new Error('PDF appears to be scanned or has insufficient extractable text; convert to Markdown with Docling or MinerU before importing');
+      throw new ScannedPdfError('PDF appears to be scanned or has insufficient extractable text; convert to Markdown with Docling or MinerU before importing');
     }
 
     const markdown = sections.join('\n\n');
     if (markdown.length > 4 * 1024 * 1024) {
       throw new Error('Extracted PDF text exceeds 4 MiB limit');
     }
-    const title = sanitizeTitle(filename, metaTitle);
-    return store.importSource(group, {
-      key: `pdf:${resolve(filename)}`,
-      title,
-      text: markdown,
-      kind: 'local',
-      visibility: options?.visibility ?? 'private',
-      sourceType: 'pdf',
-    });
+    return { title: sanitizeTitle(filename, metaTitle), markdown };
   } finally {
     const cleanup = pdf as unknown as { destroy?: () => Promise<void>; cleanup?: () => Promise<void> };
     if (typeof cleanup.destroy === 'function') await cleanup.destroy();
     else if (typeof cleanup.cleanup === 'function') await cleanup.cleanup();
   }
+}
+
+export async function importPdf(
+  store: KnowledgeStore,
+  group: GroupScope,
+  filename: string,
+  options?: { visibility?: SourceVisibility },
+) {
+  if (extname(filename).toLowerCase() !== '.pdf') {
+    throw new Error('Unsupported document format. Use a .pdf file');
+  }
+  const size = statSync(filename).size;
+  if (size <= 0 || size > MAX_PDF_BYTES) {
+    throw new Error('PDF file is empty or exceeds 16 MiB limit');
+  }
+  const bytes = new Uint8Array(readFileSync(filename));
+  const { title, markdown } = await extractPdfMarkdownFromBytes(bytes, filename);
+  return store.importSource(group, {
+    key: `pdf:${resolve(filename)}`,
+    title,
+    text: markdown,
+    kind: 'local',
+    visibility: options?.visibility ?? 'private',
+    sourceType: 'pdf',
+  });
 }

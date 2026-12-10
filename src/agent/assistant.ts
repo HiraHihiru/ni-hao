@@ -6,7 +6,7 @@ import { agentActionSchema } from '../model/model-schema.ts';
 import { boundedConversation, conversationKey, confirmedConversation } from '../memory/conversation.ts';
 import type { AgentAction, AnswerModel, GroupScope, MediaPort, Question, Supplement, TraceEvent, Transport, TurnResult } from './domain.ts';
 import { KnowledgeStore } from '../knowledge/store.ts';
-import { resolveUserRole, type AccessConfig } from '../boundary/access.ts';
+import { resolveGroupAccess, resolveUserRole, type AccessConfig } from '../boundary/access.ts';
 import { parseGroupEvent, parseGroupMessageLog } from '../onebot/onebot.ts';
 import { historyEntryId, memoryScope, memorySnapshotSchema } from '../memory/memory.ts';
 import { modelUsageContext } from '../model/model-usage.ts';
@@ -22,10 +22,12 @@ import { requestedUrls } from '../boundary/urls.ts';
 import { buildNextRecentEvidence, conversationReplies, publicCapabilities, resolveCommandIngress } from './task-context.ts';
 import { assertTurnCurrent, cancellable, createTurnState, describeUrlReadFailure, publicDeniedNotice, publicFailureNotice, recordFailureNotice, type TurnState, type TurnTraceFn } from './turn-state.ts';
 import { executeToolAction } from './turn-tools.ts';
+import { prepareTurnGroupFiles } from './turn-doc-tools.ts';
 import { isAgentToolAction, recordAssistantGroupReply } from './turn-group-context.ts';
 import { resolveTurnMedia } from './turn-media.ts';
 import { classifyAndRecordGap } from './turn-gap.ts';
 import { executeTerminalAction, runSinglePassTurn } from './turn-terminals.ts';
+import { TurnRateLimiter, type RateLimitWindow } from './rate-limit.ts';
 
 interface AssistantOptions {
   store: KnowledgeStore;
@@ -36,12 +38,13 @@ interface AssistantOptions {
   publicWeb?: 'allowed' | 'forbidden';
   supplement?: Supplement;
   turnTimeoutMs?: number;
-  urlReader?: Pick<UrlReader, 'read'>;
+  urlReader?: Pick<UrlReader, 'read'> & { seedPage?: UrlReader['seedPage'] };
   now?: () => number;
   timeZone?: string;
   access?: AccessConfig;
   media?: MediaPort;
-  rateLimit?: { maxRequests: number; windowMs: number };
+  rateLimit?: RateLimitWindow;
+  groupRateLimit?: RateLimitWindow;
 }
 
 function createTraceFn(store: KnowledgeStore, questionKey: string): TurnTraceFn {
@@ -184,7 +187,7 @@ async function deliverReply(state: TurnState, transport: Transport, clockNow: ()
     if (result.kind === 'confirmed') {
       state.trace('send', 'confirmed', sendStarted, [], undefined, undefined, result.diagnostic);
       const recentEvidence = state.semantic ? buildNextRecentEvidence({ previous: state.conversation.recentEvidence, evidence: state.evidence, usedEvidenceIds: state.usedEvidenceIds, urlSnapshots: state.urlCoverage.readSnapshots(), turnTainted: state.turnTainted, publicWebForbidden: state.publicWebForbidden, now: commitTime }) : state.conversation.recentEvidence;
-      const ephemeralGroupTurn = state.recentGroupContextFetched;
+      const ephemeralGroupTurn = state.recentGroupContextFetched || state.groupFileReadCount > 0;
       const nextConversation = historyReply
         ? boundedConversation({
             history: state.conversation.history,
@@ -226,26 +229,19 @@ async function deliverReply(state: TurnState, transport: Transport, clockNow: ()
 export class Assistant {
   private options: AssistantOptions;
   private sessions = new Map<string, Promise<TurnResult>>();
-  private senderWindows = new Map<string, number[]>();
+  private rateLimiter: TurnRateLimiter;
   private compaction = new CompactionRunner();
 
-  constructor(options: AssistantOptions) { this.options = options; }
+  constructor(options: AssistantOptions) {
+    this.options = options;
+    this.rateLimiter = new TurnRateLimiter({
+      selfId: options.selfId,
+      senderLimit: options.rateLimit,
+      groupLimit: options.groupRateLimit,
+    });
+  }
   drainBackground(): Promise<void> { return this.compaction.drain(); }
   private clockNow(): number { return this.options.now?.() ?? Date.now(); }
-
-  private allowSender(question: Question, now: number): boolean {
-    const limit = this.options.rateLimit;
-    if (!limit || !question.senderId) return true;
-    if (limit.maxRequests <= 0 || limit.windowMs <= 0) return false;
-    const key = `${this.options.selfId}:${question.group}:${question.senderId}`;
-    const cutoff = now - limit.windowMs;
-    const recent = (this.senderWindows.get(key) ?? []).filter(ts => ts > cutoff);
-    if (recent.length >= limit.maxRequests) { this.senderWindows.set(key, recent); return false; }
-    recent.push(now);
-    this.senderWindows.set(key, recent);
-    if (this.senderWindows.size > 1024) { const oldest = this.senderWindows.keys().next().value; if (oldest !== undefined) this.senderWindows.delete(oldest); }
-    return true;
-  }
 
   async handle(raw: unknown, signal?: AbortSignal): Promise<TurnResult> {
     if (signal?.aborted) return { kind: 'ignored' };
@@ -253,7 +249,7 @@ export class Assistant {
     try { const logEntry = parseGroupMessageLog(raw, this.options.groups, this.options.selfId); if (logEntry) this.options.store.groupMessages.record(logEntry, claimedAt); } catch {}
     const question = parseGroupEvent(raw, this.options.groups, this.options.selfId);
     if (!question) return { kind: 'ignored' };
-    if (!this.allowSender(question, claimedAt)) return { kind: 'ignored' };
+    if (!this.rateLimiter.allow(question, claimedAt)) return { kind: 'ignored' };
     if (!this.options.store.claim(question, claimedAt)) return { kind: 'duplicate' };
     return this.enqueue(question, signal, 'incoming');
   }
@@ -338,26 +334,22 @@ export class Assistant {
     const mediaRes = !ingress.commandHandled
       ? await resolveTurnMedia({ question, media: this.options.media, supportsVision, signal: deadlineSignal })
       : { images: [] };
-    const recentGroupActivity = !ingress.commandHandled ? store.groupMessages.recentActivity(question.group, question.messageId, question.senderId, memoryNow, { after: previousTurnAt, maxMinutes: this.options.access?.recentGroupMaxMinutes }) : undefined;
-    const promptTurn = model.promptIdentity && model.act ? new PromptTurn({ format: model.promptIdentity, revision: ingress.memoryRevision, key: question.key, question: resolvedConversation.localQuestion, preferences: ingress.preferences, conversation, ...(archiveHint ? { archiveHint } : {}), ...(mediaRes.replyContext ? { replyContext: mediaRes.replyContext } : {}), ...(mediaRes.images.length ? { imageCount: mediaRes.images.length } : {}), ...(mediaRes.warnings?.length ? { mediaWarnings: mediaRes.warnings } : {}) }) : undefined;
+    const groupAccess = resolveGroupAccess(question.group, this.options.access);
+    const recentGroupActivity = !ingress.commandHandled ? store.groupMessages.recentActivity(question.group, question.messageId, question.senderId, memoryNow, { after: previousTurnAt, maxMinutes: groupAccess.recentGroupMaxMinutes }) : undefined;
+    const filePrep = !ingress.commandHandled ? prepareTurnGroupFiles(question.files, mediaRes.replyContext, mediaRes.replyFiles) : undefined;
+    const replyContext = filePrep?.replyContext ?? mediaRes.replyContext;
+    const promptTurn = model.promptIdentity && model.act ? new PromptTurn({ format: model.promptIdentity, revision: ingress.memoryRevision, key: question.key, question: resolvedConversation.localQuestion, preferences: ingress.preferences, conversation, ...(archiveHint ? { archiveHint } : {}), ...(replyContext ? { replyContext } : {}), ...(filePrep?.questionFileRefs.length ? { files: filePrep.questionFileRefs } : {}), ...(mediaRes.images.length ? { imageCount: mediaRes.images.length } : {}), ...(mediaRes.warnings?.length ? { mediaWarnings: mediaRes.warnings } : {}) }) : undefined;
     const state = createTurnState({
-      selfId: this.options.selfId, store, supplement, urlReader: this.options.urlReader, timeZone: this.options.timeZone,
-      optionsPublicWeb: this.options.publicWeb, webDirectivePublicWeb: webDirective?.publicWeb, question, effectiveText,
+      selfId: this.options.selfId, store, supplement, media: this.options.media, urlReader: this.options.urlReader, timeZone: this.options.timeZone,
+      optionsPublicWeb: groupAccess.publicWeb ?? this.options.publicWeb, webDirectivePublicWeb: webDirective?.publicWeb, question, effectiveText,
       localQuestion: resolvedConversation.localQuestion, publicOrigin: resolvedConversation.publicOrigin, scope, conversation,
       resolvedConversation, preferences: ingress.preferences, memoryRevision: ingress.memoryRevision, memoryNow, signal, deadlineSignal,
       initialText: mediaRes.fatal ? mediaRes.notice! : ingress.commandText ?? '现有证据不足以支持可靠答案，暂时不知道。',
       urls: requestedUrls(effectiveText), replies: conversationReplies(question.key, conversation),
       self: model.publicInfo ? { ...model.publicInfo, capabilities: publicCapabilities(Boolean(supplement), supportsVision) } : undefined,
-      userRole: resolveUserRole(question.senderId, this.options.access),
-      channelClearance: this.options.access?.channelClearance ?? 'private',
-      recentGroupMaxMinutes: this.options.access?.recentGroupMaxMinutes,
-      recentGroupTaintMode: this.options.access?.recentGroupTaintMode,
-      recentGroupActivity,
-      supportsVision,
-      replyContext: mediaRes.replyContext,
-      images: mediaRes.images,
-      previousTurnAt,
-      trace: createTraceFn(store, question.key),
+      userRole: resolveUserRole(question.senderId, this.options.access), channelClearance: groupAccess.channelClearance,
+      recentGroupMaxMinutes: groupAccess.recentGroupMaxMinutes, recentGroupTaintMode: groupAccess.recentGroupTaintMode,
+      recentGroupActivity, supportsVision, replyContext, images: mediaRes.images, groupFiles: filePrep?.groupFiles, previousTurnAt, trace: createTraceFn(store, question.key),
     });
     try {
       if (ingress.commandHandled) outcome({ semantic: ingress.commandFailed ? 'failed' : 'chat', delivery: 'not-attempted', reason: ingress.commandFailed ? 'retrieval-error' : 'complete' });

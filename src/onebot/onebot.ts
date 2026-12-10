@@ -1,6 +1,7 @@
+import { basename } from 'node:path';
 import { extractSenderDisplayName, sanitizeGroupDisplayName } from '../boundary/display-name.ts';
 import { groupScope } from '../agent/domain.ts';
-import type { GroupScope, IncomingImageRef, Question } from '../agent/domain.ts';
+import type { GroupScope, IncomingFileRef, IncomingImageRef, Question } from '../agent/domain.ts';
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -12,6 +13,19 @@ function identity(value: unknown): string | null {
   return null;
 }
 
+function parseNonNegInt(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return value;
+  if (typeof value === 'string' && /^\d{1,16}$/u.test(value.trim())) return Number(value.trim());
+  return undefined;
+}
+
+function sanitizeFileName(raw: unknown): string {
+  if (typeof raw !== 'string') return 'file';
+  const stripped = raw.replace(/[\r\n\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/gu, '').trim();
+  const base = basename(stripped.replace(/\\/gu, '/')).trim();
+  return (base || 'file').slice(0, 160);
+}
+
 function parseImageRef(data: Record<string, unknown>): IncomingImageRef | undefined {
   const file = typeof data.file === 'string' && data.file.trim() && data.file.trim().length <= 512 ? data.file.trim() : undefined;
   const url = typeof data.url === 'string' && data.url.trim() && data.url.trim().length <= 2048 ? data.url.trim() : undefined;
@@ -19,19 +33,43 @@ function parseImageRef(data: Record<string, unknown>): IncomingImageRef | undefi
   return { ...(file ? { file } : {}), ...(url ? { url } : {}) };
 }
 
-export function parseMessageSegments(segments: unknown): { text: string; images: IncomingImageRef[] } {
-  if (!Array.isArray(segments)) return { text: '', images: [] };
+function parseFileRef(data: Record<string, unknown>): IncomingFileRef | undefined {
+  const rawFileId = typeof data.file_id === 'string' ? data.file_id.trim()
+    : typeof data.id === 'string' ? data.id.trim()
+      : typeof data.file === 'string' ? data.file.trim() : '';
+  if (!rawFileId || rawFileId.length > 512) return undefined;
+  const name = sanitizeFileName(data.file_name ?? data.name ?? data.file ?? rawFileId);
+  const size = parseNonNegInt(data.file_size ?? data.size);
+  const busid = parseNonNegInt(data.busid);
+  const url = typeof data.url === 'string' && data.url.trim().length > 0 && data.url.trim().length <= 2048 ? data.url.trim() : undefined;
+  const file = typeof data.file === 'string' && data.file.trim().length > 0 && data.file.trim().length <= 512 ? data.file.trim() : undefined;
+  return {
+    fileId: rawFileId,
+    name,
+    ...(size !== undefined ? { size } : {}),
+    ...(busid !== undefined ? { busid } : {}),
+    ...(url ? { url } : {}),
+    ...(file ? { file } : {}),
+  };
+}
+
+export function parseMessageSegments(segments: unknown): { text: string; images: IncomingImageRef[]; files: IncomingFileRef[] } {
+  if (!Array.isArray(segments)) return { text: '', images: [], files: [] };
   const parts: string[] = [];
   const images: IncomingImageRef[] = [];
+  const files: IncomingFileRef[] = [];
   for (const segment of segments) {
     if (!record(segment) || !record(segment.data)) continue;
     if (segment.type === 'text' && typeof segment.data.text === 'string') parts.push(segment.data.text);
     else if (segment.type === 'image' && images.length < 2) {
       const ref = parseImageRef(segment.data);
       if (ref) images.push(ref);
+    } else if (segment.type === 'file' && files.length < 2) {
+      const ref = parseFileRef(segment.data);
+      if (ref) files.push(ref);
     }
   }
-  return { text: parts.join('').trim(), images };
+  return { text: parts.join('').trim(), images, files };
 }
 
 export interface GroupMessageRecord {
@@ -42,10 +80,29 @@ export interface GroupMessageRecord {
   readonly replyToId?: string;
   readonly text: string;
   readonly mediaSummary?: string;
+  readonly file?: IncomingFileRef;
 }
 
 export function parseGroupMessageLog(raw: unknown, allowed: ReadonlySet<GroupScope>, selfId: string): GroupMessageRecord | null {
-  if (!record(raw) || raw.post_type !== 'message' || raw.message_type !== 'group') return null;
+  if (!record(raw)) return null;
+  if (raw.post_type === 'notice' && raw.notice_type === 'group_upload') {
+    const groupId = identity(raw.group_id);
+    const senderId = identity(raw.user_id);
+    if (!groupId || !senderId || identity(raw.self_id) !== selfId || senderId === selfId) return null;
+    const group = groupScope(groupId);
+    if (!allowed.has(group) || !record(raw.file)) return null;
+    const file = parseFileRef(raw.file);
+    if (!file) return null;
+    return {
+      group,
+      messageId: `upload:${file.fileId.slice(0, 120)}`,
+      senderId,
+      text: '',
+      mediaSummary: `[文件: ${file.name}]`.slice(0, 80),
+      file,
+    };
+  }
+  if (raw.post_type !== 'message' || raw.message_type !== 'group') return null;
   const groupId = identity(raw.group_id);
   const messageId = identity(raw.message_id);
   const senderId = identity(raw.user_id);
@@ -56,6 +113,7 @@ export function parseGroupMessageLog(raw: unknown, allowed: ReadonlySet<GroupSco
   const parts: string[] = [];
   let replyToId: string | undefined;
   let imageCount = 0;
+  let firstFile: IncomingFileRef | undefined;
   for (const segment of raw.message) {
     if (!record(segment) || !record(segment.data)) continue;
     if (segment.type === 'text' && typeof segment.data.text === 'string') {
@@ -77,10 +135,15 @@ export function parseGroupMessageLog(raw: unknown, allowed: ReadonlySet<GroupSco
       replyToId = identity(segment.data.id) ?? undefined;
     } else if (segment.type === 'image') {
       imageCount++;
+    } else if (segment.type === 'file' && !firstFile) {
+      firstFile = parseFileRef(segment.data);
     }
   }
   const text = parts.join('').replace(/[ \t]+/gu, ' ').trim().slice(0, 2000);
-  const mediaSummary = imageCount > 0 ? `[图片x${imageCount}]` : undefined;
+  const mediaParts: string[] = [];
+  if (imageCount > 0) mediaParts.push(`[图片x${imageCount}]`);
+  if (firstFile) mediaParts.push(`[文件: ${firstFile.name}]`);
+  const mediaSummary = mediaParts.length ? mediaParts.join(' ').slice(0, 80) : undefined;
   if (!text && !mediaSummary) return null;
   return {
     group,
@@ -90,6 +153,7 @@ export function parseGroupMessageLog(raw: unknown, allowed: ReadonlySet<GroupSco
     ...(replyToId ? { replyToId } : {}),
     text,
     ...(mediaSummary ? { mediaSummary } : {}),
+    ...(firstFile ? { file: firstFile } : {}),
   };
 }
 
@@ -105,6 +169,7 @@ export function parseGroupEvent(raw: unknown, allowed: ReadonlySet<GroupScope>, 
   let replyToId: string | undefined;
   const parts: string[] = [];
   const images: IncomingImageRef[] = [];
+  const files: IncomingFileRef[] = [];
   for (const segment of raw.message) {
     if (!record(segment) || !record(segment.data)) continue;
     if (segment.type === 'at' && identity(segment.data.qq) === selfId) addressed = true;
@@ -113,12 +178,15 @@ export function parseGroupEvent(raw: unknown, allowed: ReadonlySet<GroupScope>, 
     else if (segment.type === 'image' && images.length < 2) {
       const ref = parseImageRef(segment.data);
       if (ref) images.push(ref);
+    } else if (segment.type === 'file' && files.length < 2) {
+      const ref = parseFileRef(segment.data);
+      if (ref) files.push(ref);
     }
   }
   const rawText = parts.join('').trim();
   if (!addressed || rawText.length > 4000) return null;
-  if (!rawText && images.length === 0 && !replyToId) return null;
-  const text = rawText || (images.length > 0 ? '[图片]' : '[引用消息]');
+  if (!rawText && images.length === 0 && files.length === 0 && !replyToId) return null;
+  const text = rawText || (files.length > 0 ? '[文件]' : images.length > 0 ? '[图片]' : '[引用消息]');
   return {
     key: `${selfId}:${groupId}:${messageId}`,
     group,
@@ -128,5 +196,6 @@ export function parseGroupEvent(raw: unknown, allowed: ReadonlySet<GroupScope>, 
     ...(rawText ? {} : { hasUserText: false }),
     ...(replyToId ? { replyToId } : {}),
     ...(images.length ? { images } : {}),
+    ...(files.length ? { files } : {}),
   };
 }

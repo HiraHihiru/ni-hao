@@ -215,6 +215,7 @@ export class KnowledgeStore {
       if (!Number.isSafeInteger(value.pid) || (value.pid ?? 0) < 1 || typeof value.instanceId !== 'string' || !value.instanceId || typeof value.databasePathHash !== 'string' || !/^[a-f0-9]{64}$/.test(value.databasePathHash) || !Number.isFinite(value.startedAt) || !Number.isFinite(value.heartbeatAt) || !['connecting', 'connected', 'disconnected', 'unknown'].includes(value.connection ?? '') || !['starting', 'ready', 'stopping'].includes(value.lifecycle ?? '')) return undefined;
       if (value.processIdentity != null && (typeof value.processIdentity !== 'string' || value.processIdentity.length > 150)) return undefined;
       if (value.managedStartupId !== undefined && (typeof value.managedStartupId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value.managedStartupId))) return undefined;
+      if (value.groups !== undefined && (!Array.isArray(value.groups) || value.groups.length === 0 || value.groups.length > 32 || value.groups.some(g => typeof g !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(g)))) return undefined;
       return { ...value, processIdentity: value.processIdentity ?? null } as RuntimeDiagnosticSnapshot;
     } catch { return undefined; }
   }

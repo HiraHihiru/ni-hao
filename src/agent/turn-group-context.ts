@@ -1,8 +1,8 @@
 import { captureRetrieve } from '../ops/turn-capture.ts';
 import { requestedUrls } from '../boundary/urls.ts';
-import { RECENT_GROUP_DEFAULT_LIMIT } from '../memory/group-messages.ts';
 import type { UrlReadEvidence } from '../knowledge/url-reader.ts';
 import type { AgentAction, AgentToolAction } from './domain.ts';
+import { registerGroupFile } from './turn-doc-tools.ts';
 import type { TurnState } from './turn-state.ts';
 
 const RECENT_GROUP_MAX_CALLS = 2;
@@ -11,6 +11,7 @@ export function isAgentToolAction(action: AgentAction): action is AgentToolActio
   return action.kind === 'self-info'
     || action.kind === 'source-list'
     || action.kind === 'read-url'
+    || action.kind === 'read-group-file'
     || action.kind === 'local-search'
     || action.kind === 'history-read'
     || action.kind === 'history-search'
@@ -45,7 +46,6 @@ export function runRecentGroupContext(
     }
   }
 
-  const limit = action.limit ?? RECENT_GROUP_DEFAULT_LIMIT;
   const page = captureRetrieve(
     {
       target: 'recent-group-context',
@@ -62,9 +62,10 @@ export function runRecentGroupContext(
       {
         minutes: action.minutes,
         maxMinutes: state.recentGroupMaxMinutes,
-        limit,
+        limit: action.limit,
         cursor: action.cursor,
         aliases: state.recentGroupAliases,
+        registerFile: ref => registerGroupFile(state.groupFiles, ref),
       },
     ),
   );

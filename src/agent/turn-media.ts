@@ -1,10 +1,11 @@
-import type { IncomingImageRef, MediaPort, Question, ResolvedImage, ResolvedReplyContext } from './domain.ts';
+import type { IncomingFileRef, IncomingImageRef, MediaPort, Question, ResolvedImage, ResolvedReplyContext } from './domain.ts';
 
 const MAX_TURN_IMAGES = 2;
 
 export interface TurnMediaResolution {
   readonly replyContext?: ResolvedReplyContext;
   readonly images: readonly ResolvedImage[];
+  readonly replyFiles?: readonly IncomingFileRef[];
   readonly warnings?: readonly string[];
   readonly notice?: string;
   readonly fatal?: boolean;
@@ -18,14 +19,17 @@ export async function resolveTurnMedia(input: {
 }): Promise<TurnMediaResolution> {
   let replyContext: ResolvedReplyContext | undefined;
   let replyImages: readonly IncomingImageRef[] = [];
+  let replyFiles: readonly IncomingFileRef[] = [];
   if (input.question.replyToId && input.media?.resolveReply) {
     try {
       const resolved = await input.media.resolveReply(input.question.replyToId, input.question.senderId, input.signal);
       replyContext = resolved.reply;
       replyImages = resolved.images;
+      replyFiles = resolved.files ?? [];
     } catch {
       replyContext = undefined;
       replyImages = [];
+      replyFiles = [];
     }
   }
   const combined: Array<IncomingImageRef & { source: 'current' | 'reply' }> = [
@@ -64,12 +68,13 @@ export async function resolveTurnMedia(input: {
       return {
         replyContext,
         images: loaded.images,
+        ...(replyFiles.length ? { replyFiles } : {}),
         ...(loaded.warnings.length ? { warnings: loaded.warnings } : {}),
       };
     } catch {
       if (missingUserText && !replyContext?.text) return imageOnlyFailure();
-      return { replyContext, images: [], warnings: ['未能读取附带图片（仅支持 4 MiB 以内的 PNG/JPEG/WebP/GIF 图片）。'] };
+      return { replyContext, images: [], ...(replyFiles.length ? { replyFiles } : {}), warnings: ['未能读取附带图片（仅支持 4 MiB 以内的 PNG/JPEG/WebP/GIF 图片）。'] };
     }
   }
-  return { replyContext, images: [] };
+  return { replyContext, images: [], ...(replyFiles.length ? { replyFiles } : {}) };
 }

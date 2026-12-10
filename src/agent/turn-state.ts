@@ -13,17 +13,8 @@ import type { MemoryScope, RecallHit, SessionSummary } from '../memory/memory.ts
 import { failureReply, ModelFailureError, sanitizePageFailures } from '../model/model-failure.ts';
 import type { FailureDetail } from '../model/model-failure.ts';
 import { extractUngroundedEmails, extractUrls } from './answer-evidence.ts';
-import type {
-  AgentFeedback,
-  AgentToolPolicy,
-  Evidence,
-  PublicModelInfo,
-  Question,
-  ResolvedImage,
-  ResolvedReplyContext,
-  Supplement,
-  TraceEvent,
-} from './domain.ts';
+import type { AgentFeedback, AgentToolPolicy, Evidence, IncomingFileRef, MediaPort, PublicModelInfo, Question, ResolvedImage, ResolvedReplyContext, Supplement, TraceEvent } from './domain.ts';
+import type { ParsedGroupDocument } from '../knowledge/file-parser.ts';
 import type { conversationReplies, publicCapabilities } from './task-context.ts';
 
 export type TurnTraceFn = (
@@ -39,18 +30,18 @@ export type TurnTraceFn = (
 
 export type TurnTerminalOutcome = 'answered' | 'chat' | 'clarify' | 'unknown' | 'failed';
 
+export type CachedGroupFile =
+  | { readonly ok: true; readonly document: ParsedGroupDocument }
+  | { readonly ok: false; readonly code: string; readonly message: string };
+
 export interface TurnState {
   readonly selfId: string;
   readonly store: KnowledgeStore;
   readonly supplement?: Supplement;
-  readonly urlReader: Pick<UrlReader, 'read'>;
-  readonly timeZone?: string;
-  readonly optionsPublicWeb?: 'allowed' | 'forbidden';
-  readonly webDirectivePublicWeb?: 'allowed' | 'forbidden';
-  readonly question: Question;
-  readonly effectiveText: string;
-  readonly localQuestion: string;
-  readonly publicOrigin: string;
+  readonly media?: MediaPort;
+  readonly urlReader: Pick<UrlReader, 'read'> & { seedPage?: UrlReader['seedPage'] };
+  readonly timeZone?: string; readonly optionsPublicWeb?: 'allowed' | 'forbidden'; readonly webDirectivePublicWeb?: 'allowed' | 'forbidden';
+  readonly question: Question; readonly effectiveText: string; readonly localQuestion: string; readonly publicOrigin: string;
   readonly scope: MemoryScope | undefined;
   readonly conversation: ReturnType<KnowledgeStore['readConversation']>;
   readonly resolvedConversation: ReturnType<typeof resolveConversation>;
@@ -122,6 +113,11 @@ export interface TurnState {
   selfInfoQueries: Set<string>;
   urlReads: Set<string>;
   urlReadCount: number;
+  groupFiles: Map<string, IncomingFileRef>;
+  groupFileReadKeys: Set<string>;
+  groupFileReadCount: number;
+  parsedGroupFiles: Map<string, Promise<CachedGroupFile>>;
+  groupFileTexts: string[];
   step: number;
   bootstrapSteps: number;
   semanticRepairs: Set<AgentFeedback['code']>;
@@ -132,7 +128,8 @@ export interface CreateTurnStateInput {
   selfId: string;
   store: KnowledgeStore;
   supplement?: Supplement;
-  urlReader?: Pick<UrlReader, 'read'>;
+  media?: MediaPort;
+  urlReader?: Pick<UrlReader, 'read'> & { seedPage?: UrlReader['seedPage'] };
   timeZone?: string;
   optionsPublicWeb?: 'allowed' | 'forbidden';
   webDirectivePublicWeb?: 'allowed' | 'forbidden';
@@ -160,6 +157,7 @@ export interface CreateTurnStateInput {
   supportsVision?: boolean;
   replyContext?: ResolvedReplyContext;
   images?: readonly ResolvedImage[];
+  groupFiles?: Map<string, IncomingFileRef>;
   previousTurnAt?: number;
   trace: TurnTraceFn;
 }
@@ -174,11 +172,8 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     return error instanceof ModelFailureError ? error.failure : { kind: 'internal', code: 'unexpected' };
   };
   return {
-    selfId: input.selfId,
-    store: input.store,
-    supplement: input.supplement,
-    urlReader: input.urlReader ?? new UrlReader(),
-    timeZone: input.timeZone,
+    selfId: input.selfId, store: input.store, supplement: input.supplement, media: input.media,
+    urlReader: input.urlReader ?? new UrlReader(), timeZone: input.timeZone,
     optionsPublicWeb: input.optionsPublicWeb,
     webDirectivePublicWeb: input.webDirectivePublicWeb,
     question: input.question,
@@ -248,6 +243,11 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     selfInfoQueries: new Set<string>(),
     urlReads: new Set<string>(),
     urlReadCount: 0,
+    groupFiles: input.groupFiles ?? new Map<string, IncomingFileRef>(),
+    groupFileReadKeys: new Set<string>(),
+    groupFileReadCount: 0,
+    parsedGroupFiles: new Map<string, Promise<CachedGroupFile>>(),
+    groupFileTexts: [],
     step: 0,
     bootstrapSteps: 0,
     semanticRepairs: new Set<AgentFeedback['code']>(),

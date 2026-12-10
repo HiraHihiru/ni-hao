@@ -11,6 +11,7 @@ export interface OneBotClientConfig {
   reconnectMs?: number;
   maxQueuedEvents?: number;
   maxEventAgeMs?: number;
+  maxConcurrentLanes?: number;
 }
 
 export type OneBotActionFailureReason = 'unavailable' | 'timeout' | 'disconnected' | 'closed' | 'write-error' | 'rejected' | 'invalid-ack';
@@ -32,6 +33,14 @@ function messageId(value: unknown): string | null {
   if (typeof value === 'string' && /^-?\d{1,20}$/.test(value)) return value;
   if (typeof value === 'number' && Number.isSafeInteger(value)) return String(value);
   return null;
+}
+
+function eventLaneKey(raw: unknown): string {
+  if (isRecord(raw)) {
+    const groupId = messageId(raw.group_id);
+    if (groupId) return `group:${groupId}`;
+  }
+  return 'global';
 }
 
 function checkedUrl(value: string): string {
@@ -59,11 +68,14 @@ export class OneBotClient implements Transport {
   private readonly reconnectMs: number;
   private readonly maxQueuedEvents: number;
   private readonly maxEventAgeMs: number;
+  private readonly maxConcurrentLanes: number;
   private readonly pending = new Map<string, PendingAction>();
   private socket: WebSocket | null = null;
   private attempt: Promise<void> | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
-  private eventQueue: Promise<void> = Promise.resolve();
+  private laneQueues = new Map<string, Promise<void>>();
+  private activeLanes = 0;
+  private laneWaiters: Array<() => void> = [];
   private queuedEvents = 0;
   private nextEcho = 0;
   private openedOnce = false;
@@ -76,6 +88,7 @@ export class OneBotClient implements Transport {
     if (config.reconnectMs !== undefined && (!Number.isFinite(config.reconnectMs) || config.reconnectMs <= 0 || config.reconnectMs > 60000)) throw new Error('reconnectMs must be between 1 and 60000');
     if (config.maxQueuedEvents !== undefined && (!Number.isInteger(config.maxQueuedEvents) || config.maxQueuedEvents < 1 || config.maxQueuedEvents > 1000)) throw new Error('maxQueuedEvents must be an integer between 1 and 1000');
     if (config.maxEventAgeMs !== undefined && (!Number.isFinite(config.maxEventAgeMs) || config.maxEventAgeMs < 1000 || config.maxEventAgeMs > 300000)) throw new Error('maxEventAgeMs must be between 1000 and 300000');
+    if (config.maxConcurrentLanes !== undefined && (!Number.isInteger(config.maxConcurrentLanes) || config.maxConcurrentLanes < 1 || config.maxConcurrentLanes > 32)) throw new Error('maxConcurrentLanes must be an integer between 1 and 32');
     this.url = checkedUrl(config.url);
     this.token = config.token;
     this.onEvent = config.onEvent;
@@ -85,6 +98,7 @@ export class OneBotClient implements Transport {
     this.reconnectMs = config.reconnectMs ?? 1_000;
     this.maxQueuedEvents = config.maxQueuedEvents ?? 64;
     this.maxEventAgeMs = config.maxEventAgeMs ?? 30_000;
+    this.maxConcurrentLanes = config.maxConcurrentLanes ?? 4;
   }
 
   connect(): Promise<void> {
@@ -132,6 +146,18 @@ export class OneBotClient implements Transport {
     return this.callAction('get_image', { file });
   }
 
+  getFile(fileId: string): Promise<OneBotActionResult> {
+    return this.callAction('get_file', { file_id: fileId }, 30_000);
+  }
+
+  getGroupFileUrl(groupId: string, fileId: string, busid?: number): Promise<OneBotActionResult> {
+    return this.callAction('get_group_file_url', {
+      group_id: groupId,
+      file_id: fileId,
+      ...(busid !== undefined ? { busid } : {}),
+    }, 15_000);
+  }
+
   async send(question: Question, text: string): Promise<SendResult> {
     const result = await this.callAction('send_group_msg', {
       group_id: question.group,
@@ -175,7 +201,25 @@ export class OneBotClient implements Transport {
       else socket.close();
       if (socket.readyState === WebSocket.CLOSED) finish();
     });
-    await this.eventQueue;
+    await Promise.allSettled([...this.laneQueues.values()]);
+  }
+
+  private async acquireLaneSlot(): Promise<boolean> {
+    if (this.activeLanes < this.maxConcurrentLanes) {
+      this.activeLanes++;
+      return false;
+    }
+    await new Promise<void>(resolve => {
+      this.laneWaiters.push(resolve);
+    });
+    this.activeLanes++;
+    return true;
+  }
+
+  private releaseLaneSlot(): void {
+    this.activeLanes = Math.max(0, this.activeLanes - 1);
+    const next = this.laneWaiters.shift();
+    if (next) next();
   }
 
   private openSocket(reconnecting: boolean): Promise<void> {
@@ -259,20 +303,34 @@ export class OneBotClient implements Transport {
     }
     this.queuedEvents++;
     const enqueuedAt = this.now();
-    this.eventQueue = this.eventQueue.then(async () => {
+    const laneKey = eventLaneKey(raw);
+    const prior = this.laneQueues.get(laneKey) ?? Promise.resolve();
+    const next = prior.then(async () => {
+      let slotHeld = false;
       try {
         if (this.closed) return;
         if (this.now() - enqueuedAt > this.maxEventAgeMs) {
           this.report('event-expired');
           return;
         }
+        const waited = await this.acquireLaneSlot();
+        slotHeld = true;
+        if (this.closed) return;
+        if (waited && this.now() - enqueuedAt > this.maxEventAgeMs) {
+          this.report('event-expired');
+          return;
+        }
         await this.onEvent(raw, this.controller.signal);
       } finally {
+        if (slotHeld) this.releaseLaneSlot();
         this.queuedEvents = Math.max(0, this.queuedEvents - 1);
       }
     }).catch(() => {
       this.report('event-error');
+    }).finally(() => {
+      if (this.laneQueues.get(laneKey) === next) this.laneQueues.delete(laneKey);
     });
+    this.laneQueues.set(laneKey, next);
   }
 
   private finish(echo: string, result: OneBotActionResult): void {

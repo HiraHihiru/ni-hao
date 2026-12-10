@@ -5,7 +5,7 @@ import { configureCapture } from './ops/turn-capture.ts';
 import { replayCapture } from './ops/captured-replay.ts';
 import { readFileSync, statSync, mkdirSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { groupScope } from './agent/domain.ts';
+import { groupScope, parseGroupScopes } from './agent/domain.ts';
 import { KnowledgeStore } from './knowledge/store.ts';
 import { Assistant } from './agent/assistant.ts';
 import { CommandCodeModel, OpenAIModel, configuredModelIdentity, DemoAgentModel, DemoModel } from './model/model.ts';
@@ -60,12 +60,12 @@ let stoppedBySignal = false;
 async function main(): Promise<void> {
   if (process.argv[2] === 'dream' || process.argv[2] === 'dream-review') { await runDreamCli(process.argv.slice(2)); return; }
   const { values, positionals } = parseArgs({ options: {
-    help: { type: 'boolean' }, db: { type: 'string' }, group: { type: 'string' }, self: { type: 'string' }, event: { type: 'string' }, demo: { type: 'boolean' }, 'agent-demo': { type: 'boolean' }, visibility: { type: 'string' },
+    help: { type: 'boolean' }, db: { type: 'string' }, group: { type: 'string' }, groups: { type: 'string' }, self: { type: 'string' }, event: { type: 'string' }, demo: { type: 'boolean' }, 'agent-demo': { type: 'boolean' }, visibility: { type: 'string' },
     message: { type: 'string' }, 'capture-dir': { type: 'string' }, 'trace-endpoint': { type: 'string' }, capture: { type: 'string' }, content: { type: 'boolean' }, 'entry-offset': { type: 'string' }, 'entry-limit': { type: 'string' }, 'max-output-bytes': { type: 'string' }, inventory: { type: 'string' },
   }, allowPositionals: true, strict: true });
   const command = positionals[0];
   if (values.help || !command || command === 'help') {
-    console.log('群知识助手\nimport --db <file> --group <scope> [--visibility private|public] <document.md|document.txt|document.pdf>\nimport-pdf --db <file> --group <scope> [--visibility private|public] <document.pdf>\nimport-qa --db <file> --group <scope> [--visibility private|public] <qa.json>\nimport-links --db <file> --group <scope> <links.txt>\nimport-notion --db <file> --group <scope> [--visibility private|public] <notion-snapshot.json>\nreplay --db <file> --group <scope> --self <bot-id> --event <event.json> [--demo|--agent-demo]\ndream --db <file> --group <scope> [--mode all|gaps|group] [--since-hours 24] [--max-messages 200] [--max-gaps 100] [--max-llm-calls 4] [--dry-run] [--demo] [--report-out <file.md>]\ndream-review <list|approve|reject> --db <file> --group <scope> [--id <item-id>] [--visibility private|public] [--out <dir>]\ntrace-replay --capture <capture.json>\ntrace-inspect --capture <absolute-local-file> [--content --entry-offset 0 --entry-limit 8 --max-output-bytes 65536]\nservices-preflight --inventory <absolute-local-json>\nrun/replay tracing requires --capture-dir <absolute-private-dir> --trace-endpoint <http://127.0.0.1:port/v1/traces>\nmodel-check --db <file> --group <scope> <case.json> [--demo]\ndiagnose --db <file> --group <scope> --message <id>\nrun --db <file> --group <scope> --self <bot-id>\ndoctor\nDemo modes use synthetic models and transport, not a live QQ connection.');
+    console.log('群知识助手\nimport --db <file> --group <scope> [--visibility private|public] <document.md|document.txt|document.pdf>\nimport-pdf --db <file> --group <scope> [--visibility private|public] <document.pdf>\nimport-qa --db <file> --group <scope> [--visibility private|public] <qa.json>\nimport-links --db <file> --group <scope> <links.txt>\nimport-notion --db <file> --group <scope> [--visibility private|public] <notion-snapshot.json>\nreplay --db <file> --group <scope> --self <bot-id> --event <event.json> [--demo|--agent-demo]\ndream --db <file> --group <scope> [--mode all|gaps|group] [--since-hours 24] [--max-messages 200] [--max-gaps 100] [--max-llm-calls 4] [--dry-run] [--demo] [--report-out <file.md>]\ndream-review <list|approve|reject> --db <file> --group <scope> [--id <item-id>] [--visibility private|public] [--out <dir>]\ntrace-replay --capture <capture.json>\ntrace-inspect --capture <absolute-local-file> [--content --entry-offset 0 --entry-limit 8 --max-output-bytes 65536]\nservices-preflight --inventory <absolute-local-json>\nrun/replay tracing requires --capture-dir <absolute-private-dir> --trace-endpoint <http://127.0.0.1:port/v1/traces>\nmodel-check --db <file> --group <scope> <case.json> [--demo]\ndiagnose --db <file> --group <scope> --message <id>\nrun --db <file> <--group <scope> | --groups <s1,s2,...>> --self <bot-id>\ndoctor\nDemo modes use synthetic models and transport, not a live QQ connection.');
     return;
   }
   if (command === 'trace-inspect') {
@@ -94,8 +94,11 @@ async function main(): Promise<void> {
   if (!['import', 'import-pdf', 'import-qa', 'import-links', 'import-notion', 'replay', 'run', 'model-check', 'diagnose'].includes(command)) throw new Error('Unknown command. Use --help');
   if (values.visibility !== undefined && !['import', 'import-pdf', 'import-qa', 'import-notion'].includes(command)) throw new Error('--visibility is supported only for import, import-pdf, import-qa, and import-notion');
   const visibility = values.visibility !== undefined ? parseSourceVisibility(values.visibility) : undefined;
-  if (!values.db || !values.group) throw new Error('--db and --group are required');
-  const group = groupScope(values.group);
+  if (values.groups !== undefined && command !== 'run') throw new Error('--groups is supported only for run');
+  if (command === 'run' && values.group !== undefined && values.groups !== undefined) throw new Error('Specify either --group or --groups, not both');
+  if (!values.db || (!values.group && !(command === 'run' && values.groups))) throw new Error('--db and --group are required');
+  const runGroups = command === 'run' ? parseGroupScopes(values.groups ?? values.group!) : undefined;
+  const group = runGroups ? runGroups[0]! : groupScope(values.group!);
   const filename = resolve(values.db);
   if (command === 'diagnose') {
     if (!values.message || !/^-?\d{1,20}$/.test(values.message) || positionals.length !== 1 || values.demo) throw new Error('--message is required');
@@ -137,7 +140,7 @@ async function main(): Promise<void> {
       let runtime: Awaited<ReturnType<typeof startRuntime>> | undefined;
       const access = parseAccessConfig(process.env);
       try {
-        runtime = await startRuntime({ store, model, group, selfId: values.self, url, token,
+        runtime = await startRuntime({ store, model, groups: runGroups, selfId: values.self, url, token,
           managedStartupId: process.env.QQBOT_MANAGED_STARTUP_ID,
           supplement: configuredSupplement(),
           access,

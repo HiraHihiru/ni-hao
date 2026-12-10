@@ -1,8 +1,9 @@
 import { lstatSync, readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { extractSenderDisplayName } from '../boundary/display-name.ts';
-import type { ImageMediaType, IncomingImageRef, MediaPort, ResolvedImage, ResolvedReplyContext } from '../agent/domain.ts';
+import type { GroupFileLoadResult, GroupScope, ImageMediaType, IncomingFileRef, IncomingImageRef, MediaPort, ResolvedImage, ResolvedReplyContext } from '../agent/domain.ts';
 import { PublicHttpFetcher, PublicWebError } from '../knowledge/http-fetcher.ts';
+import { loadOneBotGroupFile } from './file-resolver.ts';
 import type { OneBotClient } from './onebot-client.ts';
 import { parseMessageSegments } from './onebot.ts';
 
@@ -95,14 +96,16 @@ function formatImageWarning(reason?: ImageFailureReason): string {
   }
 }
 
+type MediaResolverClient = Pick<OneBotClient, 'getMsg' | 'getImage'> & Partial<Pick<OneBotClient, 'getFile' | 'getGroupFileUrl'>>;
+
 export class OneBotMediaResolver implements MediaPort {
-  private readonly client: Pick<OneBotClient, 'getMsg' | 'getImage'>;
+  private readonly client: MediaResolverClient;
   private readonly fetcher: PublicHttpFetcher;
   private readonly timeoutMs: number;
   private readonly selfId?: string;
 
   constructor(options: {
-    client: Pick<OneBotClient, 'getMsg' | 'getImage'>;
+    client: MediaResolverClient;
     fetcher?: PublicHttpFetcher;
     timeoutMs?: number;
     selfId?: string;
@@ -117,7 +120,7 @@ export class OneBotMediaResolver implements MediaPort {
     messageId: string,
     currentSenderId: string | undefined,
     signal?: AbortSignal,
-  ): Promise<{ reply?: ResolvedReplyContext; images: readonly IncomingImageRef[] }> {
+  ): Promise<{ reply?: ResolvedReplyContext; images: readonly IncomingImageRef[]; files?: readonly IncomingFileRef[] }> {
     if (signal?.aborted) return { images: [] };
     try {
       const res = await this.client.getMsg(messageId);
@@ -132,14 +135,31 @@ export class OneBotMediaResolver implements MediaPort {
           : (safeName ?? '被引用群友');
       const text = parsed.text.slice(0, 2000);
       const images = parsed.images.slice(0, MAX_TURN_IMAGES);
-      if (!text && !images.length) return { images: [] };
+      const files = parsed.files.slice(0, 1);
+      if (!text && !images.length && !files.length) return { images: [] };
+      const fallbackText = files.length ? `[文件: ${files[0]!.name}]` : `[图片x${images.length}]`;
       return {
-        reply: { messageId, senderAlias, text: text || `[图片x${images.length}]`, imageCount: images.length },
+        reply: { messageId, senderAlias, text: text || fallbackText, imageCount: images.length },
         images,
+        ...(files.length ? { files } : {}),
       };
     } catch {
       return { images: [] };
     }
+  }
+
+  async loadGroupFile(group: GroupScope, ref: IncomingFileRef, signal?: AbortSignal): Promise<GroupFileLoadResult> {
+    if (!this.client.getFile || !this.client.getGroupFileUrl) {
+      return { ok: false, code: 'unavailable', message: '当前 OneBot 连接未启用群文件读取接口。' };
+    }
+    return loadOneBotGroupFile({
+      client: { getFile: this.client.getFile.bind(this.client), getGroupFileUrl: this.client.getGroupFileUrl.bind(this.client) },
+      fetcher: this.fetcher,
+      group,
+      ref,
+      timeoutMs: Math.max(this.timeoutMs, 30_000),
+      signal,
+    });
   }
 
   async loadImages(

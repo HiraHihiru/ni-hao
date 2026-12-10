@@ -296,7 +296,11 @@ test('Assistant enforces per-group access policy overrides and per-group aggrega
   }
 });
 
-test('ops.ps1 status accepts multi-group manifest and rejects invalid group arrays', async () => {
+test('ops.ps1 status accepts multi-group manifest and rejects invalid group arrays', async t => {
+  if (process.platform !== 'win32') {
+    t.skip('Windows ops script test');
+    return;
+  }
   const dir = mkdtempSync(join(tmpdir(), 'qqbot-multigroup-'));
   const configPath = join(dir, 'config.ps1');
   const dbPath = join(dir, 'knowledge.sqlite');

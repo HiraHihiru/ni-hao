@@ -1,0 +1,558 @@
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { crc32 } from 'node:zlib';
+import { WebSocketServer, type WebSocket } from 'ws';
+import { Assistant } from '../src/agent/assistant.ts';
+import { registerGroupFile } from '../src/agent/turn-doc-tools.ts';
+import { groupScope, type AgentAction, type AgentContext, type AnswerModel, type Evidence, type IncomingFileRef } from '../src/agent/domain.ts';
+import { parseGroupFileBytes } from '../src/knowledge/file-parser.ts';
+import { PublicHttpFetcher } from '../src/knowledge/public-web.ts';
+import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { loadOneBotGroupFile } from '../src/onebot/file-resolver.ts';
+import { OneBotMediaResolver } from '../src/onebot/media-resolver.ts';
+import { OneBotClient } from '../src/onebot/onebot-client.ts';
+import { parseGroupEvent, parseGroupMessageLog } from '../src/onebot/onebot.ts';
+
+const group = groupScope('101');
+
+function storeFixture(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'qqbot-groupfile-'));
+  const store = new KnowledgeStore(join(dir, 'knowledge.sqlite'));
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return { dir, store };
+}
+
+function buildMinimalZip(entries: ReadonlyArray<{ name: string; content: Buffer; fakeUncompressedSize?: number }>): Buffer {
+  const localChunks: Buffer[] = [];
+  const cdChunks: Buffer[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, 'utf8');
+    const crc = crc32(entry.content);
+    const local = Buffer.alloc(30 + nameBuf.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(entry.content.length, 18);
+    local.writeUInt32LE(entry.content.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    nameBuf.copy(local, 30);
+    localChunks.push(local, entry.content);
+
+    const cd = Buffer.alloc(46 + nameBuf.length);
+    cd.writeUInt32LE(0x02014b50, 0);
+    cd.writeUInt16LE(20, 4);
+    cd.writeUInt16LE(20, 6);
+    cd.writeUInt32LE(crc, 16);
+    cd.writeUInt32LE(entry.content.length, 20);
+    cd.writeUInt32LE(entry.fakeUncompressedSize ?? entry.content.length, 24);
+    cd.writeUInt16LE(nameBuf.length, 28);
+    cd.writeUInt32LE(offset, 42);
+    nameBuf.copy(cd, 46);
+    cdChunks.push(cd);
+
+    offset += local.length + entry.content.length;
+  }
+
+  const cdBuf = Buffer.concat(cdChunks);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...localChunks, cdBuf, eocd]);
+}
+
+function buildMinimalDocx(paragraphs: readonly string[]): Buffer {
+  const contentTypes = `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`;
+  const rels = `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`;
+  const body = paragraphs.map(p => `<w:p><w:r><w:t>${p}</w:t></w:r></w:p>`).join('');
+  const docXml = `<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}</w:body></w:document>`;
+  return buildMinimalZip([
+    { name: '[Content_Types].xml', content: Buffer.from(contentTypes, 'utf8') },
+    { name: '_rels/.rels', content: Buffer.from(rels, 'utf8') },
+    { name: 'word/document.xml', content: Buffer.from(docXml, 'utf8') },
+  ]);
+}
+
+function buildMinimalPdf(pages: readonly string[]): Buffer {
+  const esc = (v: string) => v.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+  const pageKids = pages.map((_, idx) => `${4 + idx * 2} 0 R`).join(' ');
+  const objects = [
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    `2 0 obj\n<< /Type /Pages /Kids [${pageKids}] /Count ${pages.length} >>\nendobj\n`,
+    '3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+  ];
+  pages.forEach((text, idx) => {
+    const pageId = 4 + idx * 2;
+    const streamId = pageId + 1;
+    const body = `BT /F1 12 Tf 72 720 Td (${esc(text)}) Tj ET`;
+    objects.push(`${pageId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${streamId} 0 R >>\nendobj\n`);
+    objects.push(`${streamId} 0 obj\n<< /Length ${Buffer.byteLength(body, 'ascii')} >>\nstream\n${body}\nendstream\nendobj\n`);
+  });
+  const chunks: string[] = ['%PDF-1.4\n'];
+  const offsets: number[] = [0];
+  let bytePos = Buffer.byteLength(chunks[0]!, 'ascii');
+  for (const obj of objects) {
+    offsets.push(bytePos);
+    chunks.push(obj);
+    bytePos += Buffer.byteLength(obj, 'ascii');
+  }
+  const xrefPos = bytePos;
+  chunks.push(`xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`);
+  for (let i = 1; i <= objects.length; i++) chunks.push(`${String(offsets[i]!).padStart(10, '0')} 00000 n \n`);
+  chunks.push(`trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`);
+  return Buffer.from(chunks.join(''), 'ascii');
+}
+
+test('parseGroupMessageLog captures both file segment and group_upload notice with 60s dedup and metadata only', t => {
+  const { store } = storeFixture(t);
+  const allowed = new Set([group]);
+  const msgEntry = parseGroupMessageLog({
+    post_type: 'message',
+    message_type: 'group',
+    self_id: 42,
+    group_id: 101,
+    user_id: 7,
+    message_id: 901,
+    sender: { card: '张三' },
+    message: [{ type: 'file', data: { file: '架构设计.docx', file_id: 'f-100', file_size: '2048', busid: 102 } }],
+  }, allowed, '42');
+  assert.ok(msgEntry);
+  assert.equal(msgEntry.file?.fileId, 'f-100');
+  assert.equal(msgEntry.file?.name, '架构设计.docx');
+
+  const noticeEntry = parseGroupMessageLog({
+    post_type: 'notice',
+    notice_type: 'group_upload',
+    self_id: 42,
+    group_id: 101,
+    user_id: 7,
+    file: { id: 'f-100', name: '架构设计.docx', size: 2048, busid: 102 },
+  }, allowed, '42');
+  assert.ok(noticeEntry);
+  assert.equal(noticeEntry.file?.fileId, 'f-100');
+
+  const now = 1_800_000_000_000;
+  store.groupMessages.record(msgEntry, now);
+  store.groupMessages.record(noticeEntry, now + 2000);
+  const page = store.groupMessages.recentContextPage(group, '999', '7', now + 5000);
+  assert.equal(page.messages.length, 1);
+  assert.equal(page.messages[0]?.media, '[文件: 架构设计.docx]');
+
+  const withFileEvent = parseGroupEvent({
+    post_type: 'message',
+    message_type: 'group',
+    self_id: 42,
+    group_id: 101,
+    user_id: 7,
+    message_id: 902,
+    message: [{ type: 'at', data: { qq: '42' } }, { type: 'file', data: { file: 'notes.md', file_id: 'f-200' } }],
+  }, allowed, '42');
+  assert.ok(withFileEvent);
+  assert.equal(withFileEvent.text, '[文件]');
+  assert.equal(withFileEvent.files?.[0]?.fileId, 'f-200');
+});
+
+test('parseGroupFileBytes supports txt/md/pdf/docx and rejects zip-bombs, binary text, and unsupported formats', async () => {
+  const md = await parseGroupFileBytes(Buffer.from('# 标题\n\n群文件正文内容。', 'utf8'), 'readme.md');
+  assert.equal(md.ok, true);
+  if (md.ok) {
+    assert.equal(md.document.format, 'text');
+    assert.equal(md.document.sections[0]?.title, '标题');
+  }
+
+  const pdf = await parseGroupFileBytes(buildMinimalPdf(['First page gateway port 9090 details for group file.']), 'guide.pdf');
+  assert.equal(pdf.ok, true);
+  if (pdf.ok) {
+    assert.equal(pdf.document.format, 'pdf');
+    assert.ok(pdf.document.text.includes('gateway port 9090'));
+  }
+
+  const docx = await parseGroupFileBytes(buildMinimalDocx(['DOCX 部署指南', '关键端口配置为 7443。']), 'plan.docx');
+  assert.equal(docx.ok, true);
+  if (docx.ok) {
+    assert.equal(docx.document.format, 'docx');
+    assert.ok(docx.document.text.includes('7443'));
+  }
+
+  const zipBomb = buildMinimalZip([{ name: 'word/document.xml', content: Buffer.from('x', 'utf8'), fakeUncompressedSize: 50 * 1024 * 1024 }]);
+  const bombRes = await parseGroupFileBytes(zipBomb, 'bomb.docx');
+  assert.equal(bombRes.ok, false);
+  if (!bombRes.ok) assert.equal(bombRes.code, 'invalid-file');
+
+  const binTxt = await parseGroupFileBytes(Uint8Array.from([0x41, 0x00, 0x42]), 'bad.txt');
+  assert.equal(binTxt.ok, false);
+
+  const exeRes = await parseGroupFileBytes(Buffer.from('MZ', 'utf8'), 'app.exe');
+  assert.equal(exeRes.ok, false);
+  if (!exeRes.ok) assert.equal(exeRes.code, 'unsupported-format');
+});
+
+test('OneBotMediaResolver retrieves group files via local cache, base64, and get_group_file_url fallback', async t => {
+  const { dir } = storeFixture(t);
+  const localDoc = join(dir, 'local.md');
+  writeFileSync(localDoc, '# Local\n\nLocal file content.', 'utf8');
+
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  t.after(() => new Promise<void>(resolve => {
+    for (const socket of server.clients) socket.terminate();
+    server.close(() => resolve());
+  }));
+  server.on('connection', (socket: WebSocket) => {
+    socket.on('message', raw => {
+      const req = JSON.parse(raw.toString()) as { action: string; params: Record<string, unknown>; echo: string };
+      if (req.action === 'get_file') {
+        if (req.params.file_id === 'f-local') {
+          socket.send(JSON.stringify({ status: 'ok', retcode: 0, echo: req.echo, data: { file: localDoc } }));
+        } else if (req.params.file_id === 'f-b64') {
+          socket.send(JSON.stringify({ status: 'ok', retcode: 0, echo: req.echo, data: { base64: `base64://${Buffer.from('b64-text').toString('base64')}` } }));
+        } else {
+          socket.send(JSON.stringify({ status: 'failed', retcode: 404, echo: req.echo }));
+        }
+      } else if (req.action === 'get_group_file_url') {
+        if (req.params.file_id === 'f-url') {
+          socket.send(JSON.stringify({ status: 'ok', retcode: 0, echo: req.echo, data: { url: 'https://multimedia.nt.qq.com.cn/file?rkey=ok' } }));
+        } else {
+          socket.send(JSON.stringify({ status: 'failed', retcode: 404, echo: req.echo }));
+        }
+      } else if (req.action === 'get_msg') {
+        socket.send(JSON.stringify({
+          status: 'ok',
+          retcode: 0,
+          echo: req.echo,
+          data: {
+            sender: { user_id: 8, card: '李四' },
+            message: [{ type: 'file', data: { file: 'reply.docx', file_id: 'f-b64', file_size: '512' } }],
+          },
+        }));
+      }
+    });
+  });
+  await once(server, 'listening');
+  const addr = server.address();
+  assert(addr && typeof addr !== 'string');
+
+  const client = new OneBotClient({ url: `ws://127.0.0.1:${addr.port}`, token: 'tok', onEvent: async () => undefined });
+  t.after(() => client.close());
+  await client.connect();
+
+  const fakeFetcher = PublicHttpFetcher.forTesting(
+    async () => [{ address: '93.184.216.34', family: 4 }],
+    (_options, onResponse) => {
+      const payload = Buffer.from('# Downloaded\n\nFrom fallback URL.', 'utf8');
+      return {
+        once() {},
+        destroy() {},
+        end() {
+          queueMicrotask(() => onResponse({
+            statusCode: 200,
+            headers: { 'content-type': 'text/plain' },
+            body: { async *[Symbol.asyncIterator]() { yield payload; } },
+            destroy() {},
+          }));
+        },
+      };
+    },
+  );
+
+  const resolver = new OneBotMediaResolver({ client, fetcher: fakeFetcher });
+  const r1 = await resolver.loadGroupFile(group, { fileId: 'f-local', name: 'local.md' });
+  assert.equal(r1.ok, true);
+
+  const r2 = await resolver.loadGroupFile(group, { fileId: 'f-url', name: 'remote.md', busid: 102 });
+  assert.equal(r2.ok, true);
+  if (r2.ok) assert.ok(Buffer.from(r2.bytes).toString('utf8').includes('From fallback URL'));
+
+  const r3 = await resolver.loadGroupFile(group, { fileId: 'f-missing', name: 'missing.md' });
+  assert.equal(r3.ok, false);
+  if (!r3.ok) assert.equal(r3.code, 'expired');
+
+  const reply = await resolver.resolveReply('500', '7');
+  assert.equal(reply.files?.[0]?.fileId, 'f-b64');
+  assert.equal(reply.reply?.text, '[文件: reply.docx]');
+});
+
+test('Assistant supports both implicit recent group files and reply-to-file while preserving IFC taint and ephemeral history', async t => {
+  const { store } = storeFixture(t);
+  const docxBytes = buildMinimalDocx(['项目规范', '内部密钥标记 GROUP_FILE_SECRET_8899，部署端口为 6060。']);
+  let publicSearchCalls = 0;
+  const feedbacks: string[] = [];
+  const sent: string[] = [];
+
+  const media = {
+    async resolveReply() {
+      return {
+        reply: { messageId: '801', senderAlias: '群友A', text: '[文件: spec.docx]', imageCount: 0 },
+        images: [],
+        files: [{ fileId: 'f-reply-doc', name: 'spec.docx', size: docxBytes.length }],
+      };
+    },
+    async loadGroupFile(_g: ReturnType<typeof groupScope>, ref: { fileId: string; name: string }) {
+      if (ref.fileId === 'f-recent-md') {
+        return { ok: true as const, fileName: ref.name, bytes: Buffer.from('# 方案\n\n核心结论：使用 WAL 模式并设置 GROUP_FILE_SECRET_8899。', 'utf8') };
+      }
+      return { ok: true as const, fileName: ref.name, bytes: new Uint8Array(docxBytes) };
+    },
+  };
+
+  let mode: 'recent' | 'reply' = 'recent';
+  const model: AnswerModel = {
+    promptIdentity: 'qqbot-context-v9',
+    publicInfo: { provider: 'synthetic', configuredModel: 'group-file-test' },
+    async answer() { return { kind: 'unknown' }; },
+    async act(_q, _e: readonly Evidence[], step: number, context: AgentContext): Promise<AgentAction> {
+      if (context.feedback?.message) feedbacks.push(context.feedback.message);
+      if (mode === 'recent') {
+        if (step === 1) {
+          assert.equal(context.recentGroupActivity?.hasRecentFile, true);
+          return { kind: 'recent-group-context' };
+        }
+        if (step === 2) return { kind: 'read-group-file', fileRef: 'F1', find: '核心结论' };
+        if (step === 3) return { kind: 'search', query: 'GROUP_FILE_SECRET_8899' };
+        return { kind: 'contextual', basis: 'user-text', text: '文件结论为使用 WAL 模式。' };
+      }
+      if (step === 1) {
+        assert.equal(context.replyContext?.file?.ref, 'F1');
+        return { kind: 'read-group-file', fileRef: 'F1', find: '6060' };
+      }
+      return { kind: 'contextual', basis: 'user-text', text: 'DOCX 文档中的部署端口为 6060。' };
+    },
+  };
+
+  const app = new Assistant({
+    store,
+    model,
+    groups: new Set([group]),
+    selfId: '42',
+    media,
+    supplement: {
+      async retrieve() {
+        publicSearchCalls++;
+        return { kind: 'empty' };
+      },
+    },
+    transport: { async send(_q, reply) { sent.push(reply); return { kind: 'confirmed', messageId: `bot-${sent.length}` }; } },
+  });
+
+  // Flow A: Standalone group_upload notice followed by "@bot 总结刚才发的文件"
+  await app.handle({
+    post_type: 'notice',
+    notice_type: 'group_upload',
+    self_id: 42,
+    group_id: 101,
+    user_id: 7,
+    file: { id: 'f-recent-md', name: 'summary.md', size: 128, busid: 102 },
+  });
+
+  const resA = await app.handle({
+    post_type: 'message',
+    message_type: 'group',
+    self_id: 42,
+    group_id: 101,
+    user_id: 7,
+    message_id: 910,
+    message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '总结一下刚才发的文件' } }],
+  });
+  assert.equal(resA.kind, 'replied');
+  assert.ok(sent[0]?.includes('WAL 模式'));
+  // Private secret from group file must be blocked from public_search
+  assert.equal(publicSearchCalls, 0);
+
+  // Flow B: Reply to a file message directly without recent_group_context
+  mode = 'reply';
+  const resB = await app.handle({
+    post_type: 'message',
+    message_type: 'group',
+    self_id: 42,
+    group_id: 101,
+    user_id: 8,
+    message_id: 911,
+    message: [{ type: 'reply', data: { id: '801' } }, { type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '部署端口是多少？' } }],
+  });
+  assert.equal(resB.kind, 'replied');
+  assert.ok(sent[1]?.includes('6060'));
+
+  // Group file turns are ephemeral (zero writes to KB sources and zero long-term history writes)
+  assert.equal(store.sourceCatalog(group, 'private').total, 0);
+  const hist = store.memory.search({ selfId: '42', group, senderId: '8' }, '部署端口');
+  assert.equal(hist.length, 0);
+});
+
+test('groupMessages deduplicates cross-event group_upload and message file segment preferring real message_id and merged busid', t => {
+  const { store } = storeFixture(t);
+  const allowed = new Set([group]);
+  const baseNow = 1_800_000_000_000;
+
+  // Case 1: group_upload arrives 11ms before message file segment with different fileId
+  const noticeFirst = parseGroupMessageLog({
+    post_type: 'notice',
+    notice_type: 'group_upload',
+    self_id: 42,
+    group_id: 101,
+    user_id: 7,
+    file: { id: 'c465d57f4722d85e574afe93d2ff0260', name: '白皮书.pdf', size: 4674185, busid: 102 },
+  }, allowed, '42')!;
+  const msgSecond = parseGroupMessageLog({
+    post_type: 'message',
+    message_type: 'group',
+    self_id: 42,
+    group_id: 101,
+    user_id: 7,
+    message_id: 1074794342,
+    sender: { card: '张三' },
+    message: [{ type: 'file', data: { file: '白皮书.pdf', file_id: '/d20ef403-ac7f-499c-893d-212e2a978d72', file_size: '4674185' } }],
+  }, allowed, '42')!;
+
+  store.groupMessages.record(noticeFirst, baseNow);
+  store.groupMessages.record(msgSecond, baseNow + 11);
+
+  const files1 = new Map<string, IncomingFileRef>();
+  const page1 = store.groupMessages.recentContextPage(group, '999', '7', baseNow + 2000, {
+    registerFile: ref => registerGroupFile(files1, ref),
+  });
+  assert.equal(page1.messages.length, 1);
+  assert.equal(page1.messages[0]?.speaker, '张三(当前提问者)');
+  assert.equal(page1.messages[0]?.file?.ref, 'F1');
+  assert.equal(files1.get('F1')?.fileId, '/d20ef403-ac7f-499c-893d-212e2a978d72');
+  assert.equal(files1.get('F1')?.busid, 102);
+
+  // Case 2: reverse order (message file segment before group_upload) retains real message_id and merges busid
+  const g2 = groupScope('102');
+  const allowed2 = new Set([g2]);
+  const msgFirst = parseGroupMessageLog({
+    post_type: 'message',
+    message_type: 'group',
+    self_id: 42,
+    group_id: 102,
+    user_id: 7,
+    message_id: 1074794343,
+    sender: { card: '张三' },
+    message: [{ type: 'file', data: { file: '白皮书.pdf', file_id: '/uuid-2', file_size: '4674185' } }],
+  }, allowed2, '42')!;
+  const noticeSecond = parseGroupMessageLog({
+    post_type: 'notice',
+    notice_type: 'group_upload',
+    self_id: 42,
+    group_id: 102,
+    user_id: 7,
+    file: { id: 'md5-2', name: '白皮书.pdf', size: 4674185, busid: 102 },
+  }, allowed2, '42')!;
+
+  store.groupMessages.record(msgFirst, baseNow);
+  store.groupMessages.record(noticeSecond, baseNow + 50);
+  const files2 = new Map<string, IncomingFileRef>();
+  const page2 = store.groupMessages.recentContextPage(g2, '999', '7', baseNow + 2000, {
+    registerFile: ref => registerGroupFile(files2, ref),
+  });
+  assert.equal(page2.messages.length, 1);
+  assert.equal(page2.messages[0]?.speaker, '张三(当前提问者)');
+  assert.equal(files2.get('F1')?.fileId, '/uuid-2');
+  assert.equal(files2.get('F1')?.busid, 102);
+
+  // Case 3: two distinct real message uploads with different message_id and fileId within 10s remain separate
+  const g3 = groupScope('103');
+  const allowed3 = new Set([g3]);
+  const real1 = parseGroupMessageLog({
+    post_type: 'message',
+    message_type: 'group',
+    self_id: 42,
+    group_id: 103,
+    user_id: 7,
+    message_id: 2001,
+    message: [{ type: 'file', data: { file: 'doc.pdf', file_id: '/uuid-a', file_size: '1024' } }],
+  }, allowed3, '42')!;
+  const real2 = parseGroupMessageLog({
+    post_type: 'message',
+    message_type: 'group',
+    self_id: 42,
+    group_id: 103,
+    user_id: 7,
+    message_id: 2002,
+    message: [{ type: 'file', data: { file: 'doc.pdf', file_id: '/uuid-b', file_size: '1024' } }],
+  }, allowed3, '42')!;
+  store.groupMessages.record(real1, baseNow);
+  store.groupMessages.record(real2, baseNow + 500);
+  const files3 = new Map<string, IncomingFileRef>();
+  const page3 = store.groupMessages.recentContextPage(g3, '999', '7', baseNow + 2000, {
+    registerFile: ref => registerGroupFile(files3, ref),
+  });
+  assert.equal(page3.messages.length, 2);
+  // Read-time handle dedup assigns the same F1 handle to identical name+size files
+  assert.equal(page3.messages[0]?.file?.ref, 'F1');
+  assert.equal(page3.messages[1]?.file?.ref, 'F1');
+  assert.equal(files3.size, 1);
+});
+
+test('loadOneBotGroupFile ignores non-HTTP Windows local paths in data.url and reports timeout separately', async () => {
+  const fakeFetcher = PublicHttpFetcher.forTesting(
+    async () => [{ address: '93.184.216.34', family: 4 }],
+    (_options, onResponse) => {
+      const payload = Buffer.from('# Fallback\n\nFetched via HTTPS URL.', 'utf8');
+      return {
+        once() {},
+        destroy() {},
+        end() {
+          queueMicrotask(() => onResponse({
+            statusCode: 200,
+            headers: { 'content-type': 'text/plain' },
+            body: { async *[Symbol.asyncIterator]() { yield payload; } },
+            destroy() {},
+          }));
+        },
+      };
+    },
+  );
+
+  const winUrlRes = await loadOneBotGroupFile({
+    client: {
+      async getFile() {
+        return {
+          ok: true,
+          retcode: 0,
+          echo: '1',
+          data: { file: 'C:\\nonexistent\\missing.md', url: 'D:\\nonexistent\\missing.md' },
+        };
+      },
+      async getGroupFileUrl() {
+        return {
+          ok: true,
+          retcode: 0,
+          echo: '2',
+          data: { url: 'https://multimedia.nt.qq.com.cn/download?rkey=valid' },
+        };
+      },
+    },
+    fetcher: fakeFetcher,
+    group,
+    ref: { fileId: 'f-win', name: 'notes.md', busid: 102 },
+  });
+  assert.equal(winUrlRes.ok, true);
+  if (winUrlRes.ok) assert.ok(Buffer.from(winUrlRes.bytes).toString('utf8').includes('Fetched via HTTPS URL'));
+
+  const timeoutRes = await loadOneBotGroupFile({
+    client: {
+      async getFile() {
+        return { ok: false, reason: 'timeout' };
+      },
+      async getGroupFileUrl() {
+        return { ok: false, reason: 'rejected', retcode: 1400 };
+      },
+    },
+    fetcher: fakeFetcher,
+    group,
+    ref: { fileId: 'f-slow', name: 'large.pdf', busid: 102 },
+  });
+  assert.equal(timeoutRes.ok, false);
+  if (!timeoutRes.ok) assert.equal(timeoutRes.code, 'timeout');
+});

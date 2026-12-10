@@ -34,7 +34,7 @@ function Invoke-Node([string[]]$Arguments) {
     } finally { $child.Dispose() }
 }
 function Read-Status {
-    $diagnosis = Invoke-Node -Arguments @((Join-Path $qqApp 'src/cli.ts'), 'diagnose', '--db', $qqManifest.database, '--group', $qqManifest.group, '--message', '0')
+    $diagnosis = Invoke-Node -Arguments @((Join-Path $qqApp 'src/cli.ts'), 'diagnose', '--db', $qqManifest.database, '--group', $script:qqPrimaryGroup, '--message', '0')
     return $diagnosis
 }
 function Read-Receipt {
@@ -89,7 +89,8 @@ function Start-Owned {
     $script:qqCode = 'START_FAILED'
     $startPath = Join-Path $qqApp 'scripts/start.ps1'
     $command = '& ' + ("'" + $startPath.Replace("'", "''") + "'")
-    foreach ($pair in @(@('ConfigPath', $qqManifest.configPath), @('Database', $qqManifest.database), @('Group', $qqManifest.group), @('Self', $qqManifest.selfId), @('LogDirectory', $qqManifest.logDirectory))) {
+    $groupArgPair = if ($script:qqGroups.Count -gt 1) { @('Groups', ($script:qqGroups -join ',')) } else { @('Group', $script:qqPrimaryGroup) }
+    foreach ($pair in @(@('ConfigPath', $qqManifest.configPath), @('Database', $qqManifest.database), $groupArgPair, @('Self', $qqManifest.selfId), @('LogDirectory', $qqManifest.logDirectory))) {
         $command += ' -' + $pair[0] + " '" + $pair[1].Replace("'", "''") + "'"
     }
     $command += ' *> $null'
@@ -145,13 +146,31 @@ try {
     if ((Get-Item -LiteralPath $ManifestPath).Length -gt 16384) { throw 'manifest too large' }
     $parseManifest = 'const fs=require("node:fs");const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8").replace(/^\uFEFF/,""));if(!r||Array.isArray(r)||typeof r!=="object")process.exit(1);console.log(JSON.stringify(r));'
     $qqManifest = Invoke-Node -Arguments @('-e', $parseManifest, (Resolve-Path -LiteralPath $ManifestPath).Path)
-    $required = @('schemaVersion', 'deploymentId', 'applicationRoot', 'configPath', 'database', 'group', 'selfId', 'logDirectory', 'stateDirectory')
+    $required = @('schemaVersion', 'deploymentId', 'applicationRoot', 'configPath', 'database', 'selfId', 'logDirectory', 'stateDirectory')
+    $allowed = $required + @('group', 'groups', 'acceptanceCasePath')
     $names = @($qqManifest.PSObject.Properties.Name)
-    foreach ($name in $names) { if ($name -cnotin ($required + @('acceptanceCasePath'))) { throw 'unknown manifest field' } }
+    foreach ($name in $names) { if ($name -cnotin $allowed) { throw 'unknown manifest field' } }
     foreach ($name in $required) { if ($name -cnotin $names) { throw 'missing manifest field' } }
+    if ('group' -cnotin $names -and 'groups' -cnotin $names) { throw 'missing manifest field' }
     if ($qqManifest.schemaVersion -ne 1 -or ($qqManifest.schemaVersion -isnot [int] -and $qqManifest.schemaVersion -isnot [long])) { throw 'schema version' }
     foreach ($name in ($required | Where-Object { $_ -ne 'schemaVersion' })) { if ($qqManifest.$name -isnot [string] -or -not $qqManifest.$name -or $qqManifest.$name.Length -gt 1024 -or $qqManifest.$name -match '[\x00-\x1f]') { throw 'invalid string' } }
-    if ($qqManifest.deploymentId -cnotmatch '^[a-zA-Z0-9_-]{1,64}$' -or $qqManifest.group -cnotmatch '^[a-zA-Z0-9_-]{1,64}$' -or $qqManifest.selfId -notmatch '^\d{1,20}$') { throw 'invalid identifier' }
+    if ('group' -cin $names -and ($qqManifest.group -isnot [string] -or $qqManifest.group -cnotmatch '^[a-zA-Z0-9_-]{1,64}$')) { throw 'invalid identifier' }
+    $script:qqGroups = @()
+    if ('groups' -cin $names) {
+        if ($qqManifest.groups -isnot [System.Array]) { throw 'invalid groups array' }
+        $rawGroups = @($qqManifest.groups)
+        if ($rawGroups.Count -lt 1 -or $rawGroups.Count -gt 32) { throw 'invalid groups count' }
+        foreach ($g in $rawGroups) {
+            if ($g -isnot [string] -or $g -cnotmatch '^[a-zA-Z0-9_-]{1,64}$') { throw 'invalid identifier' }
+            if ($g -cin $script:qqGroups) { throw 'duplicate group' }
+            $script:qqGroups += $g
+        }
+        if ('group' -cin $names -and $qqManifest.group -cnotin $script:qqGroups) { throw 'primary group not in groups' }
+    } else {
+        $script:qqGroups = @($qqManifest.group)
+    }
+    $script:qqPrimaryGroup = if ('group' -cin $names) { $qqManifest.group } else { $script:qqGroups[0] }
+    if ($qqManifest.deploymentId -cnotmatch '^[a-zA-Z0-9_-]{1,64}$' -or $qqManifest.selfId -notmatch '^\d{1,20}$') { throw 'invalid identifier' }
     foreach ($name in @('applicationRoot', 'configPath', 'database', 'logDirectory', 'stateDirectory', 'acceptanceCasePath')) {
         if ($name -cnotin $names) { continue }
         if ($qqManifest.$name -isnot [string] -or $qqManifest.$name -notmatch '^[a-zA-Z]:[\\/]' -or $qqManifest.$name -match '[\x00-\x1f]') { throw 'absolute local paths required' }
@@ -241,7 +260,7 @@ namespace QqOps {
         if (-not $qqManifest.acceptanceCasePath) { throw 'case required' }
         $resultPath = Join-Path $qqManifest.stateDirectory ([guid]::NewGuid().ToString() + '.model-result.json')
         $modelCommand = ". '" + $qqManifest.configPath.Replace("'", "''") + "' | Out-Null; "
-        $modelCommand += '$report = & ' + "'" + $qqNode.Replace("'", "''") + "' '" + (Join-Path $qqApp 'src/cli.ts').Replace("'", "''") + "' model-check --db '" + $qqManifest.database.Replace("'", "''") + "' --group '" + $qqManifest.group + "' '" + $qqManifest.acceptanceCasePath.Replace("'", "''") + "' 2>" + '$null | ConvertFrom-Json; '
+        $modelCommand += '$report = & ' + "'" + $qqNode.Replace("'", "''") + "' '" + (Join-Path $qqApp 'src/cli.ts').Replace("'", "''") + "' model-check --db '" + $qqManifest.database.Replace("'", "''") + "' --group '" + $script:qqPrimaryGroup + "' '" + $qqManifest.acceptanceCasePath.Replace("'", "''") + "' 2>" + '$null | ConvertFrom-Json; '
         $modelCommand += 'if ($LASTEXITCODE -in @(0,1) -and $report.schemaVersion -eq 1 -and $report.status -in @("passed","failed")) { [IO.File]::WriteAllText(' + "'" + $resultPath.Replace("'", "''") + "', (" + '$report | ConvertTo-Json -Depth 8 -Compress)) }; exit 0'
         $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($modelCommand))
         try {

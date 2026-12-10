@@ -1,3 +1,14 @@
+type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+
+export function isReasoningEffort(value: unknown): value is ReasoningEffort {
+  return value === 'none'
+    || value === 'minimal'
+    || value === 'low'
+    || value === 'medium'
+    || value === 'high'
+    || value === 'xhigh';
+}
+
 export interface ModelConfig {
   apiKey: string;
   model: string;
@@ -11,6 +22,8 @@ export interface ModelConfig {
   structuredOutput?: 'schema' | 'prompt';
   toolMode?: 'native' | 'json';
   supportsVision?: boolean;
+  reasoningEffort?: ReasoningEffort;
+  maxOutputTokens?: number;
 }
 
 export const DEFAULT_MODEL_TIMEOUT_MS = 45000;
@@ -21,13 +34,13 @@ export const COMPACTION_SYNC_TIMEOUT_MS = 8_000;
 export const STREAM_REQUEST_LIMITS = { streamRetries: 0 } as const;
 export const NATIVE_REQUEST_OPTIONS = { parallelToolCalls: false } as const;
 
-export function responsesCompatibility(config: Pick<ModelConfig, 'baseUrl'>) {
+export function responsesCompatibility(config: Pick<ModelConfig, 'baseUrl' | 'reasoningEffort'>) {
   return new URL(config.baseUrl).origin === 'https://api.deepseek.com'
     ? { provider: 'deepseek', reasoning: { reasoningEffort: 'none', forceReasoning: true } } as const
-    : { provider: 'openai', reasoning: { reasoningEffort: 'low' } } as const;
+    : { provider: 'openai', reasoning: { reasoningEffort: config.reasoningEffort ?? 'low' } } as const;
 }
 
-export function candidateRequestSettings(provider: 'openai' | 'commandcode', config: Pick<ModelConfig, 'baseUrl' | 'toolMode' | 'structuredOutput' | 'timeoutMs' | 'firstEventTimeoutMs' | 'progressTimeoutMs'>) {
+export function candidateRequestSettings(provider: 'openai' | 'commandcode', config: Pick<ModelConfig, 'baseUrl' | 'toolMode' | 'structuredOutput' | 'timeoutMs' | 'firstEventTimeoutMs' | 'progressTimeoutMs' | 'reasoningEffort' | 'maxOutputTokens'>) {
   const openai = provider === 'openai';
   const common = openai
     ? { streaming: true, ...STREAM_REQUEST_LIMITS, store: false, ...responsesCompatibility(config).reasoning, ...(config.toolMode === 'native' ? NATIVE_REQUEST_OPTIONS : {}) }
@@ -40,22 +53,37 @@ export function candidateRequestSettings(provider: 'openai' | 'commandcode', con
       requestSettingsVersion: 1,
       requestSettingsScope: 'client-configured-requested-sdk-options',
       timeoutScope: 'per-logical-model-request', retryScope: 'per-sdk-request',
-      mainRequestSettings: { ...MAIN_REQUEST_LIMITS, ...common, ...(!openai ? { protocol: 'structured-json' } : {}) },
+      mainRequestSettings: { ...MAIN_REQUEST_LIMITS, ...(openai && config.maxOutputTokens !== undefined ? { maxOutputTokens: config.maxOutputTokens } : {}), ...common, ...(!openai ? { protocol: 'structured-json' } : {}) },
     },
   };
 }
 
-export function modelRequestSettings(env: Record<string, string | undefined>): Pick<ModelConfig, 'toolMode' | 'structuredOutput' | 'timeoutMs' | 'firstEventTimeoutMs' | 'progressTimeoutMs' | 'supportsVision'> {
+export function modelRequestSettings(env: Record<string, string | undefined>): Pick<ModelConfig, 'toolMode' | 'structuredOutput' | 'timeoutMs' | 'firstEventTimeoutMs' | 'progressTimeoutMs' | 'supportsVision' | 'reasoningEffort' | 'maxOutputTokens'> {
   const structuredOutput = env.OPENAI_STRUCTURED_OUTPUT ?? 'schema';
   if (structuredOutput !== 'schema' && structuredOutput !== 'prompt') throw new Error('OPENAI_STRUCTURED_OUTPUT must be schema or prompt');
   const toolMode = env.QQBOT_MODEL_TOOL_MODE ?? 'native';
   if (toolMode !== 'native' && toolMode !== 'json') throw new Error('QQBOT_MODEL_TOOL_MODE must be native or json');
   const visionRaw = env.QQBOT_MODEL_VISION;
   if (visionRaw !== undefined && visionRaw !== 'on' && visionRaw !== 'off') throw new Error('QQBOT_MODEL_VISION must be on or off');
+  const reasoningRaw = env.QQBOT_MODEL_REASONING_EFFORT;
+  if (reasoningRaw !== undefined && !isReasoningEffort(reasoningRaw)) {
+    throw new Error('QQBOT_MODEL_REASONING_EFFORT must be none, minimal, low, medium, high, or xhigh');
+  }
+  const maxOutputRaw = env.QQBOT_MODEL_MAX_OUTPUT_TOKENS;
+  let maxOutputTokens: number | undefined;
+  if (maxOutputRaw !== undefined) {
+    const parsed = Number(maxOutputRaw);
+    if (!/^[0-9]+$/u.test(maxOutputRaw) || !Number.isSafeInteger(parsed) || parsed < 256 || parsed > 32768) {
+      throw new Error('QQBOT_MODEL_MAX_OUTPUT_TOKENS must be an integer from 256 to 32768');
+    }
+    maxOutputTokens = parsed;
+  }
   const result: ReturnType<typeof modelRequestSettings> = {
     structuredOutput,
     toolMode,
     ...(visionRaw !== undefined ? { supportsVision: visionRaw === 'on' } : {}),
+    ...(reasoningRaw !== undefined ? { reasoningEffort: reasoningRaw } : {}),
+    ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
   };
   for (const [name, key] of [
     ['QQBOT_MODEL_TIMEOUT_MS', 'timeoutMs'],

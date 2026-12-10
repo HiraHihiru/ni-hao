@@ -1,7 +1,12 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { findDocumentMatches, pickFocusedPassage } from './document-reader.ts';
 import { PublicHttpFetcher, PublicWebError, type PageData } from './public-web.ts';
 import { SEARCH_BUDGET } from './search-budget.ts';
+
+const MAX_DOC_CHARS = SEARCH_BUDGET.documentMaxChars;
+const MAX_OFFSET = MAX_DOC_CHARS - 1;
+const SEGMENT_CHARS = SEARCH_BUDGET.excerptChars;
 
 const publicUrl = z.string().max(4000).url().refine(value => {
   const url = new URL(value);
@@ -9,18 +14,26 @@ const publicUrl = z.string().max(4000).url().refine(value => {
 });
 const evidenceSchema = z.object({
   id: z.string().min(1).max(80), title: z.string().max(160), locator: z.string().max(300),
-  text: z.string().min(1).max(6000), kind: z.literal('web'), url: publicUrl,
+  text: z.string().min(1).max(SEGMENT_CHARS), kind: z.literal('web'), url: publicUrl,
 }).strict();
-const sectionSchema = z.object({ title: z.string().min(1).max(100), offset: z.number().int().min(0).max(47999) }).strict();
+const sectionSchema = z.object({ title: z.string().min(1).max(100), offset: z.number().int().min(0).max(MAX_OFFSET) }).strict();
+const matchSchema = z.object({
+  offset: z.number().int().min(0).max(MAX_OFFSET),
+  end: z.number().int().positive().max(MAX_DOC_CHARS),
+  snippet: z.string().min(1).max(600),
+  heading: z.string().min(1).max(100).optional(),
+}).strict();
 export const readUrlResultSchema = z.union([
   z.object({
     kind: z.literal('evidence'), evidence: evidenceSchema, requestedUrl: publicUrl, finalUrl: publicUrl,
-    offset: z.number().int().min(0).max(47999), nextOffset: z.number().int().positive().max(47999).optional(), truncated: z.boolean(),
-    textLength: z.number().int().min(1).max(48000).optional(), focusMatched: z.boolean().optional(), sections: z.array(sectionSchema).max(100).optional(),
+    offset: z.number().int().min(0).max(MAX_OFFSET), nextOffset: z.number().int().positive().max(MAX_OFFSET).optional(), truncated: z.boolean(),
+    textLength: z.number().int().min(1).max(MAX_DOC_CHARS).optional(), focusMatched: z.boolean().optional(),
+    sections: z.array(sectionSchema).max(100).optional(),
+    matches: z.array(matchSchema).max(8).optional(),
   }).strict().refine(value => {
     const end = value.offset + value.evidence.text.length;
     const length = value.textLength;
-    return value.evidence.url === value.finalUrl && end <= 48000 &&
+    return value.evidence.url === value.finalUrl && end <= MAX_DOC_CHARS &&
       (value.nextOffset === undefined || value.nextOffset === end) &&
       (length === undefined || (end <= length && (value.nextOffset === undefined ? end === length : end < length) &&
         (value.sections ?? []).every(section => section.offset < length)));
@@ -34,44 +47,13 @@ export type UrlReadEvidence = Extract<ReadUrlResult, { kind: 'evidence' }>;
 type StoredPage = { page: PageData; truncated: boolean };
 type PageResult = { kind: 'page'; stored: StoredPage } | Exclude<ReadUrlResult, { kind: 'evidence' }>;
 
-const SEGMENT_CHARS = SEARCH_BUDGET.excerptChars;
-
-function focusedPassage(page: PageData, focus: string): { offset: number; heading?: string; matched?: boolean } {
-  const { text, sections } = page;
-  if (text.length <= SEGMENT_CHARS) return { offset: 0 };
-  const query = focus.slice(0, 500).normalize('NFKC').toLocaleLowerCase();
-  const terms = new Set((query.match(/[a-z][a-z0-9+#-]{1,}|\d+|[\p{Script=Han}]{2,}/gu) ?? []).slice(0, 24));
-  for (const term of [...terms]) {
-    if (!/^\p{Script=Han}{3,}$/u.test(term)) continue;
-    for (let index = 0; terms.size < 48 && index < term.length - 1; index++) terms.add(term.slice(index, index + 2));
-  }
-  if (!terms.size) return { offset: 0, matched: false };
-  const maxStart = text.length - SEGMENT_CHARS;
-  const stride = Math.floor(SEGMENT_CHARS / 2);
-  const windowStarts: number[] = [0];
-  for (let offset = stride; offset < text.length; offset += stride) windowStarts.push(Math.min(offset, maxStart));
-  const lowerWindows = windowStarts.map(start => text.slice(start, start + SEGMENT_CHARS).toLocaleLowerCase());
-  const termWeights = new Map([...terms].map(term => {
-    const df = lowerWindows.filter(win => win.includes(term)).length;
-    return [term, Math.log(1 + (lowerWindows.length - df + 0.5) / (df + 0.5)) * Math.min(term.length, 12)];
-  }));
-  const score = (value: string) => {
-    const lower = value.toLocaleLowerCase();
-    return [...terms].reduce((total, term) => total + (lower.includes(term) ? termWeights.get(term)! : 0), 0);
+function storePageBounded(page: PageData): StoredPage {
+  const text = page.text.slice(0, MAX_DOC_CHARS);
+  const sections = page.sections?.filter(section => section.offset < text.length);
+  return {
+    page: { ...page, text, ...(sections ? { sections } : {}) },
+    truncated: page.text.length > text.length,
   };
-  let best: { offset: number; score: number; heading?: string } = { offset: 0, score: score(lowerWindows[0]!) };
-  for (let i = 1; i < windowStarts.length; i++) {
-    const candidate = score(lowerWindows[i]!);
-    if (candidate > best.score) best = { offset: windowStarts[i]!, score: candidate };
-  }
-  for (const section of sections ?? []) {
-    const headingScore = score(section.title);
-    if (!headingScore) continue;
-    const start = Math.min(section.offset, maxStart);
-    const candidate = score(text.slice(start, start + SEGMENT_CHARS)) + 2 * headingScore;
-    if (candidate > best.score) best = { offset: start, score: candidate, heading: section.title };
-  }
-  return { offset: best.offset, ...(best.heading ? { heading: best.heading } : {}), matched: best.score > 0 };
 }
 
 export function overviewOffsets(first: UrlReadEvidence, slots: number): number[] {
@@ -96,12 +78,29 @@ export function overviewOffsets(first: UrlReadEvidence, slots: number): number[]
 export class UrlReader {
   readonly #fetcher: PublicHttpFetcher;
   readonly #pages = new Map<string, Promise<PageResult>>();
+  readonly #seededPages = new Map<string, StoredPage>();
 
   constructor(fetcher = new PublicHttpFetcher()) { this.#fetcher = fetcher; }
 
-  async read(url: string, offset = 0, signal?: AbortSignal, focus?: string): Promise<ReadUrlResult> {
+  seedPage(page: PageData): void {
+    try {
+      const parsed = new URL(page.url);
+      if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return;
+      parsed.hash = '';
+      if (!publicUrl.safeParse(parsed.href).success) return;
+      if (this.#seededPages.size >= 10 && !this.#seededPages.has(parsed.href)) {
+        const oldest = this.#seededPages.keys().next().value;
+        if (oldest !== undefined) this.#seededPages.delete(oldest);
+      }
+      this.#seededPages.set(parsed.href, storePageBounded({ ...page, url: parsed.href }));
+    } catch {
+      // Ignore invalid seeded URLs
+    }
+  }
+
+  async read(url: string, offset = 0, signal?: AbortSignal, focus?: string, find?: string): Promise<ReadUrlResult> {
     if (signal?.aborted) return { kind: 'failed', code: 'cancelled' };
-    if (!Number.isInteger(offset) || offset < 0 || offset >= 48000) return { kind: 'denied', code: 'invalid-offset' };
+    if (!Number.isInteger(offset) || offset < 0 || offset >= MAX_DOC_CHARS) return { kind: 'denied', code: 'invalid-offset' };
     let requestedUrl: string;
     try {
       if (url.length > 4000) return { kind: 'denied', code: 'invalid-url' };
@@ -111,19 +110,38 @@ export class UrlReader {
       requestedUrl = parsed.href;
       if (requestedUrl.length > 4000) return { kind: 'denied', code: 'invalid-url' };
     } catch { return { kind: 'denied', code: 'invalid-url' }; }
-    let pending = this.#pages.get(requestedUrl);
-    if (!pending) {
-      if (this.#pages.size >= 2) return { kind: 'denied', code: 'url-limit' };
-      pending = this.#fetch(requestedUrl, signal);
-      this.#pages.set(requestedUrl, pending);
+
+    let stored = this.#seededPages.get(requestedUrl);
+    if (!stored) {
+      let pending = this.#pages.get(requestedUrl);
+      if (!pending) {
+        if (this.#pages.size >= 2) return { kind: 'denied', code: 'url-limit' };
+        pending = this.#fetch(requestedUrl, signal);
+        this.#pages.set(requestedUrl, pending);
+      }
+      const result = await pending;
+      if (signal?.aborted) return { kind: 'failed', code: 'cancelled' };
+      if (result.kind !== 'page') return result;
+      stored = result.stored;
     }
-    const result = await pending;
-    if (signal?.aborted) return { kind: 'failed', code: 'cancelled' };
-    if (result.kind !== 'page') return result;
-    const { page, truncated } = result.stored;
+
+    const { page, truncated } = stored;
     if (!page.text.length) return { kind: 'empty', code: 'no-readable-text' };
+
     const requestedOffset = offset;
-    const passage = focus && requestedOffset === 0 ? focusedPassage(page, focus) : { offset };
+    let matches: ReturnType<typeof findDocumentMatches> | undefined;
+    let passage: { offset: number; heading?: string; matched?: boolean } = { offset };
+    if (find) {
+      matches = findDocumentMatches(page.text, page.sections, find, 5);
+      const top = matches[0];
+      const maxStart = Math.max(0, page.text.length - SEGMENT_CHARS);
+      passage = top
+        ? { offset: Math.min(top.offset, maxStart), ...(top.heading ? { heading: top.heading } : {}), matched: true }
+        : { offset: Math.min(offset, Math.max(0, page.text.length - 1)), matched: false };
+    } else if (focus && requestedOffset === 0) {
+      passage = pickFocusedPassage(page.text, page.sections, focus, SEGMENT_CHARS);
+    }
+
     offset = passage.offset;
     if (offset >= page.text.length) return { kind: 'empty', code: 'offset-out-of-range' };
     const text = page.text.slice(offset, offset + SEGMENT_CHARS);
@@ -134,6 +152,7 @@ export class UrlReader {
       kind: 'evidence', requestedUrl, finalUrl: page.url, offset, truncated, textLength: page.text.length,
       ...(passage.matched !== undefined ? { focusMatched: passage.matched } : {}),
       ...(page.sections?.length ? { sections: [...page.sections] } : {}),
+      ...(matches !== undefined ? { matches } : {}),
       ...(end < page.text.length ? { nextOffset: end } : {}),
       evidence: { id: `url-${createHash('sha256').update(`${page.url}\n${offset}`).digest('hex').slice(0, 32)}`, title: page.title.slice(0, 160), locator: `网页正文 [${offset}:${end}]${headings ? ` · ${headings}` : ''}`.slice(0, 300), text, kind: 'web', url: page.url },
     };
@@ -143,9 +162,7 @@ export class UrlReader {
     try {
       const page = await this.#fetcher.fetchByDeadline(url, Date.now() + SEARCH_BUDGET.pageTimeoutMs, signal);
       if (!publicUrl.safeParse(page.url).success) return { kind: 'failed', code: 'invalid-response' };
-      const text = page.text.slice(0, 48000);
-      const sections = page.sections?.filter(section => section.offset < text.length);
-      return { kind: 'page', stored: { page: { ...page, text, ...(sections ? { sections } : {}) }, truncated: page.text.length > text.length } };
+      return { kind: 'page', stored: storePageBounded(page) };
     } catch (error) {
       if (signal?.aborted) return { kind: 'failed', code: 'cancelled' };
       if (error instanceof PublicWebError) {

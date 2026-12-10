@@ -31,7 +31,13 @@ const entrySchema = z.object({ port: z.enum(['answer', 'act', 'retrieve', 'suppl
 export type CaptureEntry = z.infer<typeof entrySchema>;
 const outcomeSchema = z.object({ semantic: z.enum(['answered', 'chat', 'clarify', 'unknown', 'failed']), delivery: z.enum(['confirmed', 'failed', 'unknown', 'not-attempted']), reason: z.enum(['complete', 'public-policy', 'citation', 'budget', 'missing-service', 'model-error', 'retrieval-error', 'supplement-error', 'cancel', 'timeout', 'interrupted']), result: z.unknown(), ledger: z.enum(['processing', 'sending', 'sent', 'uncertain', 'failed']).optional() }).strict();
 export type TurnOutcome = z.infer<typeof outcomeSchema>;
-const archiveHintSchema = z.object({ recentArchivedCount: z.number().int().nonnegative(), lastInteractionAt: z.number().int().nonnegative().optional() }).strict();
+const archiveHintTopicSchema = z.object({ id: z.string().max(64), topic: z.string().max(160), archivedAt: z.number().int().nonnegative() }).strict();
+const archiveHintSchema = z.object({
+  recentArchivedCount: z.number().int().nonnegative(),
+  lastInteractionAt: z.number().int().nonnegative().optional(),
+  archivedTopicCount: z.number().int().nonnegative().optional(),
+  recentTopics: z.array(archiveHintTopicSchema).max(8).optional(),
+}).strict();
 const bodySchema = z.object({ schemaVersion: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8), z.literal(9), z.literal(10), z.literal(11), z.literal(12)]), runId: z.uuid(), replayOf: z.uuid().optional(), revision: z.string().regex(/^[a-f0-9]{64}$/), question: z.object({ key: z.string(), group: z.string(), messageId: z.string(), senderId: z.string().optional(), text: z.string() }).strict(), selfId: z.string(), provenance: z.enum(['incoming', 'recovery']), agent: z.boolean(), supplement: z.boolean(), complete: z.boolean(), incompleteReason: z.string().optional(), replayable: z.boolean(), replayReason: z.string().optional(), promptIdentity: z.string().max(200).optional(), modelInfo: z.object({ provider: z.string().max(80), configuredModel: z.string().max(200) }).strict().optional(), memoryTime: z.number().int().nonnegative().optional(), commitTime: z.number().int().nonnegative().optional(), memoryBefore: memorySnapshotSchema.optional(), memoryAfter: memorySnapshotSchema.optional(), conversation: conversationSchema.optional(), afterConversation: conversationSchema.optional(), archiveHint: archiveHintSchema.optional(), conversationSeqBefore: z.number().int().nonnegative().optional(), conversationSeqAfter: z.number().int().nonnegative().optional(), entries: z.array(entrySchema).max(MAX_ENTRIES), observations: z.array(z.unknown()).max(MAX_ENTRIES), outcome: outcomeSchema.optional() }).strict();
 export type CaptureBody = z.infer<typeof bodySchema>;
 

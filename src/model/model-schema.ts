@@ -13,7 +13,7 @@ const clarificationOptionsField = clarificationOptions.max(5).superRefine((value
 });
 
 export const replyAnswerInputSchema = z.object({
-  text: z.string().refine(value => value.trim().length > 0 && value.length <= 6000).describe('Concise Chinese answer grounded strictly in cited evidence.'),
+  text: z.string().refine(value => value.trim().length > 0 && value.length <= SEARCH_BUDGET.excerptChars).describe('Concise Chinese answer grounded strictly in cited evidence.'),
   evidenceIds: z.array(z.string()).max(SEARCH_BUDGET.evidenceCount).describe('Current-turn evidence handles from control.evidenceIds (keep exact turn prefix).'),
   format: replyFormatSchema,
 }).strict();
@@ -98,7 +98,8 @@ export const agentActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('local-search'), query: z.string().trim().min(1).max(500).optional() }).strict(),
   z.object({ kind: z.literal('history-search'), query: z.string().trim().max(500), after: z.number().int().nonnegative().optional(), before: z.number().int().nonnegative().optional() }).strict(),
   z.object({ kind: z.literal('history-read'), id: z.string().min(1).max(100), offset: z.number().int().min(0).max(20000).optional() }).strict(),
-  z.object({ kind: z.literal('read-url'), url: z.string().min(1).max(2048), offset: z.number().int().min(0).max(48000).optional(), focus: z.string().trim().min(1).max(200).optional() }).strict(),
+  z.object({ kind: z.literal('read-url'), url: z.string().min(1).max(2048), offset: z.number().int().min(0).max(SEARCH_BUDGET.documentMaxChars).optional(), focus: z.string().trim().min(1).max(200).optional(), find: z.string().trim().min(1).max(200).optional() }).strict(),
+  z.object({ kind: z.literal('read-group-file'), fileRef: z.string().trim().min(1).max(16), offset: z.number().int().min(0).max(SEARCH_BUDGET.documentMaxChars).optional(), focus: z.string().trim().min(1).max(200).optional(), find: z.string().trim().min(1).max(200).optional() }).strict(),
   z.object({ kind: z.literal('self-info'), topic: z.enum(['runtime', 'preferences', 'capabilities']) }).strict(),
   z.object({ kind: z.literal('source-list') }).strict(),
   z.object({ kind: z.literal('recent-group-context'), minutes: z.number().int().min(1).max(1440).optional(), limit: z.number().int().min(1).max(20).optional(), cursor: z.string().regex(/^\d{1,16}:\d{1,16}$/u).optional() }).strict(),

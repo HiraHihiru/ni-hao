@@ -13,6 +13,7 @@ import { backupDatabase, inspectDatabase } from '../src/ops/maintenance.ts';
 import { observeProcessIdentity } from '../src/ops/process-identity.ts';
 import { configureCapture } from '../src/ops/turn-capture.ts';
 import { replayCapture } from '../src/ops/captured-replay.ts';
+import { inspectCapture } from '../src/ops/trace-inspect.ts';
 import { sendResultSchema } from '../src/ops/send-diagnostic.ts';
 import { modelAcceptance } from '../src/model/model-acceptance.ts';
 import { Assistant } from '../src/agent/assistant.ts';
@@ -241,4 +242,67 @@ test('modelAcceptance passes valid grounded answers and rejects invented citatio
     assert.equal(wrongUrl.checks.answerTerms, true);
     assert.equal(wrongUrl.checks.expectedSource, false);
   } finally { f.close(); }
+});
+
+test('inspectCapture and replayCapture support schema v12 archiveHint with recentTopics and paginated recent_group_context', async () => {
+  const f = dbFixture();
+  const captureDir = join(f.directory, 'captures-v12');
+  const manager = (await configureCapture(captureDir, 'http://127.0.0.1:19997/v1/traces'))!;
+  let now = 1_800_000_000_000;
+  let phase: 'seed' | 'archive-turn' = 'seed';
+  try {
+    const app = new Assistant({
+      store: f.store,
+      groups: new Set([f.group]),
+      selfId: '42',
+      now: () => now,
+      model: {
+        promptIdentity: 'v12-capture-test',
+        async answer() { return { kind: 'unknown' }; },
+        async act(_q, evidence, step) {
+          if (phase === 'seed') {
+            if (step === 1) return { kind: 'local-search', query: 'ACCEPTANCE_TERM' };
+            return { kind: 'answered', text: 'Grounded ACCEPTANCE_TERM reply.', evidenceIds: [evidence[0]!.id] };
+          }
+          if (step === 1) return { kind: 'recent-group-context' };
+          return { kind: 'contextual', basis: 'user-text', text: '看到了刚才群里的文件说明。' };
+        },
+      },
+      transport: { async send() { return { kind: 'confirmed', messageId: `bot-${phase}` }; } },
+    });
+
+    const turn1 = await app.handle({
+      post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: 101, group_id: 101,
+      message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: 'ACCEPTANCE_TERM 是什么？' } }],
+    });
+    assert.equal(turn1.kind, 'replied');
+
+    // Advance past 4h TTL so prior topic is archived and cold-start emits archiveHint with recentTopics
+    now += 5 * 60 * 60 * 1000;
+    phase = 'archive-turn';
+    await app.handle({
+      post_type: 'notice', notice_type: 'group_upload', self_id: 42, user_id: 7, group_id: 101,
+      file: { id: 'f-v12', name: 'notes.pdf', size: 2048, busid: 102 },
+    });
+    const turn2 = await app.handle({
+      post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: 102, group_id: 101,
+      message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '看下刚发的文件' } }],
+    });
+    assert.equal(turn2.kind, 'replied');
+
+    const files = readdirSync(captureDir).filter(n => n.endsWith('.json'));
+    assert.equal(files.length, 2);
+    const reports = files.map(name => ({
+      file: join(captureDir, name),
+      summary: JSON.parse(inspectCapture(join(captureDir, name))) as { integrity: string; replayEligible: boolean },
+    }));
+    for (const item of reports) {
+      assert.equal(item.summary.integrity, 'valid');
+      assert.equal(item.summary.replayEligible, true);
+      assert.equal((await replayCapture(item.file)).status, 'matched');
+    }
+  } finally {
+    await manager.close();
+    f.close();
+  }
 });

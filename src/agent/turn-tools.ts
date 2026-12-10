@@ -4,14 +4,15 @@ import { isPrivateEvidence } from '../knowledge/source-policy.ts';
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
 import type { UrlReadEvidence } from '../knowledge/url-reader.ts';
 import { compactionPrivateTexts } from '../memory/compaction.ts';
-import { evidenceIndexPrivateTexts, hasAllowedSessionWebUrl } from '../memory/evidence-index.ts';
+import { evidenceIndexPrivateTexts } from '../memory/evidence-index.ts';
 import type { RecallHit } from '../memory/memory.ts';
 import { sanitizeFailure, sanitizePageFailures } from '../model/model-failure.ts';
 import { SEARCH_EXCERPT_LOCATOR } from './domain.ts';
 import type { AgentToolAction, Evidence } from './domain.ts';
 import { renderCapabilities, renderPreferences, renderPublicInfo } from './task-context.ts';
+import { runReadGroupFile, runReadUrl, seedSupplementPages } from './turn-doc-tools.ts';
 import { runRecentGroupContext } from './turn-group-context.ts';
-import { addEvidence, assertTurnCurrent, cancellable, createRepairHelper, describePublicQueryDenial, recordSuppressedFailure } from './turn-state.ts';
+import { addEvidence, cancellable, createRepairHelper, describePublicQueryDenial, recordSuppressedFailure } from './turn-state.ts';
 import type { TurnState } from './turn-state.ts';
 
 function runSelfInfo(state: TurnState, action: Extract<AgentToolAction, { kind: 'self-info' }>): { page?: UrlReadEvidence } {
@@ -27,7 +28,7 @@ function runSelfInfo(state: TurnState, action: Extract<AgentToolAction, { kind: 
   const payload = action.topic === 'preferences'
     ? { topic: 'preferences', preferences: state.preferences.map(item => ({ id: item.id, text: item.text })), summary: renderPreferences(state.preferences) }
     : action.topic === 'capabilities'
-      ? { topic: 'capabilities', publicWebConfigured: Boolean(state.supplement), publicWebPolicy: state.toolPolicy.publicWeb, summary: renderCapabilities(Boolean(state.supplement)) }
+      ? { topic: 'capabilities', publicWebConfigured: Boolean(state.supplement), publicWebPolicy: state.toolPolicy.publicWeb, visionSupported: state.supportsVision, summary: renderCapabilities(Boolean(state.supplement), state.supportsVision) }
       : { topic: 'runtime', configured: Boolean(state.self), ...(state.self ? { provider: state.self.provider, configuredModel: state.self.configuredModel, summary: renderPublicInfo(state.self) } : { summary: '当前会话没有可公开的模型配置。' }) };
   const serialized = JSON.stringify(payload);
   state.trustedSelfFacts.push(serialized);
@@ -52,60 +53,6 @@ function runSourceList(state: TurnState): { page?: UrlReadEvidence } {
   const serialized = JSON.stringify(payload);
   state.trustedSelfFacts.push(serialized);
   state.feedback = { code: 'tool-result', message: serialized };
-  return {};
-}
-
-async function runReadUrl(
-  state: TurnState,
-  action: Extract<AgentToolAction, { kind: 'read-url' }>,
-  focus?: string,
-): Promise<{ page?: UrlReadEvidence }> {
-  let url: string;
-  try {
-    const parsed = new URL(action.url);
-    parsed.hash = '';
-    url = parsed.href;
-  } catch {
-    state.lastToolResult = 'denied';
-    state.feedback = { code: 'tool-result', message: '网页地址格式无效。' };
-    return {};
-  }
-  const allowed = state.urls.includes(url)
-    || state.evidence.some(item => item.kind === 'web' && item.locator !== SEARCH_EXCERPT_LOCATOR && item.url?.split('#', 1)[0] === url)
-    || hasAllowedSessionWebUrl(state.conversation.recentEvidence, url);
-  const effectiveFocus = focus ?? action.focus;
-  const key = JSON.stringify(effectiveFocus ? [url, action.offset ?? 0, 'focus', effectiveFocus] : [url, action.offset ?? 0]);
-  if (state.urlReadCount >= 4) {
-    state.lastToolResult = 'budget-exhausted';
-    state.feedback = { code: 'tool-result', message: '本轮网页读取次数已达上限（4 次），请依据已读取内容作答或澄清。' };
-    return {};
-  }
-  if (state.toolPolicy.publicWeb === 'forbidden' || !allowed || state.urlReads.has(key)) {
-    state.lastToolResult = 'denied';
-    state.feedback = { code: 'tool-result', message: '网页读取被拒绝：只允许本轮用户给出的链接、本轮已成功读取的公开检索链接或会话 recentSources 中未污染的公开链接，且不得重复同一段。' };
-    return {};
-  }
-  state.urlReads.add(key);
-  state.urlReadCount++;
-  if (!state.toolsUsed.includes('read-url')) state.toolsUsed.push('read-url');
-  const input = { url, offset: action.offset ?? 0, ...(effectiveFocus ? { focus: effectiveFocus } : {}) };
-  const result = await cancellable(
-    () => capturePort('url-read', input, () => state.urlReader.read(input.url, input.offset, state.deadlineSignal, effectiveFocus)),
-    state.deadlineSignal,
-  );
-  assertTurnCurrent(state);
-  if (effectiveFocus) {
-    state.urlReads.add(JSON.stringify([url, result.kind === 'evidence' ? result.offset : input.offset]));
-  }
-  state.lastToolResult = result.kind;
-  if (result.kind === 'evidence') {
-    state.evidence = addEvidence(state, [result.evidence]);
-    state.urlCoverage.record(result);
-    state.feedback = { code: 'tool-result', message: JSON.stringify({ status: 'read', requestedUrl: result.requestedUrl, finalUrl: result.finalUrl, offset: result.offset, nextOffset: result.nextOffset, textLength: result.textLength, truncated: result.truncated, partial: state.urlCoverage.partial(state.evidence), coverage: state.urlCoverage.summaryFor(state.evidence), ...(result.focusMatched !== undefined ? { focusMatched: result.focusMatched } : {}), sections: result.sections?.slice(0, 12) }) };
-    return { page: result };
-  }
-  if (result.code !== 'offset-out-of-range') state.urlReadFailure = result.code;
-  state.feedback = { code: 'tool-result', message: `网页读取结果：${result.kind}，原因：${result.code}。不能声称已经读到原文。` };
   return {};
 }
 
@@ -300,6 +247,7 @@ async function runPublicSearch(state: TurnState, action: Extract<AgentToolAction
     ...compactionPrivateTexts(state.conversation.compaction),
     ...evidenceIndexPrivateTexts(state.conversation.recentEvidence),
     ...state.recalledTopics.flatMap(topic => [topic.topic, topic.summary, ...topic.decisions]),
+    ...state.groupFileTexts,
   ];
   const sensitiveSources = [
     ...(state.replyContext?.text ? [state.replyContext.text] : []),
@@ -368,6 +316,7 @@ async function runPublicSearch(state: TurnState, action: Extract<AgentToolAction
   const beforeIds = new Set(state.evidence.map(item => item.id));
   state.evidence = addEvidence(state, result.evidence);
   const newlyAdded = state.evidence.filter(item => !beforeIds.has(item.id)).length;
+  const pages = seedSupplementPages(state, result.evidence);
   const hasReadableWebUrl = result.evidence.some(item => item.url && item.locator !== SEARCH_EXCERPT_LOCATOR);
   state.feedback = {
     code: 'tool-result',
@@ -376,8 +325,9 @@ async function runPublicSearch(state: TurnState, action: Extract<AgentToolAction
       matched: result.evidence.length,
       newlyAdded,
       totalEvidence: state.evidence.length,
+      ...(pages.length ? { pages } : {}),
       ...(pageFailures ? { pageFailures } : {}),
-      ...(hasReadableWebUrl ? { hint: '公开检索已返回网页节选，可能不包含目标页面全部章节。若所需章节、参数或数值未出现在当前节选中，请对该结果中的 url 调用 read-url（可传 focus 关键词或小节标题直达目标段落，或传 offset 分页）读取完整正文后再作答。' } : {}),
+      ...(hasReadableWebUrl ? { hint: '公开检索已返回网页节选，可能不包含目标页面全部章节。若所需章节、参数或数值未出现在当前节选中，请对该结果中的 url 调用 read_url（可传 find 关键词在全文定位命中偏移、传 focus 直达小节，或传 offset 分页）读取完整正文后再作答。' } : {}),
     }),
   };
   return {};
@@ -388,6 +338,7 @@ export async function executeToolAction(state: TurnState, action: AgentToolActio
     case 'self-info': return runSelfInfo(state, action);
     case 'source-list': return runSourceList(state);
     case 'read-url': return runReadUrl(state, action, focus);
+    case 'read-group-file': return runReadGroupFile(state, action);
     case 'local-search': return runLocalSearch(state, action);
     case 'history-read': return runHistoryRead(state, action);
     case 'history-search': return runHistorySearch(state, action);

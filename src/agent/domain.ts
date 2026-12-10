@@ -12,6 +12,20 @@ export function groupScope(value: string): GroupScope {
   return value as GroupScope;
 }
 
+export function parseGroupScopes(raw: string | readonly string[]): GroupScope[] {
+  const tokens = (typeof raw === 'string' ? raw.split(/[\s,;]+/u) : raw)
+    .map(item => item.trim())
+    .filter(Boolean);
+  const seen = new Set<GroupScope>();
+  for (const token of tokens) {
+    seen.add(groupScope(token));
+  }
+  if (seen.size === 0 || seen.size > 32) {
+    throw new Error('Specify between 1 and 32 valid group scopes');
+  }
+  return [...seen];
+}
+
 export interface Evidence {
   id: string;
   title: string;
@@ -25,14 +39,19 @@ export interface Evidence {
 
 export const SEARCH_EXCERPT_LOCATOR = '公开搜索摘录（原网页未读取）';
 
-export type ImageMediaType = 'image/png' | 'image/jpeg' | 'image/webp';
+export type ImageMediaType = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
 export type IncomingImageRef = Readonly<{ file?: string; url?: string }>;
+export type IncomingFileRef = Readonly<{ fileId: string; name: string; size?: number; busid?: number; url?: string; file?: string }>;
 export type ResolvedImage = Readonly<{ mediaType: ImageMediaType; data: Uint8Array; source: 'current' | 'reply'; byteLength: number }>;
-export type ResolvedReplyContext = Readonly<{ messageId: string; senderAlias: string; text: string; imageCount: number }>;
+export type ResolvedReplyContext = Readonly<{ messageId: string; senderAlias: string; text: string; imageCount: number; file?: Readonly<{ ref: string; name: string; size?: number }> }>;
+export type GroupFileLoadResult =
+  | { readonly ok: true; readonly bytes: Uint8Array; readonly fileName: string }
+  | { readonly ok: false; readonly code: 'too-large' | 'unsupported-format' | 'timeout' | 'expired' | 'host-denied' | 'download-failed' | 'unavailable'; readonly message: string };
 
 export interface MediaPort {
-  resolveReply?(messageId: string, currentSenderId: string | undefined, signal?: AbortSignal): Promise<{ reply?: ResolvedReplyContext; images: readonly IncomingImageRef[] }>;
+  resolveReply?(messageId: string, currentSenderId: string | undefined, signal?: AbortSignal): Promise<{ reply?: ResolvedReplyContext; images: readonly IncomingImageRef[]; files?: readonly IncomingFileRef[] }>;
   loadImages?(refs: readonly (IncomingImageRef & { source: 'current' | 'reply' })[], signal?: AbortSignal): Promise<{ images: readonly ResolvedImage[]; warnings: readonly string[] }>;
+  loadGroupFile?(group: GroupScope, ref: IncomingFileRef, signal?: AbortSignal): Promise<GroupFileLoadResult>;
 }
 
 export interface Question {
@@ -44,6 +63,7 @@ export interface Question {
   hasUserText?: boolean;
   replyToId?: string;
   images?: readonly IncomingImageRef[];
+  files?: readonly IncomingFileRef[];
 }
 
 export interface SourceInput {
@@ -77,7 +97,8 @@ export type AgentToolAction =
   | { kind: 'local-search'; query?: string }
   | { kind: 'history-search'; query: string; after?: number; before?: number }
   | { kind: 'history-read'; id: string; offset?: number }
-  | { kind: 'read-url'; url: string; offset?: number; focus?: string }
+  | { kind: 'read-url'; url: string; offset?: number; focus?: string; find?: string }
+  | { kind: 'read-group-file'; fileRef: string; offset?: number; focus?: string; find?: string }
   | { kind: 'self-info'; topic: 'runtime' | 'preferences' | 'capabilities' }
   | { kind: 'source-list' }
   | { kind: 'recent-group-context'; minutes?: number; limit?: number; cursor?: string };
@@ -112,6 +133,7 @@ export interface AgentContext {
   prompt?: import('./prompt-context.ts').PromptRequest;
   feedback?: AgentFeedback;
   replies?: readonly ConversationReply[];
+  recentGroupActivity?: import('../memory/group-messages.ts').RecentGroupActivity;
   replyContext?: ResolvedReplyContext;
   images?: readonly ResolvedImage[];
 }
@@ -154,6 +176,7 @@ export type SupplementResult = (
 
 export interface Supplement {
   retrieve(question: string, proposedQuery?: string, signal?: AbortSignal, seenCandidates?: Set<string>, publicContext?: readonly string[], privateContext?: readonly string[]): Promise<SupplementResult>;
+  cachedPage?(url: string): import('../knowledge/html-extract.ts').PageData | undefined;
 }
 
 export type TraceStage = 'retrieval' | 'model' | 'supplement' | 'send';
@@ -192,6 +215,7 @@ export interface RuntimeDiagnosticSnapshot {
   processIdentity: string | null;
   managedStartupId?: string;
   databasePathHash: string;
+  groups?: string[];
   startedAt: number;
   heartbeatAt: number;
   connection: RuntimeConnection;

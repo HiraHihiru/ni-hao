@@ -23,7 +23,7 @@
 4. **全群消息留存与 `recent_group_context` 极窄小窗**
    - 新增单群隔离表 `group_messages`，仅存文本、消息 ID、`reply_to_id`、发送者 ID、时间及媒体占位（如 `[图片x1]`），不存原图二进制，默认滚动保留 30 天。
    - 30 天全群原始记录**仅供离线 Dreaming 读取**，严禁在线搜全群旧账。
-   - 在线 Agent 仅开放按需调用的有界窗口工具 `recent_group_context`：回看时间上限可配（`QQBOT_RECENT_GROUP_MAX_MINUTES`，默认 120 分钟、上限 1440 分钟），每页最多 20 条、支持带 `nextCursor` 最多向前翻 1 页（每轮至多 2 次 / 40 条不重复文本）、不含原图、无按人查询参数、发言者跨页一致匿名化（`当前提问者` / `群友A` / `群友B`）、**无 `evidenceId` 资格**；依赖该工具的回复**仅留短会话供追问、不写入 30 天个人长期历史**；默认 `QQBOT_RECENT_GROUP_TAINT=balanced`（严拦凭据/邮箱/敏感长数字，允许提炼脱敏通用技术词查证，可选 `strict` 整句黑名单）。
+   - 在线 Agent 仅开放按需调用的有界窗口工具 `recent_group_context`：回看时间上限可配（`QQBOT_RECENT_GROUP_MAX_MINUTES`，默认 120 分钟、上限 1440 分钟），每页最多 20 条、支持带 `nextCursor` 最多向前翻 1 页（每轮至多 2 次 / 40 条不重复文本）、不含原图、无按人查询参数；在线展示经 DLP 脱敏截断的群显示名（`card || nickname`，缺省时跨页一致匿名化为 `当前提问者` / `群友A` / `群友B`，重名加 `#2` 区分），携带 `ref`/`replyTo` 关联、`@提及` 解析与助手镜像回复（`助手`），**无 `evidenceId` 资格**；依赖该工具的回复**仅留短会话供追问、不写入 30 天个人长期历史**；默认 `QQBOT_RECENT_GROUP_TAINT=balanced`（严拦凭据/邮箱/敏感长数字，允许提炼脱敏通用技术词走 `public_search` 或用 `read_url` 读取上下文公开链接，可选 `strict` 整句黑名单）。（离线 Dreaming / 知识沉淀 / 群日报仍严格匿名化为 `User_A` / `User_B`。）
 
 ---
 

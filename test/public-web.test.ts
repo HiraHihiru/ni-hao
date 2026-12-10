@@ -326,7 +326,7 @@ test('SafePublicQuery avoids generic-word and technical-digit false positives wh
 });
 
 test('UrlReader focus supports 2-character technical ASCII terms like go and ai', async () => {
-  const filler = '普通介绍内容。'.repeat(1100);
+  const filler = '普通介绍内容。'.repeat(Math.ceil((SEARCH_BUDGET.excerptChars + 1500) / 7));
   const html = `<main><h1>Docs</h1><p>${filler}</p><h2>Go SDK</h2><p>使用 Go 语言接入 SDK 时请调用 client.connect()。</p><p>${filler}</p><h2>AI Agent</h2><p>配置 AI Agent 预算。</p></main>`;
   const reader = new UrlReader(harness([{ chunks: [html] }]).fetcher);
   const res = await reader.read('https://example.com/sdk', 0, undefined, 'go');
@@ -510,7 +510,7 @@ test('TavilySearch preserves ranked search excerpts ahead of lower-ranked 200 pa
     assert.equal(res.pages[1]?.source, undefined);
   }
 
-  const filler = '普通介绍内容。'.repeat(1100);
+  const filler = '普通介绍内容。'.repeat(Math.ceil((SEARCH_BUDGET.excerptChars + 1500) / 7));
   const html = `<main><h1>Docs</h1><p>${filler}</p><h2>Go SDK</h2><p>使用 Go 语言接入 SDK。</p></main>`;
   const reader = new UrlReader(harness([{ chunks: [html] }]).fetcher);
   const hit = await reader.read('https://example.com/sdk', 0, undefined, 'go');

@@ -452,3 +452,127 @@ test('importPdf extracts page-located text PDFs, enforces visibility and DLP, an
   await assert.rejects(() => importPdf(store, group, scannedPdf), err => err instanceof Error && err.message.includes('Docling'));
   assert.equal(store.sourceCatalog(group, 'private').total, 1);
 });
+
+test('OneBotMediaResolver supports GIF89a named .jpg, base64 fallback, and qq.com.cn CDN allowlist', async t => {
+  const { dir } = storeFixture(t);
+  const gifBytes = Uint8Array.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00]);
+  const jpgHeader = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+  const misnamedGif = join(dir, 'sticker.jpg');
+  writeFileSync(misnamedGif, gifBytes);
+
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  t.after(() => new Promise<void>(resolve => {
+    for (const socket of server.clients) socket.terminate();
+    server.close(() => resolve());
+  }));
+  server.on('connection', (socket: WebSocket) => {
+    socket.on('message', raw => {
+      const req = JSON.parse(raw.toString()) as { action: string; params: Record<string, string>; echo: string };
+      if (req.params.file === 'misnamed-gif.jpg') {
+        socket.send(JSON.stringify({ status: 'ok', retcode: 0, data: { file: misnamedGif }, echo: req.echo }));
+      } else if (req.params.file === 'base64-only.png') {
+        socket.send(JSON.stringify({ status: 'ok', retcode: 0, data: { base64: `base64://${Buffer.from(PNG_BYTES).toString('base64')}` }, echo: req.echo }));
+      } else {
+        socket.send(JSON.stringify({ status: 'ok', retcode: 0, data: { url: 'https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=abc' }, echo: req.echo }));
+      }
+    });
+  });
+  await once(server, 'listening');
+  const addr = server.address();
+  assert(addr && typeof addr !== 'string');
+
+  const client = new OneBotClient({ url: `ws://127.0.0.1:${addr.port}`, token: 'tok', onEvent: async () => undefined });
+  t.after(() => client.close());
+  await client.connect();
+
+  const fetchedHosts: string[] = [];
+  const fakeFetcher = PublicHttpFetcher.forTesting(
+    async () => [{ address: '93.184.216.34', family: 4 }],
+    (options, onResponse) => {
+      fetchedHosts.push(options.hostname);
+      queueMicrotask(() => {
+        onResponse({
+          statusCode: 200,
+          headers: { 'content-type': 'image/jpeg' },
+          body: (async function* () { yield jpgHeader; })(),
+          destroy() {},
+        });
+      });
+      return { once() {}, end() {}, destroy() {} };
+    },
+  );
+
+  const resolver = new OneBotMediaResolver({ client, fetcher: fakeFetcher });
+  const loadedGifAndB64 = await resolver.loadImages([
+    { file: 'misnamed-gif.jpg', source: 'current' },
+    { file: 'base64-only.png', source: 'current' },
+  ]);
+  assert.equal(loadedGifAndB64.warnings.length, 0);
+  assert.equal(loadedGifAndB64.images[0]?.mediaType, 'image/gif');
+  assert.equal(loadedGifAndB64.images[1]?.mediaType, 'image/png');
+
+  const loadedCdn = await resolver.loadImages([{ file: 'ntqq-cdn.jpg', source: 'current' }]);
+  assert.equal(loadedCdn.warnings.length, 0);
+  assert.deepEqual(fetchedHosts, ['multimedia.nt.qq.com.cn']);
+  assert.equal(loadedCdn.images[0]?.mediaType, 'image/jpeg');
+});
+
+test('failed image load surfaces mediaWarnings into PromptTurn round block when text is also present', async t => {
+  const { dir, store } = storeFixture(t);
+  const badImg = join(dir, 'corrupt.jpg');
+  writeFileSync(badImg, Uint8Array.from([0x00, 0x01, 0x02, 0x03]));
+
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  t.after(() => new Promise<void>(resolve => {
+    for (const socket of server.clients) socket.terminate();
+    server.close(() => resolve());
+  }));
+  server.on('connection', (socket: WebSocket) => {
+    socket.on('message', raw => {
+      const req = JSON.parse(raw.toString()) as { echo: string };
+      socket.send(JSON.stringify({ status: 'ok', retcode: 0, data: { file: badImg }, echo: req.echo }));
+    });
+  });
+  await once(server, 'listening');
+  const addr = server.address();
+  assert(addr && typeof addr !== 'string');
+
+  const client = new OneBotClient({ url: `ws://127.0.0.1:${addr.port}`, token: 'tok', onEvent: async () => undefined });
+  t.after(() => client.close());
+  await client.connect();
+
+  let roundJson = '';
+  const sent: string[] = [];
+  const app = new Assistant({
+    store,
+    groups: new Set([group]),
+    selfId: '42',
+    media: new OneBotMediaResolver({ client }),
+    transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: 'w-1' }; } },
+    model: scriptedAgent(({ context }) => {
+      const roundBlock = context.prompt?.blocks.find(b => b.json.includes('"kind":"round"'));
+      if (roundBlock) roundJson = roundBlock.json;
+      return { kind: 'contextual', basis: 'user-text', text: '附带图片格式不受支持，读取失败。' };
+    }),
+  });
+
+  await app.handle({
+    post_type: 'message',
+    message_type: 'group',
+    self_id: 42,
+    group_id: 101,
+    user_id: 7,
+    message_id: 88,
+    message: [
+      { type: 'at', data: { qq: '42' } },
+      { type: 'text', data: { text: '看一下这张图' } },
+      { type: 'image', data: { file: 'corrupt.jpg' } },
+    ],
+  });
+
+  assert.ok(roundJson);
+  const round = JSON.parse(roundJson) as { mediaWarnings?: string[] };
+  assert.ok(Array.isArray(round.mediaWarnings) && round.mediaWarnings.length === 1);
+  assert.match(round.mediaWarnings[0]!, /格式不受支持/);
+  assert.match(sent[0] ?? '', /读取失败/);
+});

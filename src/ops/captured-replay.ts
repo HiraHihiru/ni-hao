@@ -19,8 +19,23 @@ import { readCapture, sameCaptured, Transcript, TurnCapture, turnContext } from 
 import type { CaptureBody } from './turn-capture.ts';
 import { readUrlResultSchema } from '../knowledge/url-reader.ts';
 
-const evidenceSchema = z.object({ id: z.string().max(100), title: z.string().max(200), locator: z.string().max(300), text: z.string().max(100000), kind: z.enum(['web', 'local']), url: z.url().optional(), visibility: z.enum(['private', 'public']).optional() }).strict();
-const recentGroupMessageSchema = z.object({ speaker: z.string().max(40), text: z.string().max(2000), media: z.string().max(80).optional(), minutesAgo: z.number().int().nonnegative() }).strict();
+const evidenceSchema = z.object({ id: z.string().max(100), title: z.string().max(200), locator: z.string().max(300), text: z.string().max(100000), kind: z.enum(['web', 'local']), url: z.url().optional(), visibility: z.enum(['private', 'public']).optional(), origin: z.string().max(1000).optional() }).strict();
+const recentGroupFileRefSchema = z.object({ ref: z.string().max(16), name: z.string().max(160), size: z.number().int().nonnegative().optional() }).strict();
+const recentGroupMessageSchema = z.object({
+  ref: z.string().max(32).optional(),
+  replyTo: z.string().max(32).optional(),
+  speaker: z.string().max(80),
+  text: z.string().max(2000),
+  media: z.string().max(80).optional(),
+  file: recentGroupFileRefSchema.optional(),
+  minutesAgo: z.number().int().nonnegative(),
+}).strict();
+const recentGroupPageSchema = z.object({
+  messages: z.array(recentGroupMessageSchema).max(20),
+  windowMinutes: z.number().int().positive(),
+  hasMore: z.boolean(),
+  nextCursor: z.string().max(64).optional(),
+}).strict();
 const pageFailures = z.unknown().optional().refine(value => value === undefined || sameCaptured(sanitizePageFailures(value), value));
 const supplementSchema = z.union([
   z.object({ kind: z.literal('evidence'), evidence: z.array(evidenceSchema).max(128), pageFailures }).strict(),
@@ -47,7 +62,7 @@ export function validateTranscript(body: CaptureBody): void {
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'history-read') historyDetailSchema.parse(entry.result);
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'history') z.array(recallHitSchema).max(4).parse(entry.result);
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'source-list') z.object({ total: z.number().int().nonnegative(), titles: z.array(z.string().max(160)).max(20) }).strict().parse(entry.result);
-      else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'recent-group-context') z.array(recentGroupMessageSchema).max(20).parse(entry.result);
+      else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'recent-group-context') z.union([z.array(recentGroupMessageSchema).max(20), recentGroupPageSchema]).parse(entry.result);
       else z.array(evidenceSchema).max(8).parse(entry.result);
     }
     else if (entry.port === 'supplement') supplementSchema.parse(entry.result);
@@ -82,7 +97,32 @@ export async function replayCapture(filename: string): Promise<{ status: 'matche
     }
     store.retrieve = (group, question, limit = 4, clearance = 'private') => transcript.consume<Evidence[]>('retrieve', { group, question, limit, ...(clearance !== 'private' ? { clearance } : {}) });
     store.sourceCatalog = (group, clearance = 'private') => transcript.consume('retrieve', { target: 'source-list', group, ...(clearance !== 'private' ? { clearance } : {}) });
+    const firstAct = body.entries.find(entry => entry.port === 'act');
+    const capturedActivity = firstAct && typeof firstAct.input === 'object' && firstAct.input !== null
+      && 'context' in firstAct.input && typeof firstAct.input.context === 'object' && firstAct.input.context !== null
+      && 'recentGroupActivity' in firstAct.input.context
+      ? (firstAct.input.context as { recentGroupActivity?: ReturnType<KnowledgeStore['groupMessages']['recentActivity']> }).recentGroupActivity
+      : undefined;
+    store.groupMessages.recentActivity = () => capturedActivity;
+    store.memory.archiveHint = () => body.archiveHint;
     store.groupMessages.recentContext = (group, _currentMessageId, _currentSenderId, _now, options) => transcript.consume('retrieve', { target: 'recent-group-context', group, ...(options?.minutes !== undefined ? { minutes: options.minutes } : {}), ...(options?.limit !== undefined ? { limit: options.limit } : {}) });
+    store.groupMessages.recentContextPage = (group, _currentMessageId, _currentSenderId, _now, options) => {
+      const page = transcript.consume<ReturnType<KnowledgeStore['groupMessages']['recentContextPage']>>('retrieve', {
+        target: 'recent-group-context',
+        group,
+        ...(options?.minutes !== undefined ? { minutes: options.minutes } : {}),
+        ...(options?.limit !== undefined ? { limit: options.limit } : {}),
+        ...(options?.cursor ? { cursor: options.cursor } : {}),
+      });
+      if (options?.registerFile) {
+        for (const item of page.messages) {
+          if (item.file) {
+            options.registerFile({ fileId: item.file.ref, name: item.file.name, ...(item.file.size !== undefined ? { size: item.file.size } : {}) });
+          }
+        }
+      }
+      return page;
+    };
     store.memory.search = (scope, query, options = {}) => transcript.consume('retrieve', { target: 'history', scope, query, ...(options.after !== undefined ? { after: options.after } : {}), ...(options.before !== undefined ? { before: options.before } : {}) });
     const listHistory = store.memory.listHistory.bind(store.memory);
     const readHistory = store.memory.readHistory.bind(store.memory);
@@ -116,8 +156,8 @@ export async function replayCapture(filename: string): Promise<{ status: 'matche
     } : { ...common, async answer(question, evidence) { return transcript.consume('answer', { question, evidence }); } };
     const supplement: Supplement | undefined = body.supplement ? { async retrieve(question, proposedQuery) { return transcript.consume('supplement', { question, ...(proposedQuery !== undefined ? { proposedQuery } : {}) }); } } : undefined;
     const transport: Transport = { async send(question, text) { return transcript.consume('send', { question, text }); } };
-    const urlReader = { async read(url: string, offset = 0, _signal?: AbortSignal, focus?: string) {
-      return readUrlResultSchema.parse(transcript.consume('url-read', { url, offset, ...(focus ? { focus } : {}) }));
+    const urlReader = { async read(url: string, offset = 0, _signal?: AbortSignal, focus?: string, find?: string) {
+      return readUrlResultSchema.parse(transcript.consume('url-read', { url, offset, ...(focus ? { focus } : {}), ...(find ? { find } : {}) }));
     } };
     const app = new Assistant({ store, model, groups: new Set([question.group]), selfId: body.selfId, supplement, transport, urlReader });
     const runId = randomUUID();

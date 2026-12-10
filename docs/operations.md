@@ -48,8 +48,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\start.ps1 `
   -LogDirectory C:\qqbot-ops\logs
 ```
 
-- `-ConfigPath` 必须是已存在的外部 `.ps1` 文件。它以点源方式在当前启动器进程中执行，通常用于设置 `ONEBOT_WS_URL`、`ONEBOT_TOKEN`、`COMMANDCODE_API_KEY` 等环境变量。凭据不能放在命令行参数、仓库文件或日志文件名中。
-- `-Database`、`-Group`、`-Self` 原样传给 `with-pi.ps1 run --db ... --group ... --self ...`。
+- `-ConfigPath` 必须是已存在的外部 `.ps1` 文件。它以点源方式在当前启动器进程中执行，通常用于设置 `ONEBOT_WS_URL`、`ONEBOT_TOKEN`、`COMMANDCODE_API_KEY` 等环境变量（支持可选 `QQBOT_PUBLIC_WEB` 与按群覆写 JSON `QQBOT_GROUP_POLICIES`）。凭据不能放在命令行参数、仓库文件或日志文件名中。
+- `-Database`、`-Group`（或逗号分隔多群 `-Groups`）、`-Self` 原样传给 `with-pi.ps1 run --db ... --group|--groups ... --self ...`。
 - `-LogDirectory` 必须是已存在的外部目录。每次启动创建唯一的 `qqbot-yyyyMMdd-HHmmssZ-<随机后缀>.log`，UTF-8 编码。
 - 子进程的标准输出和标准错误在启动器一侧有意合并为同一条人类可读流转发到启动器的标准输出，两路内容都逐行写入同一个日志文件，不做来源区分。合并不会改变子进程的退出码，启动器仍返回子进程的失败退出码。每行日志带 UTC 时间戳。
 - 日志中的 `{"type":"runtime","status":"ready"}` 来自应用自身，表示 OneBot 已连接且恢复流程完成。日志文件存在、启动器已启动或出现 `Log:` 行都不代表服务已就绪。
@@ -80,7 +80,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\start.ps1 `
 }
 ```
 
-`applicationRoot` 必须是当前脚本所在应用目录，其余路径必须是仓库外的绝对本地路径。`acceptanceCasePath` 可省略，执行 `check-model` 时才需要。每个部署使用固定且唯一的 `deploymentId` 和 `stateDirectory`。不要手工编辑运行中的 ownership receipt。
+`applicationRoot` 必须是当前脚本所在应用目录，其余路径必须是仓库外的绝对本地路径。多群单进程部署可在清单中使用 `"groups": ["101", "102"]`（可同时保留 `"group"` 作为主群与状态/`check-model` 默认目标，且须包含在 `groups` 内；不传 `groups` 时沿用单群 `"group"`）。`acceptanceCasePath` 可省略，执行 `check-model` 时才需要。每个部署使用固定且唯一的 `deploymentId` 和 `stateDirectory`。不要手工编辑运行中的 ownership receipt。
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\ops.ps1 --help

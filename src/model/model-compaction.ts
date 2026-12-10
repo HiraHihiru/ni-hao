@@ -56,7 +56,7 @@ export async function runOpenAICompaction(
             providerOptions: {
               openai: {
                 store: false,
-                ...responsesCompatibility(config).reasoning,
+                ...responsesCompatibility({ baseUrl: config.baseUrl }).reasoning,
                 promptCacheKey: `${config.promptCacheKey ?? defaultCacheKey}:compaction`,
               },
             },

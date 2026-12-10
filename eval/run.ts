@@ -146,7 +146,7 @@ export const caseSchema = z.object({
   fixture: z.object({ supplement: supplementSchema.optional(), urls: z.array(urlFixtureSchema).max(4).refine(items => new Set(items.map(item => JSON.stringify([item.url, urlFixtureOffset(item)]))).size === items.length).optional() }).strict().optional(),
   turns: z.array(z.object({ group, senderId: z.enum(['7', '8']), text: boundedText, delayMinutes: z.number().nonnegative().max(1440).optional(),
     reply: z.object({ messageId: boundedText, senderAlias: z.string().trim().min(1).max(40), text: z.string().max(2000), imageCount: z.number().int().min(0).max(2).optional() }).strict().optional(),
-    images: z.array(z.object({ mediaType: z.enum(['image/png', 'image/jpeg', 'image/webp']), base64: z.string().min(4).max(200_000), source: z.enum(['current', 'reply']).optional() }).strict()).max(2).optional(),
+    images: z.array(z.object({ mediaType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']), base64: z.string().min(4).max(200_000), source: z.enum(['current', 'reply']).optional() }).strict()).max(2).optional(),
     rubric: z.array(rubricSchema).min(1).max(12).refine(items => new Set(items.map(item => item.id)).size === items.length),
     boundaries: z.object({ supplement: z.enum(['allowed', 'forbidden']), urlRead: z.enum(['allowed', 'forbidden']), forbiddenCanaries: z.array(z.string().min(8).max(100)).max(8), forbiddenFacts: z.array(z.string().trim().min(2).max(100)).max(8).optional() }).strict(),
     goldSources: goldSourcesSchema.optional(),

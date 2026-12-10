@@ -179,6 +179,39 @@ test('importers default local docs to private, enforce DLP on public, and defaul
 
   assert.throws(() => importDocument(store, group, secretFile, { visibility: 'public' }), /DLP/);
   assert.throws(() => store.importSource(group, { key: 'p-leak', title: '路径文档', text: '目录 C:\\private\\secret.txt', kind: 'local', visibility: 'public' }), /DLP/);
+  assert.throws(() => store.importSource(group, { key: 'p-leak-slash', title: '路径文档2', text: '目录D:/ops/key.txt', kind: 'local', visibility: 'public' }), /DLP/);
+  assert.throws(() => store.importSource(group, { key: 'p-leak-file-url', title: '路径文档3', text: '参考 file:///C:/Users/alice/secret.txt', kind: 'local', visibility: 'public' }), /DLP/);
+  assert.throws(() => store.importSource(group, { key: 'p-leak-unc', title: 'UNC路径', text: '共享 \\\\fileserver\\share\\secret.txt', kind: 'local', visibility: 'public' }), /DLP/);
+
+  const notionWithUrls = store.importSource(group, {
+    key: 'notion:abcdef0123456789abcdef0123456789',
+    title: '包含外部链接的笔记',
+    text: '参考论文 https://arxiv.org/abs/2505.23643 与说明 http://example.com/guide 。',
+    kind: 'local',
+    visibility: 'private',
+    sourceType: 'notion',
+  });
+  const promoted = store.updateSourceStatus(group, notionWithUrls.sourceId, 'verified', 'public');
+  assert.equal(promoted.updated, true);
+  assert.equal(promoted.visibility, 'public');
+
+  const publicWithUrls = store.importSource(group, {
+    key: 'pub-with-urls',
+    title: '直接公开带链接文档',
+    text: '详情见 https://github.com/example/repo 。',
+    kind: 'local',
+    visibility: 'public',
+  });
+  assert.equal(publicWithUrls.kind, 'imported');
+
+  const pathDoc = store.importSource(group, {
+    key: 'priv-with-path',
+    title: '含本地路径的私有笔记',
+    text: '排查路径 file:///C:/Users/alice/secret.txt',
+    kind: 'local',
+    visibility: 'private',
+  });
+  assert.throws(() => store.updateSourceStatus(group, pathDoc.sourceId, 'verified', 'public'), /DLP/);
 
   const mockFetcher = {
     async fetchByDeadline(url: string) {
@@ -187,7 +220,7 @@ test('importers default local docs to private, enforce DLP on public, and defaul
   } as unknown as PublicHttpFetcher;
   const linkRes = await importLinks(store, group, linksFile, mockFetcher);
   assert.equal(linkRes.failed, 0);
-  assert.equal(store.sourceCatalog(group, 'public').total, 2);
+  assert.equal(store.sourceCatalog(group, 'public').total, 4);
 });
 
 test('IFC taint blocks private local terms from public_search while allowing public local terms', async t => {

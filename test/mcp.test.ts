@@ -236,6 +236,54 @@ test('knowledge workbench imports all 4 formats, enforces DLP, paginates, and re
     arguments: { query: 'Node 24 版本', clearance: 'public' },
   }));
   assert.equal(afterReject.results.some(item => item.sourceId === qaImport.sourceId), false);
+
+  // Promote private Notion note with https:// links to public, while still blocking Windows drive paths
+  const notionWithUrlImport = parseToolJson<{ failed: number; pages: Array<{ sourceId: string }> }>(await client.callTool({
+    name: 'kb_import',
+    arguments: {
+      format: 'notion_pages',
+      visibility: 'private',
+      pages: [{
+        id: 'fedcba9876543210fedcba9876543210',
+        title: '带外链的概念笔记',
+        url: 'https://app.notion.com/p/fedcba9876543210fedcba9876543210',
+        lastEditedAt: '2026-12-06T17:34:39.251Z',
+        markdown: '参考资料：[论文](https://arxiv.org/abs/2505.23643) 与 http://example.org/notes 。',
+      }],
+    },
+  }));
+  assert.equal(notionWithUrlImport.failed, 0);
+  const notionSourceId = notionWithUrlImport.pages[0]!.sourceId;
+
+  const promoted = parseToolJson<{ updated: boolean; visibility: string; status: string }>(await client.callTool({
+    name: 'kb_set_source_status',
+    arguments: { sourceId: notionSourceId, status: 'verified', visibility: 'public' },
+  }));
+  assert.equal(promoted.updated, true);
+  assert.equal(promoted.visibility, 'public');
+  assert.equal(promoted.status, 'verified');
+
+  const publicUrlHits = parseToolJson<{ results: Array<{ sourceId: string; visibility: string }> }>(await client.callTool({
+    name: 'kb_search',
+    arguments: { query: '带外链的概念笔记 arxiv', clearance: 'public' },
+  }));
+  assert.ok(publicUrlHits.results.some(item => item.sourceId === notionSourceId && item.visibility === 'public'));
+
+  const pathDocImport = parseToolJson<{ sourceId: string }>(await client.callTool({
+    name: 'kb_import',
+    arguments: {
+      format: 'markdown',
+      key: 'priv-win-path',
+      title: '本地路径记录',
+      visibility: 'private',
+      markdown: '配置路径在 C:\\private\\secret.txt 。',
+    },
+  }));
+  const pathPromoteError = toolErrorText(await client.callTool({
+    name: 'kb_set_source_status',
+    arguments: { sourceId: pathDocImport.sourceId, status: 'verified', visibility: 'public' },
+  }));
+  assert.ok(pathPromoteError.includes('DLP'));
 });
 
 test('dream workbench supports dryRun preview with inline report, revised approval, and inline/file eval export', async t => {

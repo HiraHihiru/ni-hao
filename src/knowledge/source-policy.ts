@@ -19,14 +19,16 @@ export function normalizeSourceMeta(input: SourceInput): NormalizedSourceMeta {
   };
 }
 
+const WINDOWS_LOCAL_PATH_PATTERN = /(?:(?<![A-Za-z0-9_])[A-Za-z]:[\\/]|\\\\)/u;
+
 export function assertPublicSourceSafe(title: string, text: string): void {
   if (
     hasPrivateCredential(title)
     || hasPrivateCredential(text)
     || hasPublicSearchSensitiveNumber(title)
     || hasPublicSearchSensitiveNumber(text)
-    || /(?:[A-Za-z]:[\\/]|\\\\)/u.test(title)
-    || /(?:[A-Za-z]:[\\/]|\\\\)/u.test(text)
+    || WINDOWS_LOCAL_PATH_PATTERN.test(title)
+    || WINDOWS_LOCAL_PATH_PATTERN.test(text)
   ) {
     throw new Error('Public source rejected by DLP policy');
   }

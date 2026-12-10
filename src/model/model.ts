@@ -15,7 +15,7 @@ import { PROMPT_FORMAT, promptHandle } from '../agent/prompt-context.ts';
 import type { CompactionRequest, SessionCompactionDraft } from '../memory/compaction.ts';
 import { runOpenAICompaction } from './model-compaction.ts';
 import { activeModelRequest, ModelRequestProgress, validateRequestDeadlines } from './model-progress.ts';
-import { DEFAULT_MODEL_TIMEOUT_MS, MAIN_REQUEST_LIMITS, STREAM_REQUEST_LIMITS, NATIVE_REQUEST_OPTIONS, responsesCompatibility, type ModelConfig } from './model-settings.ts';
+import { DEFAULT_MODEL_TIMEOUT_MS, MAIN_REQUEST_LIMITS, STREAM_REQUEST_LIMITS, NATIVE_REQUEST_OPTIONS, isReasoningEffort, responsesCompatibility, type ModelConfig } from './model-settings.ts';
 import { classifyFormatFailure, groundedMessages, readSafeErrorBody } from './model-helpers.ts';
 import { blockDedupKey, maskNativeMessages, messageTextBytes, NATIVE_MASK_THRESHOLD_BYTES, redactImagesForObserve } from './observation-masking.ts';
 export type { ModelConfig } from './model-settings.ts';
@@ -72,6 +72,8 @@ export class OpenAIModel implements AgentAnswerModel {
     const url = new URL(config.baseUrl);
     if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Model endpoint must be HTTPS without credentials');
     if (!config.apiKey || !config.model || !Number.isFinite(config.timeoutMs ?? DEFAULT_MODEL_TIMEOUT_MS) || (config.timeoutMs ?? DEFAULT_MODEL_TIMEOUT_MS) <= 0) throw new Error('Invalid model configuration');
+    if (config.reasoningEffort !== undefined && !isReasoningEffort(config.reasoningEffort)) throw new Error('Invalid model configuration');
+    if (config.maxOutputTokens !== undefined && (!Number.isSafeInteger(config.maxOutputTokens) || config.maxOutputTokens < 256 || config.maxOutputTokens > 32768)) throw new Error('Invalid model configuration');
     validateRequestDeadlines(config);
     if (config.toolMode !== undefined && config.toolMode !== 'native' && config.toolMode !== 'json') throw new Error('Invalid tool mode');
     const compatibility = responsesCompatibility(config);
@@ -202,7 +204,7 @@ export class OpenAIModel implements AgentAnswerModel {
       signal.throwIfAborted();
       const result = streamText({
         telemetry: sdkTelemetry(), model: this.model, instructions: requestInstructions, messages: state.messages,
-        tools: nativeToolsFor(context.toolPolicy), toolChoice: 'required', ...MAIN_REQUEST_LIMITS, ...STREAM_REQUEST_LIMITS,
+        tools: nativeToolsFor(context.toolPolicy), toolChoice: 'required', ...MAIN_REQUEST_LIMITS, ...(this.config.maxOutputTokens !== undefined ? { maxOutputTokens: this.config.maxOutputTokens } : {}), ...STREAM_REQUEST_LIMITS,
         abortSignal: signal,
         providerOptions: { openai: { store: false, ...responsesCompatibility(this.config).reasoning, ...NATIVE_REQUEST_OPTIONS, promptCacheKey: this.config.promptCacheKey ?? PROMPT_FORMAT, ...(explicit ? { promptCacheOptions: { mode: 'explicit' } } : {}) } },
         onError: ({ error }) => { streamError ??= error; },
@@ -267,6 +269,7 @@ export class OpenAIModel implements AgentAnswerModel {
         model: this.model, instructions: requestInstructions, messages: requestMessages,
         output: this.config.structuredOutput === 'prompt' ? { ...structuredOutput, responseFormat: Promise.resolve({ type: 'text' as const }) } : structuredOutput,
         ...MAIN_REQUEST_LIMITS,
+        ...(this.config.maxOutputTokens !== undefined ? { maxOutputTokens: this.config.maxOutputTokens } : {}),
         ...STREAM_REQUEST_LIMITS,
         onError: ({ error }) => { streamError ??= error; },
         onFinish: ({ text, usage }) => { observe({ type: 'model-output', text }); reportModelUsage(modelUsage('openai', usage, performance.now() - started)); },

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { setImmediate as turn } from 'node:timers/promises';
 import { NoOutputGeneratedError, APICallError } from 'ai';
 import { OpenAIModel, CommandCodeModel, configuredModelIdentity } from '../src/model/model.ts';
+import { modelRequestSettings } from '../src/model/model-settings.ts';
 import { ModelFailureError, failureReply, sanitizeFailure } from '../src/model/model-failure.ts';
 import { modelProgressContext, type ModelProgress } from '../src/model/model-progress.ts';
 import { modelUsageContext, type ModelUsage } from '../src/model/model-usage.ts';
@@ -290,4 +291,46 @@ test('prompt epoch persists on confirmed delivery and resets on unknown delivery
     await app.handle(msg(6, '删除后问题'));
     assert.doesNotMatch(JSON.stringify(contexts.at(-1)!.prompt), /KEEP_BEFORE_DELETE_CANARY/);
   } finally { store.close(); }
+});
+
+test('configurable reasoningEffort and maxOutputTokens apply to main requests while compaction and official DeepSeek keep defaults', async () => {
+  assert.deepEqual(
+    modelRequestSettings({ QQBOT_MODEL_REASONING_EFFORT: 'high', QQBOT_MODEL_MAX_OUTPUT_TOKENS: '8192' }),
+    { structuredOutput: 'schema', toolMode: 'native', reasoningEffort: 'high', maxOutputTokens: 8192 },
+  );
+  assert.throws(() => modelRequestSettings({ QQBOT_MODEL_REASONING_EFFORT: 'turbo' }));
+  assert.throws(() => modelRequestSettings({ QQBOT_MODEL_MAX_OUTPUT_TOKENS: '100' }));
+  assert.throws(() => modelRequestSettings({ QQBOT_MODEL_MAX_OUTPUT_TOKENS: '99999' }));
+
+  const bodies: { reasoning?: { effort?: string }; max_output_tokens?: number }[] = [];
+  const highModel = new OpenAIModel(
+    { apiKey: 'k', model: 'gpt-6.2-sol', baseUrl: 'https://api.example.test/v1', reasoningEffort: 'high', maxOutputTokens: 8192 },
+    async (_u, init) => {
+      bodies.push(JSON.parse(String(init?.body)) as { reasoning?: { effort?: string }; max_output_tokens?: number });
+      return bodies.length === 2
+        ? response({ activeGoals: [], establishedConstraints: [], decisions: [], openItems: [], referencedHistoryIds: [] }, 'completed', undefined, false)
+        : response({ kind: 'unknown' });
+    },
+  );
+  const lowModel = new OpenAIModel({ apiKey: 'k', model: 'gpt-6.2-sol', baseUrl: 'https://api.example.test/v1' });
+  assert.notEqual(highModel.promptIdentity, lowModel.promptIdentity);
+
+  await highModel.act('问题', [], 1, ctx);
+  assert.equal(bodies[0]?.reasoning?.effort, 'high');
+  assert.equal(bodies[0]?.max_output_tokens, 8192);
+
+  await highModel.compactConversation({ evictedTurns: [{ role: 'user', text: '旧消息' }], now: 1800000000000 });
+  assert.equal(bodies[1]?.reasoning?.effort, 'low');
+  assert.equal(bodies[1]?.max_output_tokens, 900);
+
+  let deepseekBody: { reasoning?: { effort?: string } } | undefined;
+  const deepseekModel = new OpenAIModel(
+    { apiKey: 'k', model: 'deepseek-flash', baseUrl: 'https://api.deepseek.com', reasoningEffort: 'high', maxOutputTokens: 8192 },
+    async (_u, init) => {
+      deepseekBody = JSON.parse(String(init?.body)) as { reasoning?: { effort?: string } };
+      return response({ kind: 'unknown' });
+    },
+  );
+  await deepseekModel.answer('问题', []);
+  assert.equal(deepseekBody?.reasoning?.effort, 'none');
 });

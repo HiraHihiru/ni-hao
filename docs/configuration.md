@@ -4,7 +4,7 @@
 
 ## 模型与搜索
 
-默认模型供应商为 OpenAI。设置 `OPENAI_API_KEY`，可选设置 `OPENAI_MODEL`（默认 `gpt-6-luna`）和 `OPENAI_BASE_URL`（用于自定义 HTTPS 兼容端点）。默认向 SDK 请求 `low` 推理，DeepSeek 官方端点使用下述兼容策略。示例值仅作格式说明：
+默认模型供应商为 OpenAI。设置 `OPENAI_API_KEY`，可选设置 `OPENAI_MODEL`（默认 `gpt-6-luna`）和 `OPENAI_BASE_URL`（用于自定义 HTTPS 兼容端点）。默认向 SDK 请求 `low` 推理，DeepSeek 官方端点使用下述兼容策略；如需调整非 DeepSeek 端点的思考强度与主请求输出长度上限，可设置 `QQBOT_MODEL_REASONING_EFFORT`（可选 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`，默认 `low`，后台会话压缩仍保持默认）和 `QQBOT_MODEL_MAX_OUTPUT_TOKENS`（`256` 至 `32768` 的整数，默认 `1800`）。示例值仅作格式说明：
 
 ```powershell
 $env:OPENAI_API_KEY = 'sk-example-replace-me'

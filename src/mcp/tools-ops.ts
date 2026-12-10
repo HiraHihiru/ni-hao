@@ -4,7 +4,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { diagnose } from '../ops/diagnostics.ts';
 import { inspectCapture } from '../ops/trace-inspect.ts';
-import { type QqbotMcpConfig, resolveConfinedFilename } from './config.ts';
+import { type QqbotMcpConfig, resolveConfinedFilename, resolveMcpGroup } from './config.ts';
 import { buildOpsHealthReport, type QqbotMcpDeps, runToolSafely } from './shared.ts';
 
 function isSignedMessageId(value: string): boolean {
@@ -46,12 +46,13 @@ export function registerOpsTools(server: McpServer, config: QqbotMcpConfig, deps
 
   server.registerTool('ops_diagnose_message', {
     title: 'Diagnose Single Message Lifecycle',
-    description: 'Read-only diagnostic report for one OneBot messageId in the bound group (ledger state, stage events, modelProgress, sendDiagnostic, safe failure categories).',
+    description: 'Read-only diagnostic report for one OneBot messageId in a whitelisted group (ledger state, stage events, modelProgress, sendDiagnostic, safe failure categories).',
     inputSchema: {
+      group: z.string().trim().min(1).max(64).optional().describe('Optional target QQ group ID (defaults to primary bound group; must be inside the configured MCP whitelist).'),
       messageId: z.string().trim().min(1).max(21).refine(isSignedMessageId, 'messageId must be a numeric OneBot message ID'),
     },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, async input => runToolSafely(() => diagnose(config.database, config.group, input.messageId, deps.runtimeDeps)));
+  }, async input => runToolSafely(() => diagnose(config.database, resolveMcpGroup(config, input.group), input.messageId, deps.runtimeDeps)));
 
   server.registerTool('ops_trace_summary', {
     title: 'Inspect Redacted Trace Summary',

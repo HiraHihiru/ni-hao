@@ -9,7 +9,7 @@ import { redactForDream } from '../ops/dream-redact.ts';
 import { DreamStore } from '../ops/dream-store.ts';
 import { inspectDatabase } from '../ops/maintenance.ts';
 import { servicesPreflight } from '../ops/services-preflight.ts';
-import type { QqbotMcpConfig } from './config.ts';
+import { configuredMcpGroups, type QqbotMcpConfig } from './config.ts';
 
 export interface QqbotMcpDeps {
   readonly fetcher?: PublicHttpFetcher;
@@ -113,6 +113,7 @@ export async function buildOpsHealthReport(config: QqbotMcpConfig, deps: QqbotMc
     : { configured: false };
   return {
     group: config.group,
+    groups: configuredMcpGroups(config),
     readonly: config.readonly,
     database,
     runtime,

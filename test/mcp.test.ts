@@ -602,3 +602,82 @@ test('stdio CLI entrypoint serves tools and resources cleanly over stdin/stdout'
   assert.equal(hits.count, 1);
   assert.equal(readFileSync(join(appRoot, 'package.json'), 'utf8').includes('"mcp": "node src/mcp/cli.ts"'), true);
 });
+
+test('multi-group whitelist MCP mode routes per-group operations and blocks out-of-whitelist groups', async t => {
+  const { dir, dbPath } = makeTempFixture(t);
+  const g101 = groupScope('101');
+  const g102 = groupScope('102');
+
+  const manifestPath = join(dir, 'deployment-multi.json');
+  writeFileSync(manifestPath, JSON.stringify({
+    schemaVersion: 1,
+    deploymentId: 'multi-mcp',
+    database: dbPath,
+    group: '101',
+    groups: ['101', '102'],
+  }), 'utf8');
+
+  const fromManifest = parseMcpConfig(['--manifest', manifestPath]);
+  assert.equal(fromManifest.group, g101);
+  assert.deepEqual(fromManifest.groups, [g101, g102]);
+
+  const fromFlags = parseMcpConfig(['--db', dbPath, '--groups', '101,102']);
+  assert.equal(fromFlags.group, g101);
+  assert.deepEqual(fromFlags.groups, [g101, g102]);
+
+  assert.throws(() => parseMcpArgs(['--db', dbPath, '--group', '999', '--groups', '101,102']));
+  assert.throws(() => parseMcpArgs(['--manifest', manifestPath, '--groups', '101']));
+
+  const client = await connectInMemory(
+    t,
+    { database: dbPath, group: g101, groups: [g101, g102], readonly: false },
+    { now: () => baseNow },
+  );
+
+  const health = parseToolJson<{ group: string; groups: string[] }>(await client.callTool({
+    name: 'ops_health',
+    arguments: {},
+  }));
+  assert.equal(health.group, '101');
+  assert.deepEqual(health.groups, ['101', '102']);
+
+  await client.callTool({
+    name: 'kb_import',
+    arguments: { group: '101', format: 'markdown', key: 'doc-101', title: 'Doc 101', markdown: 'GROUP_101_FACT alpha' },
+  });
+  await client.callTool({
+    name: 'kb_import',
+    arguments: { group: '102', format: 'markdown', key: 'doc-102', title: 'Doc 102', markdown: 'GROUP_102_FACT beta' },
+  });
+
+  const search102 = parseToolJson<{ group: string; count: number; results: Array<{ text: string }> }>(await client.callTool({
+    name: 'kb_search',
+    arguments: { group: '102', query: 'GROUP_102_FACT' },
+  }));
+  assert.equal(search102.group, '102');
+  assert.equal(search102.count, 1);
+
+  const crossSearch = parseToolJson<{ count: number }>(await client.callTool({
+    name: 'kb_search',
+    arguments: { group: '101', query: 'GROUP_102_FACT' },
+  }));
+  assert.equal(crossSearch.count, 0);
+
+  const dream102 = parseToolJson<{ group: string; modelMode: string }>(await client.callTool({
+    name: 'dream_run',
+    arguments: { group: '102', demo: true, dryRun: true },
+  }));
+  assert.equal(dream102.group, '102');
+
+  const diag102 = parseToolJson<{ status: string }>(await client.callTool({
+    name: 'ops_diagnose_message',
+    arguments: { group: '102', messageId: '888888' },
+  }));
+  assert.equal(diag102.status, 'not-recorded');
+
+  const blocked = toolErrorText(await client.callTool({
+    name: 'kb_search',
+    arguments: { group: '999', query: 'anything' },
+  }));
+  assert.ok(blocked.includes('whitelist'));
+});

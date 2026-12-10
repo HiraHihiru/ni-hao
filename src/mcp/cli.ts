@@ -7,8 +7,8 @@ const HELP_TEXT = [
   'qqbot-mcp (local stdio MCP server)',
   'Usage:',
   '  node src/mcp/cli.ts --manifest <deployment.json> [--readonly] [--inventory <services.json>] [--capture-dir <dir>] [--eval-drafts-dir <dir>]',
-  '  node src/mcp/cli.ts --db <knowledge.sqlite> --group <id> [--readonly] [--inventory <services.json>] [--capture-dir <dir>] [--eval-drafts-dir <dir>]',
-  'Env fallbacks: QQBOT_MCP_MANIFEST, QQBOT_MCP_DB, QQBOT_MCP_GROUP, QQBOT_MCP_READONLY, QQBOT_MCP_INVENTORY, QQBOT_MCP_CAPTURE_DIR, QQBOT_MCP_EVAL_DRAFTS_DIR',
+  '  node src/mcp/cli.ts --db <knowledge.sqlite> [--group <id>] [--groups <id1,id2,...>] [--readonly] [--inventory <services.json>] [--capture-dir <dir>] [--eval-drafts-dir <dir>]',
+  'Env fallbacks: QQBOT_MCP_MANIFEST, QQBOT_MCP_DB, QQBOT_MCP_GROUP, QQBOT_MCP_GROUPS, QQBOT_MCP_READONLY, QQBOT_MCP_INVENTORY, QQBOT_MCP_CAPTURE_DIR, QQBOT_MCP_EVAL_DRAFTS_DIR',
 ].join('\n');
 
 async function main(): Promise<void> {

@@ -2,14 +2,16 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { importLinkUrls, importMarkdownContent, importQaRecords } from '../knowledge/importer.ts';
 import { importNotionSnapshotObject } from '../knowledge/notion-snapshot.ts';
-import type { QqbotMcpConfig } from './config.ts';
+import { resolveMcpGroup, type QqbotMcpConfig } from './config.ts';
 import { type QqbotMcpDeps, runToolSafely, withReadonlyKnowledgeStore, withWritableKnowledgeStore } from './shared.ts';
 
 const visibilityEnum = z.enum(['private', 'public']);
 const statusEnum = z.enum(['draft', 'verified', 'rejected']);
 const sourceTypeEnum = z.enum(['document', 'qa', 'web', 'notion', 'pdf', 'group-distilled']);
+const groupParam = z.string().trim().min(1).max(64).optional().describe('Optional target QQ group ID (defaults to primary bound group; must be inside the configured MCP whitelist).');
 
 const kbImportInputSchema = z.object({
+  group: groupParam,
   format: z.enum(['markdown', 'qa', 'urls', 'notion_pages']).describe('Import payload format.'),
   key: z.string().trim().min(1).max(160).optional().describe('Idempotent source key (required for markdown and qa).'),
   title: z.string().trim().min(1).max(160).optional().describe('Document or QA collection title (required for markdown and qa).'),
@@ -35,41 +37,44 @@ const kbImportInputSchema = z.object({
 type KbImportInput = z.infer<typeof kbImportInputSchema>;
 
 async function executeKbImport(config: QqbotMcpConfig, deps: QqbotMcpDeps, input: KbImportInput) {
+  const targetGroup = resolveMcpGroup(config, input.group);
   if (input.format === 'urls') {
     if (!input.urls?.length) throw new Error('urls is required when format is urls');
-    return withWritableKnowledgeStore(config.database, store => importLinkUrls(store, config.group, input.urls!, deps.fetcher));
+    return withWritableKnowledgeStore(config.database, store => importLinkUrls(store, targetGroup, input.urls!, deps.fetcher));
   }
   if (input.format === 'markdown') {
     if (!input.key || !input.title || !input.markdown) throw new Error('key, title, and markdown are required when format is markdown');
     return withWritableKnowledgeStore(config.database, store =>
-      importMarkdownContent(store, config.group, { key: input.key!, title: input.title!, markdown: input.markdown!, visibility: input.visibility, origin: input.origin }));
+      importMarkdownContent(store, targetGroup, { key: input.key!, title: input.title!, markdown: input.markdown!, visibility: input.visibility, origin: input.origin }));
   }
   if (input.format === 'qa') {
     if (!input.key || !input.title || !input.records?.length) throw new Error('key, title, and records are required when format is qa');
     return withWritableKnowledgeStore(config.database, store =>
-      importQaRecords(store, config.group, { key: input.key!, title: input.title!, records: input.records, visibility: input.visibility }));
+      importQaRecords(store, targetGroup, { key: input.key!, title: input.title!, records: input.records, visibility: input.visibility }));
   }
   if (!input.pages?.length) throw new Error('pages is required when format is notion_pages');
   const fetchedAt = input.fetchedAt ?? new Date((deps.now ?? Date.now)()).toISOString();
   return withWritableKnowledgeStore(config.database, store =>
-    importNotionSnapshotObject(store, config.group, { version: 1, fetchedAt, pages: input.pages }, { visibility: input.visibility }));
+    importNotionSnapshotObject(store, targetGroup, { version: 1, fetchedAt, pages: input.pages }, { visibility: input.visibility }));
 }
 
 export function registerKnowledgeTools(server: McpServer, config: QqbotMcpConfig, deps: QqbotMcpDeps): void {
   server.registerTool('kb_search', {
     title: 'Search Group Knowledge Base',
-    description: 'Search verified knowledge chunks for the bound QQ group. Defaults to private clearance; pass clearance="public" to restrict to public sources.',
+    description: 'Search verified knowledge chunks for a whitelisted QQ group (defaults to primary bound group). Defaults to private clearance; pass clearance="public" to restrict to public sources.',
     inputSchema: {
+      group: groupParam,
       query: z.string().trim().min(1).max(500).describe('Search query text.'),
       limit: z.number().int().min(1).max(8).optional().describe('Maximum matching chunks to return (1-8, default 4).'),
       clearance: visibilityEnum.optional().describe('Visibility filter: private (all verified sources, default) or public (public sources only).'),
     },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async input => runToolSafely(() => withReadonlyKnowledgeStore(config.database, store => {
+    const targetGroup = resolveMcpGroup(config, input.group);
     const clearance = input.clearance ?? 'private';
-    const hits = store.retrieve(config.group, input.query, input.limit ?? 4, clearance);
+    const hits = store.retrieve(targetGroup, input.query, input.limit ?? 4, clearance);
     return {
-      group: config.group,
+      group: targetGroup,
       clearance,
       count: hits.length,
       results: hits.map(hit => ({
@@ -88,8 +93,9 @@ export function registerKnowledgeTools(server: McpServer, config: QqbotMcpConfig
 
   server.registerTool('kb_list_sources', {
     title: 'List Group Knowledge Sources',
-    description: 'List imported knowledge sources for the bound group with optional status, visibility, sourceType filters and pagination.',
+    description: 'List imported knowledge sources for a whitelisted group with optional status, visibility, sourceType filters and pagination.',
     inputSchema: {
+      group: groupParam,
       status: statusEnum.optional().describe('Filter by review status (draft, verified, rejected).'),
       visibility: visibilityEnum.optional().describe('Filter by visibility (private, public).'),
       sourceType: sourceTypeEnum.optional().describe('Filter by source type.'),
@@ -97,47 +103,55 @@ export function registerKnowledgeTools(server: McpServer, config: QqbotMcpConfig
       limit: z.number().int().min(1).max(50).optional().describe('Maximum items per page (1-50, default 20).'),
     },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, async input => runToolSafely(() => withReadonlyKnowledgeStore(config.database, store => ({
-    group: config.group,
-    ...store.listSources(config.group, input),
-  }))));
+  }, async input => runToolSafely(() => withReadonlyKnowledgeStore(config.database, store => {
+    const { group: requestedGroup, ...filters } = input;
+    const targetGroup = resolveMcpGroup(config, requestedGroup);
+    return {
+      group: targetGroup,
+      ...store.listSources(targetGroup, filters),
+    };
+  })));
 
   server.registerTool('kb_get_source', {
     title: 'Read Knowledge Source Content',
-    description: 'Read metadata and paginated text content of a specific sourceId in the bound group.',
+    description: 'Read metadata and paginated text content of a specific sourceId in a whitelisted group.',
     inputSchema: {
+      group: groupParam,
       sourceId: z.string().trim().min(1).max(64).describe('Source identifier returned by kb_list_sources or kb_search.'),
       offset: z.number().int().min(0).optional().describe('Character offset for pagination (default 0).'),
       maxChars: z.number().int().min(200).max(32_000).optional().describe('Maximum characters to return per call (200-32000, default 12000).'),
     },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async input => runToolSafely(() => withReadonlyKnowledgeStore(config.database, store => {
-    const source = store.readSource(config.group, input.sourceId, { offset: input.offset, maxChars: input.maxChars });
+    const targetGroup = resolveMcpGroup(config, input.group);
+    const source = store.readSource(targetGroup, input.sourceId, { offset: input.offset, maxChars: input.maxChars });
     if (!source) throw new Error(`Source not found: ${input.sourceId}`);
-    return { group: config.group, ...source };
+    return { group: targetGroup, ...source };
   })));
 
   if (config.readonly) return;
 
   server.registerTool('kb_import', {
     title: 'Import Knowledge Content',
-    description: 'Import structured markdown, Q&A records, public URLs, or Notion pages into the bound group knowledge base with idempotent keys and DLP checks.',
+    description: 'Import structured markdown, Q&A records, public URLs, or Notion pages into a whitelisted group knowledge base with idempotent keys and DLP checks.',
     inputSchema: kbImportInputSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, async input => runToolSafely(() => executeKbImport(config, deps, input)));
 
   server.registerTool('kb_set_source_status', {
     title: 'Update Knowledge Source Status',
-    description: 'Update status (draft/verified/rejected) and optionally visibility (private/public with DLP check) for a source in the bound group.',
+    description: 'Update status (draft/verified/rejected) and optionally visibility (private/public with DLP check) for a source in a whitelisted group.',
     inputSchema: {
+      group: groupParam,
       sourceId: z.string().trim().min(1).max(64).describe('Target source ID.'),
       status: statusEnum.describe('Target status.'),
       visibility: visibilityEnum.optional().describe('Optional target visibility (public requires passing DLP checks).'),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async input => runToolSafely(() => withWritableKnowledgeStore(config.database, store => {
-    const result = store.updateSourceStatus(config.group, input.sourceId, input.status, input.visibility);
+    const targetGroup = resolveMcpGroup(config, input.group);
+    const result = store.updateSourceStatus(targetGroup, input.sourceId, input.status, input.visibility);
     if (!result.updated) throw new Error(`Source not found: ${input.sourceId}`);
-    return { group: config.group, sourceId: input.sourceId, ...result };
+    return { group: targetGroup, sourceId: input.sourceId, ...result };
   })));
 }

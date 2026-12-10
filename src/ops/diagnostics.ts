@@ -45,7 +45,7 @@ function readRuntimeState(store: KnowledgeStore, filename: string, deps?: Runtim
     connection,
     lastConnection: valid?.connection ?? 'unknown',
     lifecycle: valid?.lifecycle ?? 'unknown',
-    runtime: valid ? { pid: valid.pid, instanceId: valid.instanceId, processIdentity: valid.processIdentity, databasePathHash: valid.databasePathHash, managedStartupId: valid.managedStartupId ?? null, startedAt: valid.startedAt, provider: valid.provider, model: valid.model, gitRevision: valid.gitRevision, gitDirty: valid.gitDirty } : null,
+    runtime: valid ? { pid: valid.pid, instanceId: valid.instanceId, processIdentity: valid.processIdentity, databasePathHash: valid.databasePathHash, managedStartupId: valid.managedStartupId ?? null, ...(valid.groups ? { groups: valid.groups } : {}), startedAt: valid.startedAt, provider: valid.provider, model: valid.model, gitRevision: valid.gitRevision, gitDirty: valid.gitDirty } : null,
   };
 }
 

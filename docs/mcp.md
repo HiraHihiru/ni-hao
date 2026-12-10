@@ -4,23 +4,25 @@
 
 ## 启动与作用域锁定
 
-MCP Server **不读取或执行** `deployment.json` 中的 `config.ps1`，启动时通过 CLI 参数或环境变量硬绑定**单个数据库与单个群作用域**，工具入参不接受任意本地路径或跨群 ID。
+MCP Server **不读取或执行** `deployment.json` 中的 `config.ps1`，启动时通过 CLI 参数或环境变量硬绑定**单个数据库与配置白名单内的群作用域**（单群或逗号分隔/清单 `groups` 多群白名单）；工具支持可选的 `group` 参数切换白名单内目标群，未配置在白名单内的任意本地路径或跨群 ID 仍一律拒绝，且每次调用只操作单一指定群、不做跨群混合检索。
 
 ```powershell
-# 方式 A：绑定已有 deployment.json 清单（仅提取其中的 database 与 group，不执行 configPath）
+# 方式 A：绑定已有 deployment.json 清单（提取 database 与 group / groups，不执行 configPath）
 node src/mcp/cli.ts --manifest C:\qqbot-ops\deployment.json
 
-# 方式 B：显式指定数据库与群号
+# 方式 B：显式指定数据库与单群 / 多群白名单
 node src/mcp/cli.ts --db C:\qqbot-ops\data\knowledge.sqlite --group 101
+node src/mcp/cli.ts --db C:\qqbot-ops\data\knowledge.sqlite --groups 101,102
 ```
 
 可用参数与对应环境变量（CLI 参数优先）：
 
 | 参数 | 环境变量 | 说明 |
 | --- | --- | --- |
-| `--manifest <file>` | `QQBOT_MCP_MANIFEST` | 绑定部署清单（不可与 `--db`/`--group` 同时使用） |
+| `--manifest <file>` | `QQBOT_MCP_MANIFEST` | 绑定部署清单（不可与 `--db`/`--group`/`--groups` 同时使用） |
 | `--db <file>` | `QQBOT_MCP_DB` | 本地 SQLite 数据库路径（非 UNC 绝对路径） |
-| `--group <id>` | `QQBOT_MCP_GROUP` | 目标群号 |
+| `--group <id>` | `QQBOT_MCP_GROUP` | 默认/主群号（与 `--groups` 联用时须包含在白名单内） |
+| `--groups <id1,id2,...>` | `QQBOT_MCP_GROUPS` | 逗号/空格分隔的群号白名单（1–32 个）；未传 `--group` 时以首项为主群 |
 | `--readonly` | `QQBOT_MCP_READONLY` | 降级为纯只读实例（隐藏所有写入工具） |
 | `--inventory <file>` | `QQBOT_MCP_INVENTORY` | 供 `ops_health` 执行静态 `services-preflight` 的清单 |
 | `--capture-dir <dir>` | `QQBOT_MCP_CAPTURE_DIR` | 供 `ops_trace_summary` 列出与读取摘要的目录 |
@@ -55,6 +57,8 @@ node src/mcp/cli.ts --db C:\qqbot-ops\data\knowledge.sqlite --group 101
 | `ops_health` | 只读 | 汇总 SQLite 完整性、运行快照与心跳新鲜度、以及可选静态服务预检 |
 | `ops_diagnose_message` | 只读 | 按 `messageId` 返回账本状态、阶段事件、`modelProgress`、`sendDiagnostic` 与安全故障分类 |
 | `ops_trace_summary` | 只读 | 列出 `--capture-dir` 内 `.json` 文件，或返回单个文件的无正文摘要（强制 `content: false`） |
+
+以上 `kb_*`、`dream_*` 及 `ops_diagnose_message` 均接受可选的 `group` 参数（须位于已配置白名单内，缺省为主群）；`ops_health` 同步返回 `group` 与 `groups` 白名单。
 
 ## 只读 Resources（3 个）
 

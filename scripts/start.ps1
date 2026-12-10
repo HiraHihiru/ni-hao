@@ -2,14 +2,28 @@
 param(
     [Parameter(Mandatory = $true)][string]$ConfigPath,
     [Parameter(Mandatory = $true)][string]$Database,
-    [Parameter(Mandatory = $true)][string]$Group,
+    [string]$Group,
+    [string]$Groups,
     [Parameter(Mandatory = $true)][string]$Self,
     [Parameter(Mandatory = $true)][string]$LogDirectory
 )
 
 $ErrorActionPreference = 'Stop'
 
-if ($Group -notmatch '^[a-zA-Z0-9_-]{1,64}$') { throw 'Group must match ^[a-zA-Z0-9_-]{1,64}$' }
+$hasGroup = -not [string]::IsNullOrWhiteSpace($Group)
+$hasGroups = -not [string]::IsNullOrWhiteSpace($Groups)
+if (-not $hasGroup -and -not $hasGroups) { throw 'Specify -Group or -Groups' }
+if ($hasGroup -and $hasGroups) { throw 'Specify either -Group or -Groups, not both' }
+if ($hasGroup -and $Group -notmatch '^[a-zA-Z0-9_-]{1,64}$') { throw 'Group must match ^[a-zA-Z0-9_-]{1,64}$' }
+$qqGroupList = @()
+if ($hasGroups) {
+    $qqGroupList = @($Groups -split '[\s,;]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if ($qqGroupList.Count -lt 1 -or $qqGroupList.Count -gt 32) { throw 'Groups must contain 1 to 32 valid group ids' }
+    foreach ($g in $qqGroupList) {
+        if ($g -notmatch '^[a-zA-Z0-9_-]{1,64}$') { throw 'Each entry in Groups must match ^[a-zA-Z0-9_-]{1,64}$' }
+    }
+    if (@($qqGroupList | Select-Object -Unique).Count -ne $qqGroupList.Count) { throw 'Groups must not contain duplicate group ids' }
+}
 if ($Self -notmatch '^\d{1,20}$') { throw 'Self must be a numeric account id' }
 
 $qqConfigPath = (Resolve-Path -LiteralPath $ConfigPath -ErrorAction Stop).Path
@@ -55,18 +69,28 @@ $qqReported = @{
     Runner = $env:QQBOT_START_RUNNER
     Database = $env:QQBOT_START_DB
     Group = $env:QQBOT_START_GROUP
+    Groups = $env:QQBOT_START_GROUPS
     Self = $env:QQBOT_START_SELF
 }
 $env:QQBOT_START_RUNNER = $qqRunner
 $env:QQBOT_START_DB = $qqDatabasePath
-$env:QQBOT_START_GROUP = $Group
+if ($hasGroups) {
+    $env:QQBOT_START_GROUPS = ($qqGroupList -join ',')
+    Remove-Item Env:\QQBOT_START_GROUP -ErrorAction SilentlyContinue
+    $qqChildCommand = '$global:LASTEXITCODE = $null; & $env:QQBOT_START_RUNNER run --db $env:QQBOT_START_DB --groups $env:QQBOT_START_GROUPS --self $env:QQBOT_START_SELF; if ($null -eq $global:LASTEXITCODE) { exit 1 }; exit $global:LASTEXITCODE'
+    $qqStartTarget = ('groups=' + $env:QQBOT_START_GROUPS)
+} else {
+    $env:QQBOT_START_GROUP = $Group
+    Remove-Item Env:\QQBOT_START_GROUPS -ErrorAction SilentlyContinue
+    $qqChildCommand = '$global:LASTEXITCODE = $null; & $env:QQBOT_START_RUNNER run --db $env:QQBOT_START_DB --group $env:QQBOT_START_GROUP --self $env:QQBOT_START_SELF; if ($null -eq $global:LASTEXITCODE) { exit 1 }; exit $global:LASTEXITCODE'
+    $qqStartTarget = ('group=' + $Group)
+}
 $env:QQBOT_START_SELF = $Self
-$qqChildCommand = '$global:LASTEXITCODE = $null; & $env:QQBOT_START_RUNNER run --db $env:QQBOT_START_DB --group $env:QQBOT_START_GROUP --self $env:QQBOT_START_SELF; if ($null -eq $global:LASTEXITCODE) { exit 1 }; exit $global:LASTEXITCODE'
 
 [Console]::Out.WriteLine(("Log: {0}" -f $qqLogPath))
 $qqExitCode = 1
 try {
-    Write-QqbotLogRecord ("start database={0} group={1} self={2}" -f $qqDatabasePath, $Group, $Self)
+    Write-QqbotLogRecord ("start database={0} {1} self={2}" -f $qqDatabasePath, $qqStartTarget, $Self)
     . $qqConfigPath | Out-Null
     $ErrorActionPreference = 'Stop'
     Write-QqbotLogRecord 'configuration loaded'
@@ -97,6 +121,7 @@ finally {
     $env:QQBOT_START_RUNNER = $qqReported.Runner
     $env:QQBOT_START_DB = $qqReported.Database
     $env:QQBOT_START_GROUP = $qqReported.Group
+    $env:QQBOT_START_GROUPS = $qqReported.Groups
     $env:QQBOT_START_SELF = $qqReported.Self
 }
 exit $qqExitCode

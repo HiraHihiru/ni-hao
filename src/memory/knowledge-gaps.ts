@@ -183,6 +183,35 @@ export class KnowledgeGapStore {
     });
   }
 
+  summarizeOpen(group: GroupScope, options: { after?: number } = {}): { totalOpen: number; bySignal: Record<KnowledgeGapSignal, number> } {
+    const bySignal: Record<KnowledgeGapSignal, number> = {
+      unknown: 0,
+      'web-only-fallback': 0,
+      'turn-failure': 0,
+      'rapid-followup': 0,
+    };
+    if (!this.hasTable()) return { totalOpen: 0, bySignal };
+    const clauses = ["scope=?", "triage_status='open'"];
+    const params: (string | number)[] = [group];
+    if (options.after !== undefined && Number.isFinite(options.after)) {
+      clauses.push('recorded_at>=?');
+      params.push(Math.trunc(options.after));
+    }
+    const rows = this.db.prepare(
+      `SELECT signal, COUNT(*) AS total FROM knowledge_gaps WHERE ${clauses.join(' AND ')} GROUP BY signal`,
+    ).all(...params);
+    let totalOpen = 0;
+    for (const row of rows) {
+      const sig = String(row.signal);
+      const count = Number(row.total ?? 0);
+      if (GAP_SIGNALS.has(sig)) {
+        bySignal[sig as KnowledgeGapSignal] = count;
+        totalOpen += count;
+      }
+    }
+    return { totalOpen, bySignal };
+  }
+
   markTriaged(group: GroupScope, ids: readonly number[], status: 'triaged' | 'ignored' = 'triaged'): void {
     if (this.readonlyMode || !ids.length || !this.hasTable()) return;
     const validIds = [...new Set(ids.filter(id => Number.isSafeInteger(id) && id > 0))];

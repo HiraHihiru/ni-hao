@@ -23,6 +23,7 @@ export interface RunDreamOptions {
   readonly maxLlmCalls?: number;
   readonly dryRun?: boolean;
   readonly reportOut?: string;
+  readonly includeReport?: boolean;
   readonly now?: number;
   readonly signal?: AbortSignal;
 }
@@ -41,6 +42,7 @@ export interface DreamRunReport {
   readonly gapsTriaged: number;
   readonly gapsIgnored: number;
   readonly reportPath?: string;
+  readonly reportMarkdown?: string;
   readonly previewItems?: readonly { readonly id: string; readonly kind: DreamItemPayload['kind']; readonly title: string }[];
 }
 
@@ -248,17 +250,21 @@ export async function runDream(options: RunDreamOptions): Promise<DreamRunReport
   }
   for (const gap of gaps) if (!ignoredSet.has(gap.id)) triagedSet.add(gap.id);
 
+  const reportMarkdown = (options.includeReport || (!dryRun && options.reportOut))
+    ? renderDailyReportMarkdown({
+      group: options.group, date, messagesRead: messages.length, gapsRead: gaps.length,
+      triage, distill, createdCount: createdItems,
+    })
+    : undefined;
+
   let reportPath: string | undefined;
   if (!dryRun) {
     if (triagedSet.size) options.store.gaps.markTriaged(options.group, [...triagedSet], 'triaged');
     if (ignoredSet.size) options.store.gaps.markTriaged(options.group, [...ignoredSet], 'ignored');
-    if (options.reportOut) {
+    if (options.reportOut && reportMarkdown !== undefined) {
       reportPath = resolve(options.reportOut);
       mkdirSync(dirname(reportPath), { recursive: true });
-      writeFileSync(reportPath, renderDailyReportMarkdown({
-        group: options.group, date, messagesRead: messages.length, gapsRead: gaps.length,
-        triage, distill, createdCount: createdItems,
-      }), 'utf8');
+      writeFileSync(reportPath, reportMarkdown, 'utf8');
     }
     options.dreamStore.recordRun({
       runId, group: options.group, mode, startedAt, finishedAt: options.now ?? Date.now(),
@@ -273,6 +279,7 @@ export async function runDream(options: RunDreamOptions): Promise<DreamRunReport
     gapsTriaged: dryRun ? 0 : triagedSet.size,
     gapsIgnored: dryRun ? 0 : ignoredSet.size,
     ...(reportPath ? { reportPath } : {}),
+    ...(options.includeReport && reportMarkdown !== undefined ? { reportMarkdown } : {}),
     ...(dryRun ? { previewItems } : {}),
   };
 }

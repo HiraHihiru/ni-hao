@@ -15,8 +15,11 @@ export interface ApproveDreamResult {
   readonly kind: DreamItemKind;
   readonly sourceId?: string;
   readonly visibility?: SourceVisibility;
+  readonly caseId?: string;
   readonly casePath?: string;
   readonly taskPath?: string;
+  readonly caseRecordInput?: unknown;
+  readonly evalTask?: unknown;
 }
 
 export interface RejectDreamResult {
@@ -109,6 +112,13 @@ function buildEvalArtifacts(item: DreamItem, reviewer: string) {
   return { caseId, caseRecordInput, evalTask };
 }
 
+function cleanOverride(value: string | undefined, maxLen: number, label: string): string | undefined {
+  if (value === undefined) return undefined;
+  const redacted = redactForDream(value).trim().slice(0, maxLen);
+  if (!redacted) throw new Error(`Revised ${label} cannot be empty`);
+  return redacted;
+}
+
 export function approveDreamItem(params: {
   store: KnowledgeStore;
   dreamStore: DreamStore;
@@ -117,6 +127,9 @@ export function approveDreamItem(params: {
   visibility?: SourceVisibility;
   outPath?: string;
   reviewer?: string;
+  title?: string;
+  markdown?: string;
+  inlineArtifacts?: boolean;
   now?: number;
 }): ApproveDreamResult {
   const item = params.dreamStore.getItem(params.group, params.itemId);
@@ -129,10 +142,12 @@ export function approveDreamItem(params: {
 
   if (item.payload.kind === 'gap-fill-kb') {
     const visibility = params.visibility ?? 'private';
+    const title = cleanOverride(params.title, 160, 'title') ?? item.payload.suggestedTitle;
+    const text = cleanOverride(params.markdown, 24_000, 'markdown') ?? item.payload.draftMarkdown;
     const imported = params.store.importSource(params.group, {
       key: `dream-kb:${item.id}`,
-      title: item.payload.suggestedTitle,
-      text: item.payload.draftMarkdown,
+      title,
+      text,
       kind: 'local',
       visibility,
       status: 'verified',
@@ -146,22 +161,43 @@ export function approveDreamItem(params: {
   if (item.payload.kind === 'group-distill') {
     if (!item.draftSourceId) throw new Error(`Distilled item ${item.id} is missing draftSourceId`);
     const visibility = params.visibility ?? 'private';
-    const updated = params.store.updateSourceStatus(params.group, item.draftSourceId, 'verified', visibility);
+    const title = cleanOverride(params.title, 160, 'title');
+    const text = cleanOverride(params.markdown, 24_000, 'markdown');
+    const updated = (title !== undefined || text !== undefined)
+      ? params.store.updateSourceContent(params.group, item.draftSourceId, { title, text, status: 'verified', visibility })
+      : params.store.updateSourceStatus(params.group, item.draftSourceId, 'verified', visibility);
     if (!updated.updated) throw new Error(`Draft source not found: ${item.draftSourceId}`);
     params.dreamStore.setItemStatus(params.group, item.id, 'approved', reviewer, now);
     return { status: 'approved', itemId: item.id, kind: item.kind, sourceId: item.draftSourceId, visibility };
   }
 
-  if (!params.outPath?.trim()) throw new Error('--out <dir> is required when approving gap-promote-eval items');
-  const outDir = resolve(params.outPath);
+  if (params.title !== undefined || params.markdown !== undefined) {
+    throw new Error('title/markdown overrides are not supported for gap-promote-eval items');
+  }
+  if (!params.outPath?.trim() && !params.inlineArtifacts) {
+    throw new Error('--out <dir> is required when approving gap-promote-eval items');
+  }
   const { caseId, caseRecordInput, evalTask } = buildEvalArtifacts(item, reviewer);
-  mkdirSync(outDir, { recursive: true });
-  const casePath = join(outDir, `${caseId}.case.json`);
-  const taskPath = join(outDir, `${caseId}.task.json`);
-  writeFileSync(casePath, `${JSON.stringify(caseRecordInput, null, 2)}\n`, 'utf8');
-  writeFileSync(taskPath, `${JSON.stringify(evalTask, null, 2)}\n`, 'utf8');
+  let casePath: string | undefined;
+  let taskPath: string | undefined;
+  if (params.outPath?.trim()) {
+    const outDir = resolve(params.outPath);
+    mkdirSync(outDir, { recursive: true });
+    casePath = join(outDir, `${caseId}.case.json`);
+    taskPath = join(outDir, `${caseId}.task.json`);
+    writeFileSync(casePath, `${JSON.stringify(caseRecordInput, null, 2)}\n`, 'utf8');
+    writeFileSync(taskPath, `${JSON.stringify(evalTask, null, 2)}\n`, 'utf8');
+  }
   params.dreamStore.setItemStatus(params.group, item.id, 'approved', reviewer, now);
-  return { status: 'approved', itemId: item.id, kind: item.kind, casePath, taskPath };
+  return {
+    status: 'approved',
+    itemId: item.id,
+    kind: item.kind,
+    caseId,
+    ...(casePath ? { casePath } : {}),
+    ...(taskPath ? { taskPath } : {}),
+    ...(params.inlineArtifacts ? { caseRecordInput, evalTask } : {}),
+  };
 }
 
 export function rejectDreamItem(params: {

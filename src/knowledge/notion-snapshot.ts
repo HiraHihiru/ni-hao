@@ -129,12 +129,9 @@ function preparedPages(value: unknown): PreparedPage[] {
   });
 }
 
-export function importNotionSnapshot(store: KnowledgeStore, group: GroupScope, filename: string, options?: { visibility?: SourceVisibility }): NotionImportReport {
-  if (statSync(filename).size > MAX_SNAPSHOT_BYTES) throw new Error('Notion snapshot exceeds 4 MiB');
-  let content: string;
-  try { content = readFileSync(filename, 'utf8'); } catch { throw new Error('Cannot read Notion snapshot'); }
-  let raw: unknown;
-  try { raw = JSON.parse(content); } catch { throw new Error('Notion snapshot is not valid JSON'); }
+export function importNotionSnapshotObject(store: KnowledgeStore, group: GroupScope, raw: unknown, options?: { visibility?: SourceVisibility }): NotionImportReport {
+  const serialized = JSON.stringify(raw);
+  if (!serialized || Buffer.byteLength(serialized, 'utf8') > MAX_SNAPSHOT_BYTES) throw new Error('Notion snapshot exceeds 4 MiB');
   const pages = preparedPages(raw);
   const imported: NotionImportReport['pages'] = [];
   const failures: NotionImportFailure[] = [];
@@ -145,4 +142,13 @@ export function importNotionSnapshot(store: KnowledgeStore, group: GroupScope, f
     } catch { failures.push({ pageId: page.id, error: 'source-write-failed' }); }
   }
   return { pages: imported, failures, failed: failures.length };
+}
+
+export function importNotionSnapshot(store: KnowledgeStore, group: GroupScope, filename: string, options?: { visibility?: SourceVisibility }): NotionImportReport {
+  if (statSync(filename).size > MAX_SNAPSHOT_BYTES) throw new Error('Notion snapshot exceeds 4 MiB');
+  let content: string;
+  try { content = readFileSync(filename, 'utf8'); } catch { throw new Error('Cannot read Notion snapshot'); }
+  let raw: unknown;
+  try { raw = JSON.parse(content); } catch { throw new Error('Notion snapshot is not valid JSON'); }
+  return importNotionSnapshotObject(store, group, raw, options);
 }

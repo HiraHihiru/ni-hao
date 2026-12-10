@@ -1,0 +1,121 @@
+import { existsSync, mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { KnowledgeStore } from '../knowledge/store.ts';
+import type { PublicHttpFetcher } from '../knowledge/public-web.ts';
+import { diagnoseRuntime, type RuntimeDiagnoseDeps } from '../ops/diagnostics.ts';
+import type { DreamModel } from '../ops/dream-model.ts';
+import { redactForDream } from '../ops/dream-redact.ts';
+import { DreamStore } from '../ops/dream-store.ts';
+import { inspectDatabase } from '../ops/maintenance.ts';
+import { servicesPreflight } from '../ops/services-preflight.ts';
+import type { QqbotMcpConfig } from './config.ts';
+
+export interface QqbotMcpDeps {
+  readonly fetcher?: PublicHttpFetcher;
+  readonly dreamModel?: DreamModel;
+  readonly runtimeDeps?: RuntimeDiagnoseDeps;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly now?: () => number;
+}
+
+function jsonToolResult(data: unknown): CallToolResult {
+  return {
+    content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
+  };
+}
+
+export function safeErrorMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : 'Operation failed';
+  const cleaned = redactForDream(raw).trim();
+  return cleaned || 'Operation failed';
+}
+
+function errorToolResult(error: unknown): CallToolResult {
+  return {
+    isError: true,
+    content: [{ type: 'text', text: safeErrorMessage(error) }],
+  };
+}
+
+export async function runToolSafely(handler: () => unknown | Promise<unknown>): Promise<CallToolResult> {
+  try {
+    return jsonToolResult(await handler());
+  } catch (error) {
+    return errorToolResult(error);
+  }
+}
+
+export function withReadonlyKnowledgeStore<T>(database: string, fn: (store: KnowledgeStore) => T): T {
+  const store = new KnowledgeStore(database, { readonly: true });
+  try {
+    return fn(store);
+  } finally {
+    store.close();
+  }
+}
+
+export async function withWritableKnowledgeStore<T>(database: string, fn: (store: KnowledgeStore) => T | Promise<T>): Promise<T> {
+  mkdirSync(dirname(database), { recursive: true });
+  const store = new KnowledgeStore(database);
+  try {
+    return await fn(store);
+  } finally {
+    store.close();
+  }
+}
+
+export function withReadonlyDreamStores<T>(
+  database: string,
+  fn: (store: KnowledgeStore, dreamStore: DreamStore) => T,
+): T {
+  const store = new KnowledgeStore(database, { readonly: true });
+  let dreamStore: DreamStore | undefined;
+  try {
+    dreamStore = new DreamStore(database, { readonly: true });
+    return fn(store, dreamStore);
+  } finally {
+    dreamStore?.close();
+    store.close();
+  }
+}
+
+export async function withWritableDreamStores<T>(
+  database: string,
+  fn: (store: KnowledgeStore, dreamStore: DreamStore) => T | Promise<T>,
+): Promise<T> {
+  mkdirSync(dirname(database), { recursive: true });
+  const store = new KnowledgeStore(database);
+  let dreamStore: DreamStore | undefined;
+  try {
+    dreamStore = new DreamStore(database);
+    return await fn(store, dreamStore);
+  } finally {
+    dreamStore?.close();
+    store.close();
+  }
+}
+
+export async function buildOpsHealthReport(config: QqbotMcpConfig, deps: QqbotMcpDeps) {
+  let database: Record<string, unknown>;
+  if (!existsSync(config.database)) {
+    database = { exists: false, integrity: 'missing' };
+  } else {
+    try {
+      database = { exists: true, ...inspectDatabase(config.database) };
+    } catch (error) {
+      database = { exists: true, integrity: 'error', reason: safeErrorMessage(error) };
+    }
+  }
+  const runtime = diagnoseRuntime(config.database, deps.runtimeDeps);
+  const services = config.inventoryPath
+    ? await servicesPreflight(config.inventoryPath)
+    : { configured: false };
+  return {
+    group: config.group,
+    readonly: config.readonly,
+    database,
+    runtime,
+    services,
+  };
+}

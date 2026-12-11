@@ -80,7 +80,13 @@ test('discovery exposes all 11 tools & 3 resources and hides write tools in --re
   assert.ok(resources.has('qqbot://catalog'));
   assert.ok(resources.has('qqbot://dream/pending'));
   assert.ok(resources.has('qqbot://ops/health'));
-  assert.equal(resources.size, 3);
+  assert.ok(resources.has('qqbot://groups/101/catalog'));
+  assert.ok(resources.has('qqbot://groups/101/dream/pending'));
+  assert.equal(resources.size, 5);
+
+  const templates = new Set((await rwClient.listResourceTemplates()).resourceTemplates.map(item => item.uriTemplate));
+  assert.ok(templates.has('qqbot://groups/{group}/catalog'));
+  assert.ok(templates.has('qqbot://groups/{group}/dream/pending'));
 
   const roClient = await connectInMemory(t, { database: dbPath, group, readonly: true });
   const roTools = new Set((await roClient.listTools()).tools.map(item => item.name));
@@ -680,4 +686,101 @@ test('multi-group whitelist MCP mode routes per-group operations and blocks out-
     arguments: { group: '999', query: 'anything' },
   }));
   assert.ok(blocked.includes('whitelist'));
+});
+
+test('groupAliases resolve case-insensitively across tools, health, and multi-group ResourceTemplates', async t => {
+  const { dir, dbPath } = makeTempFixture(t);
+  const g101 = groupScope('101');
+  const g102 = groupScope('102');
+
+  const manifestPath = join(dir, 'deployment-aliases.json');
+  writeFileSync(manifestPath, JSON.stringify({
+    schemaVersion: 1,
+    deploymentId: 'alias-mcp',
+    database: dbPath,
+    group: '101',
+    groups: ['101', '102'],
+    groupAliases: {
+      OpsTeam: '101',
+      ResearchLab: '102',
+    },
+  }), 'utf8');
+
+  const fromManifest = parseMcpConfig(['--manifest', manifestPath]);
+  assert.deepEqual(fromManifest.groupAliases, { OpsTeam: g101, ResearchLab: g102 });
+
+  const fromCliPairs = parseMcpConfig(['--db', dbPath, '--groups', '101,102', '--group-aliases', 'OpsTeam=101,ResearchLab=102']);
+  assert.deepEqual(fromCliPairs.groupAliases, { OpsTeam: g101, ResearchLab: g102 });
+
+  const fromEnvJson = parseMcpConfig([], {
+    QQBOT_MCP_DB: dbPath,
+    QQBOT_MCP_GROUPS: '101,102',
+    QQBOT_MCP_GROUP_ALIASES: JSON.stringify({ OpsTeam: '101', ResearchLab: '102' }),
+  });
+  assert.deepEqual(fromEnvJson.groupAliases, { OpsTeam: g101, ResearchLab: g102 });
+
+  const fromEnvPairs = parseMcpConfig([], {
+    QQBOT_MCP_DB: dbPath,
+    QQBOT_MCP_GROUPS: '101,102',
+    QQBOT_MCP_GROUP_ALIASES: 'OpsTeam=101,ResearchLab=102',
+  });
+  assert.deepEqual(fromEnvPairs.groupAliases, { OpsTeam: g101, ResearchLab: g102 });
+
+  assert.throws(() => parseMcpArgs(['--manifest', manifestPath, '--group-aliases', 'OpsTeam=101']));
+  assert.throws(() => parseMcpArgs(['--db', dbPath, '--groups', '101,102', '--group-aliases', 'Bad=999']));
+  assert.throws(() => parseMcpArgs(['--db', dbPath, '--groups', '101,102', '--group-aliases', 'Ops=101,ops=102']));
+
+  const seed = new KnowledgeStore(dbPath);
+  seed.gaps.record({
+    group: g102,
+    messageKey: '42:102:9001',
+    messageId: '9001',
+    signal: 'unknown',
+    question: 'alias resource gap check?',
+    evidenceCount: 0,
+  }, baseNow);
+  seed.close();
+
+  const client = await connectInMemory(t, fromManifest, { now: () => baseNow });
+
+  const health = parseToolJson<{ group: string; groups: string[]; groupAliases?: Record<string, string> }>(await client.callTool({
+    name: 'ops_health',
+    arguments: {},
+  }));
+  assert.deepEqual(health.groupAliases, { OpsTeam: '101', ResearchLab: '102' });
+
+  await client.callTool({
+    name: 'kb_import',
+    arguments: { group: 'researchlab', format: 'markdown', key: 'alias-doc', title: 'Lab Doc', markdown: 'ALIAS_LAB_FACT zeta' },
+  });
+
+  const searchByAlias = parseToolJson<{ group: string; count: number }>(await client.callTool({
+    name: 'kb_search',
+    arguments: { group: 'RESEARCHLAB', query: 'ALIAS_LAB_FACT' },
+  }));
+  assert.equal(searchByAlias.group, '102');
+  assert.equal(searchByAlias.count, 1);
+
+  const listedResources = new Set((await client.listResources()).resources.map(r => r.uri));
+  assert.ok(listedResources.has('qqbot://groups/101/catalog'));
+  assert.ok(listedResources.has('qqbot://groups/102/catalog'));
+  assert.ok(listedResources.has('qqbot://groups/101/dream/pending'));
+  assert.ok(listedResources.has('qqbot://groups/102/dream/pending'));
+
+  const catalogById = await client.readResource({ uri: 'qqbot://groups/102/catalog' });
+  const catalogByIdJson = JSON.parse((catalogById.contents[0] as { text: string }).text) as { group: string; total: number };
+  assert.equal(catalogByIdJson.group, '102');
+  assert.equal(catalogByIdJson.total, 1);
+
+  const catalogByAlias = await client.readResource({ uri: 'qqbot://groups/ResearchLab/catalog' });
+  const catalogByAliasJson = JSON.parse((catalogByAlias.contents[0] as { text: string }).text) as { group: string; total: number };
+  assert.equal(catalogByAliasJson.group, '102');
+  assert.equal(catalogByAliasJson.total, 1);
+
+  const dreamByAlias = await client.readResource({ uri: 'qqbot://groups/researchlab/dream/pending' });
+  const dreamByAliasJson = JSON.parse((dreamByAlias.contents[0] as { text: string }).text) as { group: string; openGaps: { totalOpen: number } };
+  assert.equal(dreamByAliasJson.group, '102');
+  assert.equal(dreamByAliasJson.openGaps.totalOpen, 1);
+
+  await assert.rejects(() => client.readResource({ uri: 'qqbot://groups/999/catalog' }));
 });

@@ -334,3 +334,51 @@ test('configurable reasoningEffort and maxOutputTokens apply to main requests wh
   await deepseekModel.answer('问题', []);
   assert.equal(deepseekBody?.reasoning?.effort, 'none');
 });
+
+test('OpenAIModel retries once on pre-header transport error and never retries post-header, repeated, or aborted failures', async () => {
+  let retryCalls = 0;
+  const retryModel = new OpenAIModel({ apiKey: 'k', baseUrl: 'https://example.invalid', model: 'synthetic' }, async () => {
+    retryCalls++;
+    if (retryCalls === 1) throw new TypeError('fetch failed');
+    return response({ kind: 'unknown' });
+  });
+  assert.deepEqual(await retryModel.answer('问题', evidence), { kind: 'unknown' });
+  assert.equal(retryCalls, 2);
+
+  let failCalls = 0;
+  const failModel = new OpenAIModel({ apiKey: 'k', baseUrl: 'https://example.invalid', model: 'synthetic' }, async () => {
+    failCalls++;
+    throw new TypeError('fetch failed SECRET_TRANSPORT_CANARY');
+  });
+  await assert.rejects(
+    failModel.answer('问题', evidence),
+    e => e instanceof ModelFailureError && e.failure.kind === 'request' && e.failure.code === 'request-failed' && !errorText(e).includes('SECRET_TRANSPORT_CANARY'),
+  );
+  assert.equal(failCalls, 2);
+
+  let streamCalls = 0;
+  const streamModel = new OpenAIModel({ apiKey: 'k', baseUrl: 'https://example.invalid', model: 'synthetic' }, async () => {
+    streamCalls++;
+    return new Response(new ReadableStream({
+      pull(c) { c.error(new TypeError('stream dropped SECRET_STREAM_CANARY')); },
+    }), { headers: { 'content-type': 'text/event-stream' } });
+  });
+  await assert.rejects(
+    streamModel.answer('问题', evidence),
+    e => e instanceof ModelFailureError && e.failure.kind === 'request' && e.failure.code === 'stream' && !errorText(e).includes('SECRET_STREAM_CANARY'),
+  );
+  assert.equal(streamCalls, 1);
+
+  const controller = new AbortController();
+  let abortCalls = 0;
+  const abortModel = new OpenAIModel({ apiKey: 'k', baseUrl: 'https://example.invalid', model: 'synthetic' }, async () => {
+    abortCalls++;
+    void turn().then(() => controller.abort());
+    throw new TypeError('fetch failed');
+  });
+  await assert.rejects(
+    abortModel.answer('问题', evidence, controller.signal),
+    e => e instanceof ModelFailureError && e.failure.kind === 'cancelled' && e.failure.code === 'cancelled',
+  );
+  assert.equal(abortCalls, 1);
+});

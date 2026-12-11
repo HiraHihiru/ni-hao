@@ -48,7 +48,7 @@ export function registerOpsTools(server: McpServer, config: QqbotMcpConfig, deps
     title: 'Diagnose Single Message Lifecycle',
     description: 'Read-only diagnostic report for one OneBot messageId in a whitelisted group (ledger state, stage events, modelProgress, sendDiagnostic, safe failure categories).',
     inputSchema: {
-      group: z.string().trim().min(1).max(64).optional().describe('Optional target QQ group ID (defaults to primary bound group; must be inside the configured MCP whitelist).'),
+      group: z.string().trim().min(1).max(64).optional().describe('Optional target QQ group ID or configured alias (defaults to primary bound group; must be inside the configured MCP whitelist).'),
       messageId: z.string().trim().min(1).max(21).refine(isSignedMessageId, 'messageId must be a numeric OneBot message ID'),
     },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },

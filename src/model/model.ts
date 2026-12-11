@@ -2,7 +2,7 @@ import { observe, sdkTelemetry } from '../ops/turn-capture.ts';
 import { createHash } from 'node:crypto';
 import type { ModelMessage, SystemModelMessage } from 'ai';
 import type { AgentAction, AgentAnswerModel, AgentContext, Evidence, LegacyAnswerModel, ModelResult } from '../agent/domain.ts';
-import { streamText, Output, APICallError } from 'ai';
+import { streamText, Output, APICallError, NoOutputGeneratedError } from 'ai';
 import { createOpenAI } from '@ai-sdk/openai';
 import type { LanguageModelV4 } from '@ai-sdk/provider';
 import { z } from 'zod';
@@ -13,6 +13,7 @@ import { ModelFailureError, extractSafeHttpErrorMeta } from './model-failure.ts'
 import { modelUsage, reportModelUsage } from './model-usage.ts';
 import { PROMPT_FORMAT, promptHandle } from '../agent/prompt-context.ts';
 import type { CompactionRequest, SessionCompactionDraft } from '../memory/compaction.ts';
+import type { PromptBlock } from '../memory/conversation.ts';
 import { runOpenAICompaction } from './model-compaction.ts';
 import { activeModelRequest, ModelRequestProgress, validateRequestDeadlines } from './model-progress.ts';
 import { DEFAULT_MODEL_TIMEOUT_MS, MAIN_REQUEST_LIMITS, STREAM_REQUEST_LIMITS, NATIVE_REQUEST_OPTIONS, isReasoningEffort, responsesCompatibility, type ModelConfig } from './model-settings.ts';
@@ -51,6 +52,47 @@ function explicitPromptCache(config: ModelConfig): boolean {
     && /^gpt-(?:6(?:[.-]|$)|5\.(?:[6-9]|[1-9]\d))/u.test(config.model);
 }
 
+const PRE_HEADER_RETRY_DELAY_MS = 200;
+
+function isRetryablePreHeaderError(error: unknown): boolean {
+  return error instanceof Error
+    && !(error instanceof ModelFailureError)
+    && !APICallError.isInstance(error)
+    && !NoOutputGeneratedError.isInstance(error)
+    && error.name !== 'AbortError';
+}
+
+function waitRetryDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(signal.reason ?? new DOMException('The operation was aborted', 'AbortError'));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException('The operation was aborted', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function normalizeNativePromptBlock(block: PromptBlock, deliveredToolFeedback: boolean): PromptBlock | undefined {
+  if (!deliveredToolFeedback) return block;
+  let parsed: unknown;
+  try { parsed = JSON.parse(block.json); } catch { return block; }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return block;
+  const record = parsed as Record<string, unknown>;
+  if (record.kind !== 'context' || !('feedback' in record)) return block;
+  const { feedback: _omitted, ...rest } = record;
+  if ('replies' in rest && (!Array.isArray(rest.replies) || rest.replies.length === 0)) {
+    delete rest.replies;
+  }
+  if (Object.keys(rest).every(key => key === 'kind' || key === 'turn')) return undefined;
+  return { ...block, json: JSON.stringify(rest) };
+}
+
 interface NativeTurn {
   messages: ModelMessage[];
   blocks: Set<string>;
@@ -85,8 +127,21 @@ export class OpenAIModel implements AgentAnswerModel {
     const provider = createOpenAI({
       baseURL: config.baseUrl.replace(/\/$/, ''), apiKey: config.apiKey,
       fetch: async (input, init) => {
-        if (init?.signal?.aborted) throw init.signal.reason ?? new DOMException('The operation was aborted', 'AbortError');
-        let response = await this.request(input, { ...init, redirect: 'error' });
+        let response: Response;
+        for (let attempt = 0; ; attempt++) {
+          if (init?.signal?.aborted) throw init.signal.reason ?? new DOMException('The operation was aborted', 'AbortError');
+          try {
+            response = await this.request(input, { ...init, redirect: 'error' });
+            break;
+          } catch (error) {
+            const active = activeModelRequest.getStore();
+            if (attempt === 0 && !init?.signal?.aborted && !active?.timeoutReason && !active?.receivedHeaders && isRetryablePreHeaderError(error)) {
+              await waitRetryDelay(PRE_HEADER_RETRY_DELAY_MS, init?.signal ?? undefined);
+              continue;
+            }
+            throw error;
+          }
+        }
         response = activeModelRequest.getStore()?.response(response, true) ?? response;
         if (!response.ok) {
           const meta = extractSafeHttpErrorMeta(await readSafeErrorBody(response));
@@ -148,6 +203,7 @@ export class OpenAIModel implements AgentAnswerModel {
   private async performNativeRequest(question: string, evidence: readonly Evidence[], step: number, context: AgentContext, signal: AbortSignal, state: NativeTurn): Promise<AgentAction> {
     const grounded = groundedMessages(question, evidence, { ...context, step });
     const scoped = (id: string) => context.prompt ? promptHandle(context.prompt.turn, id) : id;
+    const deliveredToolFeedback = state.pending.length > 0;
     if (state.pending.length) {
       const feedback = state.rejectedBatch
         ? { code: 'invalid-action', message: 'Multiple tool calls were rejected. No action was executed. Call exactly one tool.' }
@@ -175,9 +231,11 @@ export class OpenAIModel implements AgentAnswerModel {
     const explicit = explicitPromptCache(this.config);
     const blocks = context.prompt?.blocks ?? [{ json: grounded[1].content, checkpoint: false }];
     for (const block of blocks) {
-      const dedupKey = blockDedupKey(block.json);
+      const effective = normalizeNativePromptBlock(block, deliveredToolFeedback);
+      if (!effective) continue;
+      const dedupKey = blockDedupKey(effective.json);
       if (!state.blocks.has(dedupKey)) {
-        state.messages.push({ role: 'user', content: [{ type: 'text', text: block.json, ...(explicit && block.checkpoint ? { providerOptions: { openai: { promptCacheBreakpoint: { mode: 'explicit' } } } } : {}) }] });
+        state.messages.push({ role: 'user', content: [{ type: 'text', text: effective.json, ...(explicit && effective.checkpoint ? { providerOptions: { openai: { promptCacheBreakpoint: { mode: 'explicit' } } } } : {}) }] });
         state.blocks.add(dedupKey);
       }
     }

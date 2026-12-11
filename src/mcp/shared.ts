@@ -114,6 +114,7 @@ export async function buildOpsHealthReport(config: QqbotMcpConfig, deps: QqbotMc
   return {
     group: config.group,
     groups: configuredMcpGroups(config),
+    ...(config.groupAliases && Object.keys(config.groupAliases).length ? { groupAliases: config.groupAliases } : {}),
     readonly: config.readonly,
     database,
     runtime,

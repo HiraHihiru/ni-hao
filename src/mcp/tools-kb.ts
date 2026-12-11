@@ -8,7 +8,7 @@ import { type QqbotMcpDeps, runToolSafely, withReadonlyKnowledgeStore, withWrita
 const visibilityEnum = z.enum(['private', 'public']);
 const statusEnum = z.enum(['draft', 'verified', 'rejected']);
 const sourceTypeEnum = z.enum(['document', 'qa', 'web', 'notion', 'pdf', 'group-distilled']);
-const groupParam = z.string().trim().min(1).max(64).optional().describe('Optional target QQ group ID (defaults to primary bound group; must be inside the configured MCP whitelist).');
+const groupParam = z.string().trim().min(1).max(64).optional().describe('Optional target QQ group ID or configured alias (defaults to primary bound group; must be inside the configured MCP whitelist).');
 
 const kbImportInputSchema = z.object({
   group: groupParam,

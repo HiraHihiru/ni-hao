@@ -24,6 +24,8 @@ function Invoke-Node([string[]]$Arguments) {
     $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
+    $info.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $info.StandardErrorEncoding = [Text.Encoding]::UTF8
     $child = [Diagnostics.Process]::Start($info)
     try {
         $stdout = $child.StandardOutput.ReadToEndAsync()
@@ -147,7 +149,7 @@ try {
     $parseManifest = 'const fs=require("node:fs");const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8").replace(/^\uFEFF/,""));if(!r||Array.isArray(r)||typeof r!=="object")process.exit(1);console.log(JSON.stringify(r));'
     $qqManifest = Invoke-Node -Arguments @('-e', $parseManifest, (Resolve-Path -LiteralPath $ManifestPath).Path)
     $required = @('schemaVersion', 'deploymentId', 'applicationRoot', 'configPath', 'database', 'selfId', 'logDirectory', 'stateDirectory')
-    $allowed = $required + @('group', 'groups', 'acceptanceCasePath')
+    $allowed = $required + @('group', 'groups', 'groupAliases', 'acceptanceCasePath')
     $names = @($qqManifest.PSObject.Properties.Name)
     foreach ($name in $names) { if ($name -cnotin $allowed) { throw 'unknown manifest field' } }
     foreach ($name in $required) { if ($name -cnotin $names) { throw 'missing manifest field' } }
@@ -170,6 +172,20 @@ try {
         $script:qqGroups = @($qqManifest.group)
     }
     $script:qqPrimaryGroup = if ('group' -cin $names) { $qqManifest.group } else { $script:qqGroups[0] }
+    if ('groupAliases' -cin $names) {
+        if ($qqManifest.groupAliases -isnot [System.Management.Automation.PSCustomObject]) { throw 'invalid groupAliases object' }
+        $aliasProps = @($qqManifest.groupAliases.PSObject.Properties)
+        if ($aliasProps.Count -gt 32) { throw 'too many group aliases' }
+        $seenAliasKeys = @()
+        foreach ($prop in $aliasProps) {
+            $trimmedKey = ([string]$prop.Name).Trim()
+            if ($trimmedKey.Length -lt 1 -or $trimmedKey.Length -gt 64 -or $trimmedKey -match '[\x00-\x1f\x7f]' -or $trimmedKey -match '[:/\\=]') { throw 'invalid group alias key' }
+            $lowerKey = $trimmedKey.ToLowerInvariant()
+            if ($lowerKey -cin $seenAliasKeys) { throw 'duplicate group alias key' }
+            $seenAliasKeys += $lowerKey
+            if ($prop.Value -isnot [string] -or $prop.Value -cnotin $script:qqGroups) { throw 'group alias target not in groups' }
+        }
+    }
     if ($qqManifest.deploymentId -cnotmatch '^[a-zA-Z0-9_-]{1,64}$' -or $qqManifest.selfId -notmatch '^\d{1,20}$') { throw 'invalid identifier' }
     foreach ($name in @('applicationRoot', 'configPath', 'database', 'logDirectory', 'stateDirectory', 'acceptanceCasePath')) {
         if ($name -cnotin $names) { continue }

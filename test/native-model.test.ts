@@ -395,3 +395,96 @@ test('reply_chat and reply_clarify allow API routes and HTTP prose while blockin
     assert.equal(parsed.success, false, badText);
   }
 });
+
+test('native mode delivers feedback only in tool output and avoids duplicating replies across steps while json mode keeps context feedback', async () => {
+  const userBlocks = (wire: Record<string, any>) =>
+    (wire.input as Array<{ role?: string; content?: Array<{ text: string }> }>)
+      .filter(i => i.role === 'user')
+      .flatMap(i => (i.content ?? []).map(p => JSON.parse(p.text)));
+
+  const { model, requests } = fixture([
+    nativeResponse([{ id: 'call_ls', name: 'local_search', input: { query: 'test' } }]),
+    nativeResponse([{ id: 'call_done', name: 'reply_unknown', input: {} }]),
+  ]);
+  const promptTurn = new PromptTurn({
+    format: model.promptIdentity,
+    revision: 0,
+    key: 'dedup-native',
+    question: '问题',
+    preferences: [],
+    conversation: { history: [] },
+  });
+  const replies = [{ id: 'r1', text: 'REPLY_CANARY_ONCE' }];
+  const turn = model.forTurn();
+  const req1 = promptTurn.request([], [], {
+    toolPolicy: { publicWeb: 'allowed' },
+    step: 1,
+    maxSteps: 6,
+    remainingLocalSearches: 2,
+    remainingHistorySearches: 1,
+    now: 1700000000000,
+    timeZone: 'Asia/Shanghai',
+    toolsUsed: [],
+    replies,
+  });
+  assert.deepEqual(await turn.act!('问题', [], 1, { ...context, replies, prompt: req1 }), { kind: 'local-search', query: 'test' });
+
+  const largeFeedback = { code: 'tool-result' as const, message: 'LARGE_FEEDBACK_CANARY_' + 'x'.repeat(200) };
+  const req2 = promptTurn.request([], [], {
+    toolPolicy: { publicWeb: 'allowed' },
+    step: 2,
+    maxSteps: 6,
+    remainingLocalSearches: 1,
+    remainingHistorySearches: 1,
+    now: 1700000000000,
+    timeZone: 'Asia/Shanghai',
+    toolsUsed: ['local-search'],
+    lastToolResult: 'empty',
+    feedback: largeFeedback,
+    replies,
+  });
+  assert.deepEqual(await turn.act!('问题', [], 2, { ...context, feedback: largeFeedback, replies, prompt: req2 }), { kind: 'unknown' });
+
+  const step1ContextBlocks = userBlocks(requests[0]!).filter((b: any) => b.kind === 'context');
+  assert.equal(step1ContextBlocks.length, 1);
+  assert.deepEqual(step1ContextBlocks[0].replies, replies);
+
+  const toolOut = requests[1]!.input.find((i: any) => i.type === 'function_call_output' && i.call_id === 'call_ls')?.output as string;
+  assert.ok(toolOut.includes('LARGE_FEEDBACK_CANARY_'));
+
+  const step2UserBlocks = userBlocks(requests[1]!);
+  assert.equal(step2UserBlocks.some((b: any) => 'feedback' in b || JSON.stringify(b).includes('LARGE_FEEDBACK_CANARY_')), false);
+  assert.equal(step2UserBlocks.filter((b: any) => b.kind === 'context' && Array.isArray(b.replies)).length, 1);
+
+  const jsonRequests: Record<string, any>[] = [];
+  const jsonModel = new OpenAIModel({ ...config, toolMode: 'json' }, async (_u, init) => {
+    jsonRequests.push(JSON.parse(String(init?.body)));
+    return openaiResponse({ kind: 'unknown' });
+  });
+  const jsonPromptTurn = new PromptTurn({
+    format: jsonModel.promptIdentity,
+    revision: 0,
+    key: 'dedup-json',
+    question: '问题',
+    preferences: [],
+    conversation: { history: [] },
+  });
+  const jsonFeedback = { code: 'tool-result' as const, message: 'JSON_FEEDBACK_CANARY' };
+  const jsonReq = jsonPromptTurn.request([], [], {
+    toolPolicy: { publicWeb: 'allowed' },
+    step: 2,
+    maxSteps: 6,
+    remainingLocalSearches: 1,
+    remainingHistorySearches: 1,
+    now: 1700000000000,
+    timeZone: 'Asia/Shanghai',
+    toolsUsed: ['local-search'],
+    lastToolResult: 'empty',
+    feedback: jsonFeedback,
+    replies: [{ id: 'r1', text: 'JSON_REPLY_CANARY' }],
+  });
+  await jsonModel.forTurn().act!('问题', [], 2, { ...context, feedback: jsonFeedback, prompt: jsonReq });
+  const jsonContext = userBlocks(jsonRequests[0]!).find((b: any) => b.kind === 'context');
+  assert.deepEqual(jsonContext?.feedback, jsonFeedback);
+  assert.deepEqual(jsonContext?.replies, [{ id: 'r1', text: 'JSON_REPLY_CANARY' }]);
+});

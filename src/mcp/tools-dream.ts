@@ -9,7 +9,7 @@ import { type QqbotMcpDeps, runToolSafely, withReadonlyDreamStores, withWritable
 const dreamStatusEnum = z.enum(['pending', 'approved', 'rejected']);
 const dreamKindEnum = z.enum(['gap-fill-kb', 'gap-promote-eval', 'group-distill']);
 const visibilityEnum = z.enum(['private', 'public']);
-const groupParam = z.string().trim().min(1).max(64).optional().describe('Optional target QQ group ID (defaults to primary bound group; must be inside the configured MCP whitelist).');
+const groupParam = z.string().trim().min(1).max(64).optional().describe('Optional target QQ group ID or configured alias (defaults to primary bound group; must be inside the configured MCP whitelist).');
 
 export function registerDreamTools(server: McpServer, config: QqbotMcpConfig, deps: QqbotMcpDeps): void {
   server.registerTool('dream_list_queue', {

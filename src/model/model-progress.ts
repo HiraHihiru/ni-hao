@@ -41,6 +41,7 @@ export class ModelRequestProgress {
     clearTimeout(this.absoluteTimer); clearTimeout(this.eventTimer); clearTimeout(this.progressTimer);
   };
   timeoutReason?: 'absolute-timeout' | 'first-event-timeout' | 'progress-timeout';
+  get receivedHeaders(): boolean { return this.value.headersMs !== undefined; }
 
   constructor(provider: ModelProgress['provider'], config: RequestDeadlines, signals: readonly AbortSignal[] = []) {
     validateRequestDeadlines(config);

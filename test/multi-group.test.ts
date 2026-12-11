@@ -353,6 +353,46 @@ test('ops.ps1 status accepts multi-group manifest and rejects invalid group arra
       failedCode = (JSON.parse(out) as { code?: string }).code ?? '';
     }
     assert.equal(failedCode, 'INVALID_MANIFEST');
+
+    // Accept valid groupAliases pointing to configured groups
+    writeFileSync(manifestPath, JSON.stringify({
+      schemaVersion: 1,
+      deploymentId: 'mg-status-test',
+      applicationRoot: appRoot,
+      configPath,
+      database: dbPath,
+      group: '101',
+      groups: ['101', '102'],
+      groupAliases: { Ops: '101', Lab: '102' },
+      selfId: '42',
+      logDirectory: logDir,
+      stateDirectory: stateDir,
+    }), 'utf8');
+    const aliasOkRes = await execFileAsync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', opsScript, 'status', '-ManifestPath', manifestPath], { cwd: appRoot });
+    assert.equal((JSON.parse(aliasOkRes.stdout) as { ok: boolean }).ok, true);
+
+    // Reject groupAliases targeting group outside groups array
+    writeFileSync(manifestPath, JSON.stringify({
+      schemaVersion: 1,
+      deploymentId: 'mg-status-test',
+      applicationRoot: appRoot,
+      configPath,
+      database: dbPath,
+      group: '101',
+      groups: ['101', '102'],
+      groupAliases: { Bad: '999' },
+      selfId: '42',
+      logDirectory: logDir,
+      stateDirectory: stateDir,
+    }), 'utf8');
+    let aliasFailedCode = '';
+    try {
+      await execFileAsync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', opsScript, 'status', '-ManifestPath', manifestPath], { cwd: appRoot });
+    } catch (err) {
+      const out = (err as { stdout?: string }).stdout ?? '';
+      aliasFailedCode = (JSON.parse(out) as { code?: string }).code ?? '';
+    }
+    assert.equal(aliasFailedCode, 'INVALID_MANIFEST');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

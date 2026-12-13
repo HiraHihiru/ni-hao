@@ -12,6 +12,14 @@ import {
   isUploadNoticeMessageId,
   mergeGroupFileMeta,
 } from './group-file-meta.ts';
+import {
+  countGroupMessagesAfter,
+  listGroupMessageWindow,
+  type GroupMessageCountOptions,
+  type GroupMessageWindowOptions,
+  type StoredGroupMessage,
+} from './group-message-window.ts';
+export type { StoredGroupMessage };
 
 const GROUP_MESSAGE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const GROUP_MESSAGE_MAX_ROWS = 50_000;
@@ -51,14 +59,7 @@ export interface RecentGroupActivity {
   readonly hasRecentFile?: boolean;
 }
 
-export interface StoredGroupMessage {
-  readonly messageId: string;
-  readonly senderId: string;
-  readonly replyToId?: string;
-  readonly text: string;
-  readonly mediaSummary?: string;
-  readonly receivedAt: number;
-}
+
 
 function clampInt(value: number | undefined, fallback: number, min: number, max: number): number {
   if (value === undefined || !Number.isFinite(value)) return fallback;
@@ -330,32 +331,12 @@ export class GroupMessageStore {
     return this.recentContextPage(group, currentMessageId, currentSenderId, now, options).messages;
   }
 
-  listWindow(group: GroupScope, options: { after?: number; before?: number; limit: number }): StoredGroupMessage[] {
-    if (!this.hasTable()) return [];
-    const limit = clampInt(options.limit, 200, 1, 500);
-    const clauses = ['scope=?'];
-    if (this.columns().has('is_bot')) clauses.push('is_bot=0');
-    const params: (string | number)[] = [group];
-    if (options.after !== undefined && Number.isFinite(options.after)) {
-      clauses.push('received_at>=?');
-      params.push(Math.trunc(options.after));
-    }
-    if (options.before !== undefined && Number.isFinite(options.before)) {
-      clauses.push('received_at<=?');
-      params.push(Math.trunc(options.before));
-    }
-    params.push(limit);
-    const rows = this.db.prepare(
-      `SELECT message_id,sender_id,reply_to_id,text,media_summary,received_at FROM group_messages WHERE ${clauses.join(' AND ')} ORDER BY received_at DESC, rowid DESC LIMIT ?`,
-    ).all(...params).reverse();
-    return rows.map(row => ({
-      messageId: String(row.message_id),
-      senderId: String(row.sender_id),
-      ...(typeof row.reply_to_id === 'string' && row.reply_to_id ? { replyToId: row.reply_to_id } : {}),
-      text: String(row.text),
-      ...(typeof row.media_summary === 'string' && row.media_summary ? { mediaSummary: row.media_summary } : {}),
-      receivedAt: Number(row.received_at),
-    }));
+  listWindow(group: GroupScope, options: GroupMessageWindowOptions): StoredGroupMessage[] {
+    return listGroupMessageWindow(this.db, this.hasTable(), this.columns(), group, options);
+  }
+
+  countWindow(group: GroupScope, options: GroupMessageCountOptions): number {
+    return countGroupMessagesAfter(this.db, this.hasTable(), this.columns(), group, options);
   }
 
   recentActivity(

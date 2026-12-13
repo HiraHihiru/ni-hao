@@ -1,7 +1,8 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { groupScope, type RuntimeDiagnosticSnapshot } from '../agent/domain.ts';
+import { groupScope, type MessageState, type RuntimeDiagnosticSnapshot } from '../agent/domain.ts';
 import { databaseIdentity, KnowledgeStore } from '../knowledge/store.ts';
+import { redactForDream } from './dream-redact.ts';
 import { observeProcessIdentity, type ProcessIdentityObservation } from './process-identity.ts';
 
 function classifyRuntime(snapshot: RuntimeDiagnosticSnapshot | undefined, databaseMatches: boolean, alive: boolean | undefined, observation: ProcessIdentityObservation | null, now: number) {
@@ -77,6 +78,84 @@ export function diagnose(database: string, scope: string, messageId: string, dep
       stages: stages ?? [],
       modelUsage: store.modelUsage(group, messageId),
       modelProgress: store.modelProgress(group, messageId),
+    };
+  } finally { store.close(); }
+}
+
+function compactMessagePreview(raw: string, maxChars = 120): string {
+  const redacted = redactForDream(raw);
+  let collapsed = '';
+  let lastSpace = false;
+  for (let i = 0; i < redacted.length; i++) {
+    const ch = redacted[i]!;
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+      if (collapsed.length > 0 && !lastSpace) {
+        collapsed += ' ';
+        lastSpace = true;
+      }
+      continue;
+    }
+    collapsed += ch;
+    lastSpace = false;
+  }
+  const trimmed = collapsed.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  return `${trimmed.slice(0, maxChars).trimEnd()}…`;
+}
+
+export interface RecentMessageSummary {
+  readonly messageId: string;
+  readonly state: MessageState;
+  readonly attempts: number;
+  readonly questionPreview: string;
+  readonly stageCount: number;
+  readonly totalDurationMs: number;
+  readonly lastRecordedAt: number | null;
+  readonly lastErrorCategory: string | null;
+}
+
+export interface RecentMessagesResult {
+  readonly group: string;
+  readonly total: number;
+  readonly offset: number;
+  readonly limit: number;
+  readonly hasMore: boolean;
+  readonly items: RecentMessageSummary[];
+}
+
+export function listRecentMessages(
+  database: string,
+  scope: string,
+  options: { state?: MessageState; limit?: number; offset?: number } = {},
+): RecentMessagesResult {
+  const limit = Math.max(1, Math.min(50, Math.trunc(options.limit ?? 20)));
+  const offset = Math.max(0, Math.trunc(options.offset ?? 0));
+  const filename = resolve(database);
+  if (!existsSync(filename)) {
+    return { group: scope, total: 0, offset, limit, hasMore: false, items: [] };
+  }
+  const store = new KnowledgeStore(filename, { readonly: true });
+  try {
+    if (!store.hasMessageLedger()) {
+      return { group: scope, total: 0, offset, limit, hasMore: false, items: [] };
+    }
+    const page = store.listRecentMessages(groupScope(scope), { state: options.state, limit, offset });
+    return {
+      group: scope,
+      total: page.total,
+      offset: page.offset,
+      limit: page.limit,
+      hasMore: page.hasMore,
+      items: page.items.map(item => ({
+        messageId: item.messageId,
+        state: item.state,
+        attempts: item.attempts,
+        questionPreview: compactMessagePreview(item.question),
+        stageCount: item.stageCount,
+        totalDurationMs: item.totalDurationMs,
+        lastRecordedAt: item.lastRecordedAt,
+        lastErrorCategory: item.lastErrorCategory,
+      })),
     };
   } finally { store.close(); }
 }

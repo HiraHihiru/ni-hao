@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import type { RuntimeDiagnosticSnapshot } from '../agent/domain.ts';
+import type { GroupScope, MessageState, RuntimeDiagnosticSnapshot } from '../agent/domain.ts';
 import { conversationSchema, PENDING_TTL_MS, type ConversationState } from '../memory/conversation.ts';
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -153,4 +153,64 @@ export function chunks(text: string): { text: string; locator: string }[] {
   }
   flush(lines.length);
   return result;
+}
+
+export interface RecentMessageRow {
+  readonly messageId: string;
+  readonly question: string;
+  readonly state: MessageState;
+  readonly attempts: number;
+  readonly stageCount: number;
+  readonly totalDurationMs: number;
+  readonly lastRecordedAt: number | null;
+  readonly lastErrorCategory: string | null;
+}
+
+export interface RecentMessagesPage {
+  readonly total: number;
+  readonly offset: number;
+  readonly limit: number;
+  readonly hasMore: boolean;
+  readonly items: RecentMessageRow[];
+}
+
+export function listRecentGroupMessages(
+  db: DatabaseSync,
+  group: GroupScope,
+  options: { state?: MessageState; limit?: number; offset?: number } = {},
+): RecentMessagesPage {
+  const limit = Math.max(1, Math.min(50, Math.trunc(options.limit ?? 20)));
+  const offset = Math.max(0, Math.trunc(options.offset ?? 0));
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='messages' AND type='table'").get()) {
+    return { total: 0, offset, limit, hasMore: false, items: [] };
+  }
+  const hasDiagnostics = !!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='message_diagnostics' AND type='table'").get();
+  const stateFilter = options.state;
+  const whereClause = stateFilter ? 'WHERE scope=? AND state=?' : 'WHERE scope=?';
+  const countParams = stateFilter ? [group, stateFilter] : [group];
+  const total = Number(db.prepare(`SELECT COUNT(*) AS total FROM messages ${whereClause}`).get(...countParams)?.total ?? 0);
+  const rows = hasDiagnostics
+    ? db.prepare(`SELECT m.message_id, m.question, m.state, m.attempts,
+        COUNT(d.sequence) AS stage_count,
+        COALESCE(SUM(d.duration_ms), 0) AS total_duration_ms,
+        MAX(d.recorded_at) AS last_recorded_at,
+        (SELECT d2.error_category FROM message_diagnostics d2 WHERE d2.message_key = m.key AND d2.error_category IS NOT NULL ORDER BY d2.sequence DESC LIMIT 1) AS last_error_category
+      FROM messages m
+      LEFT JOIN message_diagnostics d ON d.message_key = m.key
+      WHERE m.scope=?${stateFilter ? ' AND m.state=?' : ''}
+      GROUP BY m.rowid, m.key, m.message_id, m.question, m.state, m.attempts
+      ORDER BY m.rowid DESC
+      LIMIT ? OFFSET ?`).all(...countParams, limit, offset)
+    : db.prepare(`SELECT message_id, question, state, attempts FROM messages ${whereClause} ORDER BY rowid DESC LIMIT ? OFFSET ?`).all(...countParams, limit, offset);
+  const items: RecentMessageRow[] = rows.map(row => ({
+    messageId: String(row.message_id),
+    question: String(row.question ?? ''),
+    state: String(row.state) as MessageState,
+    attempts: Number(row.attempts ?? 1),
+    stageCount: hasDiagnostics ? Number(row.stage_count ?? 0) : 0,
+    totalDurationMs: hasDiagnostics ? Number(row.total_duration_ms ?? 0) : 0,
+    lastRecordedAt: hasDiagnostics && row.last_recorded_at != null ? Number(row.last_recorded_at) : null,
+    lastErrorCategory: hasDiagnostics && typeof row.last_error_category === 'string' ? row.last_error_category : null,
+  }));
+  return { total, offset, limit, hasMore: offset + items.length < total, items };
 }

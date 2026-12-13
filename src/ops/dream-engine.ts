@@ -5,7 +5,7 @@ import type { GroupScope } from '../agent/domain.ts';
 import type { KnowledgeStore } from '../knowledge/store.ts';
 import type { GapTriageOutput, GroupDistillOutput, DreamModel } from './dream-model.ts';
 import { anonymizeGapRecords, anonymizeGroupMessages, redactForDream, SpeakerAnonymizer } from './dream-redact.ts';
-import type { DreamItemPayload, DreamStore } from './dream-store.ts';
+import type { DreamGroupCursor, DreamItemPayload, DreamStore } from './dream-store.ts';
 
 const DEFAULT_SINCE_MS = 24 * 60 * 60 * 1000;
 
@@ -22,6 +22,8 @@ export interface RunDreamOptions {
   readonly maxGaps?: number;
   readonly maxLlmCalls?: number;
   readonly dryRun?: boolean;
+  readonly useCursor?: boolean;
+  readonly resetCursor?: boolean;
   readonly reportOut?: string;
   readonly includeReport?: boolean;
   readonly now?: number;
@@ -41,6 +43,10 @@ export interface DreamRunReport {
   readonly skippedDuplicates: number;
   readonly gapsTriaged: number;
   readonly gapsIgnored: number;
+  readonly cursorBefore?: DreamGroupCursor | null;
+  readonly cursorAfter?: DreamGroupCursor | null;
+  readonly hasMoreMessages?: boolean;
+  readonly remainingMessages?: number;
   readonly reportPath?: string;
   readonly reportMarkdown?: string;
   readonly previewItems?: readonly { readonly id: string; readonly kind: DreamItemPayload['kind']; readonly title: string }[];
@@ -201,10 +207,41 @@ function persistDreamItems(params: PersistParams) {
   return { createdItems, previewItems, skippedDuplicates };
 }
 
+function computeCursorState(params: {
+  options: RunDreamOptions;
+  mode: DreamMode;
+  startedAt: number;
+  windowStart: number;
+  priorCursor: DreamGroupCursor | undefined;
+  lastMessage: { receivedAt: number; rowId?: number; messageId: string } | undefined;
+}) {
+  const { options, mode, startedAt, windowStart, priorCursor, lastMessage } = params;
+  const candidateCursor: DreamGroupCursor | undefined = (
+    mode !== 'gaps' && lastMessage && lastMessage.rowId !== undefined
+  )
+    ? { lastReceivedAt: lastMessage.receivedAt, lastRowId: lastMessage.rowId, lastMessageId: lastMessage.messageId, updatedAt: startedAt }
+    : undefined;
+  const countCursor = candidateCursor
+    ? { receivedAt: candidateCursor.lastReceivedAt, rowId: candidateCursor.lastRowId }
+    : priorCursor
+      ? { receivedAt: priorCursor.lastReceivedAt, rowId: priorCursor.lastRowId }
+      : undefined;
+  const remainingMessages = mode === 'gaps'
+    ? 0
+    : options.store.groupMessages.countWindow(options.group, {
+      after: windowStart,
+      before: startedAt,
+      ...(countCursor ? { afterCursor: countCursor } : {}),
+    });
+  return { candidateCursor, remainingMessages };
+}
+
 export async function runDream(options: RunDreamOptions): Promise<DreamRunReport> {
   const startedAt = options.now ?? Date.now();
   const mode: DreamMode = options.mode ?? 'all';
   const dryRun = Boolean(options.dryRun);
+  const useCursor = options.useCursor ?? true;
+  const resetCursor = Boolean(options.resetCursor);
   const sinceMs = Math.max(60_000, Math.trunc(options.sinceMs ?? DEFAULT_SINCE_MS));
   const maxMessages = clampBound(options.maxMessages, 200, 1, 500);
   const maxGaps = clampBound(options.maxGaps, 100, 1, 200);
@@ -213,14 +250,26 @@ export async function runDream(options: RunDreamOptions): Promise<DreamRunReport
   const date = new Date(startedAt).toISOString().slice(0, 10);
   const runId = `dream-${createHash('sha256').update(`${options.group}:${startedAt}:${mode}`).digest('hex').slice(0, 16)}`;
 
+  const priorCursor = mode !== 'gaps' && useCursor && !resetCursor
+    ? options.dreamStore.getGroupCursor(options.group)
+    : undefined;
   const gaps = mode === 'group' ? [] : options.store.gaps.listOpen(options.group, { after: windowStart, before: startedAt, limit: maxGaps });
-  const messages = mode === 'gaps' ? [] : options.store.groupMessages.listWindow(options.group, { after: windowStart, before: startedAt, limit: maxMessages });
+  const messages = mode === 'gaps'
+    ? []
+    : options.store.groupMessages.listWindow(options.group, {
+      after: windowStart,
+      before: startedAt,
+      ...(priorCursor ? { afterCursor: { receivedAt: priorCursor.lastReceivedAt, rowId: priorCursor.lastRowId } } : {}),
+      order: useCursor ? 'asc' : 'desc',
+      limit: maxMessages,
+    });
 
   const anonymizer = new SpeakerAnonymizer();
   const redactedGaps = anonymizeGapRecords(gaps, anonymizer);
   const redactedMessages = anonymizeGroupMessages(messages, anonymizer);
 
   let llmCalls = 0;
+  let distillExecuted = false;
   let triage: GapTriageOutput | undefined;
   let distill: GroupDistillOutput | undefined;
 
@@ -231,6 +280,7 @@ export async function runDream(options: RunDreamOptions): Promise<DreamRunReport
   if (redactedMessages.length > 0 && llmCalls < maxLlmCalls) {
     llmCalls++;
     distill = redactDistillOutput(await options.model.distillGroupChat({ group: options.group, date, messages: redactedMessages }, options.signal));
+    distillExecuted = true;
   }
 
   const openGapIdSet = new Set(gaps.map(gap => gap.id));
@@ -250,12 +300,16 @@ export async function runDream(options: RunDreamOptions): Promise<DreamRunReport
   }
   for (const gap of gaps) if (!ignoredSet.has(gap.id)) triagedSet.add(gap.id);
 
-  const reportMarkdown = (options.includeReport || (!dryRun && options.reportOut))
+  const reportMarkdown = (options.includeReport || !dryRun)
     ? renderDailyReportMarkdown({
       group: options.group, date, messagesRead: messages.length, gapsRead: gaps.length,
       triage, distill, createdCount: createdItems,
     })
     : undefined;
+
+  const { candidateCursor, remainingMessages } = computeCursorState({
+    options, mode, startedAt, windowStart, priorCursor, lastMessage: messages.at(-1),
+  });
 
   let reportPath: string | undefined;
   if (!dryRun) {
@@ -266,11 +320,22 @@ export async function runDream(options: RunDreamOptions): Promise<DreamRunReport
       mkdirSync(dirname(reportPath), { recursive: true });
       writeFileSync(reportPath, reportMarkdown, 'utf8');
     }
+    if (resetCursor && messages.length === 0) {
+      options.dreamStore.resetGroupCursor(options.group);
+    }
+    if (useCursor && distillExecuted && candidateCursor) {
+      options.dreamStore.saveGroupCursor(options.group, candidateCursor);
+    }
     options.dreamStore.recordRun({
       runId, group: options.group, mode, startedAt, finishedAt: options.now ?? Date.now(),
       gapsProcessed: gaps.length, messagesProcessed: messages.length, llmCalls, reportPath,
+      ...(reportMarkdown !== undefined ? { reportMarkdown } : {}),
     });
   }
+
+  const cursorAfter = (!dryRun && useCursor && distillExecuted && candidateCursor)
+    ? candidateCursor
+    : (resetCursor && !dryRun ? null : (priorCursor ?? null));
 
   return {
     runId, group: options.group, mode, dryRun, date,
@@ -278,8 +343,12 @@ export async function runDream(options: RunDreamOptions): Promise<DreamRunReport
     createdItems, skippedDuplicates,
     gapsTriaged: dryRun ? 0 : triagedSet.size,
     gapsIgnored: dryRun ? 0 : ignoredSet.size,
+    cursorBefore: priorCursor ?? null,
+    cursorAfter,
+    remainingMessages,
+    hasMoreMessages: remainingMessages > 0,
     ...(reportPath ? { reportPath } : {}),
-    ...(options.includeReport && reportMarkdown !== undefined ? { reportMarkdown } : {}),
+    ...(reportMarkdown !== undefined && (options.includeReport || !dryRun) ? { reportMarkdown } : {}),
     ...(dryRun ? { previewItems } : {}),
   };
 }

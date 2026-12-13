@@ -21,7 +21,7 @@ import { GroupMessageStore } from '../memory/group-messages.ts';
 import { KnowledgeGapStore } from '../memory/knowledge-gaps.ts';
 import { assertPublicSourceSafe, normalizeSourceMeta, sanitizeCatalogTitle, sourceVisibilityFilter, updateSourceStatusRecord } from './source-policy.ts';
 import { listGroupSources, readGroupSource, updateGroupSourceContent } from './source-admin.ts';
-import { ensureKnowledgeStoreSchema, localPassageCharLimit, terms, chunks, splitConversationState, decodeConversationRow } from './store-helpers.ts';
+import { ensureKnowledgeStoreSchema, localPassageCharLimit, terms, chunks, splitConversationState, decodeConversationRow, listRecentGroupMessages } from './store-helpers.ts';
 export { databaseIdentity, finalizeStoppedRuntime } from './store-helpers.ts';
 export type { StoppedRuntimeIdentity, StopFinalization } from './store-helpers.ts';
 
@@ -64,6 +64,7 @@ export class KnowledgeStore {
   }
   updateSourceStatus(group: GroupScope, sourceId: string, status: SourceStatus, visibility?: SourceVisibility) { if (this.readonlyMode) throw new Error('Store is read-only'); return updateSourceStatusRecord(this.db, group, sourceId, status, visibility); }
   listSources(group: GroupScope, options?: Parameters<typeof listGroupSources>[2]) { return listGroupSources(this.db, group, options); }
+  listRecentMessages(group: GroupScope, options?: Parameters<typeof listRecentGroupMessages>[2]) { return listRecentGroupMessages(this.db, group, options); }
   readSource(group: GroupScope, sourceId: string, options?: Parameters<typeof readGroupSource>[3]) { return readGroupSource(this.db, group, sourceId, options); }
   updateSourceContent(group: GroupScope, sourceId: string, update: Parameters<typeof updateGroupSourceContent>[3]) { if (this.readonlyMode) throw new Error('Store is read-only'); return updateGroupSourceContent(this.db, group, sourceId, update); }
   lastConversationTime(key: string): number | undefined { const row = this.db.prepare('SELECT updated_at FROM conversations WHERE key=?').get(key); return row && Number.isFinite(Number(row.updated_at)) ? Number(row.updated_at) : undefined; }

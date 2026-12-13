@@ -173,7 +173,7 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
   };
   return {
     selfId: input.selfId, store: input.store, supplement: input.supplement, media: input.media,
-    urlReader: input.urlReader ?? new UrlReader(), timeZone: input.timeZone,
+    urlReader: input.urlReader ?? new UrlReader(undefined, input.supplement?.extractPage ? (u, sig) => input.supplement!.extractPage!(u, sig) : undefined), timeZone: input.timeZone,
     optionsPublicWeb: input.optionsPublicWeb,
     webDirectivePublicWeb: input.webDirectivePublicWeb,
     question: input.question,

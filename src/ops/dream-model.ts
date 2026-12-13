@@ -1,6 +1,7 @@
 import { createOpenAI } from '@ai-sdk/openai';
-import { generateText, Output } from 'ai';
+import { Output, streamText } from 'ai';
 import { z } from 'zod';
+import { responsesCompatibility, STREAM_REQUEST_LIMITS } from '../model/model-settings.ts';
 import type { RedactedGapForDream, RedactedMessageForDream } from './dream-redact.ts';
 
 const rubricSchema = z.object({
@@ -93,35 +94,62 @@ const GROUP_DISTILL_SYSTEM = [
 
 export class OpenAIDreamModel implements DreamModel {
   private modelName: string;
+  private baseUrl: string;
   private provider: ReturnType<typeof createOpenAI>;
 
-  constructor(config: DreamModelConfig) {
+  constructor(config: DreamModelConfig, request?: typeof fetch) {
     this.modelName = config.model;
-    this.provider = createOpenAI({ baseURL: config.baseUrl.replace(/\/$/, ''), apiKey: config.apiKey });
+    this.baseUrl = config.baseUrl;
+    this.provider = createOpenAI({
+      baseURL: config.baseUrl.replace(/\/$/, ''),
+      apiKey: config.apiKey,
+      ...(request ? { fetch: request } : {}),
+    });
+  }
+
+  private async runStructured<T>(
+    instructions: string,
+    payload: string,
+    schema: z.ZodType<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    let streamError: unknown;
+    const streamed = streamText({
+      model: this.provider.responses(this.modelName),
+      instructions,
+      messages: [{ role: 'user', content: payload }],
+      output: Output.object({ schema }),
+      maxOutputTokens: 4000,
+      maxRetries: 0,
+      ...STREAM_REQUEST_LIMITS,
+      providerOptions: {
+        openai: {
+          store: false,
+          strictJsonSchema: false,
+          ...responsesCompatibility({ baseUrl: this.baseUrl }).reasoning,
+        },
+      },
+      onError: ({ error }) => {
+        streamError ??= error;
+      },
+      abortSignal: signal,
+    });
+    try {
+      const [value, finishReason] = await Promise.all([streamed.output, streamed.finishReason]);
+      if (streamError) throw streamError;
+      if (finishReason !== 'stop') throw new Error(`Dream model stream ended with ${finishReason}`);
+      return value;
+    } catch (caught) {
+      throw streamError ?? caught;
+    }
   }
 
   async triageGaps(input: { group: string; gaps: readonly RedactedGapForDream[] }, signal?: AbortSignal): Promise<GapTriageOutput> {
-    const result = await generateText({
-      model: this.provider.responses(this.modelName),
-      system: GAP_TRIAGE_SYSTEM,
-      prompt: JSON.stringify(input),
-      output: Output.object({ schema: gapTriageOutputSchema }),
-      maxOutputTokens: 4000,
-      abortSignal: signal,
-    });
-    return result.output;
+    return this.runStructured(GAP_TRIAGE_SYSTEM, JSON.stringify(input), gapTriageOutputSchema, signal);
   }
 
   async distillGroupChat(input: { group: string; date: string; messages: readonly RedactedMessageForDream[] }, signal?: AbortSignal): Promise<GroupDistillOutput> {
-    const result = await generateText({
-      model: this.provider.responses(this.modelName),
-      system: GROUP_DISTILL_SYSTEM,
-      prompt: JSON.stringify(input),
-      output: Output.object({ schema: groupDistillOutputSchema }),
-      maxOutputTokens: 4000,
-      abortSignal: signal,
-    });
-    return result.output;
+    return this.runStructured(GROUP_DISTILL_SYSTEM, JSON.stringify(input), groupDistillOutputSchema, signal);
   }
 }
 

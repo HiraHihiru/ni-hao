@@ -1,0 +1,902 @@
+import * as React from "react";
+import {
+  BookOpen,
+  FileUp,
+  Globe,
+  MessageSquarePlus,
+  Plus,
+  Search,
+  Trash2,
+  UploadCloud,
+} from "lucide-react";
+import type {
+  KbSearchResultItem,
+  KbSourceDetailResponse,
+  KbSourceItem,
+  MetaData,
+} from "@/types/api";
+import { api } from "@/lib/api";
+import { arrayBufferToBase64, cn } from "@/lib/utils";
+import { HudFrame } from "@/components/sasuga/hud-frame";
+import { TactileButton } from "@/components/sasuga/tactile-button";
+import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { useToast } from "@/components/ui/toast";
+
+interface KnowledgeBaseViewProps {
+  group: string;
+  meta: MetaData | null;
+  refreshTick: number;
+}
+
+const ACCEPTED_EXTENSIONS = ".pdf,.docx,.md,.txt,.markdown,.json,.csv,.log";
+
+export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseViewProps) {
+  const { pushToast } = useToast();
+  const readonly = Boolean(meta?.readonly);
+
+  // Sources browser state
+  const [statusFilter, setStatusFilter] = React.useState("all");
+  const [visibilityFilter, setVisibilityFilter] = React.useState("all");
+  const [sourceTypeFilter, setSourceTypeFilter] = React.useState("all");
+  const [offset, setOffset] = React.useState(0);
+  const limit = 20;
+  const [sources, setSources] = React.useState<KbSourceItem[]>([]);
+  const [totalSources, setTotalSources] = React.useState(0);
+  const [hasMoreSources, setHasMoreSources] = React.useState(false);
+  const [loadingSources, setLoadingSources] = React.useState(false);
+
+  // Source detail drawer
+  const [selectedSource, setSelectedSource] = React.useState<KbSourceDetailResponse | null>(null);
+  const [detailText, setDetailText] = React.useState("");
+  const [detailLoading, setDetailLoading] = React.useState(false);
+  const [patchStatus, setPatchStatus] = React.useState("verified");
+  const [patchVisibility, setPatchVisibility] = React.useState("private");
+  const [patching, setPatching] = React.useState(false);
+
+  // Search state
+  const [searchQuery, setSearchQuery] = React.useState("");
+  const [searchClearance, setSearchClearance] = React.useState("private");
+  const [searchResults, setSearchResults] = React.useState<KbSearchResultItem[]>([]);
+  const [searching, setSearching] = React.useState(false);
+
+  // Import state
+  const [importBusy, setImportBusy] = React.useState(false);
+  const [dragOver, setDragOver] = React.useState(false);
+  const [selectedFile, setSelectedFile] = React.useState<File | null>(null);
+  const [fileTitle, setFileTitle] = React.useState("");
+  const [fileVisibility, setFileVisibility] = React.useState("private");
+
+  const [mdKey, setMdKey] = React.useState("");
+  const [mdTitle, setMdTitle] = React.useState("");
+  const [mdBody, setMdBody] = React.useState("");
+  const [mdVisibility, setMdVisibility] = React.useState("private");
+
+  const [urlsInput, setUrlsInput] = React.useState("");
+
+  const [qaKey, setQaKey] = React.useState("");
+  const [qaTitle, setQaTitle] = React.useState("");
+  const [qaVisibility, setQaVisibility] = React.useState("private");
+  const [qaRecords, setQaRecords] = React.useState<Array<{ question: string; answer: string }>>([
+    { question: "", answer: "" },
+  ]);
+
+  const loadSources = React.useCallback(async () => {
+    setLoadingSources(true);
+    try {
+      const res = await api.kb.sources({
+        group,
+        status: statusFilter === "all" ? undefined : statusFilter,
+        visibility: visibilityFilter === "all" ? undefined : visibilityFilter,
+        sourceType: sourceTypeFilter === "all" ? undefined : sourceTypeFilter,
+        offset,
+        limit,
+      });
+      setSources(res.items);
+      setTotalSources(res.total);
+      setHasMoreSources(res.hasMore);
+    } catch (err) {
+      pushToast({
+        tone: "error",
+        title: "Failed to load KB sources",
+        detail: err instanceof Error ? err.message : "Unknown error",
+      });
+    } finally {
+      setLoadingSources(false);
+    }
+  }, [group, statusFilter, visibilityFilter, sourceTypeFilter, offset, pushToast]);
+
+  React.useEffect(() => {
+    void loadSources();
+  }, [loadSources, refreshTick]);
+
+  const openSourceDetail = async (sourceId: string) => {
+    setDetailLoading(true);
+    try {
+      const detail = await api.kb.sourceDetail(sourceId, { group, offset: 0, maxChars: 8000 });
+      setSelectedSource(detail);
+      setDetailText(detail.text);
+      setPatchStatus(detail.status || "verified");
+      setPatchVisibility(detail.visibility || "private");
+    } catch (err) {
+      pushToast({
+        tone: "error",
+        title: "Failed to open source",
+        detail: err instanceof Error ? err.message : "Unknown error",
+      });
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  const loadMoreDetailText = async () => {
+    if (!selectedSource || !selectedSource.hasMore || selectedSource.nextOffset === null) return;
+    setDetailLoading(true);
+    try {
+      const next = await api.kb.sourceDetail(selectedSource.sourceId, {
+        group,
+        offset: selectedSource.nextOffset,
+        maxChars: 8000,
+      });
+      setSelectedSource(next);
+      setDetailText((prev) => prev + next.text);
+    } catch (err) {
+      pushToast({
+        tone: "error",
+        title: "Failed to load more text",
+        detail: err instanceof Error ? err.message : "Unknown error",
+      });
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  const handlePatchSource = async () => {
+    if (!selectedSource) return;
+    setPatching(true);
+    try {
+      await api.kb.patchStatus(selectedSource.sourceId, {
+        group,
+        status: patchStatus,
+        visibility: patchVisibility,
+      });
+      pushToast({
+        tone: "success",
+        title: "Source Updated",
+        detail: `${selectedSource.sourceId} -> ${patchStatus} (${patchVisibility})`,
+      });
+      setSelectedSource({ ...selectedSource, status: patchStatus, visibility: patchVisibility });
+      await loadSources();
+    } catch (err) {
+      pushToast({
+        tone: "error",
+        title: "Update failed",
+        detail: err instanceof Error ? err.message : "Unknown error",
+      });
+    } finally {
+      setPatching(false);
+    }
+  };
+
+  const handleSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!searchQuery.trim()) return;
+    setSearching(true);
+    try {
+      const res = await api.kb.search({
+        group,
+        query: searchQuery.trim(),
+        limit: 8,
+        clearance: searchClearance,
+      });
+      setSearchResults(res.results);
+    } catch (err) {
+      pushToast({
+        tone: "error",
+        title: "KB search failed",
+        detail: err instanceof Error ? err.message : "Unknown error",
+      });
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const handleImportFile = async () => {
+    if (!selectedFile) return;
+    setImportBusy(true);
+    try {
+      const buf = await selectedFile.arrayBuffer();
+      const contentBase64 = arrayBufferToBase64(buf);
+      await api.kb.importFile({
+        group,
+        fileName: selectedFile.name,
+        contentBase64,
+        title: fileTitle.trim() || undefined,
+        visibility: fileVisibility,
+      });
+      pushToast({
+        tone: "success",
+        title: "File Imported",
+        detail: selectedFile.name,
+      });
+      setSelectedFile(null);
+      setFileTitle("");
+      await loadSources();
+    } catch (err) {
+      pushToast({
+        tone: "error",
+        title: "File import failed",
+        detail: err instanceof Error ? err.message : "Unknown error",
+      });
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
+  const handleImportMarkdown = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mdKey.trim() || !mdTitle.trim() || !mdBody.trim()) return;
+    setImportBusy(true);
+    try {
+      await api.kb.importMarkdown({
+        group,
+        key: mdKey.trim(),
+        title: mdTitle.trim(),
+        markdown: mdBody,
+        visibility: mdVisibility,
+      });
+      pushToast({ tone: "success", title: "Markdown Imported", detail: mdTitle.trim() });
+      setMdKey("");
+      setMdTitle("");
+      setMdBody("");
+      await loadSources();
+    } catch (err) {
+      pushToast({
+        tone: "error",
+        title: "Markdown import failed",
+        detail: err instanceof Error ? err.message : "Unknown error",
+      });
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
+  const handleImportUrls = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const urls = urlsInput
+      .split(/\r?\n/)
+      .map((u) => u.trim())
+      .filter(Boolean);
+    if (!urls.length) return;
+    setImportBusy(true);
+    try {
+      await api.kb.importUrls({ group, urls });
+      pushToast({ tone: "success", title: "URLs Queued", detail: `${urls.length} URL(s) imported` });
+      setUrlsInput("");
+      await loadSources();
+    } catch (err) {
+      pushToast({
+        tone: "error",
+        title: "URL import failed",
+        detail: err instanceof Error ? err.message : "Unknown error",
+      });
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
+  const handleImportQa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const valid = qaRecords.filter((r) => r.question.trim() && r.answer.trim());
+    if (!qaKey.trim() || !qaTitle.trim() || !valid.length) return;
+    setImportBusy(true);
+    try {
+      await api.kb.importQa({
+        group,
+        key: qaKey.trim(),
+        title: qaTitle.trim(),
+        records: valid,
+        visibility: qaVisibility,
+      });
+      pushToast({ tone: "success", title: "Q&A Imported", detail: `${valid.length} record(s)` });
+      setQaKey("");
+      setQaTitle("");
+      setQaRecords([{ question: "", answer: "" }]);
+      await loadSources();
+    } catch (err) {
+      pushToast({
+        tone: "error",
+        title: "Q&A import failed",
+        detail: err instanceof Error ? err.message : "Unknown error",
+      });
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <Tabs defaultValue="sources">
+        <TabsList className="w-full justify-start overflow-x-auto">
+          <TabsTrigger value="sources">
+            <BookOpen className="h-3.5 w-3.5" />
+            Sources ({totalSources})
+          </TabsTrigger>
+          <TabsTrigger value="search">
+            <Search className="h-3.5 w-3.5" />
+            Evidence Search
+          </TabsTrigger>
+          <TabsTrigger value="import">
+            <FileUp className="h-3.5 w-3.5" />
+            Ingest / Import
+          </TabsTrigger>
+        </TabsList>
+
+        {/* SOURCES TAB */}
+        <TabsContent value="sources">
+          <HudFrame
+            tag="KB INDEX"
+            title="Knowledge Sources"
+            subtitle="Inspect chunks, visibility, and active status"
+            rightSlot={
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="w-28">
+                  <Select
+                    value={statusFilter}
+                    onValueChange={(v) => {
+                      setStatusFilter(v);
+                      setOffset(0);
+                    }}
+                  >
+                    <SelectTrigger className="h-8 text-[11px] font-mono">
+                      <SelectValue placeholder="Status" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">all status</SelectItem>
+                      <SelectItem value="verified">verified</SelectItem>
+                      <SelectItem value="draft">draft</SelectItem>
+                      <SelectItem value="rejected">rejected</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="w-28">
+                  <Select
+                    value={visibilityFilter}
+                    onValueChange={(v) => {
+                      setVisibilityFilter(v);
+                      setOffset(0);
+                    }}
+                  >
+                    <SelectTrigger className="h-8 text-[11px] font-mono">
+                      <SelectValue placeholder="Visibility" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">all vis</SelectItem>
+                      <SelectItem value="private">private</SelectItem>
+                      <SelectItem value="public">public</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="w-32">
+                  <Select
+                    value={sourceTypeFilter}
+                    onValueChange={(v) => {
+                      setSourceTypeFilter(v);
+                      setOffset(0);
+                    }}
+                  >
+                    <SelectTrigger className="h-8 text-[11px] font-mono">
+                      <SelectValue placeholder="Type" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">all types</SelectItem>
+                      <SelectItem value="document">document</SelectItem>
+                      <SelectItem value="pdf">pdf</SelectItem>
+                      <SelectItem value="qa">qa</SelectItem>
+                      <SelectItem value="web">web</SelectItem>
+                      <SelectItem value="notion">notion</SelectItem>
+                      <SelectItem value="group-distilled">group-distilled</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+            }
+          >
+            {loadingSources && !sources.length ? (
+              <div className="py-8 text-center font-mono text-xs text-slate-400">
+                Loading knowledge index...
+              </div>
+            ) : !sources.length ? (
+              <div className="py-8 text-center font-mono text-xs text-slate-500">
+                No sources match the active filters.
+              </div>
+            ) : (
+              <>
+                {/* Desktop table */}
+                <div className="hidden overflow-x-auto md:block">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-cyan-400/15 font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                        <th className="py-2 pr-3">Title / ID</th>
+                        <th className="py-2 px-3">Type</th>
+                        <th className="py-2 px-3">Status</th>
+                        <th className="py-2 px-3">Visibility</th>
+                        <th className="py-2 pl-3 text-right">Chunks</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-cyan-400/10">
+                      {sources.map((src) => (
+                        <tr
+                          key={src.sourceId}
+                          onClick={() => void openSourceDetail(src.sourceId)}
+                          className="cursor-pointer transition-colors hover:bg-cyan-500/8"
+                        >
+                          <td className="py-2.5 pr-3">
+                            <div className="font-medium text-slate-100">{src.title || src.sourceId}</div>
+                            <div className="font-mono text-[10px] text-slate-400">{src.sourceId}</div>
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-[11px] text-slate-300">
+                            {src.sourceType || src.kind}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <Badge variant={src.status === "verified" ? "emerald" : src.status === "rejected" ? "crimson" : "amber"}>
+                              {src.status}
+                            </Badge>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <Badge variant="cyan">{src.visibility}</Badge>
+                          </td>
+                          <td className="py-2.5 pl-3 text-right font-mono tabular-nums text-cyan-300">
+                            {src.chunkCount}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Mobile stacked cards */}
+                <div className="space-y-2.5 md:hidden">
+                  {sources.map((src) => (
+                    <button
+                      key={src.sourceId}
+                      type="button"
+                      onClick={() => void openSourceDetail(src.sourceId)}
+                      className="w-full rounded border border-cyan-400/18 bg-[#07090f] p-3 text-left active:bg-cyan-500/10"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-semibold text-slate-100">
+                            {src.title || src.sourceId}
+                          </div>
+                          <div className="truncate font-mono text-[10px] text-slate-400">
+                            {src.sourceId}
+                          </div>
+                        </div>
+                        <span className="font-mono text-xs font-semibold tabular-nums text-cyan-300">
+                          {src.chunkCount}c
+                        </span>
+                      </div>
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        <Badge variant={src.status === "verified" ? "emerald" : src.status === "rejected" ? "crimson" : "amber"}>{src.status}</Badge>
+                        <Badge variant="cyan">{src.visibility}</Badge>
+                        <Badge variant="neutral">{src.sourceType || src.kind}</Badge>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+
+                {/* Pagination */}
+                <div className="mt-4 flex items-center justify-between border-t border-cyan-400/12 pt-3 font-mono text-[11px] text-slate-400">
+                  <span className="tabular-nums">
+                    Showing {offset + 1}–{offset + sources.length} of {totalSources}
+                  </span>
+                  <div className="flex gap-2">
+                    <TactileButton
+                      size="sm"
+                      variant="outline"
+                      disabled={offset === 0 || loadingSources}
+                      onClick={() => setOffset((o) => Math.max(0, o - limit))}
+                    >
+                      Prev
+                    </TactileButton>
+                    <TactileButton
+                      size="sm"
+                      variant="outline"
+                      disabled={!hasMoreSources || loadingSources}
+                      onClick={() => setOffset((o) => o + limit)}
+                    >
+                      Next
+                    </TactileButton>
+                  </div>
+                </div>
+              </>
+            )}
+          </HudFrame>
+        </TabsContent>
+
+        {/* SEARCH TAB */}
+        <TabsContent value="search">
+          <HudFrame tag="RETRIEVAL" title="Hybrid KB Evidence Search">
+            <form onSubmit={handleSearch} className="flex flex-col gap-2.5 sm:flex-row">
+              <Input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Query knowledge base chunks..."
+                className="flex-1"
+              />
+              <div className="w-full sm:w-36">
+                <Select value={searchClearance} onValueChange={setSearchClearance}>
+                  <SelectTrigger className="font-mono text-xs">
+                    <SelectValue placeholder="Clearance" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="private">private</SelectItem>
+                    <SelectItem value="public">public</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <TactileButton type="submit" disabled={searching || !searchQuery.trim()}>
+                <Search className="h-3.5 w-3.5" />
+                {searching ? "Scanning..." : "Search"}
+              </TactileButton>
+            </form>
+
+            <div className="mt-4 space-y-3">
+              {searchResults.map((res) => (
+                <div
+                  key={res.evidenceId}
+                  className="rounded border border-cyan-400/20 bg-[#07090f] p-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs font-semibold text-cyan-200">
+                        {res.title || res.sourceId}
+                      </span>
+                      <Badge variant="neutral">{res.locator}</Badge>
+                      <Badge variant="cyan">{res.visibility}</Badge>
+                    </div>
+                    <span className="font-mono text-[10px] tabular-nums text-slate-500">
+                      {res.evidenceId}
+                    </span>
+                  </div>
+                  <p className="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-slate-300">
+                    {res.text}
+                  </p>
+                </div>
+              ))}
+              {!searching && searchResults.length === 0 ? (
+                <p className="py-6 text-center font-mono text-xs text-slate-500">
+                  Enter a query to inspect retrieved evidence chunks.
+                </p>
+              ) : null}
+            </div>
+          </HudFrame>
+        </TabsContent>
+
+        {/* IMPORT TAB */}
+        <TabsContent value="import">
+          <HudFrame tag="INGESTION" title="Import Knowledge Payload">
+            {readonly ? (
+              <div className="rounded border border-amber-400/35 bg-amber-500/10 p-3 font-mono text-xs text-amber-200">
+                Read-only mode is active. Ingestion controls are disabled.
+              </div>
+            ) : (
+              <Tabs defaultValue="file">
+                <TabsList className="w-full justify-start overflow-x-auto">
+                  <TabsTrigger value="file">
+                    <UploadCloud className="h-3.5 w-3.5" />
+                    File
+                  </TabsTrigger>
+                  <TabsTrigger value="markdown">
+                    <BookOpen className="h-3.5 w-3.5" />
+                    Markdown
+                  </TabsTrigger>
+                  <TabsTrigger value="urls">
+                    <Globe className="h-3.5 w-3.5" />
+                    URLs
+                  </TabsTrigger>
+                  <TabsTrigger value="qa">
+                    <MessageSquarePlus className="h-3.5 w-3.5" />
+                    Q&A
+                  </TabsTrigger>
+                </TabsList>
+
+                <TabsContent value="file" className="space-y-3">
+                  <label
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setDragOver(true);
+                    }}
+                    onDragLeave={() => setDragOver(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDragOver(false);
+                      const f = e.dataTransfer.files?.[0];
+                      if (f) setSelectedFile(f);
+                    }}
+                    className={cn(
+                      "flex cursor-pointer flex-col items-center justify-center gap-2 rounded-md border-2 border-dashed p-6 text-center transition-colors",
+                      dragOver
+                        ? "border-cyan-400 bg-cyan-500/10"
+                        : "border-cyan-400/25 bg-[#07090f] hover:border-cyan-400/50"
+                    )}
+                  >
+                    <UploadCloud className="h-7 w-7 text-cyan-400" />
+                    <div className="font-mono text-xs text-slate-200">
+                      {selectedFile
+                        ? `${selectedFile.name} (${Math.round(selectedFile.size / 1024)} KB)`
+                        : "Drop document here or click to browse"}
+                    </div>
+                    <div className="font-mono text-[10px] text-slate-500">
+                      Supports {ACCEPTED_EXTENSIONS}
+                    </div>
+                    <input
+                      type="file"
+                      accept={ACCEPTED_EXTENSIONS}
+                      className="hidden"
+                      onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
+                    />
+                  </label>
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Input
+                      placeholder="Optional custom title"
+                      value={fileTitle}
+                      onChange={(e) => setFileTitle(e.target.value)}
+                    />
+                    <Select value={fileVisibility} onValueChange={setFileVisibility}>
+                      <SelectTrigger className="font-mono text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="private">private</SelectItem>
+                        <SelectItem value="public">public</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <TactileButton
+                    disabled={!selectedFile || importBusy}
+                    onClick={() => void handleImportFile()}
+                  >
+                    <FileUp className="h-3.5 w-3.5" />
+                    {importBusy ? "Uploading..." : "Ingest File"}
+                  </TactileButton>
+                </TabsContent>
+
+                <TabsContent value="markdown">
+                  <form onSubmit={handleImportMarkdown} className="space-y-3">
+                    <div className="grid gap-3 sm:grid-cols-3">
+                      <Input
+                        placeholder="Unique key (e.g. deploy-guide)"
+                        value={mdKey}
+                        onChange={(e) => setMdKey(e.target.value)}
+                        required
+                      />
+                      <Input
+                        placeholder="Document title"
+                        value={mdTitle}
+                        onChange={(e) => setMdTitle(e.target.value)}
+                        required
+                      />
+                      <Select value={mdVisibility} onValueChange={setMdVisibility}>
+                        <SelectTrigger className="font-mono text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="private">private</SelectItem>
+                          <SelectItem value="public">public</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <Textarea
+                      placeholder="# Markdown content..."
+                      className="min-h-[160px] font-mono"
+                      value={mdBody}
+                      onChange={(e) => setMdBody(e.target.value)}
+                      required
+                    />
+                    <TactileButton type="submit" disabled={importBusy}>
+                      {importBusy ? "Importing..." : "Ingest Markdown"}
+                    </TactileButton>
+                  </form>
+                </TabsContent>
+
+                <TabsContent value="urls">
+                  <form onSubmit={handleImportUrls} className="space-y-3">
+                    <Textarea
+                      placeholder="https://example.com/docs&#10;https://example.com/faq"
+                      className="min-h-[140px] font-mono"
+                      value={urlsInput}
+                      onChange={(e) => setUrlsInput(e.target.value)}
+                      required
+                    />
+                    <TactileButton type="submit" disabled={importBusy}>
+                      {importBusy ? "Fetching..." : "Ingest URLs"}
+                    </TactileButton>
+                  </form>
+                </TabsContent>
+
+                <TabsContent value="qa">
+                  <form onSubmit={handleImportQa} className="space-y-3">
+                    <div className="grid gap-3 sm:grid-cols-3">
+                      <Input
+                        placeholder="Q&A bundle key"
+                        value={qaKey}
+                        onChange={(e) => setQaKey(e.target.value)}
+                        required
+                      />
+                      <Input
+                        placeholder="Bundle title"
+                        value={qaTitle}
+                        onChange={(e) => setQaTitle(e.target.value)}
+                        required
+                      />
+                      <Select value={qaVisibility} onValueChange={setQaVisibility}>
+                        <SelectTrigger className="font-mono text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="private">private</SelectItem>
+                          <SelectItem value="public">public</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {qaRecords.map((rec, idx) => (
+                        <div
+                          key={idx}
+                          className="space-y-2 rounded border border-cyan-400/15 bg-[#07090f] p-3"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="font-mono text-[10px] uppercase text-slate-400">
+                              Pair #{idx + 1}
+                            </span>
+                            {qaRecords.length > 1 ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setQaRecords((prev) => prev.filter((_, i) => i !== idx))
+                                }
+                                className="text-rose-400 hover:text-rose-300 cursor-pointer"
+                                aria-label="Remove Q&A pair"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            ) : null}
+                          </div>
+                          <Input
+                            placeholder="Question"
+                            value={rec.question}
+                            onChange={(e) =>
+                              setQaRecords((prev) =>
+                                prev.map((r, i) =>
+                                  i === idx ? { ...r, question: e.target.value } : r
+                                )
+                              )
+                            }
+                          />
+                          <Textarea
+                            placeholder="Answer"
+                            className="min-h-[70px]"
+                            value={rec.answer}
+                            onChange={(e) =>
+                              setQaRecords((prev) =>
+                                prev.map((r, i) =>
+                                  i === idx ? { ...r, answer: e.target.value } : r
+                                )
+                              )
+                            }
+                          />
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      <TactileButton
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          setQaRecords((prev) => [...prev, { question: "", answer: "" }])
+                        }
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Add Pair
+                      </TactileButton>
+                      <TactileButton type="submit" size="sm" disabled={importBusy}>
+                        {importBusy ? "Importing..." : "Ingest Q&A"}
+                      </TactileButton>
+                    </div>
+                  </form>
+                </TabsContent>
+              </Tabs>
+            )}
+          </HudFrame>
+        </TabsContent>
+      </Tabs>
+
+      {/* Source Detail Sheet */}
+      <Sheet open={selectedSource !== null} onOpenChange={(open) => !open && setSelectedSource(null)}>
+        <SheetContent>
+          {selectedSource ? (
+            <>
+              <SheetHeader>
+                <SheetTitle>{selectedSource.title || selectedSource.sourceId}</SheetTitle>
+                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-400">
+                  <span>{selectedSource.sourceId}</span>
+                  <span>·</span>
+                  <span className="tabular-nums">{selectedSource.chunkCount} chunks</span>
+                  <span>·</span>
+                  <span className="tabular-nums">{selectedSource.totalChars} chars</span>
+                </div>
+              </SheetHeader>
+
+              <div className="mb-3 flex flex-wrap items-center gap-2 rounded border border-cyan-400/15 bg-[#07090f] p-2.5">
+                <div className="w-32">
+                  <Select value={patchStatus} onValueChange={setPatchStatus} disabled={readonly}>
+                    <SelectTrigger className="h-8 text-[11px] font-mono">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="verified">verified</SelectItem>
+                      <SelectItem value="draft">draft</SelectItem>
+                      <SelectItem value="rejected">rejected</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="w-32">
+                  <Select
+                    value={patchVisibility}
+                    onValueChange={setPatchVisibility}
+                    disabled={readonly}
+                  >
+                    <SelectTrigger className="h-8 text-[11px] font-mono">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="private">private</SelectItem>
+                      <SelectItem value="public">public</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <TactileButton
+                  size="sm"
+                  disabled={readonly || patching}
+                  onClick={() => void handlePatchSource()}
+                >
+                  {patching ? "Saving..." : "Apply Status"}
+                </TactileButton>
+              </div>
+
+              <div className="min-h-0 flex-1 overflow-y-auto rounded border border-cyan-400/15 bg-[#07090f] p-3">
+                <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-slate-200">
+                  {detailText}
+                </pre>
+              </div>
+
+              {selectedSource.hasMore ? (
+                <div className="mt-3 flex justify-end">
+                  <TactileButton
+                    size="sm"
+                    variant="outline"
+                    disabled={detailLoading}
+                    onClick={() => void loadMoreDetailText()}
+                  >
+                    {detailLoading ? "Loading..." : "Load More Text"}
+                  </TactileButton>
+                </div>
+              ) : null}
+            </>
+          ) : null}
+        </SheetContent>
+      </Sheet>
+    </div>
+  );
+}

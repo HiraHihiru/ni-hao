@@ -10,7 +10,7 @@ export const SEARCH_BUDGET = Object.freeze({
   supplementPageTimeoutMs: 12_000,
   pageTimeoutMs: 30_000,
   pagesPerSearch: 5,
-  pageBytes: 2 * 1024 * 1024,
+  pageBytes: 5 * 1024 * 1024,
   excerptChars: 8000,
   documentMaxChars: 160_000,
   urlReads: 6,

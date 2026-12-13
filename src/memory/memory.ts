@@ -8,7 +8,7 @@ import { asSlashCommand, type SlashCommandText } from '../boundary/slash-command
 import { resultSchema, memorySnapshotSchema, MEMORY_TTL_MS, PREFERENCE_MAX_COUNT, PREFERENCE_MAX_ITEM_CHARS, PREFERENCE_MAX_TOTAL_CHARS, scopeKey, stableId, searchTerms, parseInteractionRow, excerptText } from './memory-codec.ts';
 import type { MemoryScope, Preference, MemoryCommand, MemoryCommandResult, MemorySnapshot, RecallHit, ArchiveReply, ArchiveHint } from './memory-codec.ts';
 import { hybridSearchHistoryRows, SessionArchiveStore, type SessionSummary } from './session-archive.ts';
-export { preferenceSchema, memorySnapshotSchema, recallHitSchema, MEMORY_TTL_MS, memoryScope, renderMemoryResult, historyEntryId } from './memory-codec.ts';
+export { preferenceSchema, memorySnapshotSchema, recallHitSchema, MEMORY_TTL_MS, PREFERENCE_MAX_ITEM_CHARS, memoryScope, renderMemoryResult, historyEntryId } from './memory-codec.ts';
 export type { MemoryScope, Preference, MemoryCommand, MemoryCommandResult, MemorySnapshot, RecallHit, ArchiveReply, ArchiveHint } from './memory-codec.ts';
 export type { SessionSummary } from './session-archive.ts';
 

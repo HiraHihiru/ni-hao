@@ -77,6 +77,14 @@ export interface DreamRunRecord {
   readonly messagesProcessed: number;
   readonly llmCalls: number;
   readonly reportPath?: string;
+  readonly reportMarkdown?: string;
+}
+
+export interface DreamGroupCursor {
+  readonly lastReceivedAt: number;
+  readonly lastRowId: number;
+  readonly lastMessageId?: string;
+  readonly updatedAt: number;
 }
 
 function parseEvidenceRefs(raw: unknown): string[] {
@@ -111,7 +119,8 @@ export class DreamStore {
             gaps_processed INTEGER NOT NULL,
             messages_processed INTEGER NOT NULL,
             llm_calls INTEGER NOT NULL,
-            report_path TEXT
+            report_path TEXT,
+            report_markdown TEXT
           );
           CREATE TABLE IF NOT EXISTS dream_items(
             id TEXT PRIMARY KEY,
@@ -128,7 +137,17 @@ export class DreamStore {
             reviewed_by TEXT
           );
           CREATE INDEX IF NOT EXISTS dream_items_scope_status_time ON dream_items(scope, status, created_at DESC);
+          CREATE TABLE IF NOT EXISTS dream_cursors(
+            scope TEXT PRIMARY KEY,
+            last_received_at INTEGER NOT NULL,
+            last_row_id INTEGER NOT NULL,
+            last_message_id TEXT,
+            updated_at INTEGER NOT NULL
+          );
         `);
+        if (!this.hasReportColumn()) {
+          this.db.exec('ALTER TABLE dream_runs ADD COLUMN report_markdown TEXT;');
+        }
       }
     } catch (error) {
       this.db.close();
@@ -138,6 +157,20 @@ export class DreamStore {
 
   private hasItemsTable(): boolean {
     return this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='dream_items' AND type='table'").get() !== undefined;
+  }
+
+  private hasCursorsTable(): boolean {
+    return this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='dream_cursors' AND type='table'").get() !== undefined;
+  }
+
+  private hasRunsTable(): boolean {
+    return this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='dream_runs' AND type='table'").get() !== undefined;
+  }
+
+  private hasReportColumn(): boolean {
+    if (!this.hasRunsTable()) return false;
+    const cols = this.db.prepare('PRAGMA table_info(dream_runs)').all() as Array<{ name?: unknown }>;
+    return cols.some(col => col.name === 'report_markdown');
   }
 
   hasItem(group: GroupScope, id: string): boolean {
@@ -180,8 +213,8 @@ export class DreamStore {
     if (this.readonlyMode) return;
     this.db.prepare(
       `INSERT OR REPLACE INTO dream_runs(
-        run_id, scope, mode, started_at, finished_at, gaps_processed, messages_processed, llm_calls, report_path
-      ) VALUES(?,?,?,?,?,?,?,?,?)`,
+        run_id, scope, mode, started_at, finished_at, gaps_processed, messages_processed, llm_calls, report_path, report_markdown
+      ) VALUES(?,?,?,?,?,?,?,?,?,?)`,
     ).run(
       run.runId,
       run.group,
@@ -192,7 +225,87 @@ export class DreamStore {
       run.messagesProcessed,
       run.llmCalls,
       run.reportPath ?? null,
+      run.reportMarkdown ?? null,
     );
+  }
+
+  getGroupCursor(group: GroupScope): DreamGroupCursor | undefined {
+    if (!this.hasCursorsTable()) return undefined;
+    const row = this.db.prepare(
+      'SELECT last_received_at, last_row_id, last_message_id, updated_at FROM dream_cursors WHERE scope=?',
+    ).get(group);
+    if (!row) return undefined;
+    return {
+      lastReceivedAt: Number(row.last_received_at),
+      lastRowId: Number(row.last_row_id),
+      ...(typeof row.last_message_id === 'string' && row.last_message_id ? { lastMessageId: row.last_message_id } : {}),
+      updatedAt: Number(row.updated_at),
+    };
+  }
+
+  saveGroupCursor(group: GroupScope, cursor: DreamGroupCursor): void {
+    if (this.readonlyMode) return;
+    this.db.prepare(
+      `INSERT OR REPLACE INTO dream_cursors(
+        scope, last_received_at, last_row_id, last_message_id, updated_at
+      ) VALUES(?,?,?,?,?)`,
+    ).run(
+      group,
+      Math.trunc(cursor.lastReceivedAt),
+      Math.trunc(cursor.lastRowId),
+      cursor.lastMessageId ?? null,
+      Math.trunc(cursor.updatedAt),
+    );
+  }
+
+  resetGroupCursor(group: GroupScope): boolean {
+    if (this.readonlyMode || !this.hasCursorsTable()) return false;
+    return this.db.prepare('DELETE FROM dream_cursors WHERE scope=?').run(group).changes > 0;
+  }
+
+  private decodeRunRow(row: Record<string, unknown>): DreamRunRecord {
+    return {
+      runId: String(row.run_id),
+      group: String(row.scope) as GroupScope,
+      mode: String(row.mode) as DreamRunRecord['mode'],
+      startedAt: Number(row.started_at),
+      finishedAt: Number(row.finished_at),
+      gapsProcessed: Number(row.gaps_processed),
+      messagesProcessed: Number(row.messages_processed),
+      llmCalls: Number(row.llm_calls),
+      ...(typeof row.report_path === 'string' && row.report_path ? { reportPath: row.report_path } : {}),
+      ...(typeof row.report_markdown === 'string' && row.report_markdown ? { reportMarkdown: row.report_markdown } : {}),
+    };
+  }
+
+  lastRun(group: GroupScope): DreamRunRecord | undefined {
+    if (!this.hasRunsTable()) return undefined;
+    const cols = this.hasReportColumn()
+      ? 'run_id, scope, mode, started_at, finished_at, gaps_processed, messages_processed, llm_calls, report_path, report_markdown'
+      : 'run_id, scope, mode, started_at, finished_at, gaps_processed, messages_processed, llm_calls, report_path';
+    const row = this.db.prepare(
+      `SELECT ${cols} FROM dream_runs WHERE scope=? ORDER BY finished_at DESC, started_at DESC LIMIT 1`,
+    ).get(group);
+    return row ? this.decodeRunRow(row) : undefined;
+  }
+
+  listRuns(group: GroupScope, options: { limit?: number; withReportOnly?: boolean } = {}): DreamRunRecord[] {
+    if (!this.hasRunsTable()) return [];
+    const withReport = this.hasReportColumn();
+    if (!withReport && options.withReportOnly) return [];
+    const limit = options.limit !== undefined && Number.isFinite(options.limit)
+      ? Math.max(1, Math.min(30, Math.trunc(options.limit)))
+      : 15;
+    const cols = withReport
+      ? 'run_id, scope, mode, started_at, finished_at, gaps_processed, messages_processed, llm_calls, report_path, report_markdown'
+      : 'run_id, scope, mode, started_at, finished_at, gaps_processed, messages_processed, llm_calls, report_path';
+    const where = options.withReportOnly
+      ? "scope=? AND report_markdown IS NOT NULL AND report_markdown <> ''"
+      : 'scope=?';
+    const rows = this.db.prepare(
+      `SELECT ${cols} FROM dream_runs WHERE ${where} ORDER BY started_at DESC, rowid DESC LIMIT ?`,
+    ).all(group, limit);
+    return rows.map(row => this.decodeRunRow(row));
   }
 
   listItems(group: GroupScope, options: { status?: DreamItemStatus; kind?: DreamItemKind; limit?: number } = {}): DreamItem[] {

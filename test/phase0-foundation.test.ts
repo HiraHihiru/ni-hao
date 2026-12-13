@@ -267,7 +267,7 @@ test('IFC taint blocks private local terms from public_search while allowing pub
   assert.match(sent.at(-1)!, /public_proto_flag/);
 });
 
-test('preference cap enforces 5 items, 40 chars per item, and 200 total chars across commands and tool', async t => {
+test('preference cap enforces 5 items, 200 chars per item, and 800 total chars across commands and tool', async t => {
   const { store } = storeFixture(t);
   const sent: string[] = [];
   let actionToRun: AgentAction = { kind: 'manage-preference', operation: 'remember', text: '用中文列表' };
@@ -286,17 +286,19 @@ test('preference cap enforces 5 items, 40 chars per item, and 200 total chars ac
   await app.handle(mentionEvent(106, '/偏好 新建 第六条偏好'));
   assert.match(sent.at(-1)!, /最多 5 条/);
 
-  await app.handle(mentionEvent(107, `/偏好 新建 ${'超'.repeat(41)}`, 99));
-  assert.match(sent.at(-1)!, /单条最多 40 字符/);
+  await app.handle(mentionEvent(107, `/偏好 新建 ${'超'.repeat(201)}`, 99));
+  assert.match(sent.at(-1)!, /单条最多 200 字符/);
 
-  // 4 items * 40 chars = 160, plus 41 fails; 5th item of 40 chars fits 200, or 39 + 1 already tested
+  // 4 items * 160 chars = 640 chars; 5th item of 161 chars fails (801 > 800); 5th item of 160 chars fits 800
   for (let i = 1; i <= 4; i++) {
-    await app.handle(mentionEvent(110 + i, `/偏好 新建 ${String(i).repeat(40)}`, 88));
+    await app.handle(mentionEvent(110 + i, `/偏好 新建 ${String(i).repeat(160)}`, 88));
     assert.match(sent.at(-1)!, /已保存偏好/);
   }
-  // 5th item via model tool (40 chars -> total 200) succeeds
-  actionToRun = { kind: 'manage-preference', operation: 'remember', text: '5'.repeat(40) };
-  await app.handle(mentionEvent(115, '记住我的第5条偏好', 88));
+  await app.handle(mentionEvent(115, `/偏好 新建 ${'6'.repeat(161)}`, 88));
+  assert.match(sent.at(-1)!, /合计最多 800 字符/);
+
+  actionToRun = { kind: 'manage-preference', operation: 'remember', text: '5'.repeat(160) };
+  await app.handle(mentionEvent(116, '记住我的第5条偏好', 88));
   assert.match(sent.at(-1)!, /已保存偏好/);
   assert.equal(store.memory.preferences({ selfId: '42', group, senderId: '88' }).length, 5);
 });

@@ -17,7 +17,7 @@ import type { PromptBlock } from '../memory/conversation.ts';
 import { runOpenAICompaction } from './model-compaction.ts';
 import { activeModelRequest, ModelRequestProgress, validateRequestDeadlines } from './model-progress.ts';
 import { DEFAULT_MODEL_TIMEOUT_MS, MAIN_REQUEST_LIMITS, STREAM_REQUEST_LIMITS, NATIVE_REQUEST_OPTIONS, isReasoningEffort, responsesCompatibility, type ModelConfig } from './model-settings.ts';
-import { classifyFormatFailure, groundedMessages, readSafeErrorBody } from './model-helpers.ts';
+import { classifyFormatFailure, classifyNetworkOrTimeoutFailure, groundedMessages, readSafeErrorBody } from './model-helpers.ts';
 import { blockDedupKey, maskNativeMessages, messageTextBytes, NATIVE_MASK_THRESHOLD_BYTES, redactImagesForObserve } from './observation-masking.ts';
 export type { ModelConfig } from './model-settings.ts';
 export { CommandCodeModel } from './commandcode-model.ts';
@@ -52,7 +52,7 @@ function explicitPromptCache(config: ModelConfig): boolean {
     && /^gpt-(?:6(?:[.-]|$)|5\.(?:[6-9]|[1-9]\d))/u.test(config.model);
 }
 
-const PRE_HEADER_RETRY_DELAY_MS = 200;
+const PRE_HEADER_RETRY_DELAYS_MS = [200, 600] as const;
 
 function isRetryablePreHeaderError(error: unknown): boolean {
   return error instanceof Error
@@ -135,8 +135,8 @@ export class OpenAIModel implements AgentAnswerModel {
             break;
           } catch (error) {
             const active = activeModelRequest.getStore();
-            if (attempt === 0 && !init?.signal?.aborted && !active?.timeoutReason && !active?.receivedHeaders && isRetryablePreHeaderError(error)) {
-              await waitRetryDelay(PRE_HEADER_RETRY_DELAY_MS, init?.signal ?? undefined);
+            if (attempt < PRE_HEADER_RETRY_DELAYS_MS.length && !init?.signal?.aborted && !active?.timeoutReason && !active?.receivedHeaders && isRetryablePreHeaderError(error)) {
+              await waitRetryDelay(PRE_HEADER_RETRY_DELAYS_MS[attempt]!, init?.signal ?? undefined);
               continue;
             }
             throw error;
@@ -293,6 +293,8 @@ export class OpenAIModel implements AgentAnswerModel {
       if (APICallError.isInstance(error) && Number.isInteger(error.statusCode) && error.statusCode! >= 400 && error.statusCode! <= 599) throw new ModelFailureError({ kind: 'request', code: 'http', httpStatus: error.statusCode! });
       const format = classifyFormatFailure(error);
       if (format) throw new ModelFailureError(format);
+      const transport = classifyNetworkOrTimeoutFailure(error);
+      if (transport) throw new ModelFailureError(transport);
       throw new ModelFailureError({ kind: 'request', code: 'request-failed' });
     }
   }
@@ -351,6 +353,8 @@ export class OpenAIModel implements AgentAnswerModel {
       }
       const format = classifyFormatFailure(error);
       if (format) throw new ModelFailureError(format);
+      const transport = classifyNetworkOrTimeoutFailure(error);
+      if (transport) throw new ModelFailureError(transport);
       throw new ModelFailureError({ kind: 'request', code: 'request-failed' });
     }
   }

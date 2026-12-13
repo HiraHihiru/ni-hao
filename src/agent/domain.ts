@@ -177,6 +177,7 @@ export type SupplementResult = (
 export interface Supplement {
   retrieve(question: string, proposedQuery?: string, signal?: AbortSignal, seenCandidates?: Set<string>, publicContext?: readonly string[], privateContext?: readonly string[]): Promise<SupplementResult>;
   cachedPage?(url: string): import('../knowledge/html-extract.ts').PageData | undefined;
+  extractPage?(url: string, signal?: AbortSignal): Promise<import('../knowledge/html-extract.ts').PageData | undefined>;
 }
 
 export type TraceStage = 'retrieval' | 'model' | 'supplement' | 'send';

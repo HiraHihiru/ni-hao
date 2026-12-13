@@ -74,27 +74,50 @@ export function overviewOffsets(first: UrlReadEvidence, slots: number): number[]
   return [...offsets].filter(offset => offset < textLength);
 }
 
+function normalizeSeedUrl(raw: string): string | undefined {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return undefined;
+    parsed.hash = '';
+    return publicUrl.safeParse(parsed.href).success ? parsed.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** One instance belongs to one turn, including its continuation snapshot. */
 export class UrlReader {
   readonly #fetcher: PublicHttpFetcher;
+  readonly #extractFallback?: (url: string, signal?: AbortSignal) => Promise<PageData | undefined>;
   readonly #pages = new Map<string, Promise<PageResult>>();
   readonly #seededPages = new Map<string, StoredPage>();
 
-  constructor(fetcher = new PublicHttpFetcher()) { this.#fetcher = fetcher; }
+  constructor(
+    fetcher = new PublicHttpFetcher(),
+    extractFallback?: (url: string, signal?: AbortSignal) => Promise<PageData | undefined>,
+  ) {
+    this.#fetcher = fetcher;
+    this.#extractFallback = extractFallback;
+  }
 
-  seedPage(page: PageData): void {
-    try {
-      const parsed = new URL(page.url);
-      if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return;
-      parsed.hash = '';
-      if (!publicUrl.safeParse(parsed.href).success) return;
-      if (this.#seededPages.size >= 10 && !this.#seededPages.has(parsed.href)) {
-        const oldest = this.#seededPages.keys().next().value;
-        if (oldest !== undefined) this.#seededPages.delete(oldest);
+  #putSeed(key: string, stored: StoredPage): void {
+    if (this.#seededPages.size >= 10 && !this.#seededPages.has(key)) {
+      const oldest = this.#seededPages.keys().next().value;
+      if (oldest !== undefined) this.#seededPages.delete(oldest);
+    }
+    this.#seededPages.set(key, stored);
+  }
+
+  seedPage(page: PageData, aliasUrl?: string): void {
+    const primaryKey = normalizeSeedUrl(page.url);
+    if (!primaryKey) return;
+    const stored = storePageBounded({ ...page, url: primaryKey });
+    this.#putSeed(primaryKey, stored);
+    if (aliasUrl) {
+      const aliasKey = normalizeSeedUrl(aliasUrl);
+      if (aliasKey && aliasKey !== primaryKey) {
+        this.#putSeed(aliasKey, stored);
       }
-      this.#seededPages.set(parsed.href, storePageBounded({ ...page, url: parsed.href }));
-    } catch {
-      // Ignore invalid seeded URLs
     }
   }
 
@@ -159,17 +182,37 @@ export class UrlReader {
   }
 
   async #fetch(url: string, signal?: AbortSignal): Promise<PageResult> {
+    let directResult: PageResult;
     try {
       const page = await this.#fetcher.fetchByDeadline(url, Date.now() + SEARCH_BUDGET.pageTimeoutMs, signal);
-      if (!publicUrl.safeParse(page.url).success) return { kind: 'failed', code: 'invalid-response' };
-      return { kind: 'page', stored: storePageBounded(page) };
+      if (!publicUrl.safeParse(page.url).success) {
+        directResult = { kind: 'failed', code: 'invalid-response' };
+      } else if (page.text.trim().length > 0) {
+        return { kind: 'page', stored: storePageBounded(page) };
+      } else {
+        directResult = { kind: 'empty', code: 'no-readable-text' };
+      }
     } catch (error) {
       if (signal?.aborted) return { kind: 'failed', code: 'cancelled' };
       if (error instanceof PublicWebError) {
         if (error.code === 'denied') return { kind: 'denied', code: 'denied' };
-        return { kind: 'failed', code: error.code };
+        directResult = { kind: 'failed', code: error.code };
+      } else {
+        directResult = { kind: 'failed', code: 'network' };
       }
-      return { kind: 'failed', code: 'network' };
     }
+    if (signal?.aborted) return { kind: 'failed', code: 'cancelled' };
+    if (this.#extractFallback) {
+      try {
+        const extracted = await this.#extractFallback(url, signal);
+        if (signal?.aborted) return { kind: 'failed', code: 'cancelled' };
+        if (extracted && extracted.text.trim().length > 0 && publicUrl.safeParse(extracted.url).success) {
+          return { kind: 'page', stored: storePageBounded(extracted) };
+        }
+      } catch {
+        // Fall through to directResult
+      }
+    }
+    return directResult;
   }
 }

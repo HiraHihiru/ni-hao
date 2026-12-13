@@ -10,7 +10,7 @@ import { Assistant } from '../src/agent/assistant.ts';
 import { groupScope, type AgentAction, type AgentContext, type AnswerModel, type Evidence, type Supplement } from '../src/agent/domain.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
 import { runDream } from '../src/ops/dream-engine.ts';
-import { DemoDreamModel, type DreamModel } from '../src/ops/dream-model.ts';
+import { DemoDreamModel, OpenAIDreamModel, type DreamModel } from '../src/ops/dream-model.ts';
 import { approveDreamItem, listDreamItems, rejectDreamItem } from '../src/ops/dream-review.ts';
 import { DreamStore } from '../src/ops/dream-store.ts';
 
@@ -255,6 +255,7 @@ test('runDream anonymizes, redacts DLP secrets, enforces caps/dry-run/idempotenc
     dreamStore,
     model: new DemoDreamModel(),
     group,
+    useCursor: false,
     now: baseNow + 1000,
   });
   assert.equal(secondRun.createdItems.groupDistill, 0);
@@ -384,4 +385,295 @@ test('dream-review approves distillations (with citation origin), enforces DLP o
   );
   const parsedCli = JSON.parse(cliOut) as { count: number };
   assert.ok(parsedCli.count >= 2);
+});
+
+test('runDream incremental cursor processes batches across >2 messages, skips dryRun advance, and resets on resetCursor', async t => {
+  const { store, dreamStore } = fixture(t);
+
+  for (let i = 1; i <= 5; i++) {
+    store.groupMessages.record({
+      group,
+      messageId: `batch-m-${i}`,
+      senderId: `90${i}`,
+      text: `增量消息 ${i}`,
+    }, baseNow - (60_000 - i * 1000));
+  }
+
+  const seenBatches: string[][] = [];
+  const trackingModel: DreamModel = {
+    async triageGaps(input) {
+      return new DemoDreamModel().triageGaps(input);
+    },
+    async distillGroupChat(input) {
+      seenBatches.push(input.messages.map(m => m.text));
+      return new DemoDreamModel().distillGroupChat(input);
+    },
+  };
+
+  // dryRun does not advance cursor
+  const dry = await runDream({
+    store,
+    dreamStore,
+    model: trackingModel,
+    group,
+    mode: 'group',
+    maxMessages: 2,
+    useCursor: true,
+    dryRun: true,
+    now: baseNow,
+  });
+  assert.equal(dry.messagesRead, 2);
+  assert.equal(dry.cursorBefore, null);
+  assert.equal(dry.cursorAfter, null);
+  assert.equal(dry.remainingMessages, 3);
+  assert.equal(dry.hasMoreMessages, true);
+  assert.equal(dreamStore.getGroupCursor(group), undefined);
+  assert.deepEqual(seenBatches[0], ['增量消息 1', '增量消息 2']);
+
+  // Batch 1 (live): reads messages 1-2, advances cursor to 2
+  const run1 = await runDream({
+    store,
+    dreamStore,
+    model: trackingModel,
+    group,
+    mode: 'group',
+    maxMessages: 2,
+    useCursor: true,
+    dryRun: false,
+    now: baseNow + 100,
+  });
+  assert.equal(run1.messagesRead, 2);
+  assert.equal(run1.cursorBefore, null);
+  assert.equal(run1.cursorAfter?.lastMessageId, 'batch-m-2');
+  assert.equal(run1.remainingMessages, 3);
+  assert.equal(run1.hasMoreMessages, true);
+  assert.equal(dreamStore.getGroupCursor(group)?.lastMessageId, 'batch-m-2');
+  assert.equal(dreamStore.lastRun(group)?.runId, run1.runId);
+  assert.deepEqual(seenBatches[1], ['增量消息 1', '增量消息 2']);
+
+  // Batch 2 (live): reads messages 3-4, advances cursor to 4
+  const run2 = await runDream({
+    store,
+    dreamStore,
+    model: trackingModel,
+    group,
+    mode: 'group',
+    maxMessages: 2,
+    useCursor: true,
+    dryRun: false,
+    now: baseNow + 200,
+  });
+  assert.equal(run2.messagesRead, 2);
+  assert.equal(run2.cursorBefore?.lastMessageId, 'batch-m-2');
+  assert.equal(run2.cursorAfter?.lastMessageId, 'batch-m-4');
+  assert.equal(run2.remainingMessages, 1);
+  assert.equal(run2.hasMoreMessages, true);
+  assert.deepEqual(seenBatches[2], ['增量消息 3', '增量消息 4']);
+
+  // Batch 3 (live): reads message 5, no remaining messages
+  const run3 = await runDream({
+    store,
+    dreamStore,
+    model: trackingModel,
+    group,
+    mode: 'group',
+    maxMessages: 2,
+    useCursor: true,
+    dryRun: false,
+    now: baseNow + 300,
+  });
+  assert.equal(run3.messagesRead, 1);
+  assert.equal(run3.cursorBefore?.lastMessageId, 'batch-m-4');
+  assert.equal(run3.cursorAfter?.lastMessageId, 'batch-m-5');
+  assert.equal(run3.remainingMessages, 0);
+  assert.equal(run3.hasMoreMessages, false);
+  assert.deepEqual(seenBatches[3], ['增量消息 5']);
+
+  // Batch 4 (live): caught up, reads 0 messages
+  const run4 = await runDream({
+    store,
+    dreamStore,
+    model: trackingModel,
+    group,
+    mode: 'group',
+    maxMessages: 2,
+    useCursor: true,
+    dryRun: false,
+    now: baseNow + 400,
+  });
+  assert.equal(run4.messagesRead, 0);
+  assert.equal(run4.remainingMessages, 0);
+  assert.equal(run4.hasMoreMessages, false);
+
+  // resetCursor re-scans from the beginning of the window
+  const resetRun = await runDream({
+    store,
+    dreamStore,
+    model: trackingModel,
+    group,
+    mode: 'group',
+    maxMessages: 2,
+    useCursor: true,
+    resetCursor: true,
+    dryRun: false,
+    now: baseNow + 500,
+  });
+  assert.equal(resetRun.messagesRead, 2);
+  assert.equal(resetRun.cursorBefore, null);
+  assert.equal(resetRun.cursorAfter?.lastMessageId, 'batch-m-2');
+  assert.equal(resetRun.remainingMessages, 3);
+  assert.equal(resetRun.hasMoreMessages, true);
+  assert.deepEqual(seenBatches[4], ['增量消息 1', '增量消息 2']);
+});
+
+test('OpenAIDreamModel uses streaming Responses API with store=false and non-strict JSON schema', async () => {
+  const seenRequests: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const sseJsonResponse = (payload: unknown) => {
+    const text = JSON.stringify(payload);
+    const events = [
+      { type: 'response.created', response: { id: 'resp_1', created_at: 0, model: 'gpt-6.1-sol', status: 'in_progress', output: [] } },
+      { type: 'response.output_item.added', output_index: 0, item: { id: 'msg_1', type: 'message', role: 'assistant', status: 'in_progress', content: [] } },
+      { type: 'response.output_text.delta', item_id: 'msg_1', output_index: 0, content_index: 0, delta: text },
+      { type: 'response.output_text.done', item_id: 'msg_1', output_index: 0, content_index: 0, text },
+      { type: 'response.output_item.done', output_index: 0, item: { id: 'msg_1', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text }] } },
+      { type: 'response.completed', response: { id: 'resp_1', created_at: 0, model: 'gpt-6.1-sol', status: 'completed', output: [{ id: 'msg_1', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text }] }], usage: { input_tokens: 10, output_tokens: 20, total_tokens: 30 } } },
+    ];
+    const body = events.map(ev => `event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`).join('');
+    return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  };
+
+  let callIndex = 0;
+  const payloads = [
+    {
+      fillKb: [{
+        topic: '部署指南',
+        summary: '补充本地部署说明',
+        suggestedTitle: '本地部署说明',
+        draftMarkdown: '# 本地部署说明\n\n步骤如下。',
+        gapIds: [1],
+      }],
+      promoteEval: [],
+      ignoredGapIds: [],
+      hotGapTopics: ['部署指南'],
+    },
+    {
+      distillations: [],
+      reportSummary: { hotTopics: ['部署指南'], resolvedHighlights: [] },
+    },
+  ];
+
+  const model = new OpenAIDreamModel(
+    { apiKey: 'sk-test-dream', model: 'gpt-6.1-sol', baseUrl: 'https://example.invalid' },
+    async (url, init) => {
+      seenRequests.push({ url: String(url), body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+      return sseJsonResponse(payloads[callIndex++]!);
+    },
+  );
+
+  const triage = await model.triageGaps({
+    group: '101',
+    gaps: [{ gapId: 1, speaker: 'User_A', signal: 'unknown', question: '怎么部署？', localQueries: [], toolsUsed: [], evidenceCount: 0, recordedAt: baseNow }],
+  });
+  assert.equal(triage.fillKb.length, 1);
+  assert.equal(triage.fillKb[0]!.topic, '部署指南');
+
+  const distill = await model.distillGroupChat({
+    group: '101',
+    date: '2026-12-12',
+    messages: [{ ref: 'M1', speaker: 'User_A', text: '怎么部署？', receivedAt: baseNow }],
+  });
+  assert.deepEqual(distill.reportSummary.hotTopics, ['部署指南']);
+
+  assert.equal(seenRequests.length, 2);
+  for (const req of seenRequests) {
+    assert.equal(req.url, 'https://example.invalid/responses');
+    assert.equal(req.body.stream, true);
+    assert.equal(req.body.store, false);
+    const textOpt = req.body.text as { format?: { type?: string; strict?: boolean } } | undefined;
+    assert.equal(textOpt?.format?.type, 'json_schema');
+    assert.equal(textOpt?.format?.strict, false);
+  }
+});
+
+test('non-dryRun runDream without includeReport persists redacted reportMarkdown and listRuns returns newest-first', async t => {
+  const { store, dreamStore } = fixture(t);
+
+  store.gaps.record({
+    group,
+    messageKey: '42:101:901',
+    messageId: '901',
+    senderId: '9988776655',
+    signal: 'unknown',
+    question: '联系 alice@internal.example 或使用密钥 sk-secret1234567890 登录路径 C:\\Users\\alice\\secret.txt',
+    replyExcerpt: '暂时未知',
+    localQueries: ['登录'],
+    toolsUsed: ['local-search'],
+    evidenceCount: 0,
+  }, baseNow - 60_000);
+
+  store.groupMessages.record({
+    group,
+    messageId: 'rep-m-1',
+    senderId: '9988776655',
+    text: 'VPN 报错 720，请联系 alice@internal.example',
+  }, baseNow - 50_000);
+  store.groupMessages.record({
+    group,
+    messageId: 'rep-m-2',
+    senderId: '1122334455',
+    replyToId: 'rep-m-1',
+    text: '重置网卡即可，不要用 sk-secret1234567890。',
+  }, baseNow - 40_000);
+
+  const run1 = await runDream({
+    store,
+    dreamStore,
+    model: new DemoDreamModel(),
+    group,
+    dryRun: false,
+    now: baseNow,
+  });
+  assert.ok(run1.reportMarkdown);
+
+  // Second run at a later timestamp
+  const run2 = await runDream({
+    store,
+    dreamStore,
+    model: new DemoDreamModel(),
+    group,
+    mode: 'group',
+    dryRun: false,
+    now: baseNow + 60_000,
+  });
+  assert.ok(run2.reportMarkdown);
+
+  const runs = dreamStore.listRuns(group, { withReportOnly: true });
+  assert.equal(runs.length, 2);
+  assert.equal(runs[0]!.runId, run2.runId);
+  assert.equal(runs[1]!.runId, run1.runId);
+
+  const olderReport = runs[1]!.reportMarkdown!;
+  assert.equal(olderReport.includes('群日报'), true);
+  assert.equal(olderReport.includes('9988776655'), false);
+  assert.equal(olderReport.includes('1122334455'), false);
+  assert.equal(olderReport.includes('alice@internal.example'), false);
+  assert.equal(olderReport.includes('sk-secret1234567890'), false);
+  assert.equal(olderReport.includes('C:\\Users\\alice\\secret.txt'), false);
+
+  assert.equal(dreamStore.lastRun(group)?.reportMarkdown, run2.reportMarkdown);
+});
+
+test('readonly DreamStore opening a DB without report_markdown returns empty list cleanly', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'qqbot-olddb-'));
+  const oldDbPath = join(dir, 'old.sqlite');
+  const store = new KnowledgeStore(oldDbPath);
+  const roDream = new DreamStore(oldDbPath, { readonly: true });
+  t.after(() => {
+    roDream.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  assert.deepEqual(roDream.listRuns(group, { withReportOnly: true }), []);
+  assert.equal(roDream.lastRun(group), undefined);
 });

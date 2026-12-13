@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { hasInternalOrHostLeakSyntax } from '../boundary/syntax-guard.ts';
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
+import { PREFERENCE_MAX_ITEM_CHARS } from '../memory/memory.ts';
 
 const replyFormatSchema = z.enum(['plain', 'raw']).optional().describe('plain (default) strips decorative Markdown headings and bold for QQ chat; set raw only when the user explicitly requests raw Markdown or verbatim literal output.');
 
@@ -13,7 +14,7 @@ const clarificationOptionsField = clarificationOptions.max(5).superRefine((value
 });
 
 export const replyAnswerInputSchema = z.object({
-  text: z.string().refine(value => value.trim().length > 0 && value.length <= SEARCH_BUDGET.excerptChars).describe('Concise Chinese answer grounded strictly in cited evidence.'),
+  text: z.string().refine(value => value.trim().length > 0 && value.length <= SEARCH_BUDGET.excerptChars).describe('Chinese answer grounded strictly in cited evidence, applying active user expression preferences (tone/address/style) when present without sacrificing factual accuracy.'),
   evidenceIds: z.array(z.string()).max(SEARCH_BUDGET.evidenceCount).describe('Current-turn evidence handles from control.evidenceIds (keep exact turn prefix).'),
   format: replyFormatSchema,
 }).strict();
@@ -71,12 +72,12 @@ const contextualSchema = z.discriminatedUnion('basis', [
 ]);
 
 export const rememberPreferenceInputSchema = z.object({
-  text: z.string().trim().min(1).max(40).describe('Exact expression preference text in the user’s original language (do not translate, max 40 chars).'),
+  text: z.string().trim().min(1).max(PREFERENCE_MAX_ITEM_CHARS).describe('Expression preference text in the user’s original language (keep verbatim when <= 200 chars; condense key rules only if longer, max 200 chars).'),
 }).strict();
 
 export const updatePreferenceInputSchema = z.object({
   id: z.string().trim().min(1).max(80).describe('Existing preference ID from base.preferences to modify.'),
-  text: z.string().trim().min(1).max(40).describe('Updated preference text in the user’s original language (do not translate, max 40 chars).'),
+  text: z.string().trim().min(1).max(PREFERENCE_MAX_ITEM_CHARS).describe('Updated preference text in the user’s original language (keep verbatim when <= 200 chars; condense key rules only if longer, max 200 chars).'),
 }).strict();
 
 export const forgetPreferenceInputSchema = z.object({
@@ -84,8 +85,8 @@ export const forgetPreferenceInputSchema = z.object({
 }).strict();
 
 const managePreferenceSchema = z.discriminatedUnion('operation', [
-  z.object({ kind: z.literal('manage-preference'), operation: z.literal('remember'), text: z.string().trim().min(1).max(40) }).strict(),
-  z.object({ kind: z.literal('manage-preference'), operation: z.literal('update'), id: z.string().trim().min(1).max(80), text: z.string().trim().min(1).max(40) }).strict(),
+  z.object({ kind: z.literal('manage-preference'), operation: z.literal('remember'), text: z.string().trim().min(1).max(PREFERENCE_MAX_ITEM_CHARS) }).strict(),
+  z.object({ kind: z.literal('manage-preference'), operation: z.literal('update'), id: z.string().trim().min(1).max(80), text: z.string().trim().min(1).max(PREFERENCE_MAX_ITEM_CHARS) }).strict(),
   z.object({ kind: z.literal('manage-preference'), operation: z.literal('forget'), target: z.string().trim().min(1).max(500) }).strict(),
 ]);
 

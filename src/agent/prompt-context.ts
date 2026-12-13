@@ -178,6 +178,9 @@ export class PromptTurn {
           ...(item.taint === 'private' ? { taint: 'private' as const } : {}),
         }))
       : undefined;
+    const activePreferences = this.input.preferences.length
+      ? this.input.preferences.map(item => item.text)
+      : undefined;
     this.append({
       kind: 'control',
       turn: this.turn,
@@ -188,6 +191,7 @@ export class PromptTurn {
       ...(recentSources.length ? { recentSources } : {}),
       ...(archivedTopics?.length ? { archivedTopics } : {}),
       ...(execution.recentGroupActivity ? { recentGroupActivity: execution.recentGroupActivity } : {}),
+      ...(activePreferences ? { activePreferences } : {}),
     }, false);
   }
 

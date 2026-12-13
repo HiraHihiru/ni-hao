@@ -33,6 +33,46 @@ export function classifyFormatFailure(error: unknown): FailureDetail | undefined
   return undefined;
 }
 
+const TIMEOUT_ERROR_CODES = new Set([
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'ETIMEDOUT',
+  'ESOCKETTIMEDOUT',
+]);
+
+const NETWORK_ERROR_CODES = new Set([
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EPIPE',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ECONNABORTED',
+  'UND_ERR_SOCKET',
+  'UND_ERR_CLOSED',
+  'UND_ERR_DESTROYED',
+]);
+
+export function classifyNetworkOrTimeoutFailure(error: unknown): FailureDetail | undefined {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  let sawFetchTypeError = false;
+  for (let hop = 0; hop < 6 && current !== null && current !== undefined && !seen.has(current); hop++) {
+    seen.add(current);
+    if (typeof current !== 'object') break;
+    const record = current as { code?: unknown; name?: unknown; cause?: unknown };
+    const code = typeof record.code === 'string' ? record.code : '';
+    const name = typeof record.name === 'string' ? record.name : '';
+    if (TIMEOUT_ERROR_CODES.has(code) || name === 'TimeoutError') return { kind: 'request', code: 'timeout' };
+    if (NETWORK_ERROR_CODES.has(code)) return { kind: 'request', code: 'network' };
+    sawFetchTypeError = sawFetchTypeError || (current instanceof TypeError && record.cause !== undefined);
+    current = record.cause;
+  }
+  return sawFetchTypeError ? { kind: 'request', code: 'network' } : undefined;
+}
+
 export async function readSafeErrorBody(response: Response): Promise<string | undefined> {
   try {
     const reader = response.body?.getReader();

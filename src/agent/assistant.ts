@@ -174,7 +174,7 @@ async function runAgentLoop(state: TurnState, model: AnswerModel, promptTurn?: P
   }
 }
 
-async function deliverReply(state: TurnState, transport: Transport, clockNow: () => number, capture: TurnCapture | undefined, overflow: boolean, historyReply: ReturnType<typeof resolveCommandIngress>['historyReply'], promptTurn?: PromptTurn, model?: AnswerModel, compaction?: CompactionRunner): Promise<TurnResult> {
+async function deliverReply(state: TurnState, transport: Transport, clockNow: () => number, capture: TurnCapture | undefined, overflow: boolean, historyReply: ReturnType<typeof resolveCommandIngress>['historyReply'], ephemeralCommand: boolean, promptTurn?: PromptTurn, model?: AnswerModel, compaction?: CompactionRunner): Promise<TurnResult> {
   const sendStarted = performance.now();
   if (!state.store.transition(state.question.key, 'processing', 'sending', state.memoryNow)) return { kind: 'duplicate' };
   state.trace('send', 'started', sendStarted);
@@ -188,6 +188,7 @@ async function deliverReply(state: TurnState, transport: Transport, clockNow: ()
       state.trace('send', 'confirmed', sendStarted, [], undefined, undefined, result.diagnostic);
       const recentEvidence = state.semantic ? buildNextRecentEvidence({ previous: state.conversation.recentEvidence, evidence: state.evidence, usedEvidenceIds: state.usedEvidenceIds, urlSnapshots: state.urlCoverage.readSnapshots(), turnTainted: state.turnTainted, publicWebForbidden: state.publicWebForbidden, now: commitTime }) : state.conversation.recentEvidence;
       const ephemeralGroupTurn = state.recentGroupContextFetched || state.groupFileReadCount > 0;
+      const ephemeralHistoryTurn = ephemeralGroupTurn || ephemeralCommand;
       const nextConversation = historyReply
         ? boundedConversation({
             history: state.conversation.history,
@@ -203,7 +204,7 @@ async function deliverReply(state: TurnState, transport: Transport, clockNow: ()
       const epoch = !historyReply && !overflow && !state.pendingCapacityExceeded && state.semantic && nextConversation ? promptTurn?.confirmed(state.text, nextConversation) : undefined;
       if (nextConversation && epoch) nextConversation.promptEpoch = epoch;
       const persistedIds = state.recalledIds.length ? state.recalledIds : state.usedEvidenceIds;
-      if (!state.store.confirmSent(state.question, state.selfId, nextConversation, commitTime, state.semantic && !ephemeralGroupTurn ? { text: state.text, messageId: result.messageId, evidenceIds: persistedIds, revision: state.memoryRevision } : undefined, state.memoryRevision, { text: state.text, messageId: result.messageId, semantic: state.semantic && !ephemeralGroupTurn, evidenceIds: persistedIds, ...(ephemeralGroupTurn ? { ephemeral: true } : {}) })) {
+      if (!state.store.confirmSent(state.question, state.selfId, nextConversation, commitTime, state.semantic && !ephemeralHistoryTurn ? { text: state.text, messageId: result.messageId, evidenceIds: persistedIds, revision: state.memoryRevision } : undefined, state.memoryRevision, { text: state.text, messageId: result.messageId, semantic: state.semantic && !ephemeralHistoryTurn, evidenceIds: persistedIds, ...(ephemeralHistoryTurn ? { ephemeral: true } : {}) })) {
         state.store.markUncertain(state.question, state.selfId, capture?.body.commitTime ?? state.memoryNow);
         return { kind: 'uncertain' };
       }
@@ -374,7 +375,7 @@ export class Assistant {
       store.transition(question.key, 'processing', 'failed', memoryNow);
       return { kind: 'failed' };
     }
-    const delivered = await deliverReply(state, transport, () => this.clockNow(), capture, resolvedConversation.overflow, historyReply, promptTurn, model, this.compaction);
+    const delivered = await deliverReply(state, transport, () => this.clockNow(), capture, resolvedConversation.overflow, historyReply, ingress.ephemeralCommand, promptTurn, model, this.compaction);
     if (!ingress.commandHandled && !mediaRes.fatal) classifyAndRecordGap(state, memoryNow);
     if (capture && sessionKey) capture.body.conversationSeqAfter = store.conversationSeq(sessionKey);
     return delivered;

@@ -7,8 +7,8 @@ import { historyCursorStateSchema, historyEntrySchema } from './history-types.ts
 export interface MemoryScope { selfId: string; group: GroupScope; senderId: string }
 
 export const PREFERENCE_MAX_COUNT = 5;
-export const PREFERENCE_MAX_ITEM_CHARS = 40;
-export const PREFERENCE_MAX_TOTAL_CHARS = 200;
+export const PREFERENCE_MAX_ITEM_CHARS = 200;
+export const PREFERENCE_MAX_TOTAL_CHARS = 800;
 
 export const preferenceSchema = z.object({ id: z.string().min(1).max(80), text: z.string().min(1).max(2000) }).strict();
 export type Preference = z.infer<typeof preferenceSchema>;

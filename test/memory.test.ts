@@ -89,7 +89,16 @@ test('anchored slash commands, scope isolation, forget ambiguity, and content-fr
   f.store.memory.execute(owner, 'a1', { kind: 'remember', text: '相同' }, now);
   f.store.memory.execute(owner, 'a2', { kind: 'remember', text: '相同' }, now);
   assert.deepEqual(f.store.memory.execute(owner, 'amb', { kind: 'forget', target: '相同' }, now), { kind: 'ambiguous' });
-  assert.equal(f.store.memory.execute(owner, 'long', { kind: 'remember', text: '字'.repeat(41) }, now).kind, 'full');
+  assert.equal(f.store.memory.execute(owner, 'long', { kind: 'remember', text: '字'.repeat(201) }, now).kind, 'full');
+  const fullPersona = [
+    '你是一只可爱的猫娘助手，与你对话时会保持轻松、友好、可爱的语气。',
+    '- 称呼用户为「主人」，句尾常带「喵~」。',
+    '- 遇到严肃或技术话题时自动收敛语气，保持清晰与专业。',
+  ].join('\n');
+  assert.ok(fullPersona.length > 80 && fullPersona.length <= 200);
+  const personaSaved = f.store.memory.execute(owner, 'persona', { kind: 'remember', text: fullPersona }, now);
+  assert.equal(personaSaved.kind, 'created');
+  assert.ok(f.store.memory.preferences(owner).some(item => item.text === fullPersona));
   assert.equal(memorySnapshotSchema.safeParse({
     revision: 1,
     admissionCounter: 1,
@@ -109,10 +118,11 @@ test('anchored slash commands, scope isolation, forget ambiguity, and content-fr
     model: { async answer() { return { kind: 'unknown' }; }, async act() { return { kind: 'unknown' }; } },
   });
   const beforePrefs = f.store.memory.preferences(owner);
-  await app.handle(event(99, `/偏好 新建 ${'字'.repeat(41)}`));
+  await app.handle(event(99, `/偏好 新建 ${'字'.repeat(201)}`));
   assert.deepEqual(f.store.memory.preferences(owner), beforePrefs);
   assert.equal(sent.length, 1);
   assert.match(sent[0]!, /200/);
+  assert.match(sent[0]!, /800/);
 });
 
 test('admission ordering, delete-history, and SQLite write faults preserve consistency', t => {
@@ -445,4 +455,34 @@ test('Phase 0: preference mutation refreshes base without wiping history/pending
     await splitModelApp.handle(event(7, '超时后新问'));
     assert.equal(seenHistoryCounts.at(-1), 0);
   } finally { store.close(); }
+});
+
+test('ephemeral slash commands (/历史 and /help) do not pollute history_entries or inflate counts', async t => {
+  const f = appFixture(t, {
+    async answer() { return { kind: 'unknown' }; },
+    async act() { return { kind: 'chat', text: '正常回答。' }; },
+  });
+  for (let id = 1; id <= 11; id++) {
+    assert.equal((await f.app.handle(event(id, `普通问题_${id}`))).kind, 'replied');
+  }
+  const range = { after: 0, before: Date.now() + 86_400_000 };
+  const initialPage = f.store.memory.listHistory(owner, range, Date.now());
+  assert.equal(initialPage.kind, 'page');
+  assert.equal(initialPage.totalMatched, 11);
+
+  assert.equal((await f.app.handle(event(12, '/help'))).kind, 'replied');
+  assert.equal((await f.app.handle(event(13, '/帮助'))).kind, 'replied');
+  assert.equal((await f.app.handle(event(14, '/历史'))).kind, 'replied');
+  assert.match(f.sent.at(-1)!, /找到 11 个问题，已显示 10 个/);
+  assert.equal((await f.app.handle(event(15, '/历史 今天'))).kind, 'replied');
+  assert.match(f.sent.at(-1)!, /找到 11 个问题，已显示 10 个/);
+  assert.equal((await f.app.handle(event(16, '/历史 继续'))).kind, 'replied');
+  assert.match(f.sent.at(-1)!, /普通问题_1/);
+  assert.equal((await f.app.handle(event(17, '/历史 展开 1'))).kind, 'replied');
+  assert.match(f.sent.at(-1)!, /正常回答/);
+
+  const page = f.store.memory.listHistory(owner, range, Date.now());
+  assert.equal(page.kind, 'page');
+  assert.equal(page.totalMatched, 11);
+  assert.equal(page.items.some(item => item.question.startsWith('/')), false);
 });

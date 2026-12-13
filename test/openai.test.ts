@@ -335,15 +335,15 @@ test('configurable reasoningEffort and maxOutputTokens apply to main requests wh
   assert.equal(deepseekBody?.reasoning?.effort, 'none');
 });
 
-test('OpenAIModel retries once on pre-header transport error and never retries post-header, repeated, or aborted failures', async () => {
+test('OpenAIModel retries up to twice on pre-header transport error and never retries post-header, repeated, or aborted failures', async () => {
   let retryCalls = 0;
   const retryModel = new OpenAIModel({ apiKey: 'k', baseUrl: 'https://example.invalid', model: 'synthetic' }, async () => {
     retryCalls++;
-    if (retryCalls === 1) throw new TypeError('fetch failed');
+    if (retryCalls <= 2) throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }) });
     return response({ kind: 'unknown' });
   });
   assert.deepEqual(await retryModel.answer('问题', evidence), { kind: 'unknown' });
-  assert.equal(retryCalls, 2);
+  assert.equal(retryCalls, 3);
 
   let failCalls = 0;
   const failModel = new OpenAIModel({ apiKey: 'k', baseUrl: 'https://example.invalid', model: 'synthetic' }, async () => {
@@ -354,7 +354,7 @@ test('OpenAIModel retries once on pre-header transport error and never retries p
     failModel.answer('问题', evidence),
     e => e instanceof ModelFailureError && e.failure.kind === 'request' && e.failure.code === 'request-failed' && !errorText(e).includes('SECRET_TRANSPORT_CANARY'),
   );
-  assert.equal(failCalls, 2);
+  assert.equal(failCalls, 3);
 
   let streamCalls = 0;
   const streamModel = new OpenAIModel({ apiKey: 'k', baseUrl: 'https://example.invalid', model: 'synthetic' }, async () => {
@@ -381,4 +381,60 @@ test('OpenAIModel retries once on pre-header transport error and never retries p
     e => e instanceof ModelFailureError && e.failure.kind === 'cancelled' && e.failure.code === 'cancelled',
   );
   assert.equal(abortCalls, 1);
+});
+
+test('network and connect-timeout failures classify cleanly without leaking error text', async () => {
+  for (const plain of [new Error('boom'), new TypeError('x')]) {
+    const plainModel = new OpenAIModel({ apiKey: 'k', baseUrl: 'https://example.invalid', model: 'synthetic' }, async () => {
+      throw plain;
+    });
+    await assert.rejects(
+      plainModel.answer('问题', evidence),
+      e => e instanceof ModelFailureError && e.failure.kind === 'request' && e.failure.code === 'request-failed',
+    );
+  }
+
+  const timeoutModel = new OpenAIModel({ apiKey: 'k', baseUrl: 'https://example.invalid', model: 'synthetic' }, async () => {
+    throw new TypeError('fetch failed', { cause: Object.assign(new Error('SECRET_TIMEOUT_CANARY'), { code: 'UND_ERR_CONNECT_TIMEOUT' }) });
+  });
+  await assert.rejects(
+    timeoutModel.answer('问题', evidence),
+    e => e instanceof ModelFailureError && e.failure.kind === 'request' && e.failure.code === 'timeout' && !errorText(e).includes('SECRET_TIMEOUT_CANARY'),
+  );
+
+  const networkModel = new OpenAIModel({ apiKey: 'k', baseUrl: 'https://example.invalid', model: 'synthetic' }, async () => {
+    throw new TypeError('fetch failed', { cause: Object.assign(new Error('SECRET_NET_CANARY'), { code: 'ECONNRESET' }) });
+  });
+  await assert.rejects(
+    networkModel.act('问题', [], 1, ctx),
+    e => e instanceof ModelFailureError && e.failure.kind === 'request' && e.failure.code === 'network' && !errorText(e).includes('SECRET_NET_CANARY'),
+  );
+});
+
+test('PromptTurn emits tail control.activePreferences across evidence steps without invalidating PromptEpoch', () => {
+  const prefs = [{ id: 'p-1', text: '称呼用户为主人，句尾带喵~；严肃技术话题收敛语气。' }];
+  const turn = new PromptTurn({
+    format: 'qqbot-context-v9',
+    revision: 1,
+    key: '42:101:1',
+    question: '博丽灵梦是谁啊',
+    preferences: prefs,
+    conversation: { history: [] },
+  });
+  const req1 = turn.request([], [], { toolPolicy: { publicWeb: 'allowed' }, step: 1, toolsUsed: [], lastActionInvalid: false });
+  const req2 = turn.request(evidence, [], { toolPolicy: { publicWeb: 'allowed' }, step: 2, toolsUsed: ['local-search'], lastActionInvalid: false });
+  const baseBlock = JSON.parse(req2.blocks[0]!.json) as { kind: string; preferences?: unknown[] };
+  assert.equal(baseBlock.kind, 'base');
+  assert.deepEqual(baseBlock.preferences, prefs);
+  const lastControl = JSON.parse(req2.blocks.at(-1)!.json) as { kind: string; activePreferences?: string[] };
+  assert.equal(lastControl.kind, 'control');
+  assert.deepEqual(lastControl.activePreferences, [prefs[0]!.text]);
+  assert.equal(req1.blocks.at(-1)!.checkpoint, false);
+  assert.equal(req2.blocks.at(-1)!.checkpoint, false);
+
+  const epoch = turn.confirmed('已回复喵~', {
+    history: [{ role: 'user', text: '博丽灵梦是谁啊' }, { role: 'assistant', text: '已回复喵~' }],
+  });
+  assert.ok(epoch);
+  assert.equal(epoch!.blocks.some(b => (JSON.parse(b.json) as { kind: string }).kind === 'control'), false);
 });

@@ -51,7 +51,7 @@ export function seedSupplementPages(state: TurnState, evidence: readonly Evidenc
     if (!item.url || item.locator === SEARCH_EXCERPT_LOCATOR) continue;
     const cached = state.supplement?.cachedPage?.(item.url);
     if (!cached) continue;
-    state.urlReader.seedPage?.(cached);
+    state.urlReader.seedPage?.(cached, item.url);
     const totalChars = Math.min(cached.text.length, SEARCH_BUDGET.documentMaxChars);
     if (totalChars > item.text.length) {
       pages.push({ url: cached.url, totalChars, excerptChars: item.text.length, sections: compactToc(cached.sections, 15) });

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync } from 'node:zlib';
 import { Assistant } from '../src/agent/assistant.ts';
 import { groupScope } from '../src/agent/domain.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
@@ -74,7 +75,10 @@ test('PublicHttpFetcher vets DNS, pins public IP, blocks private IPv4/IPv6 and p
   const { fetcher, calls } = harness([{ chunks: ['<title>Useful &amp; Safe</title><style>secret</style><p>Hello <b>world</b></p><script>hidden()</script>'] }]);
   assert.deepEqual(await fetcher.fetch('https://example.com/docs?q=1'), { title: 'Useful & Safe', url: 'https://example.com/docs?q=1', text: 'Hello world' });
   assert.equal(calls[0]?.pinned, '93.184.216.34');
-  assert.equal(calls[0]?.headers['accept-encoding'], 'identity');
+  assert.equal(calls[0]?.headers['accept-encoding'], 'gzip, deflate, br');
+  assert.ok((calls[0]?.headers['user-agent'] ?? '').length > 10);
+  assert.ok((calls[0]?.headers['accept'] ?? '').includes('text/markdown'));
+  assert.ok((calls[0]?.headers['accept-language'] ?? '').includes('zh-CN'));
   for (const redirect of ['https://127.0.0.1/private', 'https://[fd00::1]/private']) {
     const h = harness([{ status: 302, headers: { location: redirect } }]);
     await rejectsCode(h.fetcher.fetch('https://example.com'), 'denied');
@@ -638,4 +642,185 @@ test('TavilySearch falls back to search-excerpt for short HTML shells disjoint f
       assert.equal(res.pageFailures, undefined);
     }
   }
+});
+
+test('PublicHttpFetcher decompresses gzip/deflate/br, enforces decompressed zip-bomb limit, and decodes GB18030/GBK', async () => {
+  const html = '<!doctype html><html><head><title>压缩测试</title></head><body><main><p>压缩正文内容。</p></main></body></html>';
+  for (const [encoding, compressed] of [
+    ['gzip', gzipSync(encoder.encode(html))],
+    ['br', brotliCompressSync(encoder.encode(html))],
+    ['deflate', deflateSync(encoder.encode(html))],
+    ['deflate', deflateRawSync(encoder.encode(html))],
+  ] as const) {
+    const { fetcher } = harness([{ headers: { 'content-type': 'text/html; charset=utf-8', 'content-encoding': encoding }, chunks: [compressed] }]);
+    const page = await fetcher.fetch('https://example.com/compressed');
+    assert.equal(page.title, '压缩测试');
+    assert.equal(page.text, '压缩正文内容。');
+  }
+
+  // Compressed JSON from Tavily search/extract works cleanly
+  const compressedJson = gzipSync(encoder.encode(JSON.stringify({ results: [{ url: 'https://example.org/p', title: 'Ok', content: '摘要正文' }] })));
+  const searchH = harness([
+    { headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' }, chunks: [compressedJson] },
+    { status: 403, headers: { 'content-type': 'text/html' }, chunks: ['forbidden'] },
+  ]);
+  const sRes = await new TavilySearch({ apiKey: 'synthetic' }, searchH.fetcher).supplement('摘要');
+  assert.equal(sRes.status, 'evidence');
+
+  // Zip bomb: small compressed payload expanding past maxBytes must throw 'too-large'
+  const hugePayload = gzipSync(encoder.encode(`<p>${'A'.repeat(4096)}</p>`));
+  const bombH = harness([{ headers: { 'content-type': 'text/html', 'content-encoding': 'gzip' }, chunks: [hugePayload] }], publicDns, { maxBytes: 512 });
+  await rejectsCode(bombH.fetcher.fetch('https://example.com/bomb'), 'too-large');
+
+  // GBK / GB18030 bytes (e.g. "中文测试" = D6 D0 CE C4 B2 E2 CA D4) decoded via Content-Type or HTML <meta charset>
+  const gbkPhrase = new Uint8Array([0xd6, 0xd0, 0xce, 0xc4, 0xb2, 0xe2, 0xca, 0xd4]);
+  const buildGbkDoc = (headExtra: string) => Buffer.concat([
+    encoder.encode(`<html><head>${headExtra}<title>`),
+    gbkPhrase,
+    encoder.encode('</title></head><body><main><p>'),
+    gbkPhrase,
+    encoder.encode(' GBK</p></main></body></html>'),
+  ]);
+  const headerGbk = harness([{ headers: { 'content-type': 'text/html; charset=gbk' }, chunks: [buildGbkDoc('')] }]);
+  const gbkPage1 = await headerGbk.fetcher.fetch('https://example.com/gbk1');
+  assert.equal(gbkPage1.title, '中文测试');
+  assert.match(gbkPage1.text, /中文测试 GBK/);
+
+  const metaGbk = harness([{ headers: { 'content-type': 'text/html' }, chunks: [buildGbkDoc('<meta charset="gb2312">')] }]);
+  const gbkPage2 = await metaGbk.fetcher.fetch('https://example.com/gbk2');
+  assert.equal(gbkPage2.title, '中文测试');
+  assert.match(gbkPage2.text, /中文测试 GBK/);
+});
+
+test('PublicHttpFetcher parses text/markdown TOC, preserves article headers/large forms, and falls back across multiple public IPs', async () => {
+  const md = '# Markdown Guide\n\nIntro paragraph.\n\n## Architecture\n\n```ts\n# ignored comment inside fence\n```\n\nDetails under architecture.\n\n### Retry Rules\n\nKeep retries bounded.';
+  const mdH = harness([{ headers: { 'content-type': 'text/markdown; charset=utf-8' }, chunks: [md] }]);
+  const mdPage = await mdH.fetcher.fetch('https://example.com/guide.md');
+  assert.equal(mdPage.title, 'Markdown Guide');
+  assert.deepEqual(mdPage.sections?.map((s) => s.title), ['Markdown Guide', 'Architecture', 'Retry Rules']);
+  assert.equal(mdPage.text.slice(mdPage.sections![1]!.offset, mdPage.sections![1]!.offset + 15), '## Architecture');
+
+  const mdReader = new UrlReader(harness([{ headers: { 'content-type': 'text/markdown' }, chunks: [md] }]).fetcher);
+  const mdRead = await mdReader.read('https://example.com/guide.md', 0, undefined, 'Architecture');
+  assert.equal(mdRead.kind, 'evidence');
+
+  const articleHtml = '<header><nav>Top Nav</nav></header><article><header><h1>文章主标题</h1></header><p>文章核心结论内容。</p></article>';
+  const articlePage = await harness([{ chunks: [articleHtml] }]).fetcher.fetch('https://example.com/article');
+  assert.match(articlePage.text, /文章主标题[\s\S]*文章核心结论内容/);
+  assert.doesNotMatch(articlePage.text, /Top Nav/);
+
+  const largeFormText = '大型表单正文说明内容。'.repeat(45);
+  const formHtml = `<body><form><p>${largeFormText}</p></form></body>`;
+  const formPage = await harness([{ chunks: [formHtml] }]).fetcher.fetch('https://example.com/aspnet');
+  assert.match(formPage.text, /大型表单正文说明内容/);
+
+  // Multi-IP ordering & fallback (prefers IPv4, retries next public IP on network error)
+  const attemptedIps: string[] = [];
+  const multiDns: DnsResolver = async () => [
+    { address: '2606:2800:220:1:248:1893:25c8:1946', family: 6 },
+    { address: '93.184.216.34', family: 4 },
+  ];
+  const multiDial: HttpDial = (opts, callback) => {
+    let errListener: ((err: Error) => void) | undefined;
+    opts.lookup(opts.hostname, {}, (_err, address) => { if (address) attemptedIps.push(address); });
+    return {
+      once: (_event, listener) => { errListener = listener; },
+      end: () => {
+        if (attemptedIps.length === 1) {
+          queueMicrotask(() => errListener?.(new Error('connect reset')));
+          return;
+        }
+        const chunks = [encoder.encode('<p>fallback ok</p>')];
+        queueMicrotask(() => callback({
+          statusCode: 200,
+          headers: { 'content-type': 'text/html' },
+          body: (async function* () { yield chunks[0]!; })(),
+          destroy: () => undefined,
+        }));
+      },
+      destroy: () => undefined,
+    };
+  };
+  const multiPage = await PublicHttpFetcher.forTesting(multiDns, multiDial).fetch('https://example.com/dual');
+  assert.equal(multiPage.text, 'fallback ok');
+  assert.deepEqual(attemptedIps, ['93.184.216.34', '2606:2800:220:1:248:1893:25c8:1946']);
+});
+
+test('TavilySearch extractFallback batches recoverable page failures, preserves SSRF denials, and UrlReader reuses redirect caches', async () => {
+  const { fetcher, calls } = harness([
+    // 1. /search
+    {
+      headers: { 'content-type': 'application/json' },
+      chunks: [JSON.stringify({
+        results: [
+          { url: 'https://rank1.example/a', title: 'First Doc', content: 'Snippet 1' },
+          { url: 'https://rank2.example/b', title: 'Second Doc', content: 'Snippet 2' },
+        ],
+      })],
+    },
+    // 2. Direct fetch candidate 1 -> redirect to /a-final
+    { status: 302, headers: { location: '/a-final' } },
+    // 3. Direct fetch candidate 2 -> 403 challenge
+    { status: 403, headers: { 'content-type': 'text/html', 'cf-mitigated': 'challenge' }, chunks: ['blocked'] },
+    // 4. Redirect destination /a-final -> full readable page (shares lexical tokens with candidate 1 snippet)
+    { chunks: ['<title>First Real Page</title><main><p>Full direct page text covering Snippet 1 details for rank1.</p></main>'] },
+    // 5. Batched /extract for recoverable candidate 2
+    {
+      headers: { 'content-type': 'application/json' },
+      chunks: [JSON.stringify({
+        results: [{ url: 'https://rank2.example/b', raw_content: '# Extracted Doc\n\nFull markdown recovered via extract.' }],
+      })],
+    },
+  ]);
+
+  const supplement = new PublicSupplement(new TavilySearch({ apiKey: 'synthetic', extractFallback: true }, fetcher));
+  const res = await supplement.retrieve('docs');
+  assert.equal(res.kind, 'evidence');
+  if (res.kind !== 'evidence') return;
+  assert.equal(res.pageFailures, undefined);
+  assert.equal(res.evidence.length, 2);
+  assert.match(res.evidence[0]!.id, /^web:/);
+  assert.match(res.evidence[1]!.id, /^web:/);
+  assert.match(res.evidence[1]!.text, /Extracted Doc[\s\S]*Full markdown recovered via extract/);
+  assert.equal(calls.filter((c) => c.path === '/extract').length, 1);
+
+  // Redirect cache reuse in PublicSupplement + UrlReader avoids re-fetch on requested URL
+  const callsBeforeCacheRead = calls.length;
+  const cachedByRequested = supplement.cachedPage('https://rank1.example/a');
+  const cachedByFinal = supplement.cachedPage('https://rank1.example/a-final');
+  assert.ok(cachedByRequested && cachedByFinal);
+  const reader = new UrlReader(fetcher, (u, sig) => supplement.extractPage(u, sig));
+  reader.seedPage(cachedByFinal!, 'https://rank1.example/a');
+  const readFromSeed = await reader.read('https://rank1.example/a');
+  assert.equal(readFromSeed.kind, 'evidence');
+  assert.equal(calls.length, callsBeforeCacheRead);
+
+  // UrlReader fallback recovers challenge / empty SPA, but SSRF denied NEVER calls extractFallback
+  let fallbackCalls = 0;
+  const fallbackFn = async (u: string) => {
+    fallbackCalls++;
+    return { title: 'Recovered', url: u, text: 'Recovered via extract fallback.' };
+  };
+  const dnsWithPrivate: DnsResolver = async (host) => (
+    host === 'private.example' ? [{ address: '127.0.0.1', family: 4 }] : publicDns(host)
+  );
+  const urlReader = new UrlReader(
+    harness([{ status: 403, headers: { 'content-type': 'text/html', 'cf-mitigated': 'challenge' }, chunks: ['challenge'] }], dnsWithPrivate).fetcher,
+    fallbackFn,
+  );
+  const ssrfDenied = await urlReader.read('https://private.example/secret');
+  assert.deepEqual(ssrfDenied, { kind: 'denied', code: 'denied' });
+  assert.equal(fallbackCalls, 0);
+
+  const recoveredChallenge = await urlReader.read('https://cf.example/doc');
+  assert.equal(recoveredChallenge.kind, 'evidence');
+  assert.equal(fallbackCalls, 1);
+
+  const spaReader = new UrlReader(
+    harness([{ headers: { 'content-type': 'text/html' }, chunks: ['<script>app()</script>'] }]).fetcher,
+    fallbackFn,
+  );
+  const recoveredSpa = await spaReader.read('https://spa.example/app');
+  assert.equal(recoveredSpa.kind, 'evidence');
+  assert.equal(fallbackCalls, 2);
 });

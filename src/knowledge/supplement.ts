@@ -19,8 +19,29 @@ export class PublicSupplement implements Supplement {
   private fetchedPages = new Map<string, PageData>();
   constructor(search: TavilySearch) { this.search = search; }
 
+  #putFetchedPage(key: string, page: PageData): void {
+    if (this.fetchedPages.size >= 10 && !this.fetchedPages.has(key)) {
+      const oldest = this.fetchedPages.keys().next().value;
+      if (oldest !== undefined) this.fetchedPages.delete(oldest);
+    }
+    this.fetchedPages.set(key, page);
+  }
+
   cachedPage(url: string): PageData | undefined {
     return this.fetchedPages.get(normalizeWebUrl(url));
+  }
+
+  async extractPage(url: string, signal?: AbortSignal): Promise<PageData | undefined> {
+    const page = await this.search.extractPage(url, signal);
+    if (page) {
+      const finalKey = normalizeWebUrl(page.url);
+      this.#putFetchedPage(finalKey, page);
+      const requestedKey = normalizeWebUrl(url);
+      if (requestedKey !== finalKey) {
+        this.#putFetchedPage(requestedKey, page);
+      }
+    }
+    return page;
   }
 
   async retrieve(question: string, proposedQuery = question, signal?: AbortSignal, seenCandidates?: Set<string>, publicContext?: readonly string[], privateContext?: readonly string[]): Promise<SupplementResult> {
@@ -35,12 +56,14 @@ export class PublicSupplement implements Supplement {
     const evidence = result.pages.map(page => {
       const excerpt = page.source === 'search-excerpt';
       if (!excerpt) {
-        const key = normalizeWebUrl(page.url);
-        if (this.fetchedPages.size >= 10 && !this.fetchedPages.has(key)) {
-          const oldest = this.fetchedPages.keys().next().value;
-          if (oldest !== undefined) this.fetchedPages.delete(oldest);
+        const finalKey = normalizeWebUrl(page.url);
+        this.#putFetchedPage(finalKey, page);
+        if (page.requestedUrl) {
+          const requestedKey = normalizeWebUrl(page.requestedUrl);
+          if (requestedKey !== finalKey) {
+            this.#putFetchedPage(requestedKey, page);
+          }
         }
-        this.fetchedPages.set(key, page);
       }
       const id = createHash('sha256').update(page.url).digest('hex').slice(0, 24);
       return {

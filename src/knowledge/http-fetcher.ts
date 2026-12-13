@@ -4,30 +4,12 @@ import { request as httpsRequest } from "node:https";
 import type { RequestOptions } from "node:https";
 import { isPublicIp } from "../boundary/urls.ts";
 import { extractReadablePage, type PageData } from "./html-extract.ts";
+import { decodeTextBytes, decompressBounded, PublicWebError, type PublicWebErrorCode } from "./http-decode.ts";
 import { SEARCH_BUDGET } from "./search-budget.ts";
 
-export type PublicWebErrorCode =
-  | "denied"
-  | "dependency-unavailable"
-  | "challenge"
-  | "http-status"
-  | "invalid-response"
-  | "network"
-  | "timeout"
-  | "too-large"
-  | "unsupported-content-type";
+export { PublicWebError, type PublicWebErrorCode };
 
-export class PublicWebError extends Error {
-  readonly code: PublicWebErrorCode;
-  readonly httpStatus?: number;
-
-  constructor(code: PublicWebErrorCode, message: string, httpStatus?: number) {
-    super(message);
-    this.code = code;
-    this.httpStatus = httpStatus;
-    this.name = "PublicWebError";
-  }
-}
+const DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 export type ResolvedAddress = Readonly<{ address: string; family: 4 | 6 }>;
 export type DnsResolver = (hostname: string) => Promise<readonly ResolvedAddress[]>;
@@ -112,12 +94,16 @@ function contentType(headers: WireResponse["headers"]): string {
   return (header(headers, "content-type") ?? "").split(";", 1)[0]!.trim().toLowerCase();
 }
 
-function rejectCompression(response: WireResponse): void {
-  const encoding = header(response.headers, "content-encoding");
-  if (encoding && encoding.toLowerCase() !== "identity") {
-    response.destroy();
-    throw new PublicWebError("invalid-response", "Compressed responses are not accepted");
+function orderCandidates(addresses: readonly ResolvedAddress[]): readonly ResolvedAddress[] {
+  const seen = new Set<string>();
+  const v4: ResolvedAddress[] = [];
+  const v6: ResolvedAddress[] = [];
+  for (const entry of addresses) {
+    if (seen.has(entry.address)) continue;
+    seen.add(entry.address);
+    (entry.family === 4 ? v4 : v6).push(entry);
   }
+  return [...v4, ...v6].slice(0, 3);
 }
 
 async function readBounded(response: WireResponse, limit: number, deadline: number, signal?: AbortSignal): Promise<Uint8Array> {
@@ -195,8 +181,8 @@ export class PublicHttpFetcher {
     this.#dial = internal?.dial ?? systemDial;
     this.#timeoutMs = options.timeoutMs ?? SEARCH_BUDGET.pageTimeoutMs;
     this.#maxBytes = options.maxBytes ?? SEARCH_BUDGET.pageBytes;
-    this.#maxRedirects = options.maxRedirects ?? 3;
-    if (!Number.isFinite(this.#timeoutMs) || this.#timeoutMs <= 0 || this.#timeoutMs > SEARCH_BUDGET.supplementMs || !Number.isInteger(this.#maxBytes) || this.#maxBytes < 1 || this.#maxBytes > SEARCH_BUDGET.pageBytes || !Number.isInteger(this.#maxRedirects) || this.#maxRedirects < 0 || this.#maxRedirects > 3) {
+    this.#maxRedirects = options.maxRedirects ?? 5;
+    if (!Number.isFinite(this.#timeoutMs) || this.#timeoutMs <= 0 || this.#timeoutMs > SEARCH_BUDGET.supplementMs || !Number.isInteger(this.#maxBytes) || this.#maxBytes < 1 || this.#maxBytes > SEARCH_BUDGET.pageBytes || !Number.isInteger(this.#maxRedirects) || this.#maxRedirects < 0 || this.#maxRedirects > 5) {
       throw new PublicWebError("denied", "Invalid public request limits");
     }
   }
@@ -216,14 +202,15 @@ export class PublicHttpFetcher {
   async fetchByDeadline(url: string, deadline: number, signal?: AbortSignal): Promise<PageData> {
     const response = await this.#send(url, "GET", {}, undefined, deadline, 0, signal);
     const type = contentType(response.headers);
-    if (type !== "text/html" && type !== "text/plain") {
+    if (type !== "text/html" && type !== "application/xhtml+xml" && type !== "text/plain" && type !== "text/markdown") {
       response.destroy();
       throw new PublicWebError("unsupported-content-type", "Public page is not HTML or plain text");
     }
-    rejectCompression(response);
     const bytes = await readBounded(response, this.#maxBytes, deadline, signal);
-    const raw = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-    return extractReadablePage(raw, response.url, type);
+    const unpacked = decompressBounded(bytes, header(response.headers, "content-encoding"), this.#maxBytes);
+    const pageType = type === "text/markdown" ? "text/markdown" : type === "text/plain" ? "text/plain" : "text/html";
+    const raw = decodeTextBytes(unpacked, header(response.headers, "content-type"), pageType === "text/html");
+    return extractReadablePage(raw, response.url, pageType);
   }
 
   async fetchBinaryByDeadline(
@@ -233,7 +220,7 @@ export class PublicHttpFetcher {
     signal?: AbortSignal,
   ): Promise<{ url: string; contentType: string; bytes: Uint8Array }> {
     const limit = options?.maxBytes ?? this.#maxBytes;
-    if (!Number.isInteger(limit) || limit < 1 || limit > 4 * 1024 * 1024) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > Math.max(4 * 1024 * 1024, SEARCH_BUDGET.pageBytes)) {
       throw new PublicWebError("denied", "Invalid binary response limit");
     }
     const response = await this.#send(
@@ -246,51 +233,37 @@ export class PublicHttpFetcher {
       signal,
       options?.allowedHosts,
     );
-    rejectCompression(response);
-    const bytes = await readBounded(response, limit, deadline, signal);
+    const rawBytes = await readBounded(response, limit, deadline, signal);
+    const bytes = decompressBounded(rawBytes, header(response.headers, "content-encoding"), limit);
     return { url: response.url, contentType: contentType(response.headers), bytes };
   }
 
   async postJson(url: string, headers: Readonly<Record<string, string>>, body: unknown, deadline: number, signal?: AbortSignal): Promise<unknown> {
     const encoded = new TextEncoder().encode(JSON.stringify(body));
     const response = await this.#send(url, "POST", { ...headers, "content-type": "application/json" }, encoded, deadline, 0, signal);
-    rejectCompression(response);
     if (contentType(response.headers) !== "application/json") {
       response.destroy();
       throw new PublicWebError("invalid-response", "Search returned a non-JSON response");
     }
     const bytes = await readBounded(response, this.#maxBytes, deadline, signal);
+    const unpacked = decompressBounded(bytes, header(response.headers, "content-encoding"), this.#maxBytes);
     try {
-      return JSON.parse(new TextDecoder().decode(bytes));
+      return JSON.parse(new TextDecoder().decode(unpacked));
     } catch {
       throw new PublicWebError("invalid-response", "Search returned invalid JSON");
     }
   }
 
-  async #send(
-    urlText: string,
+  #dialOnce(
+    url: URL,
     method: "GET" | "POST",
     headers: Readonly<Record<string, string>>,
     body: Uint8Array | undefined,
     deadline: number,
-    redirects: number,
+    pinned: ResolvedAddress,
     signal?: AbortSignal,
-    allowedHosts?: readonly string[],
-  ): Promise<WireResponse & { url: string }> {
-    if (signal?.aborted) throw new PublicWebError("timeout", "Public request was cancelled");
-    ensureTime(deadline);
-    const url = validateUrl(urlText);
-    if (allowedHosts && !hostMatchesAllowlist(url.hostname, allowedHosts)) {
-      throw new PublicWebError("denied", "Destination host is not in allowlist");
-    }
-    const addresses = await withSignal(this.#resolver(url.hostname), deadline, signal);
-    if (signal?.aborted) throw new PublicWebError("timeout", "Public request was cancelled");
-    if (addresses.length === 0 || addresses.some((entry) => entry.family !== isIP(entry.address) || !isPublicIp(entry.address))) {
-      throw new PublicWebError("denied", "Destination DNS includes a non-public address");
-    }
-    const pinned = addresses[0];
-    if (!pinned) throw new PublicWebError("denied", "No public destination");
-    const response = await new Promise<WireResponse>((resolve, reject) => {
+  ): Promise<WireResponse> {
+    return new Promise<WireResponse>((resolve, reject) => {
       let request: WireRequest | undefined;
       let settled = false;
       const cleanup = () => {
@@ -319,7 +292,7 @@ export class PublicHttpFetcher {
           path: `${url.pathname}${url.search}`,
           method,
           servername: url.hostname,
-          headers: { accept: method === "POST" ? "application/json" : "text/html,text/plain", "accept-encoding": "identity", ...headers },
+          headers,
           lookup: (_hostname, _options, callback) => callback(null, pinned.address, pinned.family),
         }, (value) => {
           if (settled) {
@@ -338,6 +311,55 @@ export class PublicHttpFetcher {
         fail(asNetworkError(error));
       }
     });
+  }
+
+  async #send(
+    urlText: string,
+    method: "GET" | "POST",
+    headers: Readonly<Record<string, string>>,
+    body: Uint8Array | undefined,
+    deadline: number,
+    redirects: number,
+    signal?: AbortSignal,
+    allowedHosts?: readonly string[],
+  ): Promise<WireResponse & { url: string }> {
+    if (signal?.aborted) throw new PublicWebError("timeout", "Public request was cancelled");
+    ensureTime(deadline);
+    const url = validateUrl(urlText);
+    if (allowedHosts && !hostMatchesAllowlist(url.hostname, allowedHosts)) {
+      throw new PublicWebError("denied", "Destination host is not in allowlist");
+    }
+    const addresses = await withSignal(this.#resolver(url.hostname), deadline, signal);
+    if (signal?.aborted) throw new PublicWebError("timeout", "Public request was cancelled");
+    if (addresses.length === 0 || addresses.some((entry) => entry.family !== isIP(entry.address) || !isPublicIp(entry.address))) {
+      throw new PublicWebError("denied", "Destination DNS includes a non-public address");
+    }
+    const candidates = orderCandidates(addresses);
+    if (candidates.length === 0) throw new PublicWebError("denied", "No public destination");
+    const requestHeaders: Record<string, string> = {
+      accept: method === "POST"
+        ? "application/json"
+        : "text/markdown, text/html;q=0.95, application/xhtml+xml;q=0.9, text/plain;q=0.8",
+      "accept-encoding": "gzip, deflate, br",
+      ...(method === "GET" ? { "accept-language": "zh-CN,zh;q=0.9,en;q=0.8" } : {}),
+      "user-agent": DEFAULT_USER_AGENT,
+      ...headers,
+    };
+    let response: WireResponse | undefined;
+    let lastError: unknown;
+    for (let i = 0; i < candidates.length; i++) {
+      try {
+        response = await this.#dialOnce(url, method, requestHeaders, body, deadline, candidates[i]!, signal);
+        break;
+      } catch (error) {
+        lastError = error;
+        const isNetwork = error instanceof PublicWebError && error.code === "network";
+        if (!isNetwork || i + 1 >= candidates.length || Date.now() >= deadline || signal?.aborted) {
+          throw error;
+        }
+      }
+    }
+    if (!response) throw asNetworkError(lastError);
     if (header(response.headers, "cf-mitigated")?.trim().toLowerCase() === "challenge") {
       response.destroy();
       throw new PublicWebError("challenge", "Public site requires a browser challenge", response.statusCode);

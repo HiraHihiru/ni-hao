@@ -1,0 +1,103 @@
+import { z } from 'zod';
+
+const reasoningEnum = z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']);
+const toolModeEnum = z.enum(['native', 'json']);
+
+const modelProfileInputSchema = z.object({
+  id: z.string().trim().min(1).max(64),
+  label: z.string().trim().min(1).max(80),
+  provider: z.literal('openai').optional(),
+  baseUrl: z.string().trim().min(1).max(1024),
+  model: z.string().trim().min(1).max(160),
+  apiKey: z.string().max(512).optional(),
+  clearApiKey: z.boolean().optional(),
+  toolMode: toolModeEnum.optional(),
+  reasoningEffort: reasoningEnum.optional(),
+  maxOutputTokens: z.number().int().min(256).max(32_768).optional(),
+  supportsVision: z.boolean().optional(),
+  timeoutMs: z.number().int().min(1000).max(120_000).optional(),
+}).strict();
+
+export const initializeSchema = z.object({
+  workspaceDir: z.string().trim().max(1024).optional(),
+  deploymentId: z.string().trim().min(1).max(64).optional(),
+  model: modelProfileInputSchema,
+  onebot: z.object({
+    enabled: z.boolean(),
+    selfId: z.string().trim().max(20).optional(),
+    groups: z.array(z.string().trim().min(1).max(64)).max(32).optional(),
+    primaryGroup: z.string().trim().min(1).max(64).optional(),
+    groupAliases: z.record(z.string().trim().min(1).max(64), z.string().trim().min(1).max(64)).optional(),
+    wsUrl: z.string().trim().max(1024).optional(),
+    token: z.string().max(512).optional(),
+    webuiUrl: z.string().trim().max(1024).optional(),
+  }).strict().optional(),
+  webAndAccess: z.object({
+    publicWebEnabled: z.boolean().optional(),
+    tavilyKey: z.string().max(512).optional(),
+    adminIds: z.array(z.string().trim().min(1).max(32)).max(32).optional(),
+    channelClearance: z.enum(['public', 'private']).optional(),
+  }).strict().optional(),
+}).strict();
+
+export const importManifestSchema = z.object({
+  manifestPath: z.string().trim().min(1).max(1024),
+}).strict();
+
+export const saveModelsSchema = z.object({
+  activeProfileId: z.string().trim().min(1).max(64),
+  dreamProfileId: z.string().trim().min(1).max(64).optional(),
+  profiles: z.array(modelProfileInputSchema).min(1).max(16),
+}).strict();
+
+export const saveOneBotSchema = z.object({
+  enabled: z.boolean(),
+  selfId: z.string().trim().max(20).optional(),
+  groups: z.array(z.string().trim().min(1).max(64)).max(32).optional(),
+  primaryGroup: z.string().trim().min(1).max(64).optional(),
+  groupAliases: z.record(z.string().trim().min(1).max(64), z.string().trim().min(1).max(64)).optional(),
+  wsUrl: z.string().trim().max(1024).optional(),
+  token: z.string().max(512).optional(),
+  clearToken: z.boolean().optional(),
+  webuiUrl: z.string().trim().max(1024).optional(),
+}).strict();
+
+export const saveAccessSchema = z.object({
+  publicWebEnabled: z.boolean(),
+  tavilyKey: z.string().max(512).optional(),
+  clearTavilyKey: z.boolean().optional(),
+  adminIds: z.array(z.string().trim().min(1).max(32)).max(32),
+  channelClearance: z.enum(['public', 'private']),
+}).strict();
+
+export const saveDirectoriesSchema = z.object({
+  database: z.string().trim().min(1).max(1024),
+  backupDir: z.string().trim().min(1).max(1024),
+  logDirectory: z.string().trim().min(1).max(1024),
+  stateDirectory: z.string().trim().min(1).max(1024),
+  captureDir: z.string().trim().min(1).max(1024),
+  inventoryPath: z.string().trim().max(1024).optional(),
+}).strict();
+
+export const saveTracingSchema = z.object({
+  enabled: z.boolean(),
+  endpoint: z.string().trim().min(1).max(256),
+  captureDir: z.string().trim().min(1).max(1024).optional(),
+}).strict();
+
+export const testModelSchema = z.object({
+  profileId: z.string().trim().min(1).max(64).optional(),
+  baseUrl: z.string().trim().min(1).max(1024),
+  model: z.string().trim().min(1).max(160),
+  apiKey: z.string().max(512).optional(),
+  clearApiKey: z.boolean().optional(),
+  toolMode: toolModeEnum.optional(),
+  reasoningEffort: reasoningEnum.optional(),
+  maxOutputTokens: z.number().int().min(256).max(32_768).optional(),
+  timeoutMs: z.number().int().min(1000).max(120_000).optional(),
+}).strict();
+
+export const testOneBotSchema = z.object({
+  wsUrl: z.string().trim().max(1024).optional(),
+  token: z.string().max(512).optional(),
+}).strict();

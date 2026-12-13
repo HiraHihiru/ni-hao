@@ -1,0 +1,168 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --hud-bg: #07090f;
+    --hud-panel: #0d111a;
+    --hud-card: #131926;
+    --hud-border: rgba(34, 211, 238, 0.18);
+    --hud-cyan: #22d3ee;
+    --hud-emerald: #34d399;
+    --hud-amber: #fbbf24;
+    --hud-crimson: #f43f5e;
+    --hud-violet: #a78bfa;
+  }
+
+  * {
+    border-color: var(--hud-border);
+  }
+
+  html,
+  body {
+    background-color: var(--hud-bg);
+    color: #e2e8f0;
+    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+}
+
+/* Subtle tactical grid backdrop */
+.hud-grid-bg {
+  background-image:
+    linear-gradient(to right, rgba(34, 211, 238, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(34, 211, 238, 0.035) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+.hud-scanline {
+  background: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 2px,
+    rgba(34, 211, 238, 0.018) 3px,
+    rgba(34, 211, 238, 0.018) 4px
+  );
+}
+
+/* Keyframes for Sasuga tactical micro-interactions */
+@keyframes hud-glint {
+  0% {
+    transform: translateX(-140%) skewX(-20deg);
+  }
+  100% {
+    transform: translateX(240%) skewX(-20deg);
+  }
+}
+
+@keyframes hud-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-7px); }
+  40% { transform: translateX(7px); }
+  60% { transform: translateX(-5px); }
+  80% { transform: translateX(5px); }
+}
+
+@keyframes hud-stamp {
+  0% {
+    opacity: 0;
+    transform: scale(1.45) rotate(-8deg);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(0.95) rotate(-4deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(-4deg);
+  }
+}
+
+@keyframes hud-pulse-ring {
+  0% {
+    transform: scale(0.9);
+    opacity: 0.75;
+  }
+  70% {
+    transform: scale(1.8);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.8);
+    opacity: 0;
+  }
+}
+
+.animate-hud-shake {
+  animation: hud-shake 0.36s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+.animate-hud-stamp {
+  animation: hud-stamp 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-hud-pulse-ring {
+  animation: hud-pulse-ring 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+.tactile-glint::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(34, 211, 238, 0.16),
+    transparent
+  );
+  transform: translateX(-140%) skewX(-20deg);
+  pointer-events: none;
+}
+
+.fx-enabled .tactile-glint:hover::after {
+  animation: hud-glint 0.65s ease-out;
+}
+
+/* Respect both OS reduced motion and CALM toggle */
+@media (prefers-reduced-motion: reduce) {
+  .animate-hud-shake,
+  .animate-hud-stamp,
+  .animate-hud-pulse-ring,
+  .animate-pulse,
+  .animate-spin {
+    animation: none !important;
+  }
+  .fx-enabled .tactile-glint:hover::after {
+    animation: none !important;
+  }
+  * {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.fx-calm .animate-hud-pulse-ring,
+.fx-calm .animate-pulse {
+  animation: none !important;
+}
+
+.fx-calm * {
+  transition-duration: 0.01ms !important;
+}
+
+/* Custom slim dark scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #07090f;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(34, 211, 238, 0.22);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(34, 211, 238, 0.42);
+}

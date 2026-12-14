@@ -824,3 +824,244 @@ test('TavilySearch extractFallback batches recoverable page failures, preserves 
   assert.equal(recoveredSpa.kind, 'evidence');
   assert.equal(fallbackCalls, 2);
 });
+
+test('TavilySearch includeRawContent fast path skips local fetch when valid and falls back when missing, shell, secret, or unsafe URL', async () => {
+  const { fetcher, calls } = harness([
+    {
+      headers: { 'content-type': 'application/json' },
+      chunks: [JSON.stringify({
+        results: [
+          {
+            url: 'https://raw-ok.example/guide',
+            title: 'Raw Guide',
+            content: 'Rance series overview',
+            raw_content: '# Raw Guide\n\nRance series overview with detailed markdown manual.',
+          },
+          {
+            url: 'https://missing-raw.example/page',
+            title: 'Missing Raw',
+            content: 'Fallback excerpt details',
+            raw_content: null,
+          },
+          {
+            url: 'https://shell-raw.example/app',
+            title: 'Real Article',
+            content: 'PostgreSQL 17 parallel query notes',
+            raw_content: 'Loading...\n\nPlease enable JavaScript to continue.',
+          },
+          {
+            url: 'https://secret-raw.example/leak',
+            title: 'Leaked',
+            content: 'Public intro',
+            raw_content: '# Leak\n\nsk-1234567890abcdefghij123456',
+          },
+          {
+            url: 'https://localhost/internal',
+            title: 'Localhost',
+            content: 'Localhost intro',
+            raw_content: '# Local\n\nLocalhost secret text.',
+          },
+        ],
+      })],
+    },
+    // Only missing-raw and shell-raw should dial local PublicHttpFetcher (raw-ok skipped, secret-raw skipped... wait: secret-raw falls back to local fetch!)
+    { headers: { 'content-type': 'text/plain' }, chunks: ['Local fetched missing-raw body covering Fallback excerpt details.'] },
+    { status: 403, headers: { 'content-type': 'text/html', 'cf-mitigated': 'challenge' }, chunks: ['blocked'] },
+    { status: 404, headers: { 'content-type': 'text/plain' }, chunks: ['not found'] },
+  ]);
+
+  const supplement = new PublicSupplement(new TavilySearch({ apiKey: 'synthetic', includeRawContent: true }, fetcher));
+  const res = await supplement.retrieve('Rance series overview');
+  assert.equal(res.kind, 'evidence');
+  if (res.kind !== 'evidence') return;
+
+  // Verify include_raw_content: "markdown" was sent in /search request
+  assert.equal(JSON.parse(calls[0]!.body).include_raw_content, 'markdown');
+
+  // raw-ok must NOT have been fetched locally
+  const dialedHosts = calls.slice(1).map((c) => c.hostname);
+  assert.ok(!dialedHosts.includes('raw-ok.example'));
+  assert.ok(!dialedHosts.includes('localhost'));
+  assert.ok(dialedHosts.includes('missing-raw.example'));
+  assert.ok(dialedHosts.includes('shell-raw.example'));
+
+  assert.equal(res.evidence[0]?.url, 'https://raw-ok.example/guide');
+  assert.match(res.evidence[0]!.id, /^web:/);
+  assert.match(res.evidence[0]!.text, /detailed markdown manual/);
+  assert.ok(!res.evidence.some((e) => (e.url ?? '').includes('localhost')));
+  assert.ok(!res.evidence.some((e) => e.text.includes('sk-1234567890')));
+
+  // PublicSupplement caches raw_content page so UrlReader reuses it without dialing
+  const cached = supplement.cachedPage('https://raw-ok.example/guide');
+  assert.ok(cached);
+  const callsBeforeRead = calls.length;
+  const reader = new UrlReader(fetcher);
+  reader.seedPage(cached!, 'https://raw-ok.example/guide');
+  const readRes = await reader.read('https://raw-ok.example/guide');
+  assert.equal(readRes.kind, 'evidence');
+  assert.equal(calls.length, callsBeforeRead);
+});
+
+test('DNS pollution (2001::1) marks cloudExtractable while genuine SSRF stays strictly blocked', async () => {
+  const pollutedDns: DnsResolver = async (host) => (
+    host === 'zh.wikipedia.org'
+      ? [{ address: '31.13.94.36', family: 4 }, { address: '2001::1', family: 6 }]
+      : host === 'private.example'
+        ? [{ address: '127.0.0.1', family: 4 }]
+        : publicDns(host)
+  );
+
+  // PublicHttpFetcher never dials 2001::1 locally, but sets cloudExtractable: true
+  const pollutedFetch = harness([{ chunks: ['unused'] }], pollutedDns);
+  await assert.rejects(
+    pollutedFetch.fetcher.fetch('https://zh.wikipedia.org/wiki/Rance'),
+    (error) => error instanceof PublicWebError && error.code === 'denied' && error.cloudExtractable === true,
+  );
+  assert.equal(pollutedFetch.calls.length, 0);
+
+  // Genuine SSRF (127.0.0.1, 10.0.0.2, 2001:2::1) must NEVER set cloudExtractable
+  for (const addrs of [
+    [{ address: '93.184.216.34', family: 4 }, { address: '10.0.0.2', family: 4 }],
+    [{ address: '2001:2::1', family: 6 }],
+    [{ address: '31.13.94.36', family: 4 }, { address: '2001::1', family: 6 }, { address: '127.0.0.1', family: 4 }],
+  ] as const) {
+    const ssrf = harness([], async () => [...addrs]);
+    await assert.rejects(
+      ssrf.fetcher.fetch('https://mixed.example/test'),
+      (error) => error instanceof PublicWebError && error.code === 'denied' && error.cloudExtractable === undefined,
+    );
+    assert.equal(ssrf.calls.length, 0);
+  }
+
+  // TavilySearch.supplement recovers polluted domain via /extract, and rejects genuine SSRF cleanly
+  const searchAndExtract = harness([
+    {
+      headers: { 'content-type': 'application/json' },
+      chunks: [JSON.stringify({
+        results: [
+          { url: 'https://zh.wikipedia.org/wiki/Rance', title: 'Wiki Rance', content: 'Rance snippet' },
+          { url: 'https://private.example/secret', title: 'Private', content: 'Private snippet' },
+        ],
+      })],
+    },
+    {
+      headers: { 'content-type': 'application/json' },
+      chunks: [JSON.stringify({
+        results: [{ url: 'https://zh.wikipedia.org/wiki/Rance', raw_content: '# Wiki Rance\n\nFull article extracted by Tavily cloud.' }],
+      })],
+    },
+  ], pollutedDns);
+
+  const supRes = await new PublicSupplement(new TavilySearch({ apiKey: 'synthetic', extractFallback: true }, searchAndExtract.fetcher)).retrieve('Rance');
+  assert.equal(supRes.kind, 'evidence');
+  if (supRes.kind === 'evidence') {
+    assert.equal(supRes.evidence.length, 1);
+    assert.equal(supRes.evidence[0]?.url, 'https://zh.wikipedia.org/wiki/Rance');
+    assert.match(supRes.evidence[0]!.id, /^web:/);
+    assert.match(supRes.evidence[0]!.text, /Full article extracted by Tavily cloud/);
+    assert.deepEqual(supRes.pageFailures, [{ candidate: 2, code: 'denied' }]);
+    const extractBodies = searchAndExtract.calls.filter((c) => c.path === '/extract').map((c) => JSON.parse(c.body).urls);
+    assert.deepEqual(extractBodies, [['https://zh.wikipedia.org/wiki/Rance']]);
+  }
+
+  // If /extract is disabled on polluted DNS domain, search-excerpt is still preserved (unlike genuine SSRF)
+  const noExtract = harness([
+    {
+      headers: { 'content-type': 'application/json' },
+      chunks: [JSON.stringify({
+        results: [
+          { url: 'https://zh.wikipedia.org/wiki/Rance', title: 'Wiki Rance', content: 'Rance snippet preserved' },
+          { url: 'https://private.example/secret', title: 'Private', content: 'Private snippet blocked' },
+        ],
+      })],
+    },
+  ], pollutedDns);
+  const noExtractRes = await new TavilySearch({ apiKey: 'synthetic', extractFallback: false }, noExtract.fetcher).supplement('Rance');
+  assert.equal(noExtractRes.status, 'evidence');
+  if (noExtractRes.status === 'evidence') {
+    assert.equal(noExtractRes.pages.length, 1);
+    assert.equal(noExtractRes.pages[0]?.source, 'search-excerpt');
+    assert.equal(noExtractRes.pages[0]?.url, 'https://zh.wikipedia.org/wiki/Rance');
+  }
+
+  // UrlReader recovers DNS-polluted public host via extractFallback, but keeps private host strictly denied (0 fallback calls)
+  let urlFallbackCalls = 0;
+  const pollutedReader = new UrlReader(pollutedFetch.fetcher, async (target) => {
+    urlFallbackCalls++;
+    return { title: 'Cloud Wiki', url: target, text: 'Wikipedia recovered via cloud extract.' };
+  });
+  assert.deepEqual(await pollutedReader.read('https://private.example/secret'), { kind: 'denied', code: 'denied' });
+  assert.equal(urlFallbackCalls, 0);
+  const wikiRes = await pollutedReader.read('https://zh.wikipedia.org/wiki/Rance');
+  assert.equal(wikiRes.kind, 'evidence');
+  assert.equal(urlFallbackCalls, 1);
+});
+
+test('TavilySearch per-URL concurrent extractFallback isolates slow failures from fast recoveries', async () => {
+  let slowUrl = '';
+  const dial: HttpDial = (opts, callback) => {
+    const call = { body: '' };
+    let destroyed = false;
+    return {
+      once: () => undefined,
+      end: (body) => {
+        call.body = body ? new TextDecoder().decode(body) : '';
+        if (opts.hostname === 'api.tavily.com' && opts.path === '/search') {
+          const payload = JSON.stringify({
+            results: [
+              { url: 'https://hang.example/a', title: 'Hang Site', content: 'Hang snippet' },
+              { url: 'https://fast-cf.example/b', title: 'Fast CF Site', content: 'Fast snippet' },
+            ],
+          });
+          queueMicrotask(() => callback({
+            statusCode: 200,
+            headers: { 'content-type': 'application/json' },
+            body: (async function* () { yield encoder.encode(payload); })(),
+            destroy: () => { destroyed = true; },
+          }));
+          return;
+        }
+        if (opts.hostname === 'hang.example' || opts.hostname === 'fast-cf.example') {
+          queueMicrotask(() => callback({
+            statusCode: 403,
+            headers: { 'content-type': 'text/html', 'cf-mitigated': 'challenge' },
+            body: (async function* () { yield encoder.encode('blocked'); })(),
+            destroy: () => { destroyed = true; },
+          }));
+          return;
+        }
+        if (opts.hostname === 'api.tavily.com' && opts.path === '/extract') {
+          const requestedUrls = (JSON.parse(call.body) as { urls: string[] }).urls;
+          if (requestedUrls.some((u) => u.includes('hang.example'))) {
+            slowUrl = requestedUrls[0]!;
+            // Hang without responding so this per-URL extract request hits the extract deadline
+            return;
+          }
+          const payload = JSON.stringify({
+            results: [{ url: 'https://fast-cf.example/b', raw_content: '# Fast CF\n\nRecovered independently of hanging URL.' }],
+          });
+          queueMicrotask(() => callback({
+            statusCode: 200,
+            headers: { 'content-type': 'application/json' },
+            body: (async function* () { if (!destroyed) yield encoder.encode(payload); })(),
+            destroy: () => { destroyed = true; },
+          }));
+        }
+      },
+      destroy: () => { destroyed = true; },
+    };
+  };
+
+  const fetcher = PublicHttpFetcher.forTesting(publicDns, dial, { timeoutMs: 120 });
+  const res = await new PublicSupplement(new TavilySearch({ apiKey: 'synthetic', timeoutMs: 2500, extractFallback: true }, fetcher)).retrieve('CF recovery');
+  assert.equal(slowUrl, 'https://hang.example/a');
+  assert.equal(res.kind, 'evidence');
+  if (res.kind !== 'evidence') return;
+  assert.equal(res.evidence.length, 2);
+  const fastEv = res.evidence.find((e) => e.url === 'https://fast-cf.example/b');
+  const hangEv = res.evidence.find((e) => e.url === 'https://hang.example/a');
+  assert.ok(fastEv && /^web:/u.test(fastEv.id));
+  assert.match(fastEv.text, /Recovered independently of hanging URL/);
+  assert.ok(hangEv && /^web-excerpt:/u.test(hangEv.id));
+  assert.deepEqual(res.pageFailures, [{ candidate: 1, code: 'challenge', httpStatus: 403 }]);
+});

@@ -2,7 +2,7 @@ import { lookup as dnsLookup } from "node:dns";
 import { isIP } from "node:net";
 import { request as httpsRequest } from "node:https";
 import type { RequestOptions } from "node:https";
-import { isPublicIp } from "../boundary/urls.ts";
+import { isDnsPollutionIp, isPublicIp } from "../boundary/urls.ts";
 import { extractReadablePage, type PageData } from "./html-extract.ts";
 import { decodeTextBytes, decompressBounded, PublicWebError, type PublicWebErrorCode } from "./http-decode.ts";
 import { SEARCH_BUDGET } from "./search-budget.ts";
@@ -332,7 +332,12 @@ export class PublicHttpFetcher {
     const addresses = await withSignal(this.#resolver(url.hostname), deadline, signal);
     if (signal?.aborted) throw new PublicWebError("timeout", "Public request was cancelled");
     if (addresses.length === 0 || addresses.some((entry) => entry.family !== isIP(entry.address) || !isPublicIp(entry.address))) {
-      throw new PublicWebError("denied", "Destination DNS includes a non-public address");
+      const host = url.hostname.toLowerCase().replace(/\.$/u, "");
+      const unbracketed = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+      const cloudExtractable = addresses.length > 0
+        && isIP(unbracketed) === 0
+        && addresses.every((entry) => entry.family === isIP(entry.address) && (isPublicIp(entry.address) || isDnsPollutionIp(entry.address)));
+      throw new PublicWebError("denied", "Destination DNS includes a non-public address", undefined, cloudExtractable ? { cloudExtractable: true } : undefined);
     }
     const candidates = orderCandidates(addresses);
     if (candidates.length === 0) throw new PublicWebError("denied", "No public destination");

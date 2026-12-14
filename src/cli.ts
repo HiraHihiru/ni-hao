@@ -23,7 +23,7 @@ import { modelRequestSettings } from './model/model-settings.ts';
 import { TavilySearch } from './knowledge/public-web.ts';
 
 function configuredSupplement(): Supplement {
-  return new PublicSupplement(new TavilySearch({ apiKey: process.env.TAVILY_API_KEY, extractFallback: true }));
+  return new PublicSupplement(new TavilySearch({ apiKey: process.env.TAVILY_API_KEY, includeRawContent: true, extractFallback: true }));
 }
 
 function configuredModel(signal?: AbortSignal): AnswerModel {

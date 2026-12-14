@@ -14,10 +14,17 @@ export type PublicWebErrorCode =
 export class PublicWebError extends Error {
   readonly code: PublicWebErrorCode;
   readonly httpStatus?: number;
-  constructor(code: PublicWebErrorCode, message: string, httpStatus?: number) {
+  readonly cloudExtractable?: boolean;
+  constructor(
+    code: PublicWebErrorCode,
+    message: string,
+    httpStatus?: number,
+    options?: Readonly<{ cloudExtractable?: boolean }>,
+  ) {
     super(message);
     this.code = code;
     this.httpStatus = httpStatus;
+    if (options?.cloudExtractable === true) this.cloudExtractable = true;
     this.name = "PublicWebError";
   }
 }

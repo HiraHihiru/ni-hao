@@ -195,8 +195,12 @@ export class UrlReader {
     } catch (error) {
       if (signal?.aborted) return { kind: 'failed', code: 'cancelled' };
       if (error instanceof PublicWebError) {
-        if (error.code === 'denied') return { kind: 'denied', code: 'denied' };
-        directResult = { kind: 'failed', code: error.code };
+        if (error.code === 'denied') {
+          if (!error.cloudExtractable) return { kind: 'denied', code: 'denied' };
+          directResult = { kind: 'denied', code: 'denied' };
+        } else {
+          directResult = { kind: 'failed', code: error.code };
+        }
       } else {
         directResult = { kind: 'failed', code: 'network' };
       }

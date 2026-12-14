@@ -219,7 +219,11 @@ async function executeDreamTick(params: {
         });
         totalMessages += report.messagesRead;
         totalGaps += report.gapsRead;
-        totalCreated += report.createdItems.fillKb + report.createdItems.promoteEval + report.createdItems.groupDistill;
+        totalCreated +=
+          report.createdItems.fillKb
+          + report.createdItems.promoteEval
+          + report.createdItems.groupDistill
+          + (report.createdItems.tagEnrich ?? 0);
       }
     });
 

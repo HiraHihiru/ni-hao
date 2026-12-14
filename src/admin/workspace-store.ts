@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { groupScope, parseGroupScopes, type GroupScope } from '../agent/domain.ts';
 import { KnowledgeStore } from '../knowledge/store.ts';
+import { DEFAULT_MODEL_TIMEOUT_MS } from '../model/model-settings.ts';
 import { deleteEncryptedSecret, isValidSecretId, maskSecretHint, readEncryptedSecret, writeEncryptedSecret, type SecretCipher } from './secret-store.ts';
 import {
   defaultDreamSchedule,
@@ -238,7 +239,7 @@ export async function normalizeModelProfile(
     reasoningEffort: input.reasoningEffort ?? existing?.reasoningEffort ?? 'low',
     maxOutputTokens: input.maxOutputTokens ?? existing?.maxOutputTokens ?? 1800,
     supportsVision: input.supportsVision ?? existing?.supportsVision ?? true,
-    timeoutMs: input.timeoutMs ?? existing?.timeoutMs ?? 45_000,
+    timeoutMs: input.timeoutMs ?? existing?.timeoutMs ?? DEFAULT_MODEL_TIMEOUT_MS,
   };
 }
 

@@ -15,7 +15,7 @@ const modelProfileInputSchema = z.object({
   reasoningEffort: reasoningEnum.optional(),
   maxOutputTokens: z.number().int().min(256).max(32_768).optional(),
   supportsVision: z.boolean().optional(),
-  timeoutMs: z.number().int().min(1000).max(120_000).optional(),
+  timeoutMs: z.number().int().min(1000).max(180_000).optional(),
 }).strict();
 
 export const initializeSchema = z.object({
@@ -94,7 +94,7 @@ export const testModelSchema = z.object({
   toolMode: toolModeEnum.optional(),
   reasoningEffort: reasoningEnum.optional(),
   maxOutputTokens: z.number().int().min(256).max(32_768).optional(),
-  timeoutMs: z.number().int().min(1000).max(120_000).optional(),
+  timeoutMs: z.number().int().min(1000).max(180_000).optional(),
 }).strict();
 
 export const testOneBotSchema = z.object({

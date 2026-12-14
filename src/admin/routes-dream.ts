@@ -16,7 +16,7 @@ import { requireReadyConfig, type MutableAdminState } from './routes-settings.ts
 import { createWindowsDpapiCipher, type SecretCipher } from './secret-store.ts';
 
 const dreamStatusEnum = z.enum(['pending', 'approved', 'rejected']);
-const dreamKindEnum = z.enum(['gap-fill-kb', 'gap-promote-eval', 'group-distill']);
+const dreamKindEnum = z.enum(['gap-fill-kb', 'gap-promote-eval', 'group-distill', 'source-tag-enrich']);
 const visibilityEnum = z.enum(['private', 'public']);
 const groupField = z.string().trim().min(1).max(64).optional();
 const itemIdSchema = z.string().trim().min(1).max(64);

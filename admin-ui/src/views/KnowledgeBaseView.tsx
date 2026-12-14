@@ -70,11 +70,13 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
   const [selectedFile, setSelectedFile] = React.useState<File | null>(null);
   const [fileTitle, setFileTitle] = React.useState("");
   const [fileVisibility, setFileVisibility] = React.useState("private");
+  const [fileAiTagging, setFileAiTagging] = React.useState(false);
 
   const [mdKey, setMdKey] = React.useState("");
   const [mdTitle, setMdTitle] = React.useState("");
   const [mdBody, setMdBody] = React.useState("");
   const [mdVisibility, setMdVisibility] = React.useState("private");
+  const [mdAiTagging, setMdAiTagging] = React.useState(false);
 
   const [urlsInput, setUrlsInput] = React.useState("");
 
@@ -211,17 +213,22 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
     try {
       const buf = await selectedFile.arrayBuffer();
       const contentBase64 = arrayBufferToBase64(buf);
-      await api.kb.importFile({
+      const res = await api.kb.importFile({
         group,
         fileName: selectedFile.name,
         contentBase64,
         title: fileTitle.trim() || undefined,
         visibility: fileVisibility,
+        aiTagging: fileAiTagging,
       });
+      const tagging = res.tagging as { status?: string; taggedChunks?: number; reason?: string } | undefined;
+      const tagDetail = tagging
+        ? ` · AI 标签: ${tagging.status ?? "unknown"} (${tagging.taggedChunks ?? 0} chunks${tagging.reason ? `, ${tagging.reason}` : ""})`
+        : "";
       pushToast({
         tone: "success",
         title: "File Imported",
-        detail: selectedFile.name,
+        detail: `${selectedFile.name}${tagDetail}`,
       });
       setSelectedFile(null);
       setFileTitle("");
@@ -242,14 +249,19 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
     if (!mdKey.trim() || !mdTitle.trim() || !mdBody.trim()) return;
     setImportBusy(true);
     try {
-      await api.kb.importMarkdown({
+      const res = await api.kb.importMarkdown({
         group,
         key: mdKey.trim(),
         title: mdTitle.trim(),
         markdown: mdBody,
         visibility: mdVisibility,
+        aiTagging: mdAiTagging,
       });
-      pushToast({ tone: "success", title: "Markdown Imported", detail: mdTitle.trim() });
+      const tagging = res.tagging as { status?: string; taggedChunks?: number; reason?: string } | undefined;
+      const tagDetail = tagging
+        ? ` · AI 标签: ${tagging.status ?? "unknown"} (${tagging.taggedChunks ?? 0} chunks${tagging.reason ? `, ${tagging.reason}` : ""})`
+        : "";
+      pushToast({ tone: "success", title: "Markdown Imported", detail: `${mdTitle.trim()}${tagDetail}` });
       setMdKey("");
       setMdTitle("");
       setMdBody("");
@@ -660,6 +672,16 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                     </Select>
                   </div>
 
+                  <label className="flex cursor-pointer items-center gap-2 font-mono text-xs text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={fileAiTagging}
+                      onChange={(e) => setFileAiTagging(e.target.checked)}
+                      className="accent-cyan-400"
+                    />
+                    AI 生成检索别名（可选：调用 Dream 模型生成同义词与常见问法；未配置或超时自动降级为原文入库）
+                  </label>
+
                   <TactileButton
                     disabled={!selectedFile || importBusy}
                     onClick={() => void handleImportFile()}
@@ -701,6 +723,15 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                       onChange={(e) => setMdBody(e.target.value)}
                       required
                     />
+                    <label className="flex cursor-pointer items-center gap-2 font-mono text-xs text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={mdAiTagging}
+                        onChange={(e) => setMdAiTagging(e.target.checked)}
+                        className="accent-cyan-400"
+                      />
+                      AI 生成检索别名（可选：调用 Dream 模型生成同义词与常见问法；未配置或超时自动降级为原文入库）
+                    </label>
                     <TactileButton type="submit" disabled={importBusy}>
                       {importBusy ? "Importing..." : "Ingest Markdown"}
                     </TactileButton>

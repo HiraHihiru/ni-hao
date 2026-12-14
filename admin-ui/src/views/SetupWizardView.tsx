@@ -31,6 +31,10 @@ import type {
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import {
+  applyVendorPresetFields,
+  type CustomModelSnapshot,
+  getVendorPreset,
+  inferVendorFromBaseUrl,
   parseCsvIds,
   parseGroupAliasesText,
   REASONING_EFFORT_OPTIONS,
@@ -94,6 +98,7 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
   const [profileName, setProfileName] = React.useState("主力模型方案");
   const [baseUrl, setBaseUrl] = React.useState("https://api.openai.com/v1");
   const [model, setModel] = React.useState("gpt-6-luna");
+  const [customSnapshot, setCustomSnapshot] = React.useState<CustomModelSnapshot | undefined>(undefined);
   const [apiKey, setApiKey] = React.useState("");
   const [showAdvancedModel, setShowAdvancedModel] = React.useState(false);
   const [toolMode, setToolMode] = React.useState<ModelToolMode>("native");
@@ -124,17 +129,18 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
     }
   }, [meta?.defaultWorkspaceDir, meta?.workspaceDir, workspaceDir]);
 
+  const activeVendorPreset = getVendorPreset(vendor);
+
   const selectVendor = (presetId: ModelVendor) => {
-    const preset = VENDOR_PRESETS.find((p) => p.id === presetId);
-    if (!preset) return;
-    setVendor(preset.id);
-    if (preset.id !== "custom") {
-      setBaseUrl(preset.baseUrl);
-      setModel(preset.model);
-    }
-    setToolMode(preset.toolMode);
-    setReasoningEffort(preset.reasoningEffort);
-    setVision(preset.vision);
+    const next = applyVendorPresetFields({ baseUrl, model, customSnapshot }, presetId);
+    if (!next) return;
+    setVendor(next.vendor);
+    setBaseUrl(next.baseUrl);
+    setModel(next.model);
+    setCustomSnapshot(next.customSnapshot);
+    setToolMode(next.toolMode);
+    setReasoningEffort(next.reasoningEffort);
+    setVision(next.vision);
     setModelProbe(null);
   };
 
@@ -494,7 +500,7 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
               <HudFrame
                 tag="STEP 2 / 4"
                 title="模型配置"
-                subtitle="选择服务商预设或自定义 OpenAI 兼容接口，密钥将通过系统加密存储"
+                subtitle="选择官方预设或接入第三方/中转兼容接口（不限 OpenAI 模型），密钥将通过系统加密存储"
                 status="neutral"
                 rightSlot={<Cpu className="h-4 w-4 text-cyan-400" />}
               >
@@ -526,6 +532,12 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                     })}
                   </div>
 
+                  {activeVendorPreset?.hint ? (
+                    <div className="rounded border border-cyan-400/20 bg-cyan-500/8 px-3 py-2 text-[11px] leading-relaxed text-slate-300">
+                      {activeVendorPreset.hint}
+                    </div>
+                  ) : null}
+
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div className="space-y-1.5">
                       <label className="block text-xs font-medium text-slate-300">方案名称</label>
@@ -544,7 +556,7 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                           setModel(e.target.value);
                           setModelProbe(null);
                         }}
-                        placeholder="例如：gpt-6-luna / deepseek-flash"
+                        placeholder={activeVendorPreset?.modelPlaceholder}
                         className="font-mono text-xs"
                       />
                     </div>
@@ -556,9 +568,10 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                         value={baseUrl}
                         onChange={(e) => {
                           setBaseUrl(e.target.value);
+                          setVendor(inferVendorFromBaseUrl(e.target.value));
                           setModelProbe(null);
                         }}
-                        placeholder="https://api.openai.com/v1"
+                        placeholder={activeVendorPreset?.baseUrlPlaceholder}
                         className="font-mono text-xs"
                       />
                     </div>

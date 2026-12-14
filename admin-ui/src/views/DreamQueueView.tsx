@@ -331,6 +331,7 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
                     <SelectItem value="gap-fill-kb">gap-fill-kb</SelectItem>
                     <SelectItem value="gap-promote-eval">gap-promote-eval</SelectItem>
                     <SelectItem value="group-distill">group-distill</SelectItem>
+                    <SelectItem value="source-tag-enrich">source-tag-enrich</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -486,7 +487,14 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
                   const gapsHandled = runOutput.gapsTriaged ?? runOutput.gapsRead;
                   const createdCount = Array.isArray(runOutput.createdItems)
                     ? runOutput.createdItems.length
-                    : runOutput.createdItems;
+                    : typeof runOutput.createdItems === "number"
+                      ? runOutput.createdItems
+                      : runOutput.createdItems && typeof runOutput.createdItems === "object"
+                        ? Object.values(runOutput.createdItems as Record<string, unknown>).reduce<number>(
+                            (sum, val) => sum + (typeof val === "number" ? val : 0),
+                            0
+                          )
+                        : undefined;
                   const remaining = runOutput.remainingMessages;
                   const modelLabel = runOutput.modelName ?? runOutput.modelMode;
                   return (

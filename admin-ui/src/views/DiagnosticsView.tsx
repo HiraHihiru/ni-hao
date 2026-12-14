@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Activity, ChevronLeft, ChevronRight, ExternalLink, FileText, ListTree, Search } from "lucide-react";
+import { Activity, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, FileText, Search } from "lucide-react";
 import type {
   MessageLedgerState,
   MetaData,
@@ -85,6 +85,9 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
   const [selectedTraceName, setSelectedTraceName] = React.useState<string | null>(null);
   const [traceDetail, setTraceDetail] = React.useState<Record<string, unknown> | null>(null);
   const [loadingTraceDetail, setLoadingTraceDetail] = React.useState(false);
+
+  const [recentExpanded, setRecentExpanded] = React.useState(true);
+  const [tracesExpanded, setTracesExpanded] = React.useState(false);
 
   const tracesEnabled = meta?.capabilities?.traces ?? true;
 
@@ -176,7 +179,7 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
   const handleSelectRecentMessage = (item: RecentMessageItem) => {
     setMessageId(item.messageId);
     void runDiagnose(item.messageId);
-    inspectorRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    inspectorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
   const openTrace = async (fileName: string) => {
@@ -199,181 +202,6 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
 
   return (
     <div className="space-y-4">
-      {/* Recent Messages List */}
-      <HudFrame
-        tag="RECENT MESSAGES"
-        title="最近消息列表"
-        subtitle="点击任意记录即可自动诊断，无需翻日志手输 messageId"
-        rightSlot={
-          <div className="flex items-center gap-2">
-            <Badge variant="cyan">{totalMessages} 条</Badge>
-            <ListTree className="h-4 w-4 text-cyan-400" />
-          </div>
-        }
-      >
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="消息状态筛选">
-            {STATE_FILTERS.map((f) => {
-              const active = stateFilter === f.value;
-              return (
-                <button
-                  key={f.value}
-                  type="button"
-                  onClick={() => setStateFilter(f.value)}
-                  className={cn(
-                    "cursor-pointer rounded border px-2.5 py-1 font-mono text-[11px] transition-colors",
-                    active
-                      ? "border-cyan-400/60 bg-cyan-500/15 text-cyan-200"
-                      : "border-cyan-400/15 bg-[#07090f] text-slate-400 hover:border-cyan-400/35 hover:text-slate-200"
-                  )}
-                >
-                  {f.label}
-                </button>
-              );
-            })}
-          </div>
-
-          {offset > 0 || hasMoreMessages ? (
-            <div className="flex items-center gap-1.5">
-              <TactileButton
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={offset === 0 || loadingMessages}
-                onClick={() => setOffset((prev) => Math.max(0, prev - PAGE_LIMIT))}
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-                上一页
-              </TactileButton>
-              <TactileButton
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={!hasMoreMessages || loadingMessages}
-                onClick={() => setOffset((prev) => prev + PAGE_LIMIT)}
-              >
-                下一页
-                <ChevronRight className="h-3.5 w-3.5" />
-              </TactileButton>
-            </div>
-          ) : null}
-        </div>
-
-        {loadingMessages && !recentMessages.length ? (
-          <div className="py-6 text-center font-mono text-xs text-slate-400">
-            正在读取群聊消息账本...
-          </div>
-        ) : !recentMessages.length ? (
-          <div className="py-6 text-center font-mono text-xs text-slate-500">
-            {stateFilter === "all"
-              ? "当前群暂无消息记录；可在下方手动输入 messageId 查询。"
-              : `当前筛选 (${stateFilter}) 下暂无消息记录。`}
-          </div>
-        ) : (
-          <>
-            <div className="hidden overflow-x-auto md:block">
-              <table className="w-full border-collapse text-left text-xs">
-                <thead>
-                  <tr className="border-b border-cyan-400/15 font-mono text-[10px] uppercase tracking-wider text-slate-400">
-                    <th className="py-2 pr-3">状态</th>
-                    <th className="py-2 px-3">消息 ID</th>
-                    <th className="py-2 px-3">问题摘要（已脱敏）</th>
-                    <th className="py-2 px-3 text-right">阶段 / 耗时</th>
-                    <th className="py-2 pl-3 text-right">时间</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-cyan-400/10">
-                  {recentMessages.map((item) => {
-                    const selected = selectedMessageId === item.messageId;
-                    return (
-                      <tr
-                        key={item.messageId}
-                        onClick={() => handleSelectRecentMessage(item)}
-                        className={cn(
-                          "cursor-pointer transition-colors",
-                          selected
-                            ? "bg-cyan-500/14"
-                            : "hover:bg-cyan-500/8"
-                        )}
-                      >
-                        <td className="py-2 pr-3 whitespace-nowrap">
-                          <Badge variant={stateBadgeVariant(item.state)}>{item.state}</Badge>
-                        </td>
-                        <td className="py-2 px-3 font-mono tabular-nums text-cyan-200 whitespace-nowrap">
-                          {item.messageId}
-                        </td>
-                        <td className="max-w-md py-2 px-3 text-slate-200">
-                          <div className="flex items-center gap-2">
-                            <span className="truncate">
-                              {item.questionPreview || "（空内容）"}
-                            </span>
-                            {item.lastErrorCategory ? (
-                              <Badge variant="crimson" className="shrink-0">
-                                {item.lastErrorCategory}
-                              </Badge>
-                            ) : null}
-                          </div>
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-300 whitespace-nowrap">
-                          {item.stageCount} 步 · {formatDurationMs(item.totalDurationMs)}
-                        </td>
-                        <td className="py-2 pl-3 text-right font-mono tabular-nums text-slate-400 whitespace-nowrap">
-                          {item.lastRecordedAt
-                            ? formatRelativeTime(item.lastRecordedAt)
-                            : "—"}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="space-y-2 md:hidden">
-              {recentMessages.map((item) => {
-                const selected = selectedMessageId === item.messageId;
-                return (
-                  <button
-                    key={item.messageId}
-                    type="button"
-                    onClick={() => handleSelectRecentMessage(item)}
-                    className={cn(
-                      "w-full rounded border p-3 text-left transition-colors",
-                      selected
-                        ? "border-cyan-400/55 bg-cyan-500/12"
-                        : "border-cyan-400/18 bg-[#07090f]"
-                    )}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <Badge variant={stateBadgeVariant(item.state)}>{item.state}</Badge>
-                        <span className="font-mono text-xs tabular-nums text-cyan-200">
-                          #{item.messageId}
-                        </span>
-                      </div>
-                      <span className="font-mono text-[10px] tabular-nums text-slate-400">
-                        {item.lastRecordedAt ? formatRelativeTime(item.lastRecordedAt) : "—"}
-                      </span>
-                    </div>
-                    <div className="mt-1.5 line-clamp-2 text-xs text-slate-200">
-                      {item.questionPreview || "（空内容）"}
-                    </div>
-                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] tabular-nums text-slate-400">
-                      <span>
-                        {item.stageCount} 步 · {formatDurationMs(item.totalDurationMs)}
-                      </span>
-                      {item.lastErrorCategory ? (
-                        <Badge variant="crimson">{item.lastErrorCategory}</Badge>
-                      ) : null}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </>
-        )}
-      </HudFrame>
-
       {/* Message Diagnose */}
       <div ref={inspectorRef}>
         <HudFrame
@@ -475,10 +303,204 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
         </HudFrame>
       </div>
 
+      {/* Recent Messages List */}
+      <HudFrame
+        tag="RECENT MESSAGES"
+        title="最近消息列表"
+        subtitle="点击任意记录即可自动诊断，无需翻日志手输 messageId"
+        collapsed={!recentExpanded}
+        rightSlot={
+          <div className="flex items-center gap-2">
+            <Badge variant="cyan">{totalMessages} 条</Badge>
+            <button
+              type="button"
+              aria-expanded={recentExpanded}
+              aria-controls="diagnostics-recent-messages-panel"
+              aria-label={recentExpanded ? "收起最近消息列表" : "展开最近消息列表"}
+              title={recentExpanded ? "收起" : "展开"}
+              onClick={() => setRecentExpanded((v) => !v)}
+              className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-cyan-500/10 hover:text-cyan-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
+            >
+              <ChevronDown
+                className={cn(
+                  "h-4 w-4 transition-transform duration-200",
+                  recentExpanded && "rotate-180"
+                )}
+              />
+            </button>
+          </div>
+        }
+      >
+        <div id="diagnostics-recent-messages-panel">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="消息状态筛选">
+              {STATE_FILTERS.map((f) => {
+                const active = stateFilter === f.value;
+                return (
+                  <button
+                    key={f.value}
+                    type="button"
+                    onClick={() => setStateFilter(f.value)}
+                    className={cn(
+                      "cursor-pointer rounded border px-2.5 py-1 font-mono text-[11px] transition-colors",
+                      active
+                        ? "border-cyan-400/60 bg-cyan-500/15 text-cyan-200"
+                        : "border-cyan-400/15 bg-[#07090f] text-slate-400 hover:border-cyan-400/35 hover:text-slate-200"
+                    )}
+                  >
+                    {f.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {offset > 0 || hasMoreMessages ? (
+              <div className="flex items-center gap-1.5">
+                <TactileButton
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={offset === 0 || loadingMessages}
+                  onClick={() => setOffset((prev) => Math.max(0, prev - PAGE_LIMIT))}
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  上一页
+                </TactileButton>
+                <TactileButton
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={!hasMoreMessages || loadingMessages}
+                  onClick={() => setOffset((prev) => prev + PAGE_LIMIT)}
+                >
+                  下一页
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </TactileButton>
+              </div>
+            ) : null}
+          </div>
+
+          {loadingMessages && !recentMessages.length ? (
+            <div className="py-6 text-center font-mono text-xs text-slate-400">
+              正在读取群聊消息账本...
+            </div>
+          ) : !recentMessages.length ? (
+            <div className="py-6 text-center font-mono text-xs text-slate-500">
+              {stateFilter === "all"
+                ? "当前群暂无消息记录；可在上方手动输入 messageId 查询。"
+                : `当前筛选 (${stateFilter}) 下暂无消息记录。`}
+            </div>
+          ) : (
+            <>
+              <div className="hidden overflow-x-auto md:block">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-cyan-400/15 font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                      <th className="py-2 pr-3">状态</th>
+                      <th className="py-2 px-3">消息 ID</th>
+                      <th className="py-2 px-3">问题摘要（已脱敏）</th>
+                      <th className="py-2 px-3 text-right">阶段 / 耗时</th>
+                      <th className="py-2 pl-3 text-right">时间</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-cyan-400/10">
+                    {recentMessages.map((item) => {
+                      const selected = selectedMessageId === item.messageId;
+                      return (
+                        <tr
+                          key={item.messageId}
+                          onClick={() => handleSelectRecentMessage(item)}
+                          className={cn(
+                            "cursor-pointer transition-colors",
+                            selected
+                              ? "bg-cyan-500/14"
+                              : "hover:bg-cyan-500/8"
+                          )}
+                        >
+                          <td className="py-2 pr-3 whitespace-nowrap">
+                            <Badge variant={stateBadgeVariant(item.state)}>{item.state}</Badge>
+                          </td>
+                          <td className="py-2 px-3 font-mono tabular-nums text-cyan-200 whitespace-nowrap">
+                            {item.messageId}
+                          </td>
+                          <td className="max-w-md py-2 px-3 text-slate-200">
+                            <div className="flex items-center gap-2">
+                              <span className="truncate">
+                                {item.questionPreview || "（空内容）"}
+                              </span>
+                              {item.lastErrorCategory ? (
+                                <Badge variant="crimson" className="shrink-0">
+                                  {item.lastErrorCategory}
+                                </Badge>
+                              ) : null}
+                            </div>
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-300 whitespace-nowrap">
+                            {item.stageCount} 步 · {formatDurationMs(item.totalDurationMs)}
+                          </td>
+                          <td className="py-2 pl-3 text-right font-mono tabular-nums text-slate-400 whitespace-nowrap">
+                            {item.lastRecordedAt
+                              ? formatRelativeTime(item.lastRecordedAt)
+                              : "—"}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="space-y-2 md:hidden">
+                {recentMessages.map((item) => {
+                  const selected = selectedMessageId === item.messageId;
+                  return (
+                    <button
+                      key={item.messageId}
+                      type="button"
+                      onClick={() => handleSelectRecentMessage(item)}
+                      className={cn(
+                        "w-full rounded border p-3 text-left transition-colors",
+                        selected
+                          ? "border-cyan-400/55 bg-cyan-500/12"
+                          : "border-cyan-400/18 bg-[#07090f]"
+                      )}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Badge variant={stateBadgeVariant(item.state)}>{item.state}</Badge>
+                          <span className="font-mono text-xs tabular-nums text-cyan-200">
+                            #{item.messageId}
+                          </span>
+                        </div>
+                        <span className="font-mono text-[10px] tabular-nums text-slate-400">
+                          {item.lastRecordedAt ? formatRelativeTime(item.lastRecordedAt) : "—"}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 line-clamp-2 text-xs text-slate-200">
+                        {item.questionPreview || "（空内容）"}
+                      </div>
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] tabular-nums text-slate-400">
+                        <span>
+                          {item.stageCount} 步 · {formatDurationMs(item.totalDurationMs)}
+                        </span>
+                        {item.lastErrorCategory ? (
+                          <Badge variant="crimson">{item.lastErrorCategory}</Badge>
+                        ) : null}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </div>
+      </HudFrame>
+
       {/* Trace Explorer */}
       <HudFrame
         tag="TRACES"
         title="Redacted Trace Files"
+        collapsed={!tracesExpanded}
         rightSlot={
           <div className="flex items-center gap-2">
             {meta?.links?.phoenixUiUrl ? (
@@ -495,77 +517,95 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
               </TactileButton>
             ) : null}
             <Badge variant="cyan">{totalTraces} FILES</Badge>
+            <button
+              type="button"
+              aria-expanded={tracesExpanded}
+              aria-controls="diagnostics-traces-panel"
+              aria-label={tracesExpanded ? "收起 Trace 文件列表" : "展开 Trace 文件列表"}
+              title={tracesExpanded ? "收起" : "展开"}
+              onClick={() => setTracesExpanded((v) => !v)}
+              className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-cyan-500/10 hover:text-cyan-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
+            >
+              <ChevronDown
+                className={cn(
+                  "h-4 w-4 transition-transform duration-200",
+                  tracesExpanded && "rotate-180"
+                )}
+              />
+            </button>
           </div>
         }
       >
-        {!tracesEnabled ? (
-          <div className="py-4 font-mono text-xs text-slate-500">
-            Trace inspection is disabled by server capabilities.
-          </div>
-        ) : loadingTraces && !traces.length ? (
-          <div className="py-6 text-center font-mono text-xs text-slate-400">
-            Scanning trace directory...
-          </div>
-        ) : !traces.length ? (
-          <div className="py-6 text-center font-mono text-xs text-slate-500">
-            No trace files recorded yet.
-          </div>
-        ) : (
-          <>
-            <div className="hidden overflow-x-auto md:block">
-              <table className="w-full border-collapse text-left text-xs">
-                <thead>
-                  <tr className="border-b border-cyan-400/15 font-mono text-[10px] uppercase tracking-wider text-slate-400">
-                    <th className="py-2 pr-3">Trace File</th>
-                    <th className="py-2 px-3 text-right">Size</th>
-                    <th className="py-2 pl-3 text-right">Updated</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-cyan-400/10">
-                  {traces.map((file) => (
-                    <tr
-                      key={file.name}
-                      onClick={() => void openTrace(file.name)}
-                      className="cursor-pointer transition-colors hover:bg-cyan-500/8"
-                    >
-                      <td className="py-2 pr-3 font-mono text-cyan-200">{file.name}</td>
-                      <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-300">
-                        {formatBytes(file.bytes)}
-                      </td>
-                      <td className="py-2 pl-3 text-right font-mono tabular-nums text-slate-400">
-                        {formatRelativeTime(file.updatedAt)}
-                      </td>
+        <div id="diagnostics-traces-panel">
+          {!tracesEnabled ? (
+            <div className="py-4 font-mono text-xs text-slate-500">
+              Trace inspection is disabled by server capabilities.
+            </div>
+          ) : loadingTraces && !traces.length ? (
+            <div className="py-6 text-center font-mono text-xs text-slate-400">
+              Scanning trace directory...
+            </div>
+          ) : !traces.length ? (
+            <div className="py-6 text-center font-mono text-xs text-slate-500">
+              No trace files recorded yet.
+            </div>
+          ) : (
+            <>
+              <div className="hidden overflow-x-auto md:block">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-cyan-400/15 font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                      <th className="py-2 pr-3">Trace File</th>
+                      <th className="py-2 px-3 text-right">Size</th>
+                      <th className="py-2 pl-3 text-right">Updated</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-cyan-400/10">
+                    {traces.map((file) => (
+                      <tr
+                        key={file.name}
+                        onClick={() => void openTrace(file.name)}
+                        className="cursor-pointer transition-colors hover:bg-cyan-500/8"
+                      >
+                        <td className="py-2 pr-3 font-mono text-cyan-200">{file.name}</td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-300">
+                          {formatBytes(file.bytes)}
+                        </td>
+                        <td className="py-2 pl-3 text-right font-mono tabular-nums text-slate-400">
+                          {formatRelativeTime(file.updatedAt)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
 
-            <div className="space-y-2 md:hidden">
-              {traces.map((file) => (
-                <button
-                  key={file.name}
-                  type="button"
-                  onClick={() => void openTrace(file.name)}
-                  className="flex w-full items-center justify-between gap-2 rounded border border-cyan-400/18 bg-[#07090f] p-3 text-left"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 truncate font-mono text-xs text-cyan-200">
-                      <FileText className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">{file.name}</span>
+              <div className="space-y-2 md:hidden">
+                {traces.map((file) => (
+                  <button
+                    key={file.name}
+                    type="button"
+                    onClick={() => void openTrace(file.name)}
+                    className="flex w-full items-center justify-between gap-2 rounded border border-cyan-400/18 bg-[#07090f] p-3 text-left"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 truncate font-mono text-xs text-cyan-200">
+                        <FileText className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">{file.name}</span>
+                      </div>
+                      <div className="mt-1 font-mono text-[10px] text-slate-400">
+                        {formatRelativeTime(file.updatedAt)}
+                      </div>
                     </div>
-                    <div className="mt-1 font-mono text-[10px] text-slate-400">
-                      {formatRelativeTime(file.updatedAt)}
-                    </div>
-                  </div>
-                  <span className="font-mono text-xs tabular-nums text-slate-300">
-                    {formatBytes(file.bytes)}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </>
-        )}
+                    <span className="font-mono text-xs tabular-nums text-slate-300">
+                      {formatBytes(file.bytes)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
       </HudFrame>
 
       {/* Trace JSON Sheet */}

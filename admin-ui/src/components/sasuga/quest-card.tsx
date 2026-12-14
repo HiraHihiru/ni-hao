@@ -20,6 +20,20 @@ interface QuestCardProps {
 
 function deriveDreamPreview(item: DreamQueueItem): { title: string; body: string } {
   const p = item.payload;
+  if (item.kind === "source-tag-enrich") {
+    const title = item.title || p?.sourceTitle || p?.sourceId || item.id;
+    const lines: string[] = [];
+    if (p?.sourceId) {
+      lines.push(`目标来源: ${p.sourceId}${p.targetHeading ? ` · ${p.targetHeading}` : ""}`);
+    }
+    if (p?.tags?.length) {
+      lines.push(...p.tags);
+    }
+    if (p?.faqQueries?.length) {
+      lines.push(...p.faqQueries);
+    }
+    return { title, body: lines.join("\n") };
+  }
   const title = item.title || p?.suggestedTitle || p?.topic || p?.question || item.id;
   if (p?.draftMarkdown) {
     return { title, body: p.draftMarkdown };
@@ -55,15 +69,21 @@ export function QuestCard({ item, readonly, onReview }: QuestCardProps) {
     setVisibility("private");
   }, [item]);
 
+  const isTagEnrich = item.kind === "source-tag-enrich";
+
   const handleAction = async (action: "approve" | "reject") => {
     setBusy(action);
     try {
       const overrides =
         action === "approve"
-          ? {
-              visibility,
-              ...(editing ? { title: title.trim() || undefined, markdown } : {}),
-            }
+          ? isTagEnrich
+            ? editing
+              ? { markdown }
+              : undefined
+            : {
+                visibility,
+                ...(editing ? { title: title.trim() || undefined, markdown } : {}),
+              }
           : undefined;
       await onReview(item.id, action, overrides);
       setStamp(action === "approve" ? "APPROVED" : "REJECTED");
@@ -78,7 +98,9 @@ export function QuestCard({ item, readonly, onReview }: QuestCardProps) {
       ? "amber"
       : item.kind === "group-distill"
         ? "violet"
-        : "cyan";
+        : item.kind === "source-tag-enrich"
+          ? "emerald"
+          : "cyan";
 
   const statusTone =
     item.status === "approved"
@@ -115,6 +137,11 @@ export function QuestCard({ item, readonly, onReview }: QuestCardProps) {
             {item.kind || "candidate"}
           </Badge>
           <Badge variant={statusTone}>{item.status || "pending"}</Badge>
+          {(item.kind === "gap-fill-kb" || item.kind === "group-distill") && item.payload?.targetSourceId ? (
+            <Badge variant="cyan">
+              合并更新: {item.payload.targetSourceId} ({item.payload.mergeMode ?? "append"})
+            </Badge>
+          ) : null}
           <span className="font-mono text-[11px] tabular-nums text-slate-400">
             #{item.id}
           </span>
@@ -126,15 +153,17 @@ export function QuestCard({ item, readonly, onReview }: QuestCardProps) {
 
       {editing ? (
         <div className="mt-3 space-y-2.5">
+          {!isTagEnrich ? (
+            <div>
+              <label className="mb-1 block font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                Draft Title
+              </label>
+              <Input value={title} onChange={(e) => setTitle(e.target.value)} />
+            </div>
+          ) : null}
           <div>
             <label className="mb-1 block font-mono text-[10px] uppercase tracking-wider text-slate-400">
-              Draft Title
-            </label>
-            <Input value={title} onChange={(e) => setTitle(e.target.value)} />
-          </div>
-          <div>
-            <label className="mb-1 block font-mono text-[10px] uppercase tracking-wider text-slate-400">
-              Draft Markdown
+              {isTagEnrich ? "Tag Lines" : "Draft Markdown"}
             </label>
             <Textarea
               value={markdown}
@@ -158,17 +187,19 @@ export function QuestCard({ item, readonly, onReview }: QuestCardProps) {
 
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-cyan-400/10 pt-3">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="w-36">
-            <Select value={visibility} onValueChange={setVisibility} disabled={readonly || !isPending}>
-              <SelectTrigger className="h-8 text-[11px] font-mono">
-                <SelectValue placeholder="Visibility" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="private">private</SelectItem>
-                <SelectItem value="public">public</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
+          {!isTagEnrich ? (
+            <div className="w-36">
+              <Select value={visibility} onValueChange={setVisibility} disabled={readonly || !isPending}>
+                <SelectTrigger className="h-8 text-[11px] font-mono">
+                  <SelectValue placeholder="Visibility" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="private">private</SelectItem>
+                  <SelectItem value="public">public</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          ) : null}
           <TactileButton
             type="button"
             variant="outline"

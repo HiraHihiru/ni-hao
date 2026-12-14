@@ -1,6 +1,7 @@
 import * as React from "react";
 import {
   Activity,
+  Bot,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -36,7 +37,13 @@ import type {
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import {
+  applyVendorPresetFields,
+  type CustomModelSnapshot,
+  extractEndpointHostLabel,
+  extractEndpointOrigin,
   formatGroupAliasesText,
+  getVendorPreset,
+  inferVendorFromBaseUrl,
   parseCsvIds,
   parseGroupAliasesText,
   REASONING_EFFORT_OPTIONS,
@@ -44,6 +51,7 @@ import {
   VENDOR_PRESETS,
 } from "@/lib/settings-presets";
 import { HudFrame } from "@/components/sasuga/hud-frame";
+import { GroupPreferencesPanel } from "@/components/sasuga/group-preferences-panel";
 import { TactileButton } from "@/components/sasuga/tactile-button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -69,7 +77,9 @@ interface EditableModelProfile {
   name: string;
   vendor: ModelVendor | string;
   baseUrl: string;
+  persistedBaseUrl: string;
   model: string;
+  customSnapshot?: CustomModelSnapshot;
   apiKeyConfigured: boolean;
   apiKeyMasked: string | null;
   apiKeyDraft: string;
@@ -79,12 +89,6 @@ interface EditableModelProfile {
   maxOutputTokens: string;
   vision: boolean;
   timeoutMs: string;
-}
-
-function inferVendorFromBaseUrl(baseUrl: string): ModelVendor {
-  if (baseUrl.includes("api.deepseek.com")) return "deepseek";
-  if (baseUrl.includes("api.openai.com")) return "openai";
-  return "custom";
 }
 
 function getLoopbackOrigin(raw: string): string | null {
@@ -108,6 +112,7 @@ function toEditableProfile(p: ModelProfileView): EditableModelProfile {
     name: p.label,
     vendor: inferVendorFromBaseUrl(p.baseUrl),
     baseUrl: p.baseUrl,
+    persistedBaseUrl: p.baseUrl,
     model: p.model,
     apiKeyConfigured: p.hasApiKey,
     apiKeyMasked: p.apiKeyHint || null,
@@ -253,6 +258,18 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
   const readonly = Boolean(meta?.readonly);
   const canLifecycle = Boolean(meta?.capabilities?.lifecycle) && !readonly;
   const selectedProfile = profiles.find((p) => p.id === selectedProfileId) ?? profiles[0] ?? null;
+  const activePreset = selectedProfile
+    ? (getVendorPreset(selectedProfile.vendor) ?? VENDOR_PRESETS[2])
+    : null;
+  const selectedEndpointChanged = Boolean(
+    selectedProfile?.apiKeyConfigured &&
+      selectedProfile.persistedBaseUrl &&
+      extractEndpointOrigin(selectedProfile.baseUrl) !==
+        extractEndpointOrigin(selectedProfile.persistedBaseUrl)
+  );
+  const persistedHostLabel = selectedProfile?.persistedBaseUrl
+    ? extractEndpointHostLabel(selectedProfile.persistedBaseUrl)
+    : "";
 
   const updateSelectedProfile = (patch: Partial<EditableModelProfile>) => {
     if (!selectedProfile) return;
@@ -263,12 +280,19 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
   };
 
   const handleAddProfile = () => {
-    const newId = `profile-${Date.now().toString(36).slice(-4)}`;
+    const existingIds = new Set(profiles.map((p) => p.id));
+    const baseStamp = Date.now().toString(36).slice(-4);
+    let newId = `profile-${baseStamp}`;
+    let suffix = 2;
+    while (existingIds.has(newId)) {
+      newId = `profile-${baseStamp}-${suffix++}`;
+    }
     const next: EditableModelProfile = {
       id: newId,
       name: `模型方案 ${profiles.length + 1}`,
       vendor: "openai",
       baseUrl: "https://api.openai.com/v1",
+      persistedBaseUrl: "",
       model: "gpt-6-luna",
       apiKeyConfigured: false,
       apiKeyMasked: null,
@@ -307,21 +331,28 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
   };
 
   const applyVendorPreset = (presetId: ModelVendor) => {
-    const preset = VENDOR_PRESETS.find((v) => v.id === presetId);
-    if (!preset) return;
-    updateSelectedProfile({
-      vendor: preset.id,
-      ...(preset.id !== "custom" ? { baseUrl: preset.baseUrl, model: preset.model } : {}),
-      toolMode: preset.toolMode,
-      reasoningEffort: preset.reasoningEffort,
-      vision: preset.vision,
-    });
+    if (!selectedProfile) return;
+    const next = applyVendorPresetFields(selectedProfile, presetId);
+    if (!next) return;
+    updateSelectedProfile(next);
   };
 
   const handleTestModel = async () => {
     if (!selectedProfile) return;
     if (!selectedProfile.baseUrl.trim() || !selectedProfile.model.trim()) {
       pushToast({ tone: "error", title: "请填写 Base URL 和模型名称" });
+      return;
+    }
+    if (!selectedProfile.apiKeyDraft.trim() && selectedEndpointChanged && !selectedProfile.clearApiKey) {
+      pushToast({
+        tone: "error",
+        title: "接口地址已变更，请先输入新接口的 API Key 再测试",
+        detail: "如需保留原接口密钥，请先点左侧「新增方案」独立建档",
+      });
+      return;
+    }
+    if (!selectedProfile.apiKeyDraft.trim() && selectedProfile.clearApiKey) {
+      pushToast({ tone: "error", title: "已标记清除原密钥，请先输入 API Key 再测试" });
       return;
     }
     setTestingModel(true);
@@ -625,7 +656,7 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
         </div>
       ) : (
         <Tabs value={activeTab} onValueChange={setActiveTab}>
-          <TabsList className="grid w-full grid-cols-2 gap-1 sm:inline-flex sm:w-auto">
+          <TabsList className="flex w-full flex-wrap gap-1 sm:inline-flex sm:w-auto">
             <TabsTrigger value="models">
               <Cpu className="h-3.5 w-3.5" />
               模型方案
@@ -641,6 +672,10 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
             <TabsTrigger value="directories">
               <FolderCog className="h-3.5 w-3.5" />
               工作区与目录
+            </TabsTrigger>
+            <TabsTrigger value="group-prefs">
+              <Bot className="h-3.5 w-3.5" />
+              群 Bot 偏好
             </TabsTrigger>
           </TabsList>
 
@@ -775,21 +810,34 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
                   {selectedProfile ? (
                     <div className="space-y-3 rounded-md border border-cyan-400/15 bg-[#07090f] p-3.5 lg:col-span-2">
                       {/* Vendor Quick-Fill */}
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="mr-1 text-[11px] text-slate-400">快速填充预设：</span>
-                        {VENDOR_PRESETS.map((preset) => (
-                          <TactileButton
-                            key={preset.id}
-                            type="button"
-                            size="sm"
-                            variant={selectedProfile.vendor === preset.id ? "default" : "outline"}
-                            disabled={readonly}
-                            onClick={() => applyVendorPreset(preset.id)}
-                          >
-                            {preset.label}
-                          </TactileButton>
-                        ))}
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="mr-1 text-[11px] text-slate-400">
+                            模板填充（仅修改当前方案）：
+                          </span>
+                          {VENDOR_PRESETS.map((preset) => (
+                            <TactileButton
+                              key={preset.id}
+                              type="button"
+                              size="sm"
+                              variant={selectedProfile.vendor === preset.id ? "default" : "outline"}
+                              disabled={readonly}
+                              onClick={() => applyVendorPreset(preset.id)}
+                            >
+                              {preset.label}
+                            </TactileButton>
+                          ))}
+                        </div>
+                        <p className="text-[11px] text-slate-400">
+                          预设只修改当前选中的「{selectedProfile.name || selectedProfile.id}」（同一方案只存 1 把 API Key）；如需同时保留多套接口与密钥，请点左侧「新增方案」。
+                        </p>
                       </div>
+
+                      {activePreset?.hint ? (
+                        <div className="rounded border border-cyan-400/20 bg-cyan-500/8 px-3 py-2 text-[11px] leading-relaxed text-slate-300">
+                          {activePreset.hint}
+                        </div>
+                      ) : null}
 
                       <div className="grid gap-3 sm:grid-cols-2">
                         <div className="space-y-1.5">
@@ -807,7 +855,7 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
                             value={selectedProfile.model}
                             disabled={readonly}
                             onChange={(e) => updateSelectedProfile({ model: e.target.value })}
-                            placeholder="gpt-6-luna"
+                            placeholder={activePreset?.modelPlaceholder || "按服务商填写模型 ID"}
                             className="font-mono text-xs"
                           />
                         </div>
@@ -816,8 +864,13 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
                           <Input
                             value={selectedProfile.baseUrl}
                             disabled={readonly}
-                            onChange={(e) => updateSelectedProfile({ baseUrl: e.target.value })}
-                            placeholder="https://api.openai.com/v1"
+                            onChange={(e) =>
+                              updateSelectedProfile({
+                                baseUrl: e.target.value,
+                                vendor: inferVendorFromBaseUrl(e.target.value),
+                              })
+                            }
+                            placeholder={activePreset?.baseUrlPlaceholder || "https://your-gateway.example.com/v1"}
                             className="font-mono text-xs"
                           />
                         </div>
@@ -830,9 +883,17 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
                             </label>
                             {selectedProfile.apiKeyConfigured && !selectedProfile.clearApiKey ? (
                               <div className="flex items-center gap-2">
-                                <Badge variant="emerald">
-                                  已配置 · {selectedProfile.apiKeyMasked || "****"}
-                                </Badge>
+                                {selectedProfile.apiKeyDraft.trim() ? (
+                                  <Badge variant="cyan">
+                                    将在保存时写入新密钥（覆盖 {selectedProfile.apiKeyMasked || "****"}）
+                                  </Badge>
+                                ) : (
+                                  <Badge variant={selectedEndpointChanged ? "amber" : "emerald"}>
+                                    {selectedEndpointChanged
+                                      ? `原密钥属 ${persistedHostLabel || "原接口"} · ${selectedProfile.apiKeyMasked || "****"}（换接口请重填，保存将覆盖）`
+                                      : `已配置 · ${selectedProfile.apiKeyMasked || "****"}`}
+                                  </Badge>
+                                )}
                                 {!readonly ? (
                                   <button
                                     type="button"
@@ -865,9 +926,11 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
                               })
                             }
                             placeholder={
-                              selectedProfile.apiKeyConfigured
-                                ? "留空保持已保存的 DPAPI 密钥，输入新 Key 将覆盖"
-                                : "sk-..."
+                              selectedEndpointChanged && !selectedProfile.clearApiKey
+                                ? "接口已切换：请输入新接口 API Key（留空保存将沿用原密钥，填入新 Key 将覆盖）"
+                                : selectedProfile.apiKeyConfigured
+                                  ? "留空保持已保存的 DPAPI 密钥，输入新 Key 将覆盖"
+                                  : "sk-..."
                             }
                             autoComplete="off"
                             className="font-mono text-xs"
@@ -953,17 +1016,18 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
                             </div>
                             <div className="space-y-1">
                               <label className="block text-[11px] text-slate-400">
-                                timeoutMs (毫秒)
+                                timeoutMs (首包等待毫秒，流式额外宽限)
                               </label>
                               <Input
                                 type="number"
                                 min={1000}
+                                max={180000}
                                 disabled={readonly}
                                 value={selectedProfile.timeoutMs}
                                 onChange={(e) =>
                                   updateSelectedProfile({ timeoutMs: e.target.value })
                                 }
-                                placeholder="45000"
+                                placeholder="60000"
                                 className="h-8 font-mono text-xs"
                               />
                             </div>
@@ -1556,6 +1620,15 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
                 </div>
               </div>
             </HudFrame>
+          </TabsContent>
+
+          {/* Sub-Tab 5: Group Bot Preferences */}
+          <TabsContent value="group-prefs" className="space-y-4">
+            <GroupPreferencesPanel
+              meta={meta}
+              readonly={readonly}
+              refreshTick={refreshTick}
+            />
           </TabsContent>
         </Tabs>
       )}

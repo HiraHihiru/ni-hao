@@ -26,13 +26,36 @@ export interface ModelConfig {
   maxOutputTokens?: number;
 }
 
-export const DEFAULT_MODEL_TIMEOUT_MS = 45000;
+export const DEFAULT_MODEL_TIMEOUT_MS = 60_000;
+const DEFAULT_MODEL_PROGRESS_TIMEOUT_MS = 30_000;
+const DEFAULT_MODEL_STREAM_GRACE_MS = 45_000;
+const MAX_MODEL_TIMEOUT_MS = 180_000;
 export const MAIN_REQUEST_LIMITS = { maxOutputTokens: 1800, maxRetries: 0 } as const;
 export const COMPACTION_REQUEST_LIMITS = { maxOutputTokens: 900, maxRetries: 0 } as const;
 export const COMPACTION_ASYNC_TIMEOUT_MS = 15_000;
 export const COMPACTION_SYNC_TIMEOUT_MS = 8_000;
 export const STREAM_REQUEST_LIMITS = { streamRetries: 0 } as const;
 export const NATIVE_REQUEST_OPTIONS = { parallelToolCalls: false } as const;
+
+/** Split first-event wait and streaming progress deadlines for OpenAI unless explicit phase overrides exist. */
+export function resolveOpenAIDeadlines(
+  config: Pick<ModelConfig, 'timeoutMs' | 'firstEventTimeoutMs' | 'progressTimeoutMs'>,
+): { timeoutMs: number; firstEventTimeoutMs?: number; progressTimeoutMs?: number } {
+  if (config.firstEventTimeoutMs !== undefined || config.progressTimeoutMs !== undefined) {
+    return {
+      timeoutMs: config.timeoutMs ?? DEFAULT_MODEL_TIMEOUT_MS,
+      ...(config.firstEventTimeoutMs !== undefined ? { firstEventTimeoutMs: config.firstEventTimeoutMs } : {}),
+      ...(config.progressTimeoutMs !== undefined ? { progressTimeoutMs: config.progressTimeoutMs } : {}),
+    };
+  }
+  const waitMs = config.timeoutMs ?? DEFAULT_MODEL_TIMEOUT_MS;
+  const streamGraceMs = Math.min(waitMs, DEFAULT_MODEL_STREAM_GRACE_MS);
+  return {
+    timeoutMs: Math.min(MAX_MODEL_TIMEOUT_MS, waitMs + streamGraceMs),
+    firstEventTimeoutMs: waitMs,
+    progressTimeoutMs: Math.min(waitMs, DEFAULT_MODEL_PROGRESS_TIMEOUT_MS),
+  };
+}
 
 export function responsesCompatibility(config: Pick<ModelConfig, 'baseUrl' | 'reasoningEffort'>) {
   return new URL(config.baseUrl).origin === 'https://api.deepseek.com'
@@ -42,14 +65,17 @@ export function responsesCompatibility(config: Pick<ModelConfig, 'baseUrl' | 're
 
 export function candidateRequestSettings(provider: 'openai' | 'commandcode', config: Pick<ModelConfig, 'baseUrl' | 'toolMode' | 'structuredOutput' | 'timeoutMs' | 'firstEventTimeoutMs' | 'progressTimeoutMs' | 'reasoningEffort' | 'maxOutputTokens'>) {
   const openai = provider === 'openai';
+  const deadlines = openai
+    ? resolveOpenAIDeadlines(config)
+    : { timeoutMs: config.timeoutMs ?? DEFAULT_MODEL_TIMEOUT_MS, firstEventTimeoutMs: config.firstEventTimeoutMs, progressTimeoutMs: config.progressTimeoutMs };
   const common = openai
     ? { streaming: true, ...STREAM_REQUEST_LIMITS, store: false, ...responsesCompatibility(config).reasoning, ...(config.toolMode === 'native' ? NATIVE_REQUEST_OPTIONS : {}) }
     : { streaming: false, reasoningEffort: null, structuredOutput: 'schema' };
   return {
     settings: {
       structuredOutput: config.structuredOutput ?? 'schema', toolMode: config.toolMode ?? 'json',
-      timeoutMs: config.timeoutMs ?? DEFAULT_MODEL_TIMEOUT_MS,
-      firstEventTimeoutMs: config.firstEventTimeoutMs ?? null, progressTimeoutMs: config.progressTimeoutMs ?? null,
+      timeoutMs: deadlines.timeoutMs,
+      firstEventTimeoutMs: deadlines.firstEventTimeoutMs ?? null, progressTimeoutMs: deadlines.progressTimeoutMs ?? null,
       requestSettingsVersion: 1,
       requestSettingsScope: 'client-configured-requested-sdk-options',
       timeoutScope: 'per-logical-model-request', retryScope: 'per-sdk-request',
@@ -92,7 +118,7 @@ export function modelRequestSettings(env: Record<string, string | undefined>): P
   ] as const) {
     const value = env[name];
     if (value === undefined) continue;
-    if (!/^[0-9]+$/u.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) < 1 || Number(value) > 120000) throw new Error(`${name} must be an integer from 1 to 120000`);
+    if (!/^[0-9]+$/u.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) < 1 || Number(value) > MAX_MODEL_TIMEOUT_MS) throw new Error(`${name} must be an integer from 1 to ${MAX_MODEL_TIMEOUT_MS}`);
     result[key] = Number(value);
   }
   return result;

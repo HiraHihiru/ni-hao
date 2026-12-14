@@ -438,3 +438,148 @@ test('PromptTurn emits tail control.activePreferences across evidence steps with
   assert.ok(epoch);
   assert.equal(epoch!.blocks.some(b => (JSON.parse(b.json) as { kind: string }).kind === 'control'), false);
 });
+
+test('PromptTurn separates groupPreferences (hardPolicy/defaultPersona), emits tail reminders, and invalidates group PromptEpoch on groupRevision change', async () => {
+  const prefs = [{ id: 'p-1', text: '称呼我为主人，保持要点清晰。' }];
+  const groupPreferences = {
+    hardPolicy: '正式运维群：禁止角色扮演或卖萌，严格技术语气。',
+    defaultPersona: '轻松友好，先给结论再给步骤。',
+  };
+  const turn = new PromptTurn({
+    format: 'qqbot-context-v9',
+    revision: 1,
+    groupRevision: 3,
+    key: '42:101:2',
+    question: '网关为什么 502？',
+    preferences: prefs,
+    groupPreferences,
+    conversation: { history: [] },
+  });
+  const req2 = turn.request(evidence, [], { toolPolicy: { publicWeb: 'allowed' }, step: 2, toolsUsed: ['local-search'], lastActionInvalid: false });
+  const baseBlock = JSON.parse(req2.blocks[0]!.json) as { kind: string; preferences?: unknown[]; groupPreferences?: { hardPolicy?: string; defaultPersona?: string } };
+  assert.deepEqual(baseBlock.preferences, prefs);
+  assert.deepEqual(baseBlock.groupPreferences, groupPreferences);
+  const controlBlock = JSON.parse(req2.blocks.at(-1)!.json) as {
+    activeGroupPolicy?: string;
+    activeGroupPersona?: string;
+    activePreferences?: string[];
+  };
+  assert.equal(controlBlock.activeGroupPolicy, groupPreferences.hardPolicy);
+  assert.equal(controlBlock.activeGroupPersona, groupPreferences.defaultPersona);
+  assert.deepEqual(controlBlock.activePreferences, [prefs[0]!.text]);
+
+  const conv = { history: [{ role: 'user' as const, text: '网关为什么 502？' }, { role: 'assistant' as const, text: '先检查上游进程。' }] };
+  const epoch = turn.confirmed('先检查上游进程。', conv);
+  assert.ok(epoch);
+  assert.equal(epoch!.groupRevision, 3);
+
+  // Same groupRevision -> PromptEpoch cache reused (round 2)
+  const reusedTurn = new PromptTurn({
+    format: 'qqbot-context-v9',
+    revision: 1,
+    groupRevision: 3,
+    key: '42:101:3',
+    question: '还有别的原因吗',
+    preferences: prefs,
+    groupPreferences,
+    conversation: { ...conv, promptEpoch: epoch },
+  });
+  const reusedReq = reusedTurn.request([], [], { toolPolicy: { publicWeb: 'allowed' }, step: 1, toolsUsed: [], lastActionInvalid: false });
+  assert.equal(reusedReq.blocks.filter(b => (JSON.parse(b.json) as { kind: string }).kind === 'round').length, 2);
+
+  // Changed groupRevision -> PromptEpoch invalidated & rebuilt with updated groupPreferences (hot-reload across group members)
+  const invalidatedTurn = new PromptTurn({
+    format: 'qqbot-context-v9',
+    revision: 1,
+    groupRevision: 4,
+    key: '42:101:4',
+    question: '现在规则是什么',
+    preferences: prefs,
+    groupPreferences: { defaultPersona: '新版群默认风格', hardPolicy: '新版群规范' },
+    conversation: { ...conv, promptEpoch: epoch },
+  });
+  const rebuiltReq = invalidatedTurn.request([], [], { toolPolicy: { publicWeb: 'allowed' }, step: 1, toolsUsed: [], lastActionInvalid: false });
+  const rebuiltBase = JSON.parse(rebuiltReq.blocks[0]!.json) as { groupPreferences?: { defaultPersona?: string; hardPolicy?: string } };
+  assert.deepEqual(rebuiltBase.groupPreferences, { hardPolicy: '新版群规范', defaultPersona: '新版群默认风格' });
+});
+
+test('split wait-vs-stream deadlines keep active HTTP 200 streams alive past timeoutMs while catching pre-first-event and mid-stream stalls', async t => {
+  assert.equal(modelRequestSettings({ QQBOT_MODEL_TIMEOUT_MS: '180000' }).timeoutMs, 180_000);
+  assert.throws(() => modelRequestSettings({ QQBOT_MODEL_TIMEOUT_MS: '180001' }));
+
+  const payload = JSON.stringify({ result: { kind: 'answered', text: '流式完成。', evidenceIds: ['note-1'] } });
+  const splitAt = Math.floor(payload.length / 2);
+  const enc = new TextEncoder();
+  const sse = (eventName: string, body: unknown) =>
+    enc.encode(`event: ${eventName}\ndata: ${JSON.stringify(body)}\n\n`);
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    // 1. Active stream survives past wait timeoutMs (45ms) and completes at 70ms
+    const activeReports: ModelProgress[] = [];
+    let activeCtrl!: ReadableStreamDefaultController<Uint8Array>;
+    const activeModel = new OpenAIModel(
+      { apiKey: 'k', baseUrl: 'https://example.invalid', model: 'synthetic', timeoutMs: 45 },
+      async () => new Response(new ReadableStream({
+        start(c) { activeCtrl = c; },
+      }), { headers: { 'content-type': 'text/event-stream' } }),
+    );
+    const activeReq = modelProgressContext.run(v => activeReports.push(v), () => activeModel.answer('问题', evidence));
+    await turn();
+    t.mock.timers.tick(40);
+    activeCtrl.enqueue(sse('response.output_item.added', { type: 'response.output_item.added', output_index: 0, item: { id: 'msg_1', type: 'message', role: 'assistant', status: 'in_progress', content: [] } }));
+    activeCtrl.enqueue(sse('response.output_text.delta', { type: 'response.output_text.delta', item_id: 'msg_1', output_index: 0, delta: payload.slice(0, splitAt) }));
+    await turn();
+    t.mock.timers.tick(15); // t = 55ms (> wait 45ms, < cap 90ms)
+    activeCtrl.enqueue(sse('response.output_text.delta', { type: 'response.output_text.delta', item_id: 'msg_1', output_index: 0, delta: payload.slice(splitAt) }));
+    await turn();
+    t.mock.timers.tick(15); // t = 70ms
+    activeCtrl.enqueue(sse('response.output_text.done', { type: 'response.output_text.done', item_id: 'msg_1', output_index: 0, text: payload }));
+    activeCtrl.enqueue(sse('response.completed', {
+      type: 'response.completed',
+      response: {
+        id: 'resp_1', object: 'response', created_at: 0, status: 'completed', error: null, incomplete_details: null,
+        model: 'synthetic', output: [{ id: 'msg_1', type: 'message', status: 'completed', role: 'assistant', content: [{ type: 'output_text', text: payload, annotations: [] }] }],
+        usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+      },
+    }));
+    activeCtrl.close();
+    const answer = await activeReq;
+    assert.deepEqual(answer, { kind: 'answered', text: '流式完成。', evidenceIds: ['note-1'] });
+    assert.equal(activeReports[0]?.endReason, 'success');
+
+    // 2. Pre-first-event hang (keepalive only) still times out at timeoutMs (45ms)
+    const waitReports: ModelProgress[] = [];
+    const waitModel = new OpenAIModel(
+      { apiKey: 'k', baseUrl: 'https://example.invalid', model: 'synthetic', timeoutMs: 45 },
+      async () => new Response(new ReadableStream({
+        start(c) { c.enqueue(enc.encode(': keepalive\n\n')); },
+      }), { headers: { 'content-type': 'text/event-stream' } }),
+    );
+    const waitReq = modelProgressContext.run(v => waitReports.push(v), () => waitModel.answer('问题', evidence));
+    await turn();
+    t.mock.timers.tick(45);
+    await assert.rejects(waitReq, e => e instanceof ModelFailureError && e.failure.code === 'timeout');
+    assert.equal(waitReports[0]?.endReason, 'first-event-timeout');
+
+    // 3. Mid-stream stall triggers progress-timeout (30_000ms) before absolute cap (105_000ms)
+    const stallReports: ModelProgress[] = [];
+    let stallCtrl!: ReadableStreamDefaultController<Uint8Array>;
+    const stallModel = new OpenAIModel(
+      { apiKey: 'k', baseUrl: 'https://example.invalid', model: 'synthetic', timeoutMs: 60_000 },
+      async () => new Response(new ReadableStream({
+        start(c) { stallCtrl = c; },
+      }), { headers: { 'content-type': 'text/event-stream' } }),
+    );
+    const stallReq = modelProgressContext.run(v => stallReports.push(v), () => stallModel.answer('问题', evidence));
+    await turn();
+    t.mock.timers.tick(40_000);
+    stallCtrl.enqueue(sse('response.output_text.delta', { type: 'response.output_text.delta', item_id: 'msg_2', output_index: 0, delta: '{"result":' }));
+    await turn();
+    t.mock.timers.tick(30_000); // t = 70_000ms < 105_000ms
+    await assert.rejects(stallReq, e => e instanceof ModelFailureError && e.failure.code === 'timeout');
+    assert.equal(stallReports[0]?.endReason, 'progress-timeout');
+  } finally {
+    t.mock.timers.reset();
+  }
+});

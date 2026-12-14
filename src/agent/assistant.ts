@@ -82,6 +82,7 @@ async function requestAgentAction(state: TurnState, model: AnswerModel, promptTu
       ...(state.recalledTopics.length ? { recalledTopics: structuredClone(state.recalledTopics) } : {}),
       ...(state.replies.length ? { replies: state.replies } : {}),
       ...(state.recentGroupActivity && !state.recentGroupContextFetched ? { recentGroupActivity: state.recentGroupActivity } : {}),
+      ...(state.sourceCatalog ? { sourceCatalog: state.sourceCatalog } : {}),
       ...(state.replyContext ? { replyContext: state.replyContext } : {}),
       ...(state.images.length ? { images: state.images } : {}),
       ...(state.feedback ? { feedback: state.feedback } : {}),
@@ -337,9 +338,14 @@ export class Assistant {
       : { images: [] };
     const groupAccess = resolveGroupAccess(question.group, this.options.access);
     const recentGroupActivity = !ingress.commandHandled ? store.groupMessages.recentActivity(question.group, question.messageId, question.senderId, memoryNow, { after: previousTurnAt, maxMinutes: groupAccess.recentGroupMaxMinutes }) : undefined;
+    const catalog = !ingress.commandHandled && Boolean(model.act) ? store.turnSourceCatalog(question.group, groupAccess.channelClearance) : undefined;
+    const sourceCatalog = catalog && catalog.total > 0 ? { total: catalog.total, titles: catalog.titles, truncated: catalog.total > catalog.titles.length } : undefined;
+    const privateCatalogTitles = !ingress.commandHandled && Boolean(model.act) && groupAccess.channelClearance !== 'public' ? store.privateCatalogTitles(question.group) : [];
     const filePrep = !ingress.commandHandled ? prepareTurnGroupFiles(question.files, mediaRes.replyContext, mediaRes.replyFiles) : undefined;
     const replyContext = filePrep?.replyContext ?? mediaRes.replyContext;
-    const promptTurn = model.promptIdentity && model.act ? new PromptTurn({ format: model.promptIdentity, revision: ingress.memoryRevision, key: question.key, question: resolvedConversation.localQuestion, preferences: ingress.preferences, conversation, ...(archiveHint ? { archiveHint } : {}), ...(replyContext ? { replyContext } : {}), ...(filePrep?.questionFileRefs.length ? { files: filePrep.questionFileRefs } : {}), ...(mediaRes.images.length ? { imageCount: mediaRes.images.length } : {}), ...(mediaRes.warnings?.length ? { mediaWarnings: mediaRes.warnings } : {}) }) : undefined;
+    const groupPref = store.groupPreferences.get(question.group);
+    const groupPreferences = groupPref.defaultPersona || groupPref.hardPolicy ? { ...(groupPref.defaultPersona ? { defaultPersona: groupPref.defaultPersona } : {}), ...(groupPref.hardPolicy ? { hardPolicy: groupPref.hardPolicy } : {}) } : undefined;
+    const promptTurn = model.promptIdentity && model.act ? new PromptTurn({ format: model.promptIdentity, revision: ingress.memoryRevision, ...(groupPref.revision ? { groupRevision: groupPref.revision } : {}), key: question.key, question: resolvedConversation.localQuestion, preferences: ingress.preferences, ...(groupPreferences ? { groupPreferences } : {}), conversation, ...(archiveHint ? { archiveHint } : {}), ...(replyContext ? { replyContext } : {}), ...(filePrep?.questionFileRefs.length ? { files: filePrep.questionFileRefs } : {}), ...(mediaRes.images.length ? { imageCount: mediaRes.images.length } : {}), ...(mediaRes.warnings?.length ? { mediaWarnings: mediaRes.warnings } : {}) }) : undefined;
     const state = createTurnState({
       selfId: this.options.selfId, store, supplement, media: this.options.media, urlReader: this.options.urlReader, timeZone: this.options.timeZone,
       optionsPublicWeb: groupAccess.publicWeb ?? this.options.publicWeb, webDirectivePublicWeb: webDirective?.publicWeb, question, effectiveText,
@@ -350,7 +356,7 @@ export class Assistant {
       self: model.publicInfo ? { ...model.publicInfo, capabilities: publicCapabilities(Boolean(supplement), supportsVision) } : undefined,
       userRole: resolveUserRole(question.senderId, this.options.access), channelClearance: groupAccess.channelClearance,
       recentGroupMaxMinutes: groupAccess.recentGroupMaxMinutes, recentGroupTaintMode: groupAccess.recentGroupTaintMode,
-      recentGroupActivity, supportsVision, replyContext, images: mediaRes.images, groupFiles: filePrep?.groupFiles, previousTurnAt, trace: createTraceFn(store, question.key),
+      recentGroupActivity, sourceCatalog, privateCatalogTitles, supportsVision, replyContext, images: mediaRes.images, groupFiles: filePrep?.groupFiles, previousTurnAt, trace: createTraceFn(store, question.key),
     });
     try {
       if (ingress.commandHandled) outcome({ semantic: ingress.commandFailed ? 'failed' : 'chat', delivery: 'not-attempted', reason: ingress.commandFailed ? 'retrieval-error' : 'complete' });

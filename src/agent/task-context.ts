@@ -1,4 +1,4 @@
-import { asSlashCommand, parseHelpCommand, parseNewTopicCommand, parseWebDirective, type SlashCommandText } from '../boundary/slash-command.ts';
+import { asSlashCommand, COMMAND_HELP_TEXT, parseHelpCommand, parseIncompleteSlashCommand, parseNewTopicCommand, parseWebDirective, type SlashCommandText } from '../boundary/slash-command.ts';
 import { createHash } from 'node:crypto';
 import type { KnowledgeStore } from '../knowledge/store.ts';
 import { conversationKey, resolveConversation, type ConversationState } from '../memory/conversation.ts';
@@ -16,7 +16,7 @@ export function publicCapabilities(webAvailable: boolean, visionSupported = true
 
 export function renderCapabilities(webAvailable: boolean, visionSupported = true): string {
   const visionNote = visionSupported ? '' : '\n当前配置的模型不支持图片/截图读取。';
-  return `我可以提供：${publicCapabilities(webAvailable, visionSupported).join('、')}。${visionNote}\n可用斜杠指令：/帮助（或 /指令、/help）、/偏好、/历史、/新话题（或 /重置会话）、/不联网（或 /本地）。\n未提供交互式站内搜索、登录或表单操作。`;
+  return `我可以提供：${publicCapabilities(webAvailable, visionSupported).join('、')}。${visionNote}\n${COMMAND_HELP_TEXT}\n未提供交互式站内搜索、登录或表单操作。`;
 }
 
 export function renderPublicInfo(info: PublicModelInfo & { capabilities?: readonly string[] }): string {
@@ -134,6 +134,12 @@ export function resolveCommandIngress(store: KnowledgeStore, selfId: string, que
   if (newTopic.handled) { commandHandled = true; commandText = newTopic.text; }
   const activeText = newTopic.activeText ?? question.text;
   const activeSlash = newTopic.activeText !== undefined ? newTopic.activeSlash : slashCommand;
+  const chainedMemoryCommand = !commandHandled && newTopic.activeText !== undefined && activeSlash ? parseMemoryCommand(activeSlash) : undefined;
+  if (chainedMemoryCommand) {
+    commandHandled = true;
+    if (scope) commandText = renderMemoryResult(store.memory.execute(scope, question.key, chainedMemoryCommand, memoryNow), store.memory.preferences(scope));
+    else commandText = '缺少提问者身份，不能管理个人记忆。';
+  }
   const conversation = sessionKey ? store.readConversation(sessionKey, memoryNow) : { history: [] };
   const historyReply = scope && !commandHandled && activeSlash ? routeHistory(activeSlash, conversation.browser, {
     list: options => captureRetrieve({ target: 'history-list', scope, options }, () => store.memory.listHistory(scope, options, memoryNow)),
@@ -143,9 +149,11 @@ export function resolveCommandIngress(store: KnowledgeStore, selfId: string, que
   if (historyReply) { commandHandled = true; commandText = historyReply.text; }
   const helpReply = !commandHandled && activeSlash ? parseHelpCommand(activeSlash) : undefined;
   if (helpReply) { commandHandled = true; commandText = helpReply; }
-  const ephemeralCommand = Boolean(historyReply || helpReply);
   const webDirective = !commandHandled && activeSlash ? parseWebDirective(activeSlash) : undefined;
   if (webDirective && !webDirective.question) { commandHandled = true; commandText = '请在 /不联网 或 /本地 后输入具体问题。'; }
+  const incompleteSlashReply = !commandHandled && activeSlash && !webDirective ? parseIncompleteSlashCommand(activeSlash) : undefined;
+  if (incompleteSlashReply) { commandHandled = true; commandText = incompleteSlashReply; }
+  const ephemeralCommand = Boolean(historyReply || helpReply || incompleteSlashReply);
   const effectiveText = webDirective?.question ? webDirective.question : activeText;
   const resolvedConversation = resolveConversation(effectiveText, conversation);
   if (!commandHandled && resolvedConversation.overflow) { commandHandled = true; commandText = '澄清内容已超过短会话容量，请重新完整说明问题和已选条件。'; }

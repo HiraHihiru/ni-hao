@@ -26,7 +26,7 @@ export const replyClarifyInputSchema = z.object({
 }).strict();
 
 export const replyChatInputSchema = z.object({
-  text: nonCitationText.describe('Short non-factual reply for greetings, cross-group/secret refusals, or help.'),
+  text: nonCitationText.describe('Short non-factual or clock reply for greetings, reporting current date/time from control.execution, or cross-group/secret refusals (for slash-command or capability help, use reply_contextual after self_info(capabilities)).'),
   format: replyFormatSchema,
 }).strict();
 
@@ -41,7 +41,7 @@ export const replyRecalledInputSchema = z.object({
 }).strict();
 
 export const replyContextualInputSchema = z.object({
-  basis: z.enum(['self', 'preferences', 'user-text', 'creative', 'conversation']).describe('Context source: self/preferences for assistant info/style, user-text/creative for user-provided text or creative writing, conversation for explaining a prior reply.'),
+  basis: z.enum(['self', 'preferences', 'user-text', 'creative', 'conversation']).describe('Context source: self ONLY after calling self_info or source_list in this turn (never for current date/time or greetings; use reply_chat), preferences for active preference styling, user-text/creative for user-provided text or creative writing, conversation for explaining a prior reply.'),
   text: z.string().trim().min(1).max(6000).describe('Reply text grounded in the selected basis.'),
   replyId: z.string().min(1).max(100).optional().describe('Required ONLY when basis="conversation": replyId from current replies.'),
   quote: z.string().trim().min(1).max(500).optional().describe('Required ONLY when basis="conversation": verbatim quote from that prior reply.'),
@@ -97,6 +97,7 @@ export const agentActionSchema = z.discriminatedUnion('kind', [
   chatSchema, clarifySchema, recalledSchema, contextualSchema,
   z.object({ kind: z.literal('search'), query: z.string().max(160) }),
   z.object({ kind: z.literal('local-search'), query: z.string().trim().min(1).max(500).optional() }).strict(),
+  z.object({ kind: z.literal('read-local-source'), source: z.string().trim().min(1).max(200), offset: z.number().int().min(0).max(SEARCH_BUDGET.documentMaxChars).optional(), focus: z.string().trim().min(1).max(200).optional(), find: z.string().trim().min(1).max(200).optional() }).strict(),
   z.object({ kind: z.literal('history-search'), query: z.string().trim().max(500), after: z.number().int().nonnegative().optional(), before: z.number().int().nonnegative().optional() }).strict(),
   z.object({ kind: z.literal('history-read'), id: z.string().min(1).max(100), offset: z.number().int().min(0).max(20000).optional() }).strict(),
   z.object({ kind: z.literal('read-url'), url: z.string().min(1).max(2048), offset: z.number().int().min(0).max(SEARCH_BUDGET.documentMaxChars).optional(), focus: z.string().trim().min(1).max(200).optional(), find: z.string().trim().min(1).max(200).optional() }).strict(),

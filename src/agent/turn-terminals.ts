@@ -245,6 +245,13 @@ function handleManagePreference(
     state.finished = true;
     return { done: true };
   }
+  if (state.selfInfoQueries.has('capabilities') && !state.capabilityHelpRepairSent) {
+    state.capabilityHelpRepairSent = true;
+    const repair = createRepairHelper(state);
+    if (repair('invalid-action', '你刚查询了指令说明；若用户只是询问用法，请用 reply_contextual(basis="self") 说明指令，仅在当前 round.question 明确要求立即执行偏好变更时再重发。')) {
+      return { done: false };
+    }
+  }
   assertTurnCurrent(state);
   const preferenceCommand: MemoryCommand = action.operation === 'remember'
     ? { kind: 'remember', text: action.text }

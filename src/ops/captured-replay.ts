@@ -37,6 +37,23 @@ const recentGroupPageSchema = z.object({
   nextCursor: z.string().max(64).optional(),
 }).strict();
 const pageFailures = z.unknown().optional().refine(value => value === undefined || sameCaptured(sanitizePageFailures(value), value));
+const resolveLocalSourceSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('found'), sourceId: z.string().max(64), title: z.string().max(200) }).strict(),
+  z.object({ kind: z.literal('ambiguous'), candidates: z.array(z.string().max(200)).max(5) }).strict(),
+  z.object({ kind: z.literal('not-found') }).strict(),
+]);
+const localSourceDocumentSchema = z.object({
+  sourceId: z.string().max(64),
+  title: z.string().max(200),
+  kind: z.enum(['local', 'web']),
+  visibility: z.enum(['private', 'public']),
+  url: z.string().max(2048).nullable(),
+  origin: z.string().max(300).nullable(),
+  text: z.string().max(200000),
+  sections: z.array(z.object({ title: z.string().max(200), offset: z.number().int().nonnegative() }).strict()).max(100),
+  totalChars: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+}).strict();
 const supplementSchema = z.union([
   z.object({ kind: z.literal('evidence'), evidence: z.array(evidenceSchema).max(128), pageFailures }).strict(),
   z.object({ kind: z.literal('empty'), pageFailures }).strict(),
@@ -62,6 +79,8 @@ export function validateTranscript(body: CaptureBody): void {
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'history-read') historyDetailSchema.parse(entry.result);
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'history') z.array(recallHitSchema).max(4).parse(entry.result);
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'source-list') z.object({ total: z.number().int().nonnegative(), titles: z.array(z.string().max(160)).max(20) }).strict().parse(entry.result);
+      else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'resolve-local-source') resolveLocalSourceSchema.parse(entry.result);
+      else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'read-local-source') { if (entry.result !== undefined) localSourceDocumentSchema.parse(entry.result); }
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'recent-group-context') z.union([z.array(recentGroupMessageSchema).max(20), recentGroupPageSchema]).parse(entry.result);
       else z.array(evidenceSchema).max(8).parse(entry.result);
     }
@@ -97,13 +116,15 @@ export async function replayCapture(filename: string): Promise<{ status: 'matche
     }
     store.retrieve = (group, question, limit = 4, clearance = 'private') => transcript.consume<Evidence[]>('retrieve', { group, question, limit, ...(clearance !== 'private' ? { clearance } : {}) });
     store.sourceCatalog = (group, clearance = 'private') => transcript.consume('retrieve', { target: 'source-list', group, ...(clearance !== 'private' ? { clearance } : {}) });
+    store.resolveReadableSource = (group, source, clearance = 'private') => transcript.consume('retrieve', { target: 'resolve-local-source', group, source, ...(clearance !== 'private' ? { clearance } : {}) });
+    store.readLocalSourceDocument = (group, sourceId, clearance = 'private') => transcript.consume('retrieve', { target: 'read-local-source', group, sourceId, ...(clearance !== 'private' ? { clearance } : {}) });
     const firstAct = body.entries.find(entry => entry.port === 'act');
-    const capturedActivity = firstAct && typeof firstAct.input === 'object' && firstAct.input !== null
+    const actContext = firstAct && typeof firstAct.input === 'object' && firstAct.input !== null
       && 'context' in firstAct.input && typeof firstAct.input.context === 'object' && firstAct.input.context !== null
-      && 'recentGroupActivity' in firstAct.input.context
-      ? (firstAct.input.context as { recentGroupActivity?: ReturnType<KnowledgeStore['groupMessages']['recentActivity']> }).recentGroupActivity
+      ? (firstAct.input.context as { recentGroupActivity?: ReturnType<KnowledgeStore['groupMessages']['recentActivity']>; sourceCatalog?: { total: number; titles: string[] } })
       : undefined;
-    store.groupMessages.recentActivity = () => capturedActivity;
+    store.groupMessages.recentActivity = () => actContext?.recentGroupActivity;
+    store.turnSourceCatalog = () => actContext?.sourceCatalog ? { total: actContext.sourceCatalog.total, titles: [...actContext.sourceCatalog.titles] } : { total: 0, titles: [] };
     store.memory.archiveHint = () => body.archiveHint;
     store.groupMessages.recentContext = (group, _currentMessageId, _currentSenderId, _now, options) => transcript.consume('retrieve', { target: 'recent-group-context', group, ...(options?.minutes !== undefined ? { minutes: options.minutes } : {}), ...(options?.limit !== undefined ? { limit: options.limit } : {}) });
     store.groupMessages.recentContextPage = (group, _currentMessageId, _currentSenderId, _now, options) => {

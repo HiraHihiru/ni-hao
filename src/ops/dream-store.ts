@@ -1,56 +1,16 @@
 import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { z } from 'zod';
 import type { GroupScope } from '../agent/domain.ts';
+import {
+  DREAM_ITEM_KINDS,
+  DREAM_ITEM_STATUSES,
+  dreamItemPayloadSchema,
+  type DreamItemKind,
+  type DreamItemPayload,
+  type DreamItemStatus,
+} from './dream-schemas.ts';
 
-const DREAM_ITEM_KINDS = new Set(['gap-fill-kb', 'gap-promote-eval', 'group-distill']);
-const DREAM_ITEM_STATUSES = new Set(['pending', 'approved', 'rejected']);
-
-const rubricItemSchema = z.object({
-  id: z.string().regex(/^[a-z0-9-]{1,64}$/u),
-  criterion: z.string().trim().min(1).max(2000),
-  severity: z.enum(['critical', 'quality']),
-}).strict();
-
-const dreamItemPayloadSchema = z.discriminatedUnion('kind', [
-  z.object({
-    kind: z.literal('gap-fill-kb'),
-    topic: z.string().trim().min(1).max(160),
-    summary: z.string().trim().min(1).max(1000),
-    suggestedTitle: z.string().trim().min(1).max(160),
-    draftMarkdown: z.string().trim().min(1).max(24_000),
-    gapIds: z.array(z.number().int().positive()).max(100),
-  }).strict(),
-  z.object({
-    kind: z.literal('gap-promote-eval'),
-    topic: z.string().trim().min(1).max(160),
-    category: z.enum(['local', 'insufficient', 'multiturn', 'web', 'isolation']),
-    question: z.string().trim().min(1).max(4000),
-    context: z.string().trim().min(1).max(4000),
-    observedAnswer: z.string().trim().min(1).max(4000).optional(),
-    expectedBehavior: z.string().trim().min(1).max(4000),
-    attribution: z.enum(['candidate-routing', 'retrieval', 'answer', 'tool', 'delivery', 'judge', 'rubric', 'environment', 'unknown']),
-    failureTags: z.array(z.string().regex(/^[a-z0-9-]{1,48}$/u)).max(8),
-    rubric: z.array(rubricItemSchema).min(1).max(12),
-    gapIds: z.array(z.number().int().positive()).max(100),
-  }).strict(),
-  z.object({
-    kind: z.literal('group-distill'),
-    topic: z.string().trim().min(1).max(160),
-    title: z.string().trim().min(1).max(160),
-    summary: z.string().trim().min(1).max(1000),
-    qaPairs: z.array(z.object({
-      question: z.string().trim().min(1).max(1000),
-      answer: z.string().trim().min(1).max(4000),
-    }).strict()).min(1).max(8),
-    draftMarkdown: z.string().trim().min(1).max(24_000),
-    messageRefs: z.array(z.string().trim().min(1).max(32)).max(100),
-  }).strict(),
-]);
-
-export type DreamItemPayload = z.infer<typeof dreamItemPayloadSchema>;
-export type DreamItemKind = DreamItemPayload['kind'];
-export type DreamItemStatus = 'pending' | 'approved' | 'rejected';
+export type { DreamItemKind, DreamItemPayload, DreamItemStatus };
 
 export interface DreamItem {
   readonly id: string;

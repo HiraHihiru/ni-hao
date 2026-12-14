@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import type { GroupScope } from '../agent/domain.ts';
 import type { KnowledgeStore } from '../knowledge/store.ts';
-import type { GapTriageOutput, GroupDistillOutput, DreamModel } from './dream-model.ts';
+import type { DreamExistingSource, DreamModel, GapTriageOutput, GroupDistillOutput } from './dream-model.ts';
 import { anonymizeGapRecords, anonymizeGroupMessages, redactForDream, SpeakerAnonymizer } from './dream-redact.ts';
 import type { DreamGroupCursor, DreamItemPayload, DreamStore } from './dream-store.ts';
 
@@ -39,7 +39,7 @@ export interface DreamRunReport {
   readonly gapsRead: number;
   readonly messagesRead: number;
   readonly llmCalls: number;
-  readonly createdItems: { readonly fillKb: number; readonly promoteEval: number; readonly groupDistill: number };
+  readonly createdItems: { readonly fillKb: number; readonly promoteEval: number; readonly groupDistill: number; readonly tagEnrich: number };
   readonly skippedDuplicates: number;
   readonly gapsTriaged: number;
   readonly gapsIgnored: number;
@@ -61,24 +61,46 @@ function deterministicItemId(group: GroupScope, kind: DreamItemPayload['kind'], 
   return createHash('sha256').update(`${group}\0${kind}\0${key.toLowerCase().trim()}`).digest('hex').slice(0, 24);
 }
 
+function mergeFields(entry: { targetSourceId?: string; mergeMode?: 'append' | 'replace' }) {
+  return {
+    ...(entry.targetSourceId ? { targetSourceId: entry.targetSourceId } : {}),
+    ...(entry.mergeMode ? { mergeMode: entry.mergeMode } : {}),
+  };
+}
+
+function resolveTargetMerge(
+  entry: { targetSourceId?: string; mergeMode?: 'append' | 'replace' },
+  validSourceMap: ReadonlyMap<string, DreamExistingSource>,
+) {
+  if (!entry.targetSourceId || !validSourceMap.has(entry.targetSourceId)) return {};
+  return mergeFields(entry);
+}
+
 function redactTriageOutput(output: GapTriageOutput): GapTriageOutput {
+  const enrichTags = (output.enrichTags ?? [])
+    .map(entry => ({
+      topic: redactForDream(entry.topic), summary: redactForDream(entry.summary),
+      sourceId: entry.sourceId, sourceTitle: redactForDream(entry.sourceTitle),
+      ...(entry.targetHeading ? { targetHeading: redactForDream(entry.targetHeading) } : {}),
+      tags: entry.tags.map(redactForDream).filter(Boolean),
+      ...(entry.faqQueries ? { faqQueries: entry.faqQueries.map(redactForDream).filter(Boolean) } : {}),
+      gapIds: [...entry.gapIds],
+    }))
+    .filter(entry => entry.tags.length > 0);
   return {
     fillKb: output.fillKb.map(entry => ({
-      topic: redactForDream(entry.topic),
-      summary: redactForDream(entry.summary),
-      suggestedTitle: redactForDream(entry.suggestedTitle),
-      draftMarkdown: redactForDream(entry.draftMarkdown),
-      gapIds: [...entry.gapIds],
+      topic: redactForDream(entry.topic), summary: redactForDream(entry.summary),
+      suggestedTitle: redactForDream(entry.suggestedTitle), draftMarkdown: redactForDream(entry.draftMarkdown),
+      gapIds: [...entry.gapIds], ...mergeFields(entry),
     })),
     promoteEval: output.promoteEval.map(entry => ({
-      ...entry,
-      topic: redactForDream(entry.topic),
-      question: redactForDream(entry.question),
+      ...entry, topic: redactForDream(entry.topic), question: redactForDream(entry.question),
       context: redactForDream(entry.context),
       ...(entry.observedAnswer ? { observedAnswer: redactForDream(entry.observedAnswer) } : {}),
       expectedBehavior: redactForDream(entry.expectedBehavior),
       rubric: entry.rubric.map(rule => ({ ...rule, criterion: redactForDream(rule.criterion) })),
     })),
+    enrichTags,
     ignoredGapIds: [...output.ignoredGapIds],
     hotGapTopics: output.hotGapTopics.map(redactForDream).filter(Boolean),
   };
@@ -87,15 +109,9 @@ function redactTriageOutput(output: GapTriageOutput): GapTriageOutput {
 function redactDistillOutput(output: GroupDistillOutput): GroupDistillOutput {
   return {
     distillations: output.distillations.map(entry => ({
-      topic: redactForDream(entry.topic),
-      title: redactForDream(entry.title),
-      summary: redactForDream(entry.summary),
-      qaPairs: entry.qaPairs.map(pair => ({
-        question: redactForDream(pair.question),
-        answer: redactForDream(pair.answer),
-      })),
-      draftMarkdown: redactForDream(entry.draftMarkdown),
-      messageRefs: [...entry.messageRefs],
+      topic: redactForDream(entry.topic), title: redactForDream(entry.title), summary: redactForDream(entry.summary),
+      qaPairs: entry.qaPairs.map(pair => ({ question: redactForDream(pair.question), answer: redactForDream(pair.answer) })),
+      draftMarkdown: redactForDream(entry.draftMarkdown), messageRefs: [...entry.messageRefs], ...mergeFields(entry),
     })),
     reportSummary: {
       hotTopics: output.reportSummary.hotTopics.map(redactForDream).filter(Boolean),
@@ -111,17 +127,18 @@ function renderDailyReportMarkdown(params: {
   gapsRead: number;
   triage?: GapTriageOutput;
   distill?: GroupDistillOutput;
-  createdCount: { fillKb: number; promoteEval: number; groupDistill: number };
+  createdCount: { fillKb: number; promoteEval: number; groupDistill: number; tagEnrich: number };
 }): string {
   const hotTopics = params.distill?.reportSummary.hotTopics ?? [];
   const highlights = params.distill?.reportSummary.resolvedHighlights ?? [];
   const hotGaps = params.triage?.hotGapTopics ?? [];
+  const tagEnrichPart = params.createdCount.tagEnrich > 0 ? `、标签/问法增强 ${params.createdCount.tagEnrich} 项` : '';
   const lines: string[] = [
     `# 群日报（${params.date}）`,
     '',
     `- 群作用域：${params.group}`,
     `- 离线窗口统计：扫描群消息 ${params.messagesRead} 条、未处理知识盲区 ${params.gapsRead} 条`,
-    `- 新增待审草稿：补库建议 ${params.createdCount.fillKb} 项、评测晋升 ${params.createdCount.promoteEval} 项、群讨论沉淀 ${params.createdCount.groupDistill} 项`,
+    `- 新增待审草稿：补库建议 ${params.createdCount.fillKb} 项、评测晋升 ${params.createdCount.promoteEval} 项、群讨论沉淀 ${params.createdCount.groupDistill} 项${tagEnrichPart}`,
     '',
     '## 热门话题',
     ...(hotTopics.length ? hotTopics.map(item => `- ${redactForDream(item)}`) : ['- （本窗口暂无显著热门话题）']),
@@ -146,14 +163,16 @@ interface PersistParams {
   startedAt: number;
   fillKbList: GapTriageOutput['fillKb'];
   promoteEvalList: GapTriageOutput['promoteEval'];
+  enrichTagsList: NonNullable<GapTriageOutput['enrichTags']>;
   distillList: GroupDistillOutput['distillations'];
   openGapIdSet: ReadonlySet<number>;
   validMessageRefSet: ReadonlySet<string>;
+  validSourceMap: ReadonlyMap<string, DreamExistingSource>;
 }
 
 function persistDreamItems(params: PersistParams) {
-  const { options, runId, date, startedAt, fillKbList, promoteEvalList, distillList, openGapIdSet, validMessageRefSet } = params;
-  const createdItems = { fillKb: 0, promoteEval: 0, groupDistill: 0 };
+  const { options, runId, date, startedAt, fillKbList, promoteEvalList, enrichTagsList, distillList, openGapIdSet, validMessageRefSet, validSourceMap } = params;
+  const createdItems = { fillKb: 0, promoteEval: 0, groupDistill: 0, tagEnrich: 0 };
   const previewItems: { id: string; kind: DreamItemPayload['kind']; title: string }[] = [];
   let skippedDuplicates = 0;
 
@@ -162,9 +181,11 @@ function persistDreamItems(params: PersistParams) {
     previewItems.push({ id, kind: 'gap-fill-kb', title: entry.suggestedTitle });
     if (options.dryRun) continue;
     const matchedGaps = entry.gapIds.filter(gid => openGapIdSet.has(gid));
+    const { targetSourceId: _t, mergeMode: _m, ...rest } = entry;
+    const merge = resolveTargetMerge(entry, validSourceMap);
     const inserted = options.dreamStore.upsertItem({
       id, group: options.group, runId, kind: 'gap-fill-kb', title: entry.suggestedTitle,
-      payload: { kind: 'gap-fill-kb', ...entry, gapIds: matchedGaps },
+      payload: { kind: 'gap-fill-kb', ...rest, ...merge, gapIds: matchedGaps },
       evidenceRefs: matchedGaps.map(gid => `gap:${gid}`), createdAt: startedAt,
     });
     if (inserted.created) createdItems.fillKb++;
@@ -185,19 +206,40 @@ function persistDreamItems(params: PersistParams) {
     else skippedDuplicates++;
   }
 
+  for (const entry of enrichTagsList) {
+    const target = validSourceMap.get(entry.sourceId);
+    if (!target) continue;
+    const id = deterministicItemId(options.group, 'source-tag-enrich', `${entry.sourceId}:${entry.topic}`);
+    previewItems.push({ id, kind: 'source-tag-enrich', title: entry.topic });
+    if (options.dryRun) continue;
+    const matchedGaps = entry.gapIds.filter(gid => openGapIdSet.has(gid));
+    const inserted = options.dreamStore.upsertItem({
+      id, group: options.group, runId, kind: 'source-tag-enrich', title: entry.topic,
+      draftSourceId: null,
+      payload: { kind: 'source-tag-enrich', ...entry, sourceTitle: target.title, gapIds: matchedGaps },
+      evidenceRefs: matchedGaps.map(gid => `gap:${gid}`), createdAt: startedAt,
+    });
+    if (inserted.created) createdItems.tagEnrich++;
+    else skippedDuplicates++;
+  }
+
   for (const entry of distillList) {
     const id = deterministicItemId(options.group, 'group-distill', entry.topic);
     previewItems.push({ id, kind: 'group-distill', title: entry.title });
     if (options.dryRun) continue;
     if (options.dreamStore.hasItem(options.group, id)) { skippedDuplicates++; continue; }
     const refs = entry.messageRefs.filter(ref => validMessageRefSet.has(ref));
-    const imported = options.store.importSource(options.group, {
-      key: `dream-distill:${id}`, title: entry.title, text: entry.draftMarkdown,
-      kind: 'local', visibility: 'private', status: 'draft', sourceType: 'group-distilled', origin: `群讨论整理 · ${date}`,
-    });
+    const { targetSourceId: _t, mergeMode: _m, ...rest } = entry;
+    const merge = resolveTargetMerge(entry, validSourceMap);
+    const draftSourceId = merge.targetSourceId
+      ? null
+      : options.store.importSource(options.group, {
+        key: `dream-distill:${id}`, title: entry.title, text: entry.draftMarkdown,
+        kind: 'local', visibility: 'private', status: 'draft', sourceType: 'group-distilled', origin: `群讨论整理 · ${date}`,
+      }).sourceId;
     const inserted = options.dreamStore.upsertItem({
       id, group: options.group, runId, kind: 'group-distill', title: entry.title,
-      draftSourceId: imported.sourceId, payload: { kind: 'group-distill', ...entry, messageRefs: refs },
+      draftSourceId, payload: { kind: 'group-distill', ...rest, ...merge, messageRefs: refs },
       evidenceRefs: refs, createdAt: startedAt,
     });
     if (inserted.created) createdItems.groupDistill++;
@@ -216,23 +258,14 @@ function computeCursorState(params: {
   lastMessage: { receivedAt: number; rowId?: number; messageId: string } | undefined;
 }) {
   const { options, mode, startedAt, windowStart, priorCursor, lastMessage } = params;
-  const candidateCursor: DreamGroupCursor | undefined = (
-    mode !== 'gaps' && lastMessage && lastMessage.rowId !== undefined
-  )
+  const candidateCursor: DreamGroupCursor | undefined = (mode !== 'gaps' && lastMessage?.rowId !== undefined)
     ? { lastReceivedAt: lastMessage.receivedAt, lastRowId: lastMessage.rowId, lastMessageId: lastMessage.messageId, updatedAt: startedAt }
     : undefined;
-  const countCursor = candidateCursor
-    ? { receivedAt: candidateCursor.lastReceivedAt, rowId: candidateCursor.lastRowId }
-    : priorCursor
-      ? { receivedAt: priorCursor.lastReceivedAt, rowId: priorCursor.lastRowId }
-      : undefined;
-  const remainingMessages = mode === 'gaps'
-    ? 0
-    : options.store.groupMessages.countWindow(options.group, {
-      after: windowStart,
-      before: startedAt,
-      ...(countCursor ? { afterCursor: countCursor } : {}),
-    });
+  const srcCursor = candidateCursor ?? priorCursor;
+  const countCursor = srcCursor ? { receivedAt: srcCursor.lastReceivedAt, rowId: srcCursor.lastRowId } : undefined;
+  const remainingMessages = mode === 'gaps' ? 0 : options.store.groupMessages.countWindow(options.group, {
+    after: windowStart, before: startedAt, ...(countCursor ? { afterCursor: countCursor } : {}),
+  });
   return { candidateCursor, remainingMessages };
 }
 
@@ -250,23 +283,21 @@ export async function runDream(options: RunDreamOptions): Promise<DreamRunReport
   const date = new Date(startedAt).toISOString().slice(0, 10);
   const runId = `dream-${createHash('sha256').update(`${options.group}:${startedAt}:${mode}`).digest('hex').slice(0, 16)}`;
 
-  const priorCursor = mode !== 'gaps' && useCursor && !resetCursor
-    ? options.dreamStore.getGroupCursor(options.group)
-    : undefined;
+  const priorCursor = mode !== 'gaps' && useCursor && !resetCursor ? options.dreamStore.getGroupCursor(options.group) : undefined;
   const gaps = mode === 'group' ? [] : options.store.gaps.listOpen(options.group, { after: windowStart, before: startedAt, limit: maxGaps });
-  const messages = mode === 'gaps'
-    ? []
-    : options.store.groupMessages.listWindow(options.group, {
-      after: windowStart,
-      before: startedAt,
-      ...(priorCursor ? { afterCursor: { receivedAt: priorCursor.lastReceivedAt, rowId: priorCursor.lastRowId } } : {}),
-      order: useCursor ? 'asc' : 'desc',
-      limit: maxMessages,
-    });
+  const messages = mode === 'gaps' ? [] : options.store.groupMessages.listWindow(options.group, {
+    after: windowStart, before: startedAt,
+    ...(priorCursor ? { afterCursor: { receivedAt: priorCursor.lastReceivedAt, rowId: priorCursor.lastRowId } } : {}),
+    order: useCursor ? 'asc' : 'desc', limit: maxMessages,
+  });
 
   const anonymizer = new SpeakerAnonymizer();
   const redactedGaps = anonymizeGapRecords(gaps, anonymizer);
   const redactedMessages = anonymizeGroupMessages(messages, anonymizer);
+
+  const existingSources: DreamExistingSource[] = options.store.listSources(options.group, { status: 'verified', limit: 50 }).items
+    .map(s => ({ sourceId: s.sourceId, title: redactForDream(s.title), visibility: s.visibility, sourceType: s.sourceType }));
+  const validSourceMap = new Map(existingSources.map(s => [s.sourceId, s]));
 
   let llmCalls = 0;
   let distillExecuted = false;
@@ -275,11 +306,11 @@ export async function runDream(options: RunDreamOptions): Promise<DreamRunReport
 
   if (redactedGaps.length > 0 && llmCalls < maxLlmCalls) {
     llmCalls++;
-    triage = redactTriageOutput(await options.model.triageGaps({ group: options.group, gaps: redactedGaps }, options.signal));
+    triage = redactTriageOutput(await options.model.triageGaps({ group: options.group, gaps: redactedGaps, existingSources }, options.signal));
   }
   if (redactedMessages.length > 0 && llmCalls < maxLlmCalls) {
     llmCalls++;
-    distill = redactDistillOutput(await options.model.distillGroupChat({ group: options.group, date, messages: redactedMessages }, options.signal));
+    distill = redactDistillOutput(await options.model.distillGroupChat({ group: options.group, date, messages: redactedMessages, existingSources }, options.signal));
     distillExecuted = true;
   }
 
@@ -287,15 +318,16 @@ export async function runDream(options: RunDreamOptions): Promise<DreamRunReport
   const validMessageRefSet = new Set(redactedMessages.map(msg => msg.ref));
   const fillKbList = triage?.fillKb ?? [];
   const promoteEvalList = triage?.promoteEval ?? [];
+  const enrichTagsList = triage?.enrichTags ?? [];
   const distillList = distill?.distillations ?? [];
 
   const { createdItems, previewItems, skippedDuplicates } = persistDreamItems({
-    options, runId, date, startedAt, fillKbList, promoteEvalList, distillList, openGapIdSet, validMessageRefSet,
+    options, runId, date, startedAt, fillKbList, promoteEvalList, enrichTagsList, distillList, openGapIdSet, validMessageRefSet, validSourceMap,
   });
 
   const ignoredSet = new Set((triage?.ignoredGapIds ?? []).filter(gid => openGapIdSet.has(gid)));
   const triagedSet = new Set<number>();
-  for (const entry of [...fillKbList, ...promoteEvalList]) {
+  for (const entry of [...fillKbList, ...promoteEvalList, ...enrichTagsList]) {
     for (const gid of entry.gapIds) if (openGapIdSet.has(gid) && !ignoredSet.has(gid)) triagedSet.add(gid);
   }
   for (const gap of gaps) if (!ignoredSet.has(gap.id)) triagedSet.add(gap.id);
@@ -320,12 +352,8 @@ export async function runDream(options: RunDreamOptions): Promise<DreamRunReport
       mkdirSync(dirname(reportPath), { recursive: true });
       writeFileSync(reportPath, reportMarkdown, 'utf8');
     }
-    if (resetCursor && messages.length === 0) {
-      options.dreamStore.resetGroupCursor(options.group);
-    }
-    if (useCursor && distillExecuted && candidateCursor) {
-      options.dreamStore.saveGroupCursor(options.group, candidateCursor);
-    }
+    if (resetCursor && messages.length === 0) options.dreamStore.resetGroupCursor(options.group);
+    if (useCursor && distillExecuted && candidateCursor) options.dreamStore.saveGroupCursor(options.group, candidateCursor);
     options.dreamStore.recordRun({
       runId, group: options.group, mode, startedAt, finishedAt: options.now ?? Date.now(),
       gapsProcessed: gaps.length, messagesProcessed: messages.length, llmCalls, reportPath,

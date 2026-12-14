@@ -19,9 +19,11 @@ import type { ModelProgress } from '../model/model-progress.ts';
 import type { ChannelClearance, SourceStatus, SourceVisibility } from '../boundary/access.ts';
 import { GroupMessageStore } from '../memory/group-messages.ts';
 import { KnowledgeGapStore } from '../memory/knowledge-gaps.ts';
+import { GroupPreferenceStore } from '../memory/group-preferences.ts';
 import { assertPublicSourceSafe, normalizeSourceMeta, sanitizeCatalogTitle, sourceVisibilityFilter, updateSourceStatusRecord } from './source-policy.ts';
-import { listGroupSources, readGroupSource, updateGroupSourceContent } from './source-admin.ts';
-import { ensureKnowledgeStoreSchema, localPassageCharLimit, terms, chunks, splitConversationState, decodeConversationRow, listRecentGroupMessages } from './store-helpers.ts';
+import { listGroupSources, listSourceChunks, readGroupSource, readLocalSourceDocument, readSourceFullMarkdown, resolveReadableLocalSource, updateGroupSourceContent } from './source-admin.ts';
+import { applySourceChunkTags, enrichSourceChunkTags, ensureChunkFtsSchema, replaceSourceChunks, retrieveEvidence } from './chunk-fts.ts';
+import { ensureKnowledgeStoreSchema, chunks, splitConversationState, decodeConversationRow, listRecentGroupMessages } from './store-helpers.ts';
 export { databaseIdentity, finalizeStoppedRuntime } from './store-helpers.ts';
 export type { StoppedRuntimeIdentity, StopFinalization } from './store-helpers.ts';
 
@@ -36,6 +38,7 @@ export class KnowledgeStore {
   readonly memory: SessionMemory;
   readonly groupMessages: GroupMessageStore;
   readonly gaps: KnowledgeGapStore;
+  readonly groupPreferences: GroupPreferenceStore;
 
   constructor(filename: string, options: { readonly?: boolean; messageLedgerCap?: number; admissionCap?: number; operationCap?: number } = {}) {
     this.filename = filename;
@@ -45,10 +48,14 @@ export class KnowledgeStore {
     this.db = new DatabaseSync(filename, options.readonly ? { readOnly: true } : {});
     try {
       this.db.exec('PRAGMA busy_timeout=5000;');
-      if (!options.readonly) ensureKnowledgeStoreSchema(this.db);
+      if (!options.readonly) {
+        ensureKnowledgeStoreSchema(this.db);
+        ensureChunkFtsSchema(this.db);
+      }
       this.memory = new SessionMemory(this.db, options);
       this.groupMessages = new GroupMessageStore(this.db, options);
       this.gaps = new KnowledgeGapStore(this.db, options);
+      this.groupPreferences = new GroupPreferenceStore(this.db, options);
     } catch (error) {
       this.db.close();
       throw error;
@@ -62,11 +69,25 @@ export class KnowledgeStore {
     const titles = this.db.prepare(`SELECT title FROM sources WHERE scope=?${clause} ORDER BY title,id LIMIT 20`).all(group).map(row => sanitizeCatalogTitle(String(row.title)));
     return { total, titles };
   }
+  turnSourceCatalog(group: GroupScope, clearance: ChannelClearance = 'private') { return this.sourceCatalog(group, clearance); }
+  privateCatalogTitles(group: GroupScope): string[] {
+    const cols = new Set(this.db.prepare('PRAGMA table_info(sources)').all().map(row => String(row.name)));
+    const clauses = ['scope=?'];
+    if (cols.has('status')) clauses.push("status='verified'");
+    if (cols.has('visibility')) clauses.push("visibility='private'");
+    return this.db.prepare(`SELECT title FROM sources WHERE ${clauses.join(' AND ')} ORDER BY title,id LIMIT 20`).all(group).map(row => sanitizeCatalogTitle(String(row.title)));
+  }
   updateSourceStatus(group: GroupScope, sourceId: string, status: SourceStatus, visibility?: SourceVisibility) { if (this.readonlyMode) throw new Error('Store is read-only'); return updateSourceStatusRecord(this.db, group, sourceId, status, visibility); }
   listSources(group: GroupScope, options?: Parameters<typeof listGroupSources>[2]) { return listGroupSources(this.db, group, options); }
+  listSourceChunks(group: GroupScope, sourceId: string) { return listSourceChunks(this.db, group, sourceId); }
   listRecentMessages(group: GroupScope, options?: Parameters<typeof listRecentGroupMessages>[2]) { return listRecentGroupMessages(this.db, group, options); }
   readSource(group: GroupScope, sourceId: string, options?: Parameters<typeof readGroupSource>[3]) { return readGroupSource(this.db, group, sourceId, options); }
+  readSourceFullMarkdown(group: GroupScope, sourceId: string) { return readSourceFullMarkdown(this.db, group, sourceId); }
+  resolveReadableSource(group: GroupScope, query: string, clearance: ChannelClearance = 'private') { return resolveReadableLocalSource(this.db, group, query, clearance); }
+  readLocalSourceDocument(group: GroupScope, sourceId: string, clearance: ChannelClearance = 'private') { return readLocalSourceDocument(this.db, group, sourceId, clearance); }
   updateSourceContent(group: GroupScope, sourceId: string, update: Parameters<typeof updateGroupSourceContent>[3]) { if (this.readonlyMode) throw new Error('Store is read-only'); return updateGroupSourceContent(this.db, group, sourceId, update); }
+  applyChunkTags(group: GroupScope, sourceId: string, tagsByChunkId: ReadonlyMap<string, string>) { if (this.readonlyMode) throw new Error('Store is read-only'); return applySourceChunkTags(this.db, group, sourceId, tagsByChunkId); }
+  enrichSourceTags(group: GroupScope, sourceId: string, tags: readonly string[], options?: { heading?: string }) { if (this.readonlyMode) throw new Error('Store is read-only'); return enrichSourceChunkTags(this.db, group, sourceId, tags, options); }
   lastConversationTime(key: string): number | undefined { const row = this.db.prepare('SELECT updated_at FROM conversations WHERE key=?').get(key); return row && Number.isFinite(Number(row.updated_at)) ? Number(row.updated_at) : undefined; }
 
   recordModelProgress(key: string, progress: ModelProgress): void {
@@ -112,62 +133,14 @@ export class KnowledgeStore {
       const existing = this.db.prepare('SELECT revision FROM sources WHERE id=?').get(sourceId);
       if (existing?.revision === revision) { this.db.exec('COMMIT'); return { kind: 'unchanged', sourceId, chunks: parts.length }; }
       this.db.prepare('INSERT INTO sources(id,scope,revision,title,kind,url,visibility,status,source_type,origin) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,title=excluded.title,kind=excluded.kind,url=excluded.url,visibility=excluded.visibility,status=excluded.status,source_type=excluded.source_type,origin=excluded.origin').run(sourceId, group, revision, input.title.trim().slice(0, 160), input.kind, input.url ?? null, meta.visibility, meta.status, meta.sourceType, meta.origin);
-      this.db.prepare('DELETE FROM chunks WHERE source_id=?').run(sourceId);
-      const insert = this.db.prepare('INSERT INTO chunks(id,source_id,text,locator) VALUES(?,?,?,?)');
-      parts.forEach((part, index) => insert.run(`${sourceId}:${revision.slice(0, 8)}:${index}`, sourceId, part.text, part.locator));
+      replaceSourceChunks(this.db, sourceId, revision, input.title.trim().slice(0, 160), parts);
       this.db.exec('COMMIT');
       return { kind: existing ? 'updated' : 'imported', sourceId, chunks: parts.length };
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
 
   retrieve(group: GroupScope, question: string, limit = 4, clearance: ChannelClearance = 'private'): Evidence[] {
-    if (!Number.isInteger(limit) || limit < 1 || limit > 8) throw new Error('Invalid evidence limit');
-    const query = terms(question);
-    const { hasVisibility, hasOrigin, clause } = sourceVisibilityFilter(this.db, clearance, 's');
-    const visCol = hasVisibility ? 's.visibility' : 'NULL AS visibility';
-    const originCol = hasOrigin ? 's.origin' : 'NULL AS origin';
-    const rows = this.db.prepare(`SELECT c.id,c.source_id,c.text,c.locator,s.title,s.kind,s.url,${visCol},${originCol} FROM chunks c JOIN sources s ON c.source_id=s.id WHERE s.scope=?${clause} ORDER BY c.rowid`).all(group);
-    const indexed = rows.map(row => ({ row, contentTerms: terms(String(row.text)), headingTerms: terms(String(row.locator).replace(/ · 行 \d+-\d+$/, '')), titleTerms: terms(String(row.title)) })); // boundary-ok(format-syntax): chunk locator line-range format | owner: qqbot
-    const weights = new Map([...query].map(term => {
-      const df = indexed.filter(item => item.contentTerms.has(term)).length;
-      return [term, Math.log(1 + (indexed.length - df + 0.5) / (df + 0.5))];
-    }));
-    const ranked = indexed.map(({ row, contentTerms, headingTerms, titleTerms }, index) => {
-      const title = String(row.title);
-      const text = String(row.text);
-      let score = 0;
-      const lengthWeight = 1 / Math.sqrt(1 + contentTerms.size / 80);
-      for (const term of query) score += weights.get(term)! * ((contentTerms.has(term) ? 2 * lengthWeight : 0) + (headingTerms.has(term) ? 1 : 0) + (titleTerms.has(term) ? 0.25 : 0));
-      const kind = row.kind === 'web' ? 'web' : 'local';
-      const visibility = row.visibility === 'public' ? 'public' : row.visibility === 'private' ? 'private' : (kind === 'web' ? 'public' : 'private');
-      const origin = typeof row.origin === 'string' && row.origin ? row.origin : undefined;
-      const item: Evidence = { id: String(row.id), text, title, locator: String(row.locator), kind, visibility, ...(origin ? { origin } : {}) };
-      if (typeof row.url === 'string') item.url = row.url;
-      return { item, score, index };
-    }).filter(row => row.score > 0).sort((a, b) => b.score - a.score || a.index - b.index);
-    const selected: Evidence[] = [];
-    const covered = new Set<number>();
-    for (const candidate of ranked) {
-      if (covered.has(candidate.index)) continue;
-      const anchor = rows[candidate.index]!;
-      const heading = String(anchor.locator).replace(/ · 行 \d+-\d+$/, ''); // boundary-ok(format-syntax): chunk locator line-range format | owner: qqbot
-      const adjacent = [candidate.index - 1, candidate.index, candidate.index + 1].filter(index => {
-        const row = rows[index];
-        return row && row.source_id === anchor.source_id && String(row.locator).replace(/ · 行 \d+-\d+$/, '') === heading; // boundary-ok(format-syntax): chunk locator line-range format | owner: qqbot
-      });
-      const passage = adjacent.map(index => rows[index]!);
-      const text = passage.map(row => String(row.text)).join('\n\n');
-      if (text.length <= localPassageCharLimit) {
-        candidate.item.text = text;
-        const first = String(passage[0]!.locator).match(/ · 行 (\d+)-\d+$/)![1]; // boundary-ok(format-syntax): chunk locator line-range format | owner: qqbot
-        const last = String(passage.at(-1)!.locator).match(/ · 行 \d+-(\d+)$/)![1]; // boundary-ok(format-syntax): chunk locator line-range format | owner: qqbot
-        candidate.item.locator = `${heading} · 行 ${first}-${last}`;
-        for (const index of adjacent) covered.add(index);
-      } else covered.add(candidate.index);
-      selected.push(candidate.item);
-      if (selected.length === limit) break;
-    }
-    return selected;
+    return retrieveEvidence(this.db, group, question, limit, clearance, this.readonlyMode);
   }
 
   recordTrace(key: string, event: TraceEvent): void {

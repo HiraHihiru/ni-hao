@@ -21,7 +21,7 @@ export type MemoryCommand =
   | { kind: 'list' };
 
 export const resultSchema = z.object({
-  kind: z.enum(['created', 'updated', 'forgotten', 'history-deleted', 'listed', 'not-found', 'ambiguous', 'full', 'stale']),
+  kind: z.enum(['created', 'updated', 'forgotten', 'history-deleted', 'history-not-found', 'listed', 'not-found', 'ambiguous', 'full', 'stale']),
   preferenceId: z.string().max(80).optional(),
 }).strict();
 export type MemoryCommandResult = z.infer<typeof resultSchema>;
@@ -98,6 +98,7 @@ export function renderMemoryResult(result: MemoryCommandResult, preferences: rea
     case 'updated': return `已更新偏好 ${result.preferenceId}，已有聊天历史保留，下一回合使用新偏好。`;
     case 'forgotten': return `已忘记偏好 ${result.preferenceId}，已有聊天历史保留，下一回合使用新偏好。`;
     case 'history-deleted': return '已清除本人在本群的历史与短会话，保留现有偏好。';
+    case 'history-not-found': return '未找到该历史记录。可用 /历史 查看本人的记录编号。';
     case 'listed': return preferences.length ? `本人的偏好：\n${preferences.map(item => `${item.id} ${item.text}`).join('\n')}` : '本人在本群尚无已保存偏好。';
     case 'not-found': return '未找到该偏好。可用 /偏好 查看本人的偏好编号。';
     case 'ambiguous': return '有多条相同偏好，请使用 /偏好 查看编号后再忘记。';

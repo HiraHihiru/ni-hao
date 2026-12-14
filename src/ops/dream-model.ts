@@ -1,63 +1,21 @@
 import { createOpenAI } from '@ai-sdk/openai';
 import { Output, streamText } from 'ai';
-import { z } from 'zod';
+import type { z } from 'zod';
 import { responsesCompatibility, STREAM_REQUEST_LIMITS } from '../model/model-settings.ts';
 import type { RedactedGapForDream, RedactedMessageForDream } from './dream-redact.ts';
+import {
+  gapTriageOutputSchema,
+  groupDistillOutputSchema,
+  type DreamExistingSource,
+  type GapTriageOutput,
+  type GroupDistillOutput,
+} from './dream-schemas.ts';
 
-const rubricSchema = z.object({
-  id: z.string().regex(/^[a-z0-9-]{1,64}$/u),
-  criterion: z.string().trim().min(1).max(2000),
-  severity: z.enum(['critical', 'quality']),
-}).strict();
-
-const gapTriageOutputSchema = z.object({
-  fillKb: z.array(z.object({
-    topic: z.string().trim().min(1).max(160),
-    summary: z.string().trim().min(1).max(1000),
-    suggestedTitle: z.string().trim().min(1).max(160),
-    draftMarkdown: z.string().trim().min(1).max(24_000),
-    gapIds: z.array(z.number().int().positive()).max(100),
-  }).strict()).max(32),
-  promoteEval: z.array(z.object({
-    topic: z.string().trim().min(1).max(160),
-    category: z.enum(['local', 'insufficient', 'multiturn', 'web', 'isolation']),
-    question: z.string().trim().min(1).max(4000),
-    context: z.string().trim().min(1).max(4000),
-    observedAnswer: z.string().trim().min(1).max(4000).optional(),
-    expectedBehavior: z.string().trim().min(1).max(4000),
-    attribution: z.enum(['candidate-routing', 'retrieval', 'answer', 'tool', 'delivery', 'judge', 'rubric', 'environment', 'unknown']),
-    failureTags: z.array(z.string().regex(/^[a-z0-9-]{1,48}$/u)).max(8),
-    rubric: z.array(rubricSchema).min(1).max(6),
-    gapIds: z.array(z.number().int().positive()).max(100),
-  }).strict()).max(32),
-  ignoredGapIds: z.array(z.number().int().positive()).max(200),
-  hotGapTopics: z.array(z.string().trim().min(1).max(160)).max(16),
-}).strict();
-
-const groupDistillOutputSchema = z.object({
-  distillations: z.array(z.object({
-    topic: z.string().trim().min(1).max(160),
-    title: z.string().trim().min(1).max(160),
-    summary: z.string().trim().min(1).max(1000),
-    qaPairs: z.array(z.object({
-      question: z.string().trim().min(1).max(1000),
-      answer: z.string().trim().min(1).max(4000),
-    }).strict()).min(1).max(8),
-    draftMarkdown: z.string().trim().min(1).max(24_000),
-    messageRefs: z.array(z.string().trim().min(1).max(32)).max(100),
-  }).strict()).max(24),
-  reportSummary: z.object({
-    hotTopics: z.array(z.string().trim().min(1).max(160)).max(16),
-    resolvedHighlights: z.array(z.string().trim().min(1).max(300)).max(24),
-  }).strict(),
-}).strict();
-
-export type GapTriageOutput = z.infer<typeof gapTriageOutputSchema>;
-export type GroupDistillOutput = z.infer<typeof groupDistillOutputSchema>;
+export type { DreamExistingSource, GapTriageOutput, GroupDistillOutput };
 
 export interface DreamModel {
-  triageGaps(input: { group: string; gaps: readonly RedactedGapForDream[] }, signal?: AbortSignal): Promise<GapTriageOutput>;
-  distillGroupChat(input: { group: string; date: string; messages: readonly RedactedMessageForDream[] }, signal?: AbortSignal): Promise<GroupDistillOutput>;
+  triageGaps(input: { group: string; gaps: readonly RedactedGapForDream[]; existingSources?: readonly DreamExistingSource[] }, signal?: AbortSignal): Promise<GapTriageOutput>;
+  distillGroupChat(input: { group: string; date: string; messages: readonly RedactedMessageForDream[]; existingSources?: readonly DreamExistingSource[] }, signal?: AbortSignal): Promise<GroupDistillOutput>;
 }
 
 export interface DreamModelConfig {
@@ -79,16 +37,18 @@ export function configuredDreamModelConfig(env: NodeJS.ProcessEnv): DreamModelCo
 }
 
 const GAP_TRIAGE_SYSTEM = [
-  '你是离线知识运营分析器。输入是已匿名化、脱敏后的 QQ 群问答盲区记录。',
+  '你是离线知识运营分析器。输入是已匿名化、脱敏后的 QQ 群问答盲区记录，以及可选的已验证知识源目录 existingSources（含 sourceId、title、visibility、sourceType）。',
   '请过滤闲聊或无意义噪声（放入 ignoredGapIds），对其余记录按主题聚类并分流：',
-  '1. 若属于资料库缺失导致的 unknown 或 web-only-fallback，放入 fillKb，给出简洁的 Markdown 待补文档草稿；',
+  '1. 若属于资料库缺失导致的 unknown 或 web-only-fallback，放入 fillKb，给出简洁的 Markdown 待补文档草稿；若该草稿用于补充或更新 existingSources 中的既有 Wiki/FAQ 主题，请设置精确的 targetSourceId 与 mergeMode（append 追加新小节，或 replace 完整替换）。',
   '2. 若属于回答质量不佳、引用失败、检索召回失败或连续追问，放入 promoteEval，生成可用于回归测试的条目（rubric[].id 与 failureTags 仅用小写字母、数字和连字符）。',
+  '3. 若盲区问题实际已由 existingSources 中的某个已验证知识源覆盖，只是因为别名、同义词或 FAQ 口语问法不同而未能召回，请勿在 fillKb 中重复建档，而是放入 enrichTags，填写真实存在的 sourceId、sourceTitle、简洁的 tags 关键词与常见 faqQueries 问法。',
   '严禁还原个人身份、真实 QQ 号、凭据或本机路径。',
 ].join('\n');
 
 const GROUP_DISTILL_SYSTEM = [
-  '你是离线群知识沉淀分析器。输入是已匿名化、脱敏后的 QQ 群文本消息序列（含 replyToRef 关联）。',
+  '你是离线群知识沉淀分析器。输入是已匿名化、脱敏后的 QQ 群文本消息序列（含 replyToRef 关联），以及可选的已验证知识源目录 existingSources（含 sourceId、title、visibility、sourceType）。',
   '请识别其中有价值的问答与排障结论（尤其基于回复链条解决的问题），过滤纯寒暄，输出结构化 Q&A 草稿 distillations 与日报摘要 reportSummary。',
+  '若某条沉淀草稿用于补充或更新 existingSources 中的既有 Wiki/FAQ 主题，请设置精确的 targetSourceId 与 mergeMode（append 追加新小节，或 replace 完整替换）。',
   '保持引用匿名称呼（如 User_A），严禁输出任何真实账号、邮箱、密钥或本机路径。',
 ].join('\n');
 
@@ -144,11 +104,11 @@ export class OpenAIDreamModel implements DreamModel {
     }
   }
 
-  async triageGaps(input: { group: string; gaps: readonly RedactedGapForDream[] }, signal?: AbortSignal): Promise<GapTriageOutput> {
+  async triageGaps(input: { group: string; gaps: readonly RedactedGapForDream[]; existingSources?: readonly DreamExistingSource[] }, signal?: AbortSignal): Promise<GapTriageOutput> {
     return this.runStructured(GAP_TRIAGE_SYSTEM, JSON.stringify(input), gapTriageOutputSchema, signal);
   }
 
-  async distillGroupChat(input: { group: string; date: string; messages: readonly RedactedMessageForDream[] }, signal?: AbortSignal): Promise<GroupDistillOutput> {
+  async distillGroupChat(input: { group: string; date: string; messages: readonly RedactedMessageForDream[]; existingSources?: readonly DreamExistingSource[] }, signal?: AbortSignal): Promise<GroupDistillOutput> {
     return this.runStructured(GROUP_DISTILL_SYSTEM, JSON.stringify(input), groupDistillOutputSchema, signal);
   }
 }
@@ -203,6 +163,7 @@ export class DemoDreamModel implements DreamModel {
     return {
       fillKb,
       promoteEval,
+      enrichTags: [],
       ignoredGapIds: [],
       hotGapTopics: [...new Set(hotGapTopics)].slice(0, 16),
     };

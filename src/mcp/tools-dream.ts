@@ -7,7 +7,7 @@ import { resolveMcpGroup, type QqbotMcpConfig } from './config.ts';
 import { type QqbotMcpDeps, runToolSafely, withReadonlyDreamStores, withWritableDreamStores } from './shared.ts';
 
 const dreamStatusEnum = z.enum(['pending', 'approved', 'rejected']);
-const dreamKindEnum = z.enum(['gap-fill-kb', 'gap-promote-eval', 'group-distill']);
+const dreamKindEnum = z.enum(['gap-fill-kb', 'gap-promote-eval', 'group-distill', 'source-tag-enrich']);
 const visibilityEnum = z.enum(['private', 'public']);
 const groupParam = z.string().trim().min(1).max(64).optional().describe('Optional target QQ group ID or configured alias (defaults to primary bound group; must be inside the configured MCP whitelist).');
 

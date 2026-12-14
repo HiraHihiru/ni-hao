@@ -14,7 +14,7 @@ const blockSchema = z.object({ json: z.string().max(PROMPT_REQUEST_CHARS).refine
   catch { return false; }
 }), checkpoint: z.boolean() }).strict();
 const promptEpochSchema = z.object({
-  format: z.string().max(200), revision: z.number().int().nonnegative(), rounds: z.number().int().min(1).max(EPOCH_MAX_ROUNDS),
+  format: z.string().max(200), revision: z.number().int().nonnegative(), groupRevision: z.number().int().nonnegative().optional(), rounds: z.number().int().min(1).max(EPOCH_MAX_ROUNDS),
   history: z.string().regex(/^[a-f0-9]{64}$/), blocks: z.array(blockSchema).max(128),
 }).strict().refine(value => value.blocks.filter(block => block.checkpoint).length <= 3);
 export type PromptBlock = z.infer<typeof blockSchema>;

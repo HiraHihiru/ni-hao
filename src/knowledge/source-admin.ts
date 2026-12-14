@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { GroupScope } from '../agent/domain.ts';
-import type { SourceStatus, SourceType, SourceVisibility } from '../boundary/access.ts';
-import { assertPublicSourceSafe, sanitizeCatalogTitle } from './source-policy.ts';
+import type { ChannelClearance, SourceStatus, SourceType, SourceVisibility } from '../boundary/access.ts';
+import { assertPublicSourceSafe, sanitizeCatalogTitle, sourceVisibilityFilter } from './source-policy.ts';
+import { extractHeading, replaceSourceChunks } from './chunk-fts.ts';
+import { SEARCH_BUDGET } from './search-budget.ts';
+import type { DocumentSection } from './document-reader.ts';
 import { chunks } from './store-helpers.ts';
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -168,9 +171,7 @@ export function updateGroupSourceContent(
   const apply = () => {
     db.prepare('UPDATE sources SET revision=?,title=?,status=?,visibility=? WHERE id=? AND scope=?')
       .run(revision, nextTitle, update.status, nextVisibility, sourceId, group);
-    db.prepare('DELETE FROM chunks WHERE source_id=?').run(sourceId);
-    const insert = db.prepare('INSERT INTO chunks(id,source_id,text,locator) VALUES(?,?,?,?)');
-    parts.forEach((part, index) => insert.run(`${sourceId}:${revision.slice(0, 8)}:${index}`, sourceId, part.text, part.locator));
+    replaceSourceChunks(db, sourceId, revision, nextTitle, parts);
   };
   if (db.isTransaction) apply();
   else {
@@ -178,4 +179,143 @@ export function updateGroupSourceContent(
     try { apply(); db.exec('COMMIT'); } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
   return { updated: true, title: nextTitle, visibility: nextVisibility, status: update.status, chunks: parts.length, origin: meta.origin };
+}
+
+function reconstructMarkdownWithSections(
+  chunkRows: readonly Record<string, unknown>[],
+): { text: string; sections: DocumentSection[] } {
+  const parts: string[] = [];
+  const sections: DocumentSection[] = [];
+  let offset = 0;
+  let lastHeading: string | undefined;
+  for (const row of chunkRows) {
+    const heading = extractHeading(String(row.locator));
+    const chunkText = String(row.text);
+    const prefix = parts.length > 0 ? '\n\n' : '';
+    offset += prefix.length;
+    if (heading && heading !== lastHeading) {
+      lastHeading = heading;
+      sections.push({ title: heading, offset });
+      const header = chunkText.startsWith('# ') ? '' : `# ${heading}\n\n`;
+      parts.push(`${prefix}${header}${chunkText}`);
+      offset += header.length + chunkText.length;
+    } else {
+      parts.push(`${prefix}${chunkText}`);
+      offset += chunkText.length;
+    }
+  }
+  return { text: parts.join(''), sections };
+}
+
+export function listSourceChunks(
+  db: DatabaseSync,
+  group: GroupScope,
+  sourceId: string,
+): Array<{ chunkId: string; heading: string; text: string; locator: string }> {
+  if (!db.prepare('SELECT 1 FROM sources WHERE id=? AND scope=?').get(sourceId, group)) return [];
+  const rows = db.prepare('SELECT id, text, locator FROM chunks WHERE source_id=? ORDER BY rowid').all(sourceId);
+  return rows.map(row => {
+    const locator = String(row.locator);
+    return { chunkId: String(row.id), heading: extractHeading(locator), text: String(row.text), locator };
+  });
+}
+
+export function readSourceFullMarkdown(
+  db: DatabaseSync,
+  group: GroupScope,
+  sourceId: string,
+): { sourceId: string; title: string; visibility: SourceVisibility; status: SourceStatus; text: string } | undefined {
+  const cols = sourceCols(db);
+  const row = db.prepare(`SELECT ${selectCols(cols)} FROM sources WHERE id=? AND scope=?`).get(sourceId, group);
+  if (!row) return undefined;
+  const chunkRows = db.prepare('SELECT text, locator FROM chunks WHERE source_id=? ORDER BY rowid').all(sourceId);
+  const meta = decodeRowMeta(row);
+  return {
+    sourceId: String(row.id),
+    title: sanitizeCatalogTitle(String(row.title)),
+    visibility: meta.visibility,
+    status: meta.status,
+    text: reconstructMarkdownWithSections(chunkRows).text,
+  };
+}
+
+export function resolveReadableLocalSource(
+  db: DatabaseSync,
+  group: GroupScope,
+  query: string,
+  clearance: ChannelClearance,
+): { kind: 'found'; sourceId: string; title: string } | { kind: 'ambiguous'; candidates: string[] } | { kind: 'not-found' } {
+  const trimmed = query.trim();
+  if (!trimmed) return { kind: 'not-found' };
+  const { clause } = sourceVisibilityFilter(db, clearance);
+  const rows = db.prepare(`SELECT id, title FROM sources WHERE scope=?${clause} ORDER BY title ASC, id ASC`).all(group);
+  const byId = rows.find(row => String(row.id) === trimmed);
+  if (byId) return { kind: 'found', sourceId: String(byId.id), title: sanitizeCatalogTitle(String(byId.title)) };
+
+  const qLower = trimmed.toLowerCase();
+  const exactMatches = rows.filter(row => {
+    const raw = String(row.title).trim().toLowerCase();
+    const sanitized = sanitizeCatalogTitle(String(row.title)).trim().toLowerCase();
+    return raw === qLower || sanitized === qLower;
+  });
+  if (exactMatches.length === 1) {
+    return { kind: 'found', sourceId: String(exactMatches[0]!.id), title: sanitizeCatalogTitle(String(exactMatches[0]!.title)) };
+  }
+  if (exactMatches.length > 1) {
+    return { kind: 'ambiguous', candidates: exactMatches.slice(0, 5).map(row => sanitizeCatalogTitle(String(row.title))) };
+  }
+
+  const subMatches = rows.filter(row => {
+    const raw = String(row.title).toLowerCase();
+    const sanitized = sanitizeCatalogTitle(String(row.title)).toLowerCase();
+    return raw.includes(qLower) || sanitized.includes(qLower);
+  });
+  if (subMatches.length === 1) {
+    return { kind: 'found', sourceId: String(subMatches[0]!.id), title: sanitizeCatalogTitle(String(subMatches[0]!.title)) };
+  }
+  if (subMatches.length > 1) {
+    return { kind: 'ambiguous', candidates: subMatches.slice(0, 5).map(row => sanitizeCatalogTitle(String(row.title))) };
+  }
+  return { kind: 'not-found' };
+}
+
+export function readLocalSourceDocument(
+  db: DatabaseSync,
+  group: GroupScope,
+  sourceId: string,
+  clearance: ChannelClearance,
+): {
+  sourceId: string;
+  title: string;
+  kind: 'local' | 'web';
+  visibility: SourceVisibility;
+  url: string | null;
+  origin: string | null;
+  text: string;
+  sections: DocumentSection[];
+  totalChars: number;
+  truncated: boolean;
+} | undefined {
+  const cols = sourceCols(db);
+  const { clause } = sourceVisibilityFilter(db, clearance);
+  const row = db.prepare(`SELECT ${selectCols(cols)} FROM sources WHERE id=? AND scope=?${clause}`).get(sourceId, group);
+  if (!row) return undefined;
+  const chunkRows = db.prepare('SELECT text, locator FROM chunks WHERE source_id=? ORDER BY rowid').all(sourceId);
+  const { text: fullText, sections } = reconstructMarkdownWithSections(chunkRows);
+  const totalChars = fullText.length;
+  const truncated = totalChars > SEARCH_BUDGET.documentMaxChars;
+  const text = truncated ? fullText.slice(0, SEARCH_BUDGET.documentMaxChars) : fullText;
+  const meta = decodeRowMeta(row);
+  return {
+    sourceId: String(row.id),
+    title: sanitizeCatalogTitle(String(row.title)),
+    kind: meta.kind,
+    visibility: meta.visibility,
+    url: meta.url,
+    origin: meta.origin,
+    text,
+    sections: sections.filter(section => section.offset < text.length),
+    totalChars,
+    truncated,
+  };
 }

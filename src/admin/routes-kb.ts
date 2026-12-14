@@ -1,23 +1,21 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
 import { parseGroupFileBytes } from '../knowledge/file-parser.ts';
+import {
+  tagImportedSourceChunks, type ImportTagGenerator, type ImportTaggingOutcome,
+} from '../knowledge/import-tagging.ts';
 import { importLinkUrls, importMarkdownContent, importQaRecords } from '../knowledge/importer.ts';
 import { importNotionSnapshotObject } from '../knowledge/notion-snapshot.ts';
+import type { GroupScope } from '../agent/domain.ts';
+import type { SourceVisibility } from '../boundary/access.ts';
+import type { DreamModelConfig } from '../ops/dream-model.ts';
 import { resolveMcpGroup, type QqbotMcpConfig } from '../mcp/config.ts';
-import {
-  type QqbotMcpDeps,
-  withReadonlyKnowledgeStore,
-  withWritableKnowledgeStore,
-} from '../mcp/shared.ts';
+import { type QqbotMcpDeps, withReadonlyKnowledgeStore, withWritableKnowledgeStore } from '../mcp/shared.ts';
 import type { QqbotAdminConfig } from './config.ts';
-import {
-  decodeRouteParam,
-  HttpError,
-  parseOptionalIntParam,
-  readJsonBody,
-  sendOk,
-} from './http-utils.ts';
+import { resolveDreamModelSelection } from './dream-runtime.ts';
+import { decodeRouteParam, HttpError, parseOptionalIntParam, readJsonBody, sendOk } from './http-utils.ts';
 import { requireReadyConfig, type MutableAdminState } from './routes-settings.ts';
+import { createWindowsDpapiCipher, type SecretCipher } from './secret-store.ts';
 
 const MAX_IMPORT_BODY_BYTES = 24 * 1024 * 1024;
 const visibilityEnum = z.enum(['private', 'public']);
@@ -76,6 +74,7 @@ const importSchema = z.object({
   fileName: z.string().trim().min(1).max(200).optional(),
   contentBase64: z.string().min(1).max(24_000_000).optional(),
   visibility: visibilityEnum.optional(),
+  aiTagging: z.boolean().optional(),
 }).strict();
 
 type ReadyAdminConfig = QqbotAdminConfig & QqbotMcpConfig;
@@ -88,22 +87,34 @@ function resolveGroup(config: ReadyAdminConfig, requested?: string) {
   }
 }
 
+interface ImportTagTarget {
+  readonly sourceId: string;
+  readonly title: string;
+}
+
+interface ExecutedImport {
+  readonly targetGroup: GroupScope;
+  readonly response: Record<string, unknown>;
+  readonly tagTargets: readonly ImportTagTarget[];
+}
+
 async function executeImport(
   config: ReadyAdminConfig,
   deps: QqbotMcpDeps,
   input: z.infer<typeof importSchema>,
-) {
+): Promise<ExecutedImport> {
   const targetGroup = resolveGroup(config, input.group);
   if (input.format === 'urls') {
     if (!input.urls?.length) throw new HttpError(400, 'VALIDATION_ERROR', 'urls is required');
-    return withWritableKnowledgeStore(config.database, store =>
+    const response = await withWritableKnowledgeStore(config.database, store =>
       importLinkUrls(store, targetGroup, input.urls!, deps.fetcher));
+    return { targetGroup, response, tagTargets: [] };
   }
   if (input.format === 'markdown') {
     if (!input.key || !input.title || !input.markdown) {
       throw new HttpError(400, 'VALIDATION_ERROR', 'key, title, and markdown are required');
     }
-    return withWritableKnowledgeStore(config.database, store =>
+    const response = await withWritableKnowledgeStore(config.database, store =>
       importMarkdownContent(store, targetGroup, {
         key: input.key!,
         title: input.title!,
@@ -111,18 +122,20 @@ async function executeImport(
         visibility: input.visibility,
         origin: input.origin,
       }));
+    return { targetGroup, response, tagTargets: [{ sourceId: response.sourceId, title: input.title }] };
   }
   if (input.format === 'qa') {
     if (!input.key || !input.title || !input.records?.length) {
       throw new HttpError(400, 'VALIDATION_ERROR', 'key, title, and records are required');
     }
-    return withWritableKnowledgeStore(config.database, store =>
+    const response = await withWritableKnowledgeStore(config.database, store =>
       importQaRecords(store, targetGroup, {
         key: input.key!,
         title: input.title!,
         records: input.records,
         visibility: input.visibility,
       }));
+    return { targetGroup, response, tagTargets: [] };
   }
   if (input.format === 'file') {
     if (!input.fileName || !input.contentBase64) {
@@ -133,10 +146,11 @@ async function executeImport(
     if (!parsed.ok) {
       throw new HttpError(400, parsed.code.toUpperCase(), parsed.message);
     }
-    return withWritableKnowledgeStore(config.database, store => ({
+    const title = input.title ?? parsed.document.title;
+    const response = await withWritableKnowledgeStore(config.database, store => ({
       ...importMarkdownContent(store, targetGroup, {
         key: input.key ?? `file:${input.fileName!}`,
-        title: input.title ?? parsed.document.title,
+        title,
         markdown: parsed.document.text,
         visibility: input.visibility,
         origin: input.origin ?? input.fileName,
@@ -145,18 +159,81 @@ async function executeImport(
       truncated: parsed.document.truncated,
       totalExtractedChars: parsed.document.totalExtractedChars,
     }));
+    return { targetGroup, response, tagTargets: [{ sourceId: response.sourceId, title }] };
   }
   if (!input.pages?.length) {
     throw new HttpError(400, 'VALIDATION_ERROR', 'pages is required');
   }
   const fetchedAt = input.fetchedAt ?? new Date((deps.now ?? Date.now)()).toISOString();
-  return withWritableKnowledgeStore(config.database, store =>
+  const titleByPageId = new Map(input.pages.map(page => [page.id.replace(/-/g, '').toLowerCase(), page.title]));
+  const response = await withWritableKnowledgeStore(config.database, store =>
     importNotionSnapshotObject(
       store,
       targetGroup,
       { version: 1, fetchedAt, pages: input.pages! },
       { visibility: input.visibility },
     ));
+  const tagTargets = response.pages
+    .filter(page => page.kind === 'imported' || page.kind === 'updated')
+    .map(page => ({
+      sourceId: page.sourceId,
+      title: titleByPageId.get(page.pageId) ?? page.sourceId,
+    }));
+  return { targetGroup, response: response as unknown as Record<string, unknown>, tagTargets };
+}
+
+async function maybeApplyImportTagging(params: {
+  readonly config: ReadyAdminConfig;
+  readonly deps: QqbotMcpDeps;
+  readonly cipher: SecretCipher;
+  readonly tagGenerator?: ImportTagGenerator;
+  readonly group: GroupScope;
+  readonly visibility: SourceVisibility;
+  readonly targets: readonly ImportTagTarget[];
+}): Promise<ImportTaggingOutcome> {
+  const { config, deps, cipher, tagGenerator, group, visibility, targets } = params;
+  if (!targets.length) {
+    return { status: 'skipped', taggedChunks: 0, reason: 'no-updated-sources' };
+  }
+  let modelConfig: DreamModelConfig | undefined;
+  if (!tagGenerator) {
+    const selection = await resolveDreamModelSelection(config, deps.env ?? process.env, cipher);
+    if (!selection.ok) {
+      return { status: 'skipped', taggedChunks: 0, reason: 'model-not-configured' };
+    }
+    modelConfig = selection.modelConfig;
+  }
+  try {
+    return await withWritableKnowledgeStore(config.database, async store => {
+      let taggedChunks = 0;
+      let lastOutcome: ImportTaggingOutcome = { status: 'skipped', taggedChunks: 0, reason: 'no-updated-sources' };
+      for (const target of targets) {
+        const outcome = await tagImportedSourceChunks({
+          store,
+          group,
+          sourceId: target.sourceId,
+          title: target.title,
+          visibility,
+          modelConfig,
+          tagGenerator,
+        });
+        taggedChunks += outcome.taggedChunks;
+        lastOutcome = outcome;
+      }
+      if (targets.length === 1) return lastOutcome;
+      return {
+        status: taggedChunks > 0 ? 'ok' : lastOutcome.status,
+        taggedChunks,
+        ...(taggedChunks === 0 && lastOutcome.reason ? { reason: lastOutcome.reason } : {}),
+      };
+    });
+  } catch (error) {
+    return {
+      status: 'failed',
+      taggedChunks: 0,
+      reason: error instanceof Error ? error.message : 'tagging-failed',
+    };
+  }
 }
 
 function handleListSources(state: MutableAdminState, url: URL, res: ServerResponse): void {
@@ -192,7 +269,12 @@ function handleGetSource(state: MutableAdminState, rawId: string, url: URL, res:
   sendOk(res, { group: targetGroup, ...source });
 }
 
-export function createKbRouter(state: MutableAdminState, deps: QqbotMcpDeps) {
+export function createKbRouter(
+  state: MutableAdminState,
+  deps: QqbotMcpDeps,
+  options: { cipher?: SecretCipher; tagGenerator?: ImportTagGenerator } = {},
+) {
+  const cipher = options.cipher ?? createWindowsDpapiCipher();
   async function handlePatchStatus(rawId: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
     const config = requireReadyConfig(state);
     if (config.readonly) {
@@ -242,8 +324,21 @@ export function createKbRouter(state: MutableAdminState, deps: QqbotMcpDeps) {
       throw new HttpError(403, 'READONLY', 'Admin server is running in readonly mode');
     }
     const body = importSchema.parse(await readJsonBody(req, MAX_IMPORT_BODY_BYTES));
-    const result = await executeImport(config, deps, body);
-    sendOk(res, result);
+    const executed = await executeImport(config, deps, body);
+    if (body.aiTagging === true) {
+      const tagging = await maybeApplyImportTagging({
+        config,
+        deps,
+        cipher,
+        tagGenerator: options.tagGenerator,
+        group: executed.targetGroup,
+        visibility: body.visibility ?? 'private',
+        targets: executed.tagTargets,
+      });
+      sendOk(res, { ...executed.response, tagging });
+      return;
+    }
+    sendOk(res, executed.response);
   }
 
   return async function routeKb(

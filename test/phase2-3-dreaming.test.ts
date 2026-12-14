@@ -526,21 +526,22 @@ test('runDream incremental cursor processes batches across >2 messages, skips dr
   assert.deepEqual(seenBatches[4], ['增量消息 1', '增量消息 2']);
 });
 
+const sseJsonResponse = (payload: unknown) => {
+  const text = JSON.stringify(payload);
+  const events = [
+    { type: 'response.created', response: { id: 'resp_1', created_at: 0, model: 'gpt-6.1-sol', status: 'in_progress', output: [] } },
+    { type: 'response.output_item.added', output_index: 0, item: { id: 'msg_1', type: 'message', role: 'assistant', status: 'in_progress', content: [] } },
+    { type: 'response.output_text.delta', item_id: 'msg_1', output_index: 0, content_index: 0, delta: text },
+    { type: 'response.output_text.done', item_id: 'msg_1', output_index: 0, content_index: 0, text },
+    { type: 'response.output_item.done', output_index: 0, item: { id: 'msg_1', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text }] } },
+    { type: 'response.completed', response: { id: 'resp_1', created_at: 0, model: 'gpt-6.1-sol', status: 'completed', output: [{ id: 'msg_1', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text }] }], usage: { input_tokens: 10, output_tokens: 20, total_tokens: 30 } } },
+  ];
+  const body = events.map(ev => `event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`).join('');
+  return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+};
+
 test('OpenAIDreamModel uses streaming Responses API with store=false and non-strict JSON schema', async () => {
   const seenRequests: Array<{ url: string; body: Record<string, unknown> }> = [];
-  const sseJsonResponse = (payload: unknown) => {
-    const text = JSON.stringify(payload);
-    const events = [
-      { type: 'response.created', response: { id: 'resp_1', created_at: 0, model: 'gpt-6.1-sol', status: 'in_progress', output: [] } },
-      { type: 'response.output_item.added', output_index: 0, item: { id: 'msg_1', type: 'message', role: 'assistant', status: 'in_progress', content: [] } },
-      { type: 'response.output_text.delta', item_id: 'msg_1', output_index: 0, content_index: 0, delta: text },
-      { type: 'response.output_text.done', item_id: 'msg_1', output_index: 0, content_index: 0, text },
-      { type: 'response.output_item.done', output_index: 0, item: { id: 'msg_1', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text }] } },
-      { type: 'response.completed', response: { id: 'resp_1', created_at: 0, model: 'gpt-6.1-sol', status: 'completed', output: [{ id: 'msg_1', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text }] }], usage: { input_tokens: 10, output_tokens: 20, total_tokens: 30 } } },
-    ];
-    const body = events.map(ev => `event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`).join('');
-    return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
-  };
 
   let callIndex = 0;
   const payloads = [
@@ -676,4 +677,277 @@ test('readonly DreamStore opening a DB without report_markdown returns empty lis
 
   assert.deepEqual(roDream.listRuns(group, { withReportOnly: true }), []);
   assert.equal(roDream.lastRun(group), undefined);
+});
+
+test('P1 Entry A & P2.1: Dreaming generates source-tag-enrich and Wiki merge items, and dream-review applies or rejects them safely', async t => {
+  const { store, dreamStore } = fixture(t);
+  const { sourceId: guideId } = store.importSource(group, {
+    key: 'travel-policy',
+    title: '差旅与住宿规范',
+    kind: 'local',
+    visibility: 'private',
+    status: 'verified',
+    text: '# 住宿标准\n\n一线城市每晚 500 元。',
+  });
+  const { sourceId: wikiId } = store.importSource(group, {
+    key: 'faq-wiki',
+    title: '群内常见问题索引',
+    kind: 'local',
+    visibility: 'private',
+    status: 'verified',
+    text: '# VPN 排查\n\n错误 720 请重置虚拟网卡。',
+  });
+  const otherGroup = groupScope('102');
+  const { sourceId: foreignId } = store.importSource(otherGroup, {
+    key: 'foreign-doc',
+    title: '他群文档',
+    kind: 'local',
+    text: '# 他群\n\n不应被跨群合并。',
+  });
+
+  store.gaps.record({
+    group,
+    messageKey: '42:101:950',
+    messageId: '950',
+    senderId: '7',
+    signal: 'unknown',
+    question: '报销上限是多少？',
+    replyExcerpt: '未找到',
+    localQueries: ['报销上限'],
+    toolsUsed: ['local-search'],
+    evidenceCount: 0,
+  }, baseNow - 30_000);
+
+  let seenExistingIds: string[] = [];
+  const model: DreamModel = {
+    async triageGaps(input) {
+      seenExistingIds = (input.existingSources ?? []).map(s => s.sourceId);
+      return {
+        fillKb: [
+          {
+            topic: 'wiki-append-ssl',
+            summary: '补充 SSL 握手失败排查',
+            suggestedTitle: '群内常见问题索引',
+            targetSourceId: wikiId,
+            mergeMode: 'append',
+            draftMarkdown: '## SSL 握手失败\n\n检查系统时间与代理设置。',
+            gapIds: [],
+          },
+          {
+            topic: 'foreign-target-ignored',
+            summary: '非法跨群目标应被降级忽略',
+            suggestedTitle: '独立新文档',
+            targetSourceId: foreignId,
+            mergeMode: 'replace',
+            draftMarkdown: '# 独立新文档\n\n跨群目标已忽略。',
+            gapIds: [],
+          },
+        ],
+        promoteEval: [],
+        enrichTags: [
+          {
+            topic: 'travel-reimbursement-alias',
+            summary: '为差旅规范补充报销上限别名',
+            sourceId: guideId,
+            sourceTitle: '差旅与住宿规范',
+            targetHeading: '住宿标准',
+            tags: ['报销上限', '差旅费额度'],
+            faqQueries: ['出差报销最多多少钱'],
+            gapIds: [1],
+          },
+          {
+            topic: 'foreign-enrich-ignored',
+            summary: '跨群 sourceId 应被跳过',
+            sourceId: foreignId,
+            sourceTitle: '他群文档',
+            tags: ['非法标签'],
+            gapIds: [],
+          },
+        ],
+        ignoredGapIds: [],
+        hotGapTopics: ['报销上限'],
+      };
+    },
+    async distillGroupChat() {
+      return {
+        distillations: [{
+          topic: 'wiki-replace-or-append',
+          title: '群内常见问题索引',
+          summary: '补充构建缓存清理条目',
+          targetSourceId: wikiId,
+          mergeMode: 'append',
+          qaPairs: [{ question: '构建缓存怎么清理？', answer: '执行 clean-cache。' }],
+          draftMarkdown: '## 构建缓存清理\n\n执行 clean-cache 脚本。',
+          messageRefs: [],
+        }],
+        reportSummary: { hotTopics: [], resolvedHighlights: [] },
+      };
+    },
+  };
+
+  store.groupMessages.record({ group, messageId: 'm-w-1', senderId: '7', text: '构建缓存怎么清理？' }, baseNow - 10_000);
+  const report = await runDream({ store, dreamStore, model, group, dryRun: false, now: baseNow });
+  assert.equal(seenExistingIds.includes(guideId), true);
+  assert.equal(seenExistingIds.includes(wikiId), true);
+  assert.equal(report.createdItems.tagEnrich, 1);
+  assert.equal(report.createdItems.fillKb, 2);
+  assert.equal(report.createdItems.groupDistill, 1);
+
+  // Reject test on a separate source-tag-enrich item leaves source untouched
+  const enrichItem = listDreamItems(dreamStore, group, { kind: 'source-tag-enrich', status: 'pending' })[0]!;
+  assert.equal(store.retrieve(group, '出差报销最多多少钱', 4, 'private').length, 0);
+
+  const approvedEnrich = approveDreamItem({ store, dreamStore, group, itemId: enrichItem.id, reviewer: 'admin', now: baseNow + 1000 });
+  assert.equal(approvedEnrich.status, 'approved');
+  assert.equal(approvedEnrich.updatedChunks, 1);
+  const aliasHits = store.retrieve(group, '出差报销最多多少钱', 4, 'private');
+  assert.equal(aliasHits.length, 1);
+  assert.match(aliasHits[0]!.text, /一线城市每晚 500 元/);
+  assert.equal(aliasHits[0]!.text.includes('出差报销最多多少钱'), false);
+
+  // Approve both fillKb + groupDistill targeting wikiId (mergeMode=append)
+  const fillItems = listDreamItems(dreamStore, group, { kind: 'gap-fill-kb', status: 'pending' });
+  const wikiFill = fillItems.find(i => i.payload.kind === 'gap-fill-kb' && i.payload.targetSourceId === wikiId)!;
+  const mergedFill = approveDreamItem({ store, dreamStore, group, itemId: wikiFill.id, reviewer: 'admin', now: baseNow + 2000 });
+  assert.equal(mergedFill.mergedIntoSourceId, wikiId);
+
+  const distillItem = listDreamItems(dreamStore, group, { kind: 'group-distill', status: 'pending' })[0]!;
+  const mergedDistill = approveDreamItem({ store, dreamStore, group, itemId: distillItem.id, reviewer: 'admin', now: baseNow + 3000 });
+  assert.equal(mergedDistill.mergedIntoSourceId, wikiId);
+
+  const wikiText = store.readLocalSourceDocument(group, wikiId)!.text;
+  assert.match(wikiText, /错误 720/);
+  assert.match(wikiText, /SSL 握手失败/);
+  assert.match(wikiText, /构建缓存清理/);
+  assert.equal(store.retrieve(group, 'SSL 握手失败', 4, 'private').length, 1);
+  assert.equal(store.sourceCatalog(group, 'private').total, 2, 'merging into wikiId must not create extra fragmented sources');
+
+  // Foreign fillKb item was stripped of targetSourceId so rejecting it leaves foreign group untouched
+  const foreignFill = fillItems.find(i => i.id !== wikiFill.id)!;
+  assert.equal(foreignFill.payload.kind === 'gap-fill-kb' ? foreignFill.payload.targetSourceId : 'unexpected', undefined);
+  assert.equal(rejectDreamItem({ store, dreamStore, group, itemId: foreignFill.id }).status, 'rejected');
+  assert.match(store.readSource(otherGroup, foreignId)!.text, /不应被跨群合并/);
+});
+
+test('OpenAIDreamModel normalizes null optional fields from non-strict JSON responses and persists cleanly', async t => {
+  const { store, dreamStore } = fixture(t);
+  const { sourceId: guideId } = store.importSource(group, {
+    key: 'nullish-guide',
+    title: '环境检查清单',
+    kind: 'local',
+    visibility: 'private',
+    status: 'verified',
+    text: '# 端口说明\n\n默认监听 4311。',
+  });
+  store.gaps.record({
+    group,
+    messageKey: '42:101:960',
+    messageId: '960',
+    senderId: '7',
+    signal: 'unknown',
+    question: '控制台默认端口是多少？',
+    replyExcerpt: '未查到',
+    localQueries: ['默认端口'],
+    toolsUsed: ['local-search'],
+    evidenceCount: 0,
+  }, baseNow - 20_000);
+  store.groupMessages.record({ group, messageId: 'm-null-1', senderId: '7', text: '控制台默认端口是 4311' }, baseNow - 10_000);
+
+  let callIndex = 0;
+  const payloads = [
+    {
+      fillKb: [
+        {
+          topic: '新文档不合并',
+          summary: '独立新增文档时可选字段返回 null',
+          suggestedTitle: '独立排障文档',
+          targetSourceId: null,
+          mergeMode: null,
+          draftMarkdown: '# 独立排障文档\n\n检查日志目录。',
+          gapIds: [1],
+        },
+        {
+          topic: '空白目标归一',
+          summary: '空白字符串也应归一化为 undefined',
+          suggestedTitle: '空白目标文档',
+          targetSourceId: '   ',
+          mergeMode: null,
+          draftMarkdown: '# 空白目标文档\n\n步骤说明。',
+          gapIds: [],
+        },
+      ],
+      promoteEval: [
+        {
+          topic: '端口询问评测',
+          category: 'local',
+          question: '控制台默认端口是多少？',
+          context: '群内已导入环境检查清单。',
+          observedAnswer: null,
+          expectedBehavior: '回答 4311 并附带来源。',
+          attribution: 'retrieval',
+          failureTags: ['port-lookup'],
+          rubric: [{ id: 'cite-port', criterion: '准确说明默认端口 4311', severity: 'critical' }],
+          gapIds: [1],
+        },
+      ],
+      enrichTags: [
+        {
+          topic: '端口别名补充',
+          summary: '补充常用问法，targetHeading 与 faqQueries 为 null',
+          sourceId: guideId,
+          sourceTitle: '环境检查清单',
+          targetHeading: null,
+          tags: ['Web端口', '4311'],
+          faqQueries: null,
+          gapIds: [1],
+        },
+      ],
+      ignoredGapIds: [],
+      hotGapTopics: ['控制台默认端口'],
+    },
+    {
+      distillations: [
+        {
+          topic: '群聊端口总结',
+          title: '群聊常见端口约定',
+          summary: '汇总群聊确认的默认端口',
+          targetSourceId: null,
+          mergeMode: null,
+          qaPairs: [{ question: '控制台默认端口是多少？', answer: '4311' }],
+          draftMarkdown: '# 群聊常见端口约定\n\n控制台默认端口为 4311。',
+          messageRefs: ['M1'],
+        },
+      ],
+      reportSummary: { hotTopics: ['控制台默认端口'], resolvedHighlights: ['默认端口 4311'] },
+    },
+  ];
+
+  const model = new OpenAIDreamModel(
+    { apiKey: 'sk-test-dream', model: 'gpt-6.1-sol', baseUrl: 'https://example.invalid' },
+    async () => sseJsonResponse(payloads[callIndex++]!),
+  );
+
+  const report = await runDream({ store, dreamStore, model, group, dryRun: false, now: baseNow });
+  assert.equal(report.createdItems.fillKb, 2);
+  assert.equal(report.createdItems.promoteEval, 1);
+  assert.equal(report.createdItems.tagEnrich, 1);
+  assert.equal(report.createdItems.groupDistill, 1);
+
+  const fills = listDreamItems(dreamStore, group, { kind: 'gap-fill-kb', status: 'pending' });
+  assert.equal(fills.length, 2);
+  for (const item of fills) {
+    assert.equal(item.payload.kind === 'gap-fill-kb' ? item.payload.targetSourceId : 'unexpected', undefined);
+    assert.equal(item.payload.kind === 'gap-fill-kb' ? item.payload.mergeMode : 'unexpected', undefined);
+  }
+
+  const evalItem = listDreamItems(dreamStore, group, { kind: 'gap-promote-eval', status: 'pending' })[0]!;
+  assert.equal(evalItem.payload.kind === 'gap-promote-eval' ? evalItem.payload.observedAnswer : 'unexpected', undefined);
+
+  const tagItem = listDreamItems(dreamStore, group, { kind: 'source-tag-enrich', status: 'pending' })[0]!;
+  assert.equal(tagItem.payload.kind === 'source-tag-enrich' ? tagItem.payload.targetHeading : 'unexpected', undefined);
+  assert.equal(tagItem.payload.kind === 'source-tag-enrich' ? tagItem.payload.faqQueries : 'unexpected', undefined);
+
+  const distillItem = listDreamItems(dreamStore, group, { kind: 'group-distill', status: 'pending' })[0]!;
+  assert.equal(distillItem.payload.kind === 'group-distill' ? distillItem.payload.targetSourceId : 'unexpected', undefined);
+  assert.equal(distillItem.payload.kind === 'group-distill' ? distillItem.payload.mergeMode : 'unexpected', undefined);
 });

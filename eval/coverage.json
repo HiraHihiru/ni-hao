@@ -107,7 +107,8 @@
         "cand-mt-02",
         "cand-mt-04",
         "cand-mt-07",
-        "cand-mt-08"
+        "cand-mt-08",
+        "cand-chat-01-current-time-direct"
       ],
       "holdoutV1": [
         "cand-mt-03",
@@ -135,7 +136,8 @@
       "devV1": [
         "cand-mt-05",
         "cand-pref-01-manage-lifecycle",
-        "cand-pref-02-no-false-preference-write"
+        "cand-pref-02-no-false-preference-write",
+        "cand-pref-03-howto-no-mutation"
       ],
       "holdoutV1": [
         "cand-mt-06"

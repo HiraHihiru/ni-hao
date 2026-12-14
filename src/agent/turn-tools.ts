@@ -12,6 +12,7 @@ import type { AgentToolAction, Evidence } from './domain.ts';
 import { renderCapabilities, renderPreferences, renderPublicInfo } from './task-context.ts';
 import { runReadGroupFile, runReadUrl, seedSupplementPages } from './turn-doc-tools.ts';
 import { runRecentGroupContext } from './turn-group-context.ts';
+import { runReadLocalSource } from './turn-local-source.ts';
 import { addEvidence, cancellable, createRepairHelper, describePublicQueryDenial, recordSuppressedFailure } from './turn-state.ts';
 import type { TurnState } from './turn-state.ts';
 
@@ -28,7 +29,7 @@ function runSelfInfo(state: TurnState, action: Extract<AgentToolAction, { kind: 
   const payload = action.topic === 'preferences'
     ? { topic: 'preferences', preferences: state.preferences.map(item => ({ id: item.id, text: item.text })), summary: renderPreferences(state.preferences) }
     : action.topic === 'capabilities'
-      ? { topic: 'capabilities', publicWebConfigured: Boolean(state.supplement), publicWebPolicy: state.toolPolicy.publicWeb, visionSupported: state.supportsVision, summary: renderCapabilities(Boolean(state.supplement), state.supportsVision) }
+      ? { topic: 'capabilities', publicWebConfigured: Boolean(state.supplement), publicWebPolicy: state.toolPolicy.publicWeb, visionSupported: state.supportsVision, summary: renderCapabilities(Boolean(state.supplement), state.supportsVision), usageHint: '若用户询问指令用法或如何操作，请直接依据 summary 用 reply_contextual(basis="self") 作答，不要调用偏好写入或删除工具。' }
       : { topic: 'runtime', configured: Boolean(state.self), ...(state.self ? { provider: state.self.provider, configuredModel: state.self.configuredModel, summary: renderPublicInfo(state.self) } : { summary: '当前会话没有可公开的模型配置。' }) };
   const serialized = JSON.stringify(payload);
   state.trustedSelfFacts.push(serialized);
@@ -248,6 +249,7 @@ async function runPublicSearch(state: TurnState, action: Extract<AgentToolAction
     ...evidenceIndexPrivateTexts(state.conversation.recentEvidence),
     ...state.recalledTopics.flatMap(topic => [topic.topic, topic.summary, ...topic.decisions]),
     ...state.groupFileTexts,
+    ...state.privateCatalogTitles,
   ];
   const sensitiveSources = [
     ...(state.replyContext?.text ? [state.replyContext.text] : []),
@@ -340,6 +342,7 @@ export async function executeToolAction(state: TurnState, action: AgentToolActio
     case 'read-url': return runReadUrl(state, action, focus);
     case 'read-group-file': return runReadGroupFile(state, action);
     case 'local-search': return runLocalSearch(state, action);
+    case 'read-local-source': return runReadLocalSource(state, action);
     case 'history-read': return runHistoryRead(state, action);
     case 'history-search': return runHistorySearch(state, action);
     case 'search': return runPublicSearch(state, action);

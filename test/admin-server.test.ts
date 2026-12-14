@@ -1477,4 +1477,223 @@ test('dream DPAPI key resolution, scheduled auto-run, cursor reset, Phoenix sett
   assert.equal(reportsJson.data.group, '101');
   assert.ok(reportsJson.data.count >= 1);
   assert.ok(reportsJson.data.items[0]!.reportMarkdown.includes('# 群日报'));
+
+  // Group Bot Preferences HTTP routes (GET/PUT /api/settings/group-preferences, validation, isolation, and readonly guard)
+  const gpInitial = await (await fetch(`${baseUrl}/api/settings/group-preferences?group=101`)).json() as {
+    ok: boolean;
+    data: { group: string; defaultPersona: string; hardPolicy: string; revision: number; limits: { defaultPersonaMaxChars: number; hardPolicyMaxChars: number } };
+  };
+  assert.equal(gpInitial.ok, true);
+  assert.equal(gpInitial.data.group, '101');
+  assert.equal(gpInitial.data.revision, 0);
+  assert.equal(gpInitial.data.limits.defaultPersonaMaxChars, 400);
+  assert.equal(gpInitial.data.limits.hardPolicyMaxChars, 300);
+
+  const gpSaveRes = await fetch(`${baseUrl}/api/settings/group-preferences`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      group: '101',
+      defaultPersona: '轻松技术交流群，回答先给结论。',
+      hardPolicy: '禁止角色扮演，不泄漏内部环境信息。',
+    }),
+  });
+  assert.equal(gpSaveRes.status, 200);
+  const gpSaved = await gpSaveRes.json() as {
+    ok: boolean;
+    data: { defaultPersona: string; hardPolicy: string; revision: number };
+  };
+  assert.equal(gpSaved.data.revision, 1);
+  assert.equal(gpSaved.data.defaultPersona, '轻松技术交流群，回答先给结论。');
+  assert.equal(gpSaved.data.hardPolicy, '禁止角色扮演，不泄漏内部环境信息。');
+
+  const gpUnconfiguredRes = await fetch(`${baseUrl}/api/settings/group-preferences?group=102`);
+  assert.equal(gpUnconfiguredRes.status, 400);
+  const gpUnconfiguredBody = await gpUnconfiguredRes.json() as { ok: boolean; code?: string };
+  assert.equal(gpUnconfiguredBody.ok, false);
+  assert.equal(gpUnconfiguredBody.code, 'INVALID_GROUP');
+
+  const gpMultiServer = await startTestServer(t, {
+    database: dbPath,
+    group,
+    groups: [group, groupScope('102')],
+    readonly: false,
+    host: '127.0.0.1',
+    port: 0,
+    uiDir,
+  });
+  const gpMulti101 = await (await fetch(`${gpMultiServer.baseUrl}/api/settings/group-preferences?group=101`)).json() as {
+    ok: boolean;
+    data: { group: string; revision: number; defaultPersona: string };
+  };
+  assert.equal(gpMulti101.data.revision, 1);
+  assert.equal(gpMulti101.data.defaultPersona, '轻松技术交流群，回答先给结论。');
+
+  const gpOtherGroup = await (await fetch(`${gpMultiServer.baseUrl}/api/settings/group-preferences?group=102`)).json() as {
+    ok: boolean;
+    data: { group: string; revision: number; defaultPersona: string };
+  };
+  assert.equal(gpOtherGroup.data.group, '102');
+  assert.equal(gpOtherGroup.data.revision, 0);
+  assert.equal(gpOtherGroup.data.defaultPersona, '');
+
+  const gpTooLong = await fetch(`${baseUrl}/api/settings/group-preferences`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ group: '101', defaultPersona: '字'.repeat(401), hardPolicy: '' }),
+  });
+  assert.equal(gpTooLong.status, 400);
+
+  const gpRoServer = await startTestServer(t, { database: dbPath, group, readonly: true, host: '127.0.0.1', port: 0, uiDir });
+  const gpRoPut = await fetch(`${gpRoServer.baseUrl}/api/settings/group-preferences`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ group: '101', defaultPersona: 'readonly check', hardPolicy: '' }),
+  });
+  assert.equal(gpRoPut.status, 403);
+});
+
+test('P1 Entry B & Dream source-tag-enrich: /api/kb/import aiTagging applies aliases or degrades safely, and /api/dream supports tag-enrich review', async t => {
+  const { dbPath, uiDir } = makeTempFixture(t);
+  let shouldThrow = false;
+  const { baseUrl } = await startTestServer(t, {
+    database: dbPath,
+    group,
+    readonly: false,
+    host: '127.0.0.1',
+    port: 0,
+    uiDir,
+  }, {
+    now: () => baseNow,
+    tagGenerator: async ({ chunks }) => {
+      if (shouldThrow) throw new Error('synthetic tagging timeout');
+      return chunks.map(chunk => ({
+        chunkId: chunk.chunkId,
+        tags: ['年假调休额度', '请假天数上限是多少'],
+      }));
+    },
+    dreamModel: {
+      async triageGaps(input) {
+        const first = input.existingSources?.[0];
+        return {
+          fillKb: [],
+          promoteEval: [],
+          enrichTags: first
+            ? [{
+                topic: 'admin-review-tag-enrich',
+                summary: '补充考勤别名',
+                sourceId: first.sourceId,
+                sourceTitle: first.title,
+                tags: ['打卡异常处理'],
+                faqQueries: ['忘记打卡怎么办'],
+                gapIds: [],
+              }]
+            : [],
+          ignoredGapIds: [],
+          hotGapTopics: [],
+        };
+      },
+      async distillGroupChat() {
+        return { distillations: [], reportSummary: { hotTopics: [], resolvedHighlights: [] } };
+      },
+    },
+  });
+
+  // 1. aiTagging=true indexes aliases without altering stored chunk text
+  const importOk = await (await fetch(`${baseUrl}/api/kb/import`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      group: '101',
+      format: 'markdown',
+      key: 'hr-leave',
+      title: '员工假期规定',
+      markdown: '# 年假\n\n正式员工每年享有 10 天带薪假期。',
+      visibility: 'public',
+      aiTagging: true,
+    }),
+  })).json() as { ok: boolean; data: { sourceId: string; tagging?: { status: string; taggedChunks: number } } };
+  assert.equal(importOk.ok, true);
+  assert.equal(importOk.data.tagging?.status, 'applied');
+  assert.equal(importOk.data.tagging?.taggedChunks, 1);
+
+  const searchOk = await (await fetch(`${baseUrl}/api/kb/search`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ group: '101', query: '请假天数上限是多少', clearance: 'public' }),
+  })).json() as { ok: boolean; data: { count: number; results: Array<{ text: string }> } };
+  assert.equal(searchOk.data.count, 1);
+  assert.match(searchOk.data.results[0]!.text, /10 天带薪假期/);
+  assert.equal(searchOk.data.results[0]!.text.includes('请假天数上限是多少'), false);
+
+  // 2. When tagGenerator throws, import still succeeds with degraded tagging status
+  shouldThrow = true;
+  const importDegraded = await (await fetch(`${baseUrl}/api/kb/import`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      group: '101',
+      format: 'markdown',
+      key: 'hr-attendance',
+      title: '考勤打卡制度',
+      markdown: '# 考勤\n\n工作日早九晚六。',
+      aiTagging: true,
+    }),
+  })).json() as { ok: boolean; data: { sourceId: string; tagging?: { status: string; taggedChunks: number } } };
+  assert.equal(importDegraded.ok, true);
+  assert.equal(importDegraded.data.tagging?.status, 'degraded');
+
+  const verifyPersisted = await (await fetch(`${baseUrl}/api/kb/search`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ group: '101', query: '早九晚六' }),
+  })).json() as { ok: boolean; data: { count: number } };
+  assert.equal(verifyPersisted.data.count, 1);
+
+  // 3. Dream run produces source-tag-enrich item, filterable via /api/dream/queue and approvable via /review
+  const seedStore = new KnowledgeStore(dbPath);
+  seedStore.gaps.record({
+    group,
+    messageKey: '42:101:880',
+    messageId: '880',
+    senderId: '7',
+    signal: 'unknown',
+    question: '忘记打卡怎么办？',
+    replyExcerpt: '未知',
+    localQueries: ['忘记打卡'],
+    toolsUsed: ['local-search'],
+    evidenceCount: 0,
+  }, baseNow - 1000);
+  seedStore.close();
+
+  const runRes = await (await fetch(`${baseUrl}/api/dream/run`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ group: '101', mode: 'gaps', dryRun: false }),
+  })).json() as { ok: boolean; data: { createdItems: { tagEnrich: number } } };
+  assert.equal(runRes.ok, true);
+  assert.equal(runRes.data.createdItems.tagEnrich, 1);
+
+  const queueRes = await (await fetch(`${baseUrl}/api/dream/queue?group=101&status=pending&kind=source-tag-enrich`)).json() as {
+    ok: boolean;
+    data: { count: number; items: Array<{ id: string; kind: string }> };
+  };
+  assert.equal(queueRes.ok, true);
+  assert.equal(queueRes.data.count, 1);
+
+  const reviewRes = await (await fetch(`${baseUrl}/api/dream/items/${queueRes.data.items[0]!.id}/review`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ group: '101', action: 'approve', markdown: '忘记打卡怎么办\n补卡申请入口' }),
+  })).json() as { ok: boolean; data: { status: string; updatedChunks: number } };
+  assert.equal(reviewRes.ok, true);
+  assert.equal(reviewRes.data.status, 'approved');
+  assert.equal(reviewRes.data.updatedChunks, 1);
+
+  const hitEnriched = await (await fetch(`${baseUrl}/api/kb/search`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ group: '101', query: '补卡申请入口' }),
+  })).json() as { ok: boolean; data: { count: number } };
+  assert.equal(hitEnriched.data.count, 1);
 });

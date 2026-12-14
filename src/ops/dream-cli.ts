@@ -30,8 +30,8 @@ function parseReviewStatus(raw: string | undefined): DreamItemStatus | undefined
 
 function parseReviewKind(raw: string | undefined): DreamItemKind | undefined {
   if (raw === undefined) return undefined;
-  if (raw === 'gap-fill-kb' || raw === 'gap-promote-eval' || raw === 'group-distill') return raw;
-  throw new Error('--kind must be gap-fill-kb, gap-promote-eval, or group-distill');
+  if (raw === 'gap-fill-kb' || raw === 'gap-promote-eval' || raw === 'group-distill' || raw === 'source-tag-enrich') return raw;
+  throw new Error('--kind must be gap-fill-kb, gap-promote-eval, group-distill, or source-tag-enrich');
 }
 
 async function runDreamCommand(rest: readonly string[]): Promise<void> {

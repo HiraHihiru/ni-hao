@@ -76,6 +76,7 @@ type PromptExecution = Pick<
   | 'recalledTopics'
   | 'replies'
   | 'recentGroupActivity'
+  | 'sourceCatalog'
 >;
 
 export class PromptTurn {
@@ -84,19 +85,23 @@ export class PromptTurn {
   private rounds: number;
   private markers: number;
   readonly turn: string;
-  private input: { format: string; revision: number; key: string; question: string; preferences: readonly Preference[]; conversation: ConversationState; archiveHint?: ArchiveHint; replyContext?: ResolvedReplyContext; files?: readonly { ref: string; name: string; size?: number }[]; imageCount?: number; mediaWarnings?: readonly string[] };
+  private input: { format: string; revision: number; groupRevision?: number; key: string; question: string; preferences: readonly Preference[]; groupPreferences?: Readonly<{ defaultPersona?: string; hardPolicy?: string }>; conversation: ConversationState; archiveHint?: ArchiveHint; replyContext?: ResolvedReplyContext; files?: readonly { ref: string; name: string; size?: number }[]; imageCount?: number; mediaWarnings?: readonly string[] };
 
   constructor(input: PromptTurn['input']) {
     this.input = input;
     this.turn = digest(input.key).slice(0, 16);
     const epoch = input.conversation.promptEpoch;
-    const valid = epoch && epoch.format === input.format && epoch.revision === input.revision && epoch.rounds < EPOCH_MAX_ROUNDS && epoch.history === historyDigest(input.conversation);
+    const valid = epoch && epoch.format === input.format && epoch.revision === input.revision && (epoch.groupRevision ?? 0) === (input.groupRevision ?? 0) && epoch.rounds < EPOCH_MAX_ROUNDS && epoch.history === historyDigest(input.conversation);
     this.blocks = valid ? epoch.blocks.map(item => ({ ...item })) : [];
     this.rounds = valid ? epoch.rounds + 1 : 1;
     this.markers = this.blocks.filter(item => item.checkpoint).length;
+    const gp = input.groupPreferences && (input.groupPreferences.defaultPersona || input.groupPreferences.hardPolicy)
+      ? { ...(input.groupPreferences.hardPolicy ? { hardPolicy: input.groupPreferences.hardPolicy } : {}), ...(input.groupPreferences.defaultPersona ? { defaultPersona: input.groupPreferences.defaultPersona } : {}) }
+      : undefined;
     if (!valid) this.append({
       kind: 'base',
       preferences: input.preferences,
+      ...(gp ? { groupPreferences: gp } : {}),
       ...(input.conversation.compaction ? { compaction: input.conversation.compaction } : {}),
       ...(input.archiveHint ? { archiveHint: input.archiveHint } : {}),
       conversation: { history: input.conversation.history },
@@ -191,6 +196,9 @@ export class PromptTurn {
       ...(recentSources.length ? { recentSources } : {}),
       ...(archivedTopics?.length ? { archivedTopics } : {}),
       ...(execution.recentGroupActivity ? { recentGroupActivity: execution.recentGroupActivity } : {}),
+      ...(execution.sourceCatalog && execution.sourceCatalog.total > 0 ? { sourceCatalog: execution.sourceCatalog } : {}),
+      ...(this.input.groupPreferences?.hardPolicy ? { activeGroupPolicy: this.input.groupPreferences.hardPolicy } : {}),
+      ...(this.input.groupPreferences?.defaultPersona ? { activeGroupPersona: this.input.groupPreferences.defaultPersona } : {}),
       ...(activePreferences ? { activePreferences } : {}),
     }, false);
   }
@@ -205,7 +213,7 @@ export class PromptTurn {
       if (JSON.parse(rawBlocks[i]!.json).kind === 'round') lastRound = i;
     }
     const blocks = rawBlocks.map((block, index) => ({ json: block.json, checkpoint: index === lastRound }));
-    const epoch: PromptEpoch = { format: this.input.format, revision: this.input.revision, rounds: this.rounds, history: historyDigest(conversation), blocks };
+    const epoch: PromptEpoch = { format: this.input.format, revision: this.input.revision, ...(this.input.groupRevision ? { groupRevision: this.input.groupRevision } : {}), rounds: this.rounds, history: historyDigest(conversation), blocks };
     return blocks.length <= 128 && JSON.stringify(epoch).length <= PROMPT_EPOCH_CHARS ? epoch : undefined;
   }
 }

@@ -15,6 +15,8 @@ export interface ApproveDreamResult {
   readonly kind: DreamItemKind;
   readonly sourceId?: string;
   readonly visibility?: SourceVisibility;
+  readonly updatedChunks?: number;
+  readonly mergedIntoSourceId?: string;
   readonly caseId?: string;
   readonly casePath?: string;
   readonly taskPath?: string;
@@ -119,6 +121,119 @@ function cleanOverride(value: string | undefined, maxLen: number, label: string)
   return redacted;
 }
 
+function mergeDraftIntoExistingSource(params: {
+  store: KnowledgeStore;
+  group: GroupScope;
+  targetSourceId: string;
+  mergeMode?: 'append' | 'replace';
+  draftMarkdown: string;
+  titleOverride?: string;
+  visibility?: SourceVisibility;
+}): { merged: boolean; sourceId?: string; visibility?: SourceVisibility } {
+  const existing = params.store.readSourceFullMarkdown(params.group, params.targetSourceId);
+  if (!existing) return { merged: false };
+  const draftTrimmed = params.draftMarkdown.trim();
+  const nextText = params.mergeMode === 'replace'
+    ? draftTrimmed
+    : existing.text.includes(draftTrimmed)
+      ? existing.text
+      : `${existing.text.trimEnd()}\n\n---\n\n${draftTrimmed}`;
+  const visibility = params.visibility ?? existing.visibility;
+  const updated = params.store.updateSourceContent(params.group, params.targetSourceId, {
+    ...(params.titleOverride !== undefined ? { title: params.titleOverride } : {}),
+    text: nextText,
+    status: existing.status,
+    visibility,
+  });
+  if (!updated.updated) return { merged: false };
+  return { merged: true, sourceId: params.targetSourceId, visibility: updated.visibility ?? visibility };
+}
+
+interface ApproveContext {
+  store: KnowledgeStore;
+  dreamStore: DreamStore;
+  group: GroupScope;
+  item: DreamItem;
+  reviewer: string;
+  now: number;
+  date: string;
+  visibility?: SourceVisibility;
+  title?: string;
+  markdown?: string;
+}
+
+function approveTagEnrich(ctx: ApproveContext): ApproveDreamResult {
+  const { item } = ctx;
+  if (item.payload.kind !== 'source-tag-enrich') throw new Error('Invalid payload kind');
+  if (ctx.title !== undefined || ctx.visibility !== undefined) {
+    throw new Error('title/visibility overrides are not supported for source-tag-enrich items');
+  }
+  const tagList = ctx.markdown !== undefined
+    ? ctx.markdown.split(/\r?\n/u).map(line => redactForDream(line.trim())).filter(Boolean)
+    : [...item.payload.tags, ...(item.payload.faqQueries ?? [])];
+  if (!tagList.length) throw new Error('Revised tags cannot be empty');
+  const res = ctx.store.enrichSourceTags(ctx.group, item.payload.sourceId, tagList, { heading: item.payload.targetHeading });
+  if (!res.updated) throw new Error(`Target source not found: ${item.payload.sourceId}`);
+  ctx.dreamStore.setItemStatus(ctx.group, item.id, 'approved', ctx.reviewer, ctx.now);
+  return { status: 'approved', itemId: item.id, kind: item.kind, sourceId: item.payload.sourceId, updatedChunks: res.updatedChunks };
+}
+
+function approveFillKb(ctx: ApproveContext): ApproveDreamResult {
+  const { item } = ctx;
+  if (item.payload.kind !== 'gap-fill-kb') throw new Error('Invalid payload kind');
+  const titleOverride = cleanOverride(ctx.title, 160, 'title');
+  const text = cleanOverride(ctx.markdown, 24_000, 'markdown') ?? item.payload.draftMarkdown;
+  if (item.payload.targetSourceId) {
+    const merged = mergeDraftIntoExistingSource({
+      store: ctx.store, group: ctx.group, targetSourceId: item.payload.targetSourceId,
+      mergeMode: item.payload.mergeMode, draftMarkdown: text, titleOverride, visibility: ctx.visibility,
+    });
+    if (merged.merged) {
+      ctx.dreamStore.setItemStatus(ctx.group, item.id, 'approved', ctx.reviewer, ctx.now);
+      return { status: 'approved', itemId: item.id, kind: item.kind, sourceId: merged.sourceId, mergedIntoSourceId: merged.sourceId, visibility: merged.visibility };
+    }
+  }
+  const visibility = ctx.visibility ?? 'private';
+  const imported = ctx.store.importSource(ctx.group, {
+    key: `dream-kb:${item.id}`, title: titleOverride ?? item.payload.suggestedTitle, text,
+    kind: 'local', visibility, status: 'verified', sourceType: 'document', origin: `盲区补库 · ${ctx.date}`,
+  });
+  ctx.dreamStore.setItemStatus(ctx.group, item.id, 'approved', ctx.reviewer, ctx.now);
+  return { status: 'approved', itemId: item.id, kind: item.kind, sourceId: imported.sourceId, visibility };
+}
+
+function approveGroupDistill(ctx: ApproveContext): ApproveDreamResult {
+  const { item } = ctx;
+  if (item.payload.kind !== 'group-distill') throw new Error('Invalid payload kind');
+  const title = cleanOverride(ctx.title, 160, 'title');
+  const text = cleanOverride(ctx.markdown, 24_000, 'markdown');
+  if (item.payload.targetSourceId) {
+    const merged = mergeDraftIntoExistingSource({
+      store: ctx.store, group: ctx.group, targetSourceId: item.payload.targetSourceId,
+      mergeMode: item.payload.mergeMode, draftMarkdown: text ?? item.payload.draftMarkdown, titleOverride: title, visibility: ctx.visibility,
+    });
+    if (merged.merged) {
+      ctx.dreamStore.setItemStatus(ctx.group, item.id, 'approved', ctx.reviewer, ctx.now);
+      return { status: 'approved', itemId: item.id, kind: item.kind, sourceId: merged.sourceId, mergedIntoSourceId: merged.sourceId, visibility: merged.visibility };
+    }
+  }
+  const visibility = ctx.visibility ?? 'private';
+  if (!item.draftSourceId) {
+    const imported = ctx.store.importSource(ctx.group, {
+      key: `dream-distill:${item.id}`, title: title ?? item.payload.title, text: text ?? item.payload.draftMarkdown,
+      kind: 'local', visibility, status: 'verified', sourceType: 'group-distilled', origin: `群讨论整理 · ${ctx.date}`,
+    });
+    ctx.dreamStore.setItemStatus(ctx.group, item.id, 'approved', ctx.reviewer, ctx.now);
+    return { status: 'approved', itemId: item.id, kind: item.kind, sourceId: imported.sourceId, visibility };
+  }
+  const updated = (title !== undefined || text !== undefined)
+    ? ctx.store.updateSourceContent(ctx.group, item.draftSourceId, { title, text, status: 'verified', visibility })
+    : ctx.store.updateSourceStatus(ctx.group, item.draftSourceId, 'verified', visibility);
+  if (!updated.updated) throw new Error(`Draft source not found: ${item.draftSourceId}`);
+  ctx.dreamStore.setItemStatus(ctx.group, item.id, 'approved', ctx.reviewer, ctx.now);
+  return { status: 'approved', itemId: item.id, kind: item.kind, sourceId: item.draftSourceId, visibility };
+}
+
 export function approveDreamItem(params: {
   store: KnowledgeStore;
   dreamStore: DreamStore;
@@ -137,39 +252,15 @@ export function approveDreamItem(params: {
   if (item.status !== 'pending') throw new Error(`Dream item ${params.itemId} is already ${item.status}`);
 
   const now = params.now ?? Date.now();
-  const date = new Date(now).toISOString().slice(0, 10);
-  const reviewer = (params.reviewer?.trim() || 'admin').slice(0, 80);
+  const ctx: ApproveContext = {
+    store: params.store, dreamStore: params.dreamStore, group: params.group, item,
+    reviewer: (params.reviewer?.trim() || 'admin').slice(0, 80), now, date: new Date(now).toISOString().slice(0, 10),
+    visibility: params.visibility, title: params.title, markdown: params.markdown,
+  };
 
-  if (item.payload.kind === 'gap-fill-kb') {
-    const visibility = params.visibility ?? 'private';
-    const title = cleanOverride(params.title, 160, 'title') ?? item.payload.suggestedTitle;
-    const text = cleanOverride(params.markdown, 24_000, 'markdown') ?? item.payload.draftMarkdown;
-    const imported = params.store.importSource(params.group, {
-      key: `dream-kb:${item.id}`,
-      title,
-      text,
-      kind: 'local',
-      visibility,
-      status: 'verified',
-      sourceType: 'document',
-      origin: `盲区补库 · ${date}`,
-    });
-    params.dreamStore.setItemStatus(params.group, item.id, 'approved', reviewer, now);
-    return { status: 'approved', itemId: item.id, kind: item.kind, sourceId: imported.sourceId, visibility };
-  }
-
-  if (item.payload.kind === 'group-distill') {
-    if (!item.draftSourceId) throw new Error(`Distilled item ${item.id} is missing draftSourceId`);
-    const visibility = params.visibility ?? 'private';
-    const title = cleanOverride(params.title, 160, 'title');
-    const text = cleanOverride(params.markdown, 24_000, 'markdown');
-    const updated = (title !== undefined || text !== undefined)
-      ? params.store.updateSourceContent(params.group, item.draftSourceId, { title, text, status: 'verified', visibility })
-      : params.store.updateSourceStatus(params.group, item.draftSourceId, 'verified', visibility);
-    if (!updated.updated) throw new Error(`Draft source not found: ${item.draftSourceId}`);
-    params.dreamStore.setItemStatus(params.group, item.id, 'approved', reviewer, now);
-    return { status: 'approved', itemId: item.id, kind: item.kind, sourceId: item.draftSourceId, visibility };
-  }
+  if (item.payload.kind === 'source-tag-enrich') return approveTagEnrich(ctx);
+  if (item.payload.kind === 'gap-fill-kb') return approveFillKb(ctx);
+  if (item.payload.kind === 'group-distill') return approveGroupDistill(ctx);
 
   if (params.title !== undefined || params.markdown !== undefined) {
     throw new Error('title/markdown overrides are not supported for gap-promote-eval items');
@@ -177,7 +268,7 @@ export function approveDreamItem(params: {
   if (!params.outPath?.trim() && !params.inlineArtifacts) {
     throw new Error('--out <dir> is required when approving gap-promote-eval items');
   }
-  const { caseId, caseRecordInput, evalTask } = buildEvalArtifacts(item, reviewer);
+  const { caseId, caseRecordInput, evalTask } = buildEvalArtifacts(item, ctx.reviewer);
   let casePath: string | undefined;
   let taskPath: string | undefined;
   if (params.outPath?.trim()) {
@@ -188,7 +279,7 @@ export function approveDreamItem(params: {
     writeFileSync(casePath, `${JSON.stringify(caseRecordInput, null, 2)}\n`, 'utf8');
     writeFileSync(taskPath, `${JSON.stringify(evalTask, null, 2)}\n`, 'utf8');
   }
-  params.dreamStore.setItemStatus(params.group, item.id, 'approved', reviewer, now);
+  params.dreamStore.setItemStatus(params.group, item.id, 'approved', ctx.reviewer, now);
   return {
     status: 'approved',
     itemId: item.id,

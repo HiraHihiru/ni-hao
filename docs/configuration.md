@@ -50,7 +50,7 @@ CommandCode 仍可显式选择：设置 `QQBOT_MODEL_PROVIDER=commandcode` 并�
 这些数值是本次选定的有界运行起点，尚未经过回答质量优化。
 
 
-模型请求默认绝对期限为 45000 毫秒。`QQBOT_MODEL_TIMEOUT_MS` 可覆盖该期限；`QQBOT_MODEL_FIRST_EVENT_TIMEOUT_MS` 限制从请求开始到首个完整事件的等待；`QQBOT_MODEL_PROGRESS_TIMEOUT_MS` 限制首事件后无有效进展的间隔。后三者均接受 1 至 120000 的十进制整数，首事件与进展期限默认关闭。配置解析集中在 `src/model/model-settings.ts`，同时用于运行、回放和模型检查。持续进展不能延长绝对期限，整轮仍受 120 秒上限约束。
+模型请求默认首包等待期限为 60000 毫秒。`QQBOT_MODEL_TIMEOUT_MS` 可覆盖该基准等待期限；`QQBOT_MODEL_FIRST_EVENT_TIMEOUT_MS` 限制从请求开始到首个完整事件的等待；`QQBOT_MODEL_PROGRESS_TIMEOUT_MS` 限制首事件后无有效进展的间隔。三者均接受 1 至 180000 的十进制整数。对于流式 OpenAI 请求，若未显式设置后两项环境变量，系统会自动按基准等待启用首事件期限，并在首包到达后提供 30000 毫秒（不超过基准值）的进展停滞检测与最多额外 45000 毫秒的流式总时长宽限（总上限 180000 毫秒）。配置解析集中在 `src/model/model-settings.ts`，同时用于运行、回放和模型检查。整轮对话仍受 `SEARCH_BUDGET.turnMs`（180 秒）上限约束。
 
 SSE 心跳注释不算事件，元数据事件不重置进展期限。非空文本、推理文本和工具参数 delta 才算有效进展。非流式兼容响应记录首个正文块与正文完成时间。数值里程碑见[模型阶段诊断](operations.md)。
 

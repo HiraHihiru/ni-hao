@@ -4,6 +4,8 @@ import type {
   DreamQueueResponse,
   DreamReportsResponse,
   DreamScheduleResponse,
+  GroupPreferencesUpdateInput,
+  GroupPreferencesView,
   KbSearchResponse,
   KbSourceDetailResponse,
   KbSourcesResponse,
@@ -165,6 +167,7 @@ export const api = {
       key?: string;
       visibility?: string;
       origin?: string;
+      aiTagging?: boolean;
     }) =>
       request<Record<string, unknown>>("/api/kb/import", {
         method: "POST",
@@ -178,6 +181,7 @@ export const api = {
       markdown: string;
       visibility?: string;
       origin?: string;
+      aiTagging?: boolean;
     }) =>
       request<Record<string, unknown>>("/api/kb/import", {
         method: "POST",
@@ -327,6 +331,13 @@ export const api = {
     testOneBot: (body: TestOneBotInput) =>
       request<OneBotProbeResult>("/api/settings/test-onebot", {
         method: "POST",
+        body: JSON.stringify(body),
+      }),
+    groupPreferences: (group?: string) =>
+      request<GroupPreferencesView>(`/api/settings/group-preferences${buildQuery({ group })}`),
+    saveGroupPreferences: (body: GroupPreferencesUpdateInput) =>
+      request<GroupPreferencesView>("/api/settings/group-preferences", {
+        method: "PUT",
         body: JSON.stringify(body),
       }),
   },

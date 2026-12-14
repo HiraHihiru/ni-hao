@@ -13,7 +13,7 @@ import type { MemoryScope, RecallHit, SessionSummary } from '../memory/memory.ts
 import { failureReply, ModelFailureError, sanitizePageFailures } from '../model/model-failure.ts';
 import type { FailureDetail } from '../model/model-failure.ts';
 import { extractUngroundedEmails, extractUrls } from './answer-evidence.ts';
-import type { AgentFeedback, AgentToolPolicy, Evidence, IncomingFileRef, MediaPort, PublicModelInfo, Question, ResolvedImage, ResolvedReplyContext, Supplement, TraceEvent } from './domain.ts';
+import type { AgentFeedback, AgentToolPolicy, Evidence, IncomingFileRef, MediaPort, PublicModelInfo, Question, ResolvedImage, ResolvedReplyContext, SourceCatalogSummary, Supplement, TraceEvent } from './domain.ts';
 import type { ParsedGroupDocument } from '../knowledge/file-parser.ts';
 import type { conversationReplies, publicCapabilities } from './task-context.ts';
 
@@ -61,67 +61,30 @@ export interface TurnState {
   readonly recentGroupMaxMinutes: number;
   readonly recentGroupTaintMode: RecentGroupTaintMode;
   readonly recentGroupActivity?: import('../memory/group-messages.ts').RecentGroupActivity;
+  readonly sourceCatalog?: SourceCatalogSummary;
+  readonly privateCatalogTitles: readonly string[];
   readonly supportsVision: boolean;
   readonly replyContext?: ResolvedReplyContext;
   readonly images: readonly ResolvedImage[];
   readonly previousTurnAt?: number;
   readonly trace: TurnTraceFn;
   readonly classifyFailure: (error: unknown) => FailureDetail;
-  memoryRevision: number;
-  text: string;
-  semantic: boolean;
-  terminalOutcome?: TurnTerminalOutcome;
-  finished: boolean;
-  turnTainted: boolean;
-  usedEvidenceIds: string[];
-  recalledIds: string[];
-  pending?: PendingClarification;
-  pendingCapacityExceeded: boolean;
-  feedback?: AgentFeedback;
-  lastToolResult?: 'evidence' | 'empty' | 'denied' | 'failed' | 'budget-exhausted';
-  lastActionInvalid: boolean;
-  failure?: FailureDetail;
-  failureNotice?: string;
-  failureReason: 'model-error' | 'retrieval-error' | 'supplement-error';
-  publicSearchFailed: boolean;
-  publicPageIncomplete: boolean;
-  publicSearchDenied: boolean;
-  supplementUnavailable: boolean;
-  consecutivePublicQueryDenials: number;
-  consecutiveEmptyLocalSearches: number;
-  urlReadFailure?: string;
-  historySearchFailed: boolean;
-  evidence: Evidence[];
-  recalled: RecallHit[];
-  recalledTopics: SessionSummary[];
-  trustedSelfFacts: string[];
-  selfInfoFetched: boolean;
-  sourceListFetched: boolean;
-  recentGroupContextFetched: boolean;
-  recentGroupContextCalls: number;
-  recentGroupHasMore: boolean;
-  recentGroupNextCursor?: string;
-  recentGroupAliases: Map<string, string>;
-  recentGroupContext: string[];
-  toolsUsed: string[];
-  urlCoverage: UrlCoverage;
-  localQueries: Set<string>;
-  publicQueries: Set<string>;
-  seenPublicCandidates: Set<string>;
-  historyQueries: Set<string>;
-  historyReads: Set<string>;
-  selfInfoQueries: Set<string>;
-  urlReads: Set<string>;
-  urlReadCount: number;
-  groupFiles: Map<string, IncomingFileRef>;
-  groupFileReadKeys: Set<string>;
-  groupFileReadCount: number;
-  parsedGroupFiles: Map<string, Promise<CachedGroupFile>>;
-  groupFileTexts: string[];
-  step: number;
-  bootstrapSteps: number;
-  semanticRepairs: Set<AgentFeedback['code']>;
-  toolFailure?: { error: unknown };
+  memoryRevision: number; text: string; semantic: boolean; terminalOutcome?: TurnTerminalOutcome; finished: boolean; turnTainted: boolean;
+  usedEvidenceIds: string[]; recalledIds: string[]; pending?: PendingClarification; pendingCapacityExceeded: boolean;
+  feedback?: AgentFeedback; lastToolResult?: 'evidence' | 'empty' | 'denied' | 'failed' | 'budget-exhausted'; lastActionInvalid: boolean;
+  failure?: FailureDetail; failureNotice?: string; failureReason: 'model-error' | 'retrieval-error' | 'supplement-error';
+  publicSearchFailed: boolean; publicPageIncomplete: boolean; publicSearchDenied: boolean; supplementUnavailable: boolean;
+  consecutivePublicQueryDenials: number; consecutiveEmptyLocalSearches: number; urlReadFailure?: string; historySearchFailed: boolean;
+  evidence: Evidence[]; recalled: RecallHit[]; recalledTopics: SessionSummary[]; trustedSelfFacts: string[];
+  selfInfoFetched: boolean; capabilityHelpRepairSent: boolean; sourceListFetched: boolean;
+  recentGroupContextFetched: boolean; recentGroupContextCalls: number; recentGroupHasMore: boolean; recentGroupNextCursor?: string;
+  recentGroupAliases: Map<string, string>; recentGroupContext: string[]; toolsUsed: string[]; urlCoverage: UrlCoverage;
+  localQueries: Set<string>; publicQueries: Set<string>; seenPublicCandidates: Set<string>; historyQueries: Set<string>; historyReads: Set<string>;
+  selfInfoQueries: Set<string>; urlReads: Set<string>; urlReadCount: number;
+  localSourceReads: { count: number; keys: Set<string> };
+  groupFiles: Map<string, IncomingFileRef>; groupFileReadKeys: Set<string>; groupFileReadCount: number;
+  parsedGroupFiles: Map<string, Promise<CachedGroupFile>>; groupFileTexts: string[];
+  step: number; bootstrapSteps: number; semanticRepairs: Set<AgentFeedback['code']>; toolFailure?: { error: unknown };
 }
 
 export interface CreateTurnStateInput {
@@ -154,6 +117,8 @@ export interface CreateTurnStateInput {
   recentGroupMaxMinutes?: number;
   recentGroupTaintMode?: RecentGroupTaintMode;
   recentGroupActivity?: import('../memory/group-messages.ts').RecentGroupActivity;
+  sourceCatalog?: SourceCatalogSummary;
+  privateCatalogTitles?: readonly string[];
   supportsVision?: boolean;
   replyContext?: ResolvedReplyContext;
   images?: readonly ResolvedImage[];
@@ -199,6 +164,8 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     recentGroupMaxMinutes: input.recentGroupMaxMinutes ?? DEFAULT_RECENT_GROUP_MAX_MINUTES,
     recentGroupTaintMode: input.recentGroupTaintMode ?? 'balanced',
     recentGroupActivity: input.recentGroupActivity,
+    sourceCatalog: input.sourceCatalog,
+    privateCatalogTitles: input.privateCatalogTitles ?? [],
     supportsVision: input.supportsVision ?? true,
     replyContext: input.replyContext,
     images: input.images ?? [],
@@ -227,6 +194,7 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     recalledTopics: [],
     trustedSelfFacts: [],
     selfInfoFetched: false,
+    capabilityHelpRepairSent: false,
     sourceListFetched: false,
     recentGroupContextFetched: false,
     recentGroupContextCalls: 0,
@@ -243,6 +211,7 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     selfInfoQueries: new Set<string>(),
     urlReads: new Set<string>(),
     urlReadCount: 0,
+    localSourceReads: { count: 0, keys: new Set<string>() },
     groupFiles: input.groupFiles ?? new Map<string, IncomingFileRef>(),
     groupFileReadKeys: new Set<string>(),
     groupFileReadCount: 0,

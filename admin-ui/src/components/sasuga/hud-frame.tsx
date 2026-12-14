@@ -9,6 +9,7 @@ interface HudFrameProps extends Omit<React.HTMLAttributes<HTMLDivElement>, "titl
   tag?: string;
   status?: HudStatus;
   rightSlot?: React.ReactNode;
+  collapsed?: boolean;
 }
 
 const statusBorder: Record<HudStatus, string> = {
@@ -31,6 +32,7 @@ export function HudFrame({
   tag,
   status = "neutral",
   rightSlot,
+  collapsed = false,
   className,
   children,
   ...props
@@ -63,7 +65,12 @@ export function HudFrame({
       />
 
       {(title || tag || rightSlot) && (
-        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-cyan-400/12 px-4 py-2.5">
+        <header
+          className={cn(
+            "flex flex-wrap items-center justify-between gap-2 px-4 py-2.5",
+            !collapsed && "border-b border-cyan-400/12"
+          )}
+        >
           <div className="flex min-w-0 items-center gap-2.5">
             {tag ? (
               <span className="rounded border border-cyan-400/30 bg-cyan-500/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-widest text-cyan-300">
@@ -85,7 +92,7 @@ export function HudFrame({
         </header>
       )}
 
-      <div className="p-4">{children}</div>
+      {!collapsed && <div className="p-4">{children}</div>}
     </section>
   );
 }

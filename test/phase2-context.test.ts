@@ -438,3 +438,191 @@ test('Phase 2: PromptTurn.request masks older evidence blocks instead of throwin
   assert.equal(serialized.includes('[masked:'), true);
   assert.equal(serialized.includes('PASS_902'), true);
 });
+
+test('P0: control.sourceCatalog respects clearance, preserves PromptEpoch across new imports, and blocks private title leaks to public_search', async () => {
+  const store = new KnowledgeStore(':memory:');
+  let nowMs = 1_800_000_000_000;
+  store.importSource(group, {
+    key: 'priv-guide',
+    title: '内部绝密财务审批规范',
+    kind: 'local',
+    visibility: 'private',
+    status: 'verified',
+    text: '# 审批\n\n内部审批阈值说明。',
+  });
+  store.importSource(group, {
+    key: 'pub-guide',
+    title: 'Agent 评测白皮书',
+    kind: 'local',
+    visibility: 'public',
+    status: 'verified',
+    text: '# 评测\n\n四模块评测体系。',
+  });
+
+  const turnSnapshots: Array<{ turnIdx: number; baseJson: string; catalog: { total: number; titles: string[]; truncated: boolean } | undefined }> = [];
+  let publicQueriesSent = 0;
+  let turnIdx = 0;
+
+  const model: AnswerModel = {
+    promptIdentity: 'p0-catalog-v1',
+    async answer() { return { kind: 'unknown' }; },
+    async act(_q, evidence, step, context) {
+      const blocks = context?.prompt?.blocks.map(b => JSON.parse(b.json) as Record<string, unknown>) ?? [];
+      if (step === 1) {
+        turnIdx++;
+        const baseRaw = context?.prompt?.blocks.find(b => JSON.parse(b.json).kind === 'base')?.json ?? '';
+        const control = blocks.findLast(b => b.kind === 'control');
+        turnSnapshots.push({
+          turnIdx,
+          baseJson: baseRaw,
+          catalog: control?.sourceCatalog as { total: number; titles: string[]; truncated: boolean } | undefined,
+        });
+      }
+      if (turnIdx === 1) {
+        return { kind: 'chat', text: '收到。' };
+      }
+      if (turnIdx === 2 && step === 1) {
+        // Attempt to leak private catalog title into public_search; SafePublicQuery must reject it
+        return { kind: 'search', query: '内部绝密财务审批规范' };
+      }
+      return { kind: 'unknown', text: evidence.length ? '已查到部分资料' : '未查到' };
+    },
+  };
+
+  const assistant = new Assistant({
+    store,
+    model,
+    supplement: {
+      async retrieve() {
+        publicQueriesSent++;
+        return { kind: 'empty' };
+      },
+    },
+    transport: { async send() { return { kind: 'confirmed', messageId: `m-${turnIdx}` }; } },
+    groups: new Set([group]),
+    selfId: '42',
+    now: () => (nowMs += 1000),
+  });
+
+  await assistant.handle(msg(1, '你好'));
+  assert.equal(turnSnapshots[0]?.catalog?.total, 2);
+  assert.deepEqual(turnSnapshots[0]?.catalog?.titles, ['Agent 评测白皮书', '内部绝密财务审批规范']);
+  assert.equal(turnSnapshots[0]?.catalog?.truncated, false);
+
+  // Import a 3rd source mid-conversation: PromptEpoch base prefix must stay identical while trailing control updates
+  store.importSource(group, {
+    key: 'third-doc',
+    title: '新增规范手册',
+    kind: 'local',
+    visibility: 'public',
+    status: 'verified',
+    text: '# 新手册\n\n新增内容。',
+  });
+  await assistant.handle(msg(2, '帮我查一下这个问题'));
+  assert.equal(turnSnapshots[1]?.baseJson, turnSnapshots[0]?.baseJson);
+  assert.equal(turnSnapshots[1]?.catalog?.total, 3);
+  assert.equal(publicQueriesSent, 0, 'private catalog title must not be sent to public_search');
+
+  // Public clearance hides private catalog titles
+  const pubSnapshots: Array<unknown> = [];
+  const pubAssistant = new Assistant({
+    store,
+    model: {
+      promptIdentity: 'p0-pub-v1',
+      async answer() { return { kind: 'unknown' }; },
+      async act(_q, _e, _s, context) {
+        const blocks = context?.prompt?.blocks.map(b => JSON.parse(b.json) as Record<string, unknown>) ?? [];
+        pubSnapshots.push(blocks.findLast(b => b.kind === 'control')?.sourceCatalog);
+        return { kind: 'chat', text: 'ok' };
+      },
+    },
+    transport: { async send() { return { kind: 'confirmed', messageId: 'm-pub' }; } },
+    groups: new Set([group]),
+    selfId: '42',
+    access: { channelClearance: 'public' },
+    now: () => (nowMs += 1000),
+  });
+  await pubAssistant.handle(msg(3, '看看公开目录'));
+  assert.deepEqual(pubSnapshots[0], {
+    total: 2,
+    titles: ['Agent 评测白皮书', '新增规范手册'],
+    truncated: false,
+  });
+
+  // Empty KB omits control.sourceCatalog
+  const emptyStore = new KnowledgeStore(':memory:');
+  const emptySnapshots: Array<unknown> = [];
+  const emptyAssistant = new Assistant({
+    store: emptyStore,
+    model: {
+      promptIdentity: 'p0-empty-v1',
+      async answer() { return { kind: 'unknown' }; },
+      async act(_q, _e, _s, context) {
+        const blocks = context?.prompt?.blocks.map(b => JSON.parse(b.json) as Record<string, unknown>) ?? [];
+        emptySnapshots.push(blocks.findLast(b => b.kind === 'control')?.sourceCatalog);
+        return { kind: 'chat', text: 'ok' };
+      },
+    },
+    transport: { async send() { return { kind: 'confirmed', messageId: 'm-empty' }; } },
+    groups: new Set([group]),
+    selfId: '42',
+    now: () => (nowMs += 1000),
+  });
+  await emptyAssistant.handle(msg(4, '空库测试'));
+  assert.equal(emptySnapshots[0], undefined);
+  emptyStore.close();
+  store.close();
+});
+
+test('P2.2: read_local_source reads sections with focus/find/offset, injects citable Evidence, and taints public_search for private docs', async () => {
+  const store = new KnowledgeStore(':memory:');
+  let nowMs = 1_800_000_000_000;
+  const filler = Array.from({ length: 70 }, (_, i) => `第 ${i + 1} 段系统架构说明：涵盖网关限流、分布式缓存失效与容灾切换常规细节。`).join('\n\n');
+  store.importSource(group, {
+    key: 'arch-handbook',
+    title: '系统架构白皮书',
+    kind: 'local',
+    visibility: 'private',
+    status: 'verified',
+    text: ['# 概览', '基础概览内容。', filler, '# 容灾阈值', '核心容灾切换阈值为 RPO_30S_RTO_120S，必须严格遵守。'].join('\n\n'),
+  });
+
+  let stepCount = 0;
+  let webCalls = 0;
+  const assistant = new Assistant({
+    store,
+    model: {
+      promptIdentity: 'p22-local-read-v1',
+      async answer() { return { kind: 'unknown' }; },
+      async act(_q, evidence, step) {
+        stepCount = step;
+        if (step === 1) return { kind: 'read-local-source', source: '系统架构白皮书', find: 'RPO_30S_RTO_120S' };
+        // Subsequent public_search with private term should be denied without hitting supplement
+        if (step === 2) return { kind: 'search', query: 'RPO_30S_RTO_120S' };
+        const hit = evidence.find(item => item.text.includes('RPO_30S_RTO_120S'));
+        assert.ok(hit);
+        return { kind: 'answered', text: '核心容灾切换阈值为 RPO_30S_RTO_120S。', evidenceIds: [hit.id] };
+      },
+    },
+    supplement: {
+      async retrieve() {
+        webCalls++;
+        return { kind: 'empty' };
+      },
+    },
+    transport: { async send() { return { kind: 'confirmed', messageId: 'm-local-1' }; } },
+    groups: new Set([group]),
+    selfId: '42',
+    now: () => (nowMs += 1000),
+  });
+
+  const res = await assistant.handle(msg(10, '系统架构白皮书里的容灾切换阈值是多少？'));
+  assert.equal(res.kind, 'replied');
+  assert.equal(stepCount, 3);
+  assert.equal(webCalls, 0);
+  if (res.kind === 'replied') {
+    assert.match(res.text ?? '', /RPO_30S_RTO_120S/);
+    assert.match(res.text ?? '', /系统架构白皮书/);
+  }
+  store.close();
+});

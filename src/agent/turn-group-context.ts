@@ -13,6 +13,7 @@ export function isAgentToolAction(action: AgentAction): action is AgentToolActio
     || action.kind === 'read-url'
     || action.kind === 'read-group-file'
     || action.kind === 'local-search'
+    || action.kind === 'read-local-source'
     || action.kind === 'history-read'
     || action.kind === 'history-search'
     || action.kind === 'search'

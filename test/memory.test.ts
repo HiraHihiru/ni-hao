@@ -1,7 +1,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite'; // test-guard-ok(legacy-schema-fixture): opens legacy/fault-injection SQLite fixtures directly | owner: qqbot
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Assistant } from '../src/agent/assistant.ts';
@@ -211,6 +211,20 @@ test('retention caps, snapshot/restore roundtrip, and readonly legacy opens', t 
   try { assert.equal(ro.retrieve(group, '中文').length, 1); assert.deepEqual(ro.memory.preferences(owner), []); } finally { ro.close(); }
   const inspect = new DatabaseSync(legacyFile, { readOnly: true });
   try { assert.deepEqual(inspect.prepare('SELECT name,sql FROM sqlite_schema ORDER BY name').all(), schema); } finally { inspect.close(); } // test-guard-ok(legacy-schema-fixture): compares legacy sqlite_schema after read-only open | owner: qqbot
+  const writable = new KnowledgeStore(legacyFile);
+  try {
+    assert.equal(writable.retrieve(group, '中文').length, 1);
+    const enriched = writable.enrichSourceTags(group, 's', ['旧库别名检索词']);
+    assert.equal(enriched.updated, true);
+    assert.equal(enriched.updatedChunks, 1);
+  } finally { writable.close(); }
+  const roAfterBackfill = new KnowledgeStore(legacyFile, { readonly: true });
+  try {
+    assert.equal(roAfterBackfill.retrieve(group, '中文').length, 1);
+    const aliasHits = roAfterBackfill.retrieve(group, '旧库别名检索词');
+    assert.equal(aliasHits.length, 1);
+    assert.equal(aliasHits[0]!.text, '中文 FTS 原始文本');
+  } finally { roAfterBackfill.close(); }
 });
 
 test('Assistant preference commands & model manage-preference isolate scope and block public leaks', async t => {
@@ -485,4 +499,112 @@ test('ephemeral slash commands (/历史 and /help) do not pollute history_entrie
   assert.equal(page.kind, 'page');
   assert.equal(page.totalMatched, 11);
   assert.equal(page.items.some(item => item.question.startsWith('/')), false);
+});
+
+test('slash command edge cases (/历史 删除 miss, incomplete commands, /新话题 chaining) and capabilities guard', async t => {
+  let modelCalls = 0;
+  let capturedSummary = '';
+  const f = appFixture(t, {
+    async answer() { return { kind: 'unknown' }; },
+    async act(q, _evidence, step, context) {
+      modelCalls++;
+      if (q === '怎么删除偏好') {
+        if (step === 1) return { kind: 'self-info', topic: 'capabilities' };
+        if (step === 2) {
+          capturedSummary = context.feedback?.message ?? '';
+          const prefId = f.store.memory.preferences(owner)[0]!.id;
+          return { kind: 'manage-preference', operation: 'forget', target: prefId };
+        }
+        return { kind: 'contextual', basis: 'self', text: '可用 /偏好 忘记 <编号> 撤销偏好。' };
+      }
+      return { kind: 'chat', text: '正常回答。' };
+    },
+  });
+
+  // 1) Save a preference first
+  assert.equal((await f.app.handle(event(101, '/偏好 新建 称呼我为主人'))).kind, 'replied');
+  assert.equal(f.store.memory.preferences(owner).length, 1);
+
+  // 2) Non-existent /历史 删除 returns history-not-found (not preference not-found)
+  assert.equal((await f.app.handle(event(102, '/历史 删除 m-000000000000000000000000'))).kind, 'replied');
+  assert.match(f.sent.at(-1)!, /未找到该历史记录/);
+  assert.equal(f.sent.at(-1)!.includes('未找到该偏好'), false);
+
+  // 3) Bare/incomplete /偏好 and /历史 commands return deterministic usage hints without calling model or polluting history
+  const callsBeforeBare = modelCalls;
+  for (const [id, raw] of [[103, '/偏好 忘记'], [104, '/偏好 新建'], [105, '/历史 删除'], [106, '/历史 展开']] as const) {
+    assert.equal((await f.app.handle(event(id, raw))).kind, 'replied');
+    assert.match(f.sent.at(-1)!, /指令用法/);
+  }
+  assert.equal(modelCalls, callsBeforeBare);
+  assert.equal(f.store.memory.preferences(owner).length, 1);
+
+  // 4) /新话题 chained with /偏好 executes memory command deterministically without hitting model
+  assert.equal((await f.app.handle(event(107, '/新话题 /偏好'))).kind, 'replied');
+  assert.match(f.sent.at(-1)!, /称呼我为主人/);
+  assert.equal(modelCalls, callsBeforeBare);
+
+  // 5) Asking "怎么删除偏好" fetches capabilities (including /偏好 忘记 & /历史 删除); runtime guard blocks immediate forget after capabilities lookup
+  assert.equal((await f.app.handle(event(108, '怎么删除偏好'))).kind, 'replied');
+  assert.match(capturedSummary, /\/偏好 忘记/);
+  assert.match(capturedSummary, /\/历史 删除/);
+  assert.match(f.sent.at(-1)!, /\/偏好 忘记/);
+  assert.equal(f.store.memory.preferences(owner).length, 1);
+});
+
+test('GroupPreferenceStore persists per-group persona/policy with revision tracking, isolation, limits, and legacy readonly compatibility', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'qqbot-gp-'));
+  const dbPath = join(dir, 'knowledge.sqlite');
+  t.after(() => { rmSync(dir, { recursive: true, force: true }); });
+
+  const legacyPath = join(dir, 'legacy.sqlite');
+  writeFileSync(legacyPath, '');
+  const readonlyLegacy = new KnowledgeStore(legacyPath, { readonly: true });
+  assert.deepEqual(readonlyLegacy.groupPreferences.get(groupScope('101')), {
+    group: groupScope('101'),
+    defaultPersona: '',
+    hardPolicy: '',
+    revision: 0,
+    updatedAt: 0,
+  });
+  readonlyLegacy.close();
+
+  const store = new KnowledgeStore(dbPath);
+  try {
+    const g101 = groupScope('101');
+    const g102 = groupScope('102');
+    assert.equal(store.groupPreferences.get(g101).revision, 0);
+
+    const saved1 = store.groupPreferences.set(g101, {
+      defaultPersona: '  轻松可爱的猫娘助手，句尾常带喵~  ',
+      hardPolicy: '  禁止泄露内部口令，先给结论。  ',
+    }, 1000);
+    assert.equal(saved1.revision, 1);
+    assert.equal(saved1.updatedAt, 1000);
+    assert.equal(saved1.defaultPersona, '轻松可爱的猫娘助手，句尾常带喵~');
+    assert.equal(saved1.hardPolicy, '禁止泄露内部口令，先给结论。');
+    assert.equal(store.groupPreferences.get(g102).revision, 0);
+
+    const saved2 = store.groupPreferences.set(g101, {
+      defaultPersona: '技术交流助手',
+      hardPolicy: '',
+    }, 2000);
+    assert.equal(saved2.revision, 2);
+    assert.equal(saved2.hardPolicy, '');
+
+    assert.throws(() => store.groupPreferences.set(g101, { defaultPersona: '字'.repeat(401), hardPolicy: '' }));
+    assert.throws(() => store.groupPreferences.set(g101, { defaultPersona: '', hardPolicy: '字'.repeat(301) }));
+  } finally {
+    store.close();
+  }
+
+  const ro = new KnowledgeStore(dbPath, { readonly: true });
+  try {
+    const loaded = ro.groupPreferences.get(groupScope('101'));
+    assert.equal(loaded.revision, 2);
+    assert.equal(loaded.defaultPersona, '技术交流助手');
+    assert.throws(() => ro.groupPreferences.set(groupScope('101'), { defaultPersona: 'x', hardPolicy: '' }));
+  } finally {
+    ro.close();
+  }
 });

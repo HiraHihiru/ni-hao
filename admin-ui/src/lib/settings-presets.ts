@@ -6,6 +6,9 @@ export interface VendorPreset {
   subtitle: string;
   baseUrl: string;
   model: string;
+  modelPlaceholder: string;
+  baseUrlPlaceholder: string;
+  hint?: string;
   toolMode: ModelToolMode;
   reasoningEffort: ReasoningEffort;
   vision: boolean;
@@ -18,6 +21,8 @@ export const VENDOR_PRESETS: VendorPreset[] = [
     subtitle: "官方 Responses API · 推荐主力模型",
     baseUrl: "https://api.openai.com/v1",
     model: "gpt-6-luna",
+    modelPlaceholder: "gpt-6-luna",
+    baseUrlPlaceholder: "https://api.openai.com/v1",
     toolMode: "native",
     reasoningEffort: "low",
     vision: true,
@@ -28,21 +33,126 @@ export const VENDOR_PRESETS: VendorPreset[] = [
     subtitle: "高性价比中文推理 · 支持离线 Dream",
     baseUrl: "https://api.deepseek.com",
     model: "deepseek-flash",
+    modelPlaceholder: "deepseek-flash",
+    baseUrlPlaceholder: "https://api.deepseek.com",
     toolMode: "native",
     reasoningEffort: "none",
     vision: false,
   },
   {
     id: "custom",
-    label: "自定义 OpenAI 兼容",
-    subtitle: "OneAPI / NewAPI / 中转站 / 本地网关",
+    label: "自定义接口 / 第三方中转",
+    subtitle: "任意兼容接口（OneAPI / NewAPI / 中转站 / 第三方平台），不限 OpenAI 模型",
     baseUrl: "",
     model: "",
+    modelPlaceholder: "按服务商填任意模型 ID，如 claude-sonnet-4-5 / gemini-2.5-pro / qwen-max",
+    baseUrlPlaceholder: "https://your-gateway.example.com/v1",
+    hint: "不限 OpenAI 自家模型：只要中转站或第三方平台提供 OpenAI 协议兼容的 HTTPS Responses 接口，模型名称按平台实际 ID 填写即可（如 Claude / Gemini / Qwen / DeepSeek 等）；若接口不支持原生工具调用，可在下方进阶参数切换 toolMode 为 json。",
     toolMode: "native",
     reasoningEffort: "low",
     vision: false,
   },
 ];
+
+export function getVendorPreset(id: string): VendorPreset | undefined {
+  return VENDOR_PRESETS.find((preset) => preset.id === id);
+}
+
+export function isBuiltInPresetDefault(field: "baseUrl" | "model", value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  return VENDOR_PRESETS.some(
+    (preset) => preset.id !== "custom" && preset[field].trim() === trimmed
+  );
+}
+
+export interface CustomModelSnapshot {
+  baseUrl: string;
+  model: string;
+}
+
+export function inferVendorFromBaseUrl(baseUrl: string): ModelVendor {
+  if (baseUrl.includes("api.deepseek.com")) return "deepseek";
+  if (baseUrl.includes("api.openai.com")) return "openai";
+  return "custom";
+}
+
+export function extractEndpointOrigin(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  try {
+    return new URL(trimmed).origin.toLowerCase();
+  } catch {
+    return trimmed.toLowerCase();
+  }
+}
+
+export function extractEndpointHostLabel(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  try {
+    return new URL(trimmed).host;
+  } catch {
+    return trimmed;
+  }
+}
+
+/**
+ * Apply a vendor preset while preserving non-preset custom baseUrl/model in customSnapshot
+ * so switching presets accidentally does not erase custom endpoint settings.
+ */
+export function applyVendorPresetFields(
+  current: { baseUrl: string; model: string; customSnapshot?: CustomModelSnapshot },
+  presetId: ModelVendor
+): {
+  vendor: ModelVendor;
+  baseUrl: string;
+  model: string;
+  toolMode: ModelToolMode;
+  reasoningEffort: ReasoningEffort;
+  vision: boolean;
+  customSnapshot?: CustomModelSnapshot;
+} | null {
+  const preset = VENDOR_PRESETS.find((item) => item.id === presetId);
+  if (!preset) return null;
+
+  const hasCustomValues =
+    (current.baseUrl.trim().length > 0 && !isBuiltInPresetDefault("baseUrl", current.baseUrl)) ||
+    (current.model.trim().length > 0 && !isBuiltInPresetDefault("model", current.model));
+  const nextSnapshot: CustomModelSnapshot | undefined =
+    preset.id !== "custom" && hasCustomValues
+      ? { baseUrl: current.baseUrl, model: current.model }
+      : current.customSnapshot;
+
+  if (preset.id !== "custom") {
+    return {
+      vendor: preset.id,
+      baseUrl: preset.baseUrl,
+      model: preset.model,
+      toolMode: preset.toolMode,
+      reasoningEffort: preset.reasoningEffort,
+      vision: preset.vision,
+      customSnapshot: nextSnapshot,
+    };
+  }
+
+  const nextBaseUrl = isBuiltInPresetDefault("baseUrl", current.baseUrl)
+    ? (current.customSnapshot?.baseUrl ?? "")
+    : current.baseUrl;
+  const nextModel = isBuiltInPresetDefault("model", current.model)
+    ? (current.customSnapshot?.model ?? "")
+    : current.model;
+
+  return {
+    vendor: preset.id,
+    baseUrl: nextBaseUrl,
+    model: nextModel,
+    toolMode: preset.toolMode,
+    reasoningEffort: preset.reasoningEffort,
+    vision: preset.vision,
+    customSnapshot: nextSnapshot,
+  };
+}
 
 export const TOOL_MODE_OPTIONS: Array<{ value: ModelToolMode; label: string }> = [
   { value: "native", label: "Native Tool Calling (推荐)" },

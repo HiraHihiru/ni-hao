@@ -20,6 +20,12 @@ export function isPublicIp(address: string): boolean {
     !cidrMatch(bytes, [0x3f, 0xfe], 16) && !cidrMatch(bytes, [0x3f, 0xff, 0x00], 20);
 }
 
+export function isDnsPollutionIp(address: string): boolean {
+  if (isIP(address) !== 6) return false;
+  const bytes = ipv6Bytes(address);
+  return Boolean(bytes && cidrMatch(bytes, [0x20, 0x01, 0x00, 0x00], 32));
+}
+
 function cidrMatch(value: readonly number[], prefix: readonly number[], bits: number): boolean {
   for (let bit = 0; bit < bits; bit++) {
     if (((value[Math.floor(bit / 8)] ?? 0) >> (7 - bit % 8) & 1) !== ((prefix[Math.floor(bit / 8)] ?? 0) >> (7 - bit % 8) & 1)) return false;

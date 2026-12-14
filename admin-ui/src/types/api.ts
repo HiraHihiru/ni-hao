@@ -241,6 +241,13 @@ export interface DreamQueueItem {
     expectedBehavior?: string;
     qaPairs?: Array<{ question: string; answer: string }>;
     rubric?: Array<{ id: string; criterion: string; severity: string }>;
+    sourceId?: string;
+    sourceTitle?: string;
+    targetHeading?: string;
+    tags?: string[];
+    faqQueries?: string[];
+    targetSourceId?: string;
+    mergeMode?: string;
     [key: string]: unknown;
   };
   evidenceRefs?: string[];
@@ -502,4 +509,22 @@ export interface OneBotProbeResult {
   online: boolean | null;
   good: boolean | null;
   reason?: string;
+}
+
+export interface GroupPreferencesView {
+  group: string;
+  defaultPersona: string;
+  hardPolicy: string;
+  revision: number;
+  updatedAt: number;
+  limits: {
+    defaultPersonaMaxChars: number;
+    hardPolicyMaxChars: number;
+  };
+}
+
+export interface GroupPreferencesUpdateInput {
+  group?: string;
+  defaultPersona: string;
+  hardPolicy: string;
 }

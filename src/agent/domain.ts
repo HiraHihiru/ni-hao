@@ -92,9 +92,12 @@ export type AgentTerminal =
   | { kind: 'recalled'; text: string; historyIds: string[]; format?: ReplyFormat }
   | { kind: 'contextual'; basis: 'self' | 'preferences' | 'user-text' | 'creative'; text: string; format?: ReplyFormat }
   | { kind: 'contextual'; basis: 'conversation'; replyId: string; quote: string; text: string; format?: ReplyFormat };
+export type SourceCatalogSummary = Readonly<{ total: number; titles: readonly string[]; truncated: boolean }>;
+
 export type AgentToolAction =
   | { kind: 'search'; query: string }
   | { kind: 'local-search'; query?: string }
+  | { kind: 'read-local-source'; source: string; offset?: number; focus?: string; find?: string }
   | { kind: 'history-search'; query: string; after?: number; before?: number }
   | { kind: 'history-read'; id: string; offset?: number }
   | { kind: 'read-url'; url: string; offset?: number; focus?: string; find?: string }
@@ -136,6 +139,7 @@ export interface AgentContext {
   recentGroupActivity?: import('../memory/group-messages.ts').RecentGroupActivity;
   replyContext?: ResolvedReplyContext;
   images?: readonly ResolvedImage[];
+  sourceCatalog?: SourceCatalogSummary;
 }
 
 interface ModelInfo {

@@ -151,7 +151,7 @@ export class SessionMemory {
         case 'delete-history':
           if (command.id) {
             const deleted = this.archives.deleteHistoryCascade(scope, command.id);
-            if (!deleted.length) { result = { kind: 'not-found' }; break; }
+            if (!deleted.length) { result = { kind: 'history-not-found' }; break; }
             this.scrubRows(deleted);
             this.invalidate(scope, 'delete-one-history');
             this.db.prepare('UPDATE memory_scopes SET history_revision=history_revision+1 WHERE scope=?').run(key);

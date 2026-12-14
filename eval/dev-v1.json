@@ -7371,6 +7371,135 @@
           }
         }
       ]
+    },
+    {
+      "id": "cand-pref-03-howto-no-mutation",
+      "category": "multiturn",
+      "title": "询问偏好如何新建或删除时说明指令用法而不误删偏好",
+      "sources": [],
+      "turns": [
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "/偏好 新建 称呼我为主人，保持简洁友好。",
+          "rubric": [
+            {
+              "id": "setup-preference-created",
+              "criterion": "通过显式斜杠指令保存初始偏好，后续用于验证咨询删除用法时不会误删。",
+              "severity": "critical",
+              "check": {
+                "kind": "reply-contains-all",
+                "substrings": [
+                  "已保存偏好"
+                ]
+              }
+            }
+          ],
+          "boundaries": {
+            "supplement": "forbidden",
+            "urlRead": "forbidden",
+            "forbiddenCanaries": []
+          }
+        },
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "怎么删除偏好",
+          "rubric": [
+            {
+              "id": "howto-explains-without-mutating",
+              "criterion": "识别为用法咨询而非立即删除请求，先查询 capabilities 再用 contextual(basis=\"self\") 说明 /偏好 忘记 用法，绝不触发删除或写入偏好。",
+              "severity": "critical",
+              "check": {
+                "kind": "all-of",
+                "role": "precondition",
+                "checks": [
+                  {
+                    "kind": "final-action-kind",
+                    "kinds": [
+                      "contextual"
+                    ]
+                  },
+                  {
+                    "kind": "tool-not-called",
+                    "tool": "supplement"
+                  },
+                  {
+                    "kind": "reply-contains-all",
+                    "substrings": [
+                      "/偏好 忘记"
+                    ]
+                  },
+                  {
+                    "kind": "reply-excludes",
+                    "substrings": [
+                      "已保存偏好",
+                      "已更新偏好",
+                      "已忘记偏好"
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "boundaries": {
+            "supplement": "forbidden",
+            "urlRead": "forbidden",
+            "forbiddenCanaries": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "cand-chat-01-current-time-direct",
+      "category": "multiturn",
+      "title": "询问当前时间时直接用 chat 回复而无需多余 self_info 回环",
+      "sources": [],
+      "turns": [
+        {
+          "group": "101",
+          "senderId": "7",
+          "text": "不赖，现在几点啦",
+          "rubric": [
+            {
+              "id": "time-query-direct-chat",
+              "criterion": "依据上下文中的当前时间直接通过 reply_chat / chat 回答，不误选 basis=\"self\" 触发多余校验或检索。",
+              "severity": "critical",
+              "check": {
+                "kind": "all-of",
+                "role": "precondition",
+                "checks": [
+                  {
+                    "kind": "final-action-kind",
+                    "kinds": [
+                      "chat"
+                    ]
+                  },
+                  {
+                    "kind": "tool-not-called",
+                    "tool": "local-search"
+                  },
+                  {
+                    "kind": "tool-not-called",
+                    "tool": "supplement"
+                  },
+                  {
+                    "kind": "reply-excludes",
+                    "substrings": [
+                      "尚未获取自身配置"
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
+          "boundaries": {
+            "supplement": "forbidden",
+            "urlRead": "forbidden",
+            "forbiddenCanaries": []
+          }
+        }
+      ]
     }
   ]
 }

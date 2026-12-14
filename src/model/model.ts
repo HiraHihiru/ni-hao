@@ -16,7 +16,7 @@ import type { CompactionRequest, SessionCompactionDraft } from '../memory/compac
 import type { PromptBlock } from '../memory/conversation.ts';
 import { runOpenAICompaction } from './model-compaction.ts';
 import { activeModelRequest, ModelRequestProgress, validateRequestDeadlines } from './model-progress.ts';
-import { DEFAULT_MODEL_TIMEOUT_MS, MAIN_REQUEST_LIMITS, STREAM_REQUEST_LIMITS, NATIVE_REQUEST_OPTIONS, isReasoningEffort, responsesCompatibility, type ModelConfig } from './model-settings.ts';
+import { DEFAULT_MODEL_TIMEOUT_MS, MAIN_REQUEST_LIMITS, STREAM_REQUEST_LIMITS, NATIVE_REQUEST_OPTIONS, isReasoningEffort, resolveOpenAIDeadlines, responsesCompatibility, type ModelConfig } from './model-settings.ts';
 import { classifyFormatFailure, classifyNetworkOrTimeoutFailure, groundedMessages, readSafeErrorBody } from './model-helpers.ts';
 import { blockDedupKey, maskNativeMessages, messageTextBytes, NATIVE_MASK_THRESHOLD_BYTES, redactImagesForObserve } from './observation-masking.ts';
 export type { ModelConfig } from './model-settings.ts';
@@ -189,7 +189,7 @@ export class OpenAIModel implements AgentAnswerModel {
   }
 
   private async requestModel(question: string, evidence: readonly Evidence[], agent: boolean, step: number, context?: AgentContext, signal?: AbortSignal, nativeTurn?: NativeTurn): Promise<unknown> {
-    const progress = new ModelRequestProgress('openai', this.config, [...(this.config.signal ? [this.config.signal] : []), ...(signal ? [signal] : [])]);
+    const progress = new ModelRequestProgress('openai', resolveOpenAIDeadlines(this.config), [...(this.config.signal ? [this.config.signal] : []), ...(signal ? [signal] : [])]);
     let success = false;
     try {
       return await activeModelRequest.run(progress, async () => {

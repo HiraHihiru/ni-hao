@@ -270,3 +270,211 @@ test('KnowledgeStore and SessionMemory prune terminal message ledger, audit chil
     assert.deepEqual(snap.operations.map(o => o.operationId), ['42:101:op-3', '42:101:op-4']);
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('updateSourceContent updates both content and title in retrieval results', () => {
+  const store = new KnowledgeStore(':memory:');
+  try {
+    const { sourceId } = store.importSource(GROUP, {
+      key: 'admin-edit',
+      title: '旧版标题AlphaTitle',
+      kind: 'local',
+      text: '# 第一节\n\n旧版正文AlphaBody。',
+    });
+    assert.equal(store.retrieve(GROUP, 'AlphaTitle').length, 1);
+    assert.equal(store.retrieve(GROUP, 'AlphaBody').length, 1);
+
+    const updated = store.updateSourceContent(GROUP, sourceId, {
+      title: '新版标题BetaTitle',
+      text: '# 第一节\n\n新版正文BetaBody。',
+      status: 'verified',
+    });
+    assert.equal(updated.updated, true);
+
+    assert.equal(store.retrieve(GROUP, 'AlphaTitle').length, 0);
+    assert.equal(store.retrieve(GROUP, 'AlphaBody').length, 0);
+    const titleHits = store.retrieve(GROUP, 'BetaTitle');
+    assert.equal(titleHits.length, 1);
+    assert.equal(titleHits[0]!.title, '新版标题BetaTitle');
+    const bodyHits = store.retrieve(GROUP, 'BetaBody');
+    assert.equal(bodyHits.length, 1);
+    assert.match(bodyHits[0]!.text, /BetaBody/);
+  } finally { store.close(); }
+});
+
+test('special-character and FTS5 operator queries never throw and retrieve expected hits', () => {
+  const store = new KnowledgeStore(':memory:');
+  try {
+    store.importSource(GROUP, {
+      key: 'fts-ops',
+      title: 'Operator Guide',
+      kind: 'local',
+      text: '# Syntax\n\n使用 redis 进行缓存，并在 test 环境验证。',
+    });
+    assert.deepEqual(store.retrieve(GROUP, ''), []);
+    assert.deepEqual(store.retrieve(GROUP, '???'), []);
+
+    const operatorHits = store.retrieve(GROUP, '"quoted" OR NOT NEAR * (test) ^ :');
+    assert.equal(operatorHits.length, 1);
+    assert.match(operatorHits[0]!.text, /test/);
+
+    const orHits = store.retrieve(GROUP, 'redis OR missing_token');
+    assert.equal(orHits.length, 1);
+    assert.match(orHits[0]!.text, /redis/);
+  } finally { store.close(); }
+});
+
+test('readonly KnowledgeStore on FTS5-indexed DB preserves merging, heading isolation, budget, and clearance', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'readonly-fts-'));
+  const filename = join(dir, 'store.sqlite');
+  const writer = new KnowledgeStore(filename);
+  try {
+    writer.importSource(GROUP, {
+      key: 'public-doc',
+      title: '公开指南',
+      kind: 'local',
+      visibility: 'public',
+      status: 'verified',
+      text: [
+        '# 同章合并',
+        '第一段引导说明。',
+        '第二段包含 target_merge_token 关键词。',
+        '# 隔离章节',
+        '不同章节内容 ISOLATED_HEADING_TEXT 不应被合并。',
+      ].join('\n\n'),
+    });
+    writer.importSource(GROUP, {
+      key: 'long-doc',
+      title: '超长文档',
+      kind: 'local',
+      visibility: 'public',
+      status: 'verified',
+      text: [
+        '# 长段落',
+        `前导长文本 ${'甲'.repeat(700)}`,
+        `中间命中 long_budget_token ${'乙'.repeat(700)}`,
+      ].join('\n\n'),
+    });
+    writer.importSource(GROUP, {
+      key: 'private-doc',
+      title: '内部资料',
+      kind: 'local',
+      visibility: 'private',
+      status: 'verified',
+      text: '# 机密\n\nsecret_clearance_token 仅内部可见。',
+    });
+    writer.importSource(GROUP, {
+      key: 'draft-doc',
+      title: '草稿资料',
+      kind: 'local',
+      visibility: 'public',
+      status: 'draft',
+      text: '# 草稿\n\ndraft_status_token 未审核。',
+    });
+  } finally { writer.close(); }
+
+  const ro = new KnowledgeStore(filename, { readonly: true });
+  try {
+    const merged = ro.retrieve(GROUP, 'target_merge_token', 2, 'public');
+    assert.equal(merged.length, 1);
+    assert.match(merged[0]!.text, /第一段引导说明/);
+    assert.match(merged[0]!.text, /target_merge_token/);
+    assert.doesNotMatch(merged[0]!.text, /ISOLATED_HEADING_TEXT/);
+
+    const budgetHits = ro.retrieve(GROUP, 'long_budget_token', 2, 'public');
+    assert.equal(budgetHits.length, 1);
+    assert(budgetHits[0]!.text.length <= 1200);
+    assert.match(budgetHits[0]!.text, /long_budget_token/);
+
+    assert.equal(ro.retrieve(GROUP, 'secret_clearance_token', 2, 'public').length, 0);
+    assert.equal(ro.retrieve(GROUP, 'secret_clearance_token', 2, 'private').length, 1);
+    assert.equal(ro.retrieve(GROUP, 'draft_status_token', 2, 'private').length, 0);
+  } finally { ro.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('tag_tokens retrieval matches aliases/FAQ queries without polluting verbatim Evidence.text and enforces heading/group/DLP rules', () => {
+  const store = new KnowledgeStore(':memory:');
+  try {
+    const { sourceId } = store.importSource(GROUP, {
+      key: 'weekly-notes',
+      title: '周会纪要 2026-12',
+      kind: 'local',
+      visibility: 'public',
+      status: 'verified',
+      text: [
+        '# 财务事项',
+        '一线城市差旅住宿标准为每晚 500 元，需附发票。',
+        '# 网络支持',
+        '内网接入失败时请重置本地证书配置。',
+      ].join('\n\n'),
+    });
+    store.importSource(groupScope('102'), {
+      key: 'other-weekly',
+      title: '他群周会',
+      kind: 'local',
+      text: '# 财务事项\n\n他群报销标准为每晚 999 元。',
+    });
+
+    assert.equal(store.retrieve(GROUP, '报销上限是多少', 4, 'public').length, 0);
+    const enriched = store.enrichSourceTags(GROUP, sourceId, ['报销上限', '出差住宿天花板', '发票报销标准怎么算'], { heading: '财务事项' });
+    assert.equal(enriched.updated, true);
+    assert.equal(enriched.updatedChunks, 1);
+
+    const hits = store.retrieve(GROUP, '报销上限是多少', 4, 'public');
+    assert.equal(hits.length, 1);
+    assert.match(hits[0]!.text, /每晚 500 元/);
+    assert.equal(hits[0]!.text.includes('报销上限'), false);
+    assert.equal(hits[0]!.text.includes('发票报销标准怎么算'), false);
+    assert.equal(store.retrieve(groupScope('102'), '出差住宿天花板', 4, 'private').length, 0);
+
+    // Public source rejects credential/secret tags via DLP
+    assert.throws(() => store.enrichSourceTags(GROUP, sourceId, ['sk-secret1234567890123456']));
+    // Group isolation on enrichSourceTags
+    assert.equal(store.enrichSourceTags(groupScope('102'), sourceId, ['跨群注入标签']).updated, false);
+  } finally { store.close(); }
+});
+
+test('resolveReadableSource and readLocalSourceDocument handle title/id/partial resolution, ambiguity, clearance, and TOC', () => {
+  const store = new KnowledgeStore(':memory:');
+  try {
+    const pub = store.importSource(GROUP, {
+      key: 'eval-whitepaper',
+      title: 'Agent 评测白皮书',
+      kind: 'local',
+      visibility: 'public',
+      status: 'verified',
+      text: [
+        '# 评测基建',
+        '第一部分介绍全链路观测和指标打点。',
+        '# 离线评测集',
+        '第二部分介绍 rubric 评分与回归门禁。',
+      ].join('\n\n'),
+    });
+    const priv = store.importSource(GROUP, {
+      key: 'internal-eval',
+      title: 'Agent 内部评分细则',
+      kind: 'local',
+      visibility: 'private',
+      status: 'verified',
+      text: '# 内部权重\n\n仅内部可见的权重细节。',
+    });
+
+    assert.equal(store.resolveReadableSource(GROUP, 'Agent 评测白皮书', 'public').kind, 'found');
+    assert.equal(store.resolveReadableSource(GROUP, pub.sourceId, 'public').kind, 'found');
+    assert.equal(store.resolveReadableSource(GROUP, '评测白皮书', 'public').kind, 'found');
+    assert.equal(store.resolveReadableSource(GROUP, '不存在的文档', 'private').kind, 'not-found');
+    assert.equal(store.resolveReadableSource(GROUP, priv.sourceId, 'public').kind, 'not-found');
+
+    const ambig = store.resolveReadableSource(GROUP, 'Agent', 'private');
+    assert.equal(ambig.kind, 'ambiguous');
+    if (ambig.kind === 'ambiguous') {
+      assert.equal(ambig.candidates.length, 2);
+    }
+
+    const doc = store.readLocalSourceDocument(GROUP, pub.sourceId, 'public');
+    assert.ok(doc);
+    assert.equal(doc.title, 'Agent 评测白皮书');
+    assert.deepEqual(doc.sections.map(s => s.title), ['评测基建', '离线评测集']);
+    assert.match(doc.text, /rubric 评分/);
+    assert.equal(store.readLocalSourceDocument(GROUP, priv.sourceId, 'public'), undefined);
+  } finally { store.close(); }
+});

@@ -6,11 +6,13 @@ import type { QqbotMcpDeps } from '../mcp/shared.ts';
 import { createAdminAuthGuard } from './auth.ts';
 import type { QqbotAdminConfig } from './config.ts';
 import { createDreamScheduler } from './dream-runtime.ts';
+import type { ImportTagGenerator } from '../knowledge/import-tagging.ts';
 import { HttpError, parseQueryUrl, sendError, sendOk } from './http-utils.ts';
 import type { ModelProber } from './model-probe.ts';
 import type { OpsLifecycleRunner } from './ops-runner.ts';
 import type { QqStatusProber } from './qq-status.ts';
 import { createDreamRouter } from './routes-dream.ts';
+import { createGroupPreferencesRouter } from './routes-group-preferences.ts';
 import { createKbRouter } from './routes-kb.ts';
 import { createOpsRouter } from './routes-ops.ts';
 import { createSettingsRouter, type MutableAdminState } from './routes-settings.ts';
@@ -23,6 +25,7 @@ export interface QqbotAdminDeps extends QqbotMcpDeps {
   readonly cipher?: SecretCipher;
   readonly probeModel?: ModelProber;
   readonly dreamPollIntervalMs?: number;
+  readonly tagGenerator?: ImportTagGenerator;
 }
 
 const MIME_TYPES: Readonly<Record<string, string>> = {
@@ -113,13 +116,14 @@ export function createAdminServer(config: QqbotAdminConfig, deps: QqbotAdminDeps
     cipher,
     onConfigChanged: () => dreamScheduler.refresh(),
   });
+  const routeGroupPreferences = createGroupPreferencesRouter(state, deps);
   const routeOps = createOpsRouter({
     state,
     deps,
     runOpsLifecycle: deps.runOpsLifecycle,
     probeQqStatus: deps.probeQqStatus,
   });
-  const routeKb = createKbRouter(state, deps);
+  const routeKb = createKbRouter(state, deps, { cipher, tagGenerator: deps.tagGenerator });
   const routeDream = createDreamRouter(state, deps, {
     cipher,
     scheduler: dreamScheduler,
@@ -184,6 +188,7 @@ export function createAdminServer(config: QqbotAdminConfig, deps: QqbotAdminDeps
     }
 
     if (await routeSettings(method, pathname, url, req, res)) return;
+    if (await routeGroupPreferences(method, pathname, url, req, res)) return;
     if (await routeOps(method, pathname, url, req, res)) return;
     if (await routeKb(method, pathname, url, req, res)) return;
     if (await routeDream(method, pathname, url, req, res)) return;

@@ -35,6 +35,11 @@
     "src/boundary/slash-command.ts": [
       {
         "category": "explicit-command",
+        "sha256": "025686a3ec6a",
+        "preview": "/^\\/(?:新话题|重置会话)(?:[\\s，,:：]+([\\s\\S]*))?$/u"
+      },
+      {
+        "category": "explicit-command",
         "sha256": "090c46ee966a",
         "preview": "/^\\/(?:帮助|指令|help)$/iu"
       },
@@ -42,33 +47,16 @@
         "category": "explicit-command",
         "sha256": "2c5a648c6fc9",
         "preview": "/^\\/(?:不联网|本地)(?:[\\s，,:：]+([\\s\\S]*))?$/u"
-      }
-    ],
-    "src/knowledge/store.ts": [
-      {
-        "category": "format-syntax",
-        "sha256": "626018196eef",
-        "preview": "/ · 行 \\d+-(\\d+)$/"
       },
       {
-        "category": "format-syntax",
-        "sha256": "e5c08c0e6998",
-        "preview": "/ · 行 \\d+-\\d+$/"
+        "category": "explicit-command",
+        "sha256": "7a0adede9aa3",
+        "preview": "/^\\/历史(?:\\s+|$)/u"
       },
       {
-        "category": "format-syntax",
-        "sha256": "e5c08c0e6998",
-        "preview": "/ · 行 \\d+-\\d+$/"
-      },
-      {
-        "category": "format-syntax",
-        "sha256": "e5c08c0e6998",
-        "preview": "/ · 行 \\d+-\\d+$/"
-      },
-      {
-        "category": "format-syntax",
-        "sha256": "ee183ed9893f",
-        "preview": "/ · 行 (\\d+)-\\d+$/"
+        "category": "explicit-command",
+        "sha256": "d8b65fdabc6c",
+        "preview": "/^\\/偏好(?:\\s+|$)/u"
       }
     ],
     "src/memory/history-browser.ts": [

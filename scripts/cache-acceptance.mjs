@@ -20,7 +20,28 @@ const publish = report => {
     mkdirSync(dirname(filename), { recursive: true });
     writeFileSync(filename, JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
   }
-  console.log(JSON.stringify(report));
+  const compactForStdout = values.out && Array.isArray(report.rows)
+    ? {
+        ...report,
+        rows: report.rows.map(row => ({
+          ...row,
+          requests: Array.isArray(row.requests)
+            ? row.requests.map(({ wire, ...rest }) => ({
+                ...rest,
+                wireSummary: wire
+                  ? {
+                      model: wire.model,
+                      inputCount: Array.isArray(wire.input) ? wire.input.length : 0,
+                      toolCount: Array.isArray(wire.tools) ? wire.tools.length : 0,
+                      bytes: Buffer.byteLength(JSON.stringify(wire)),
+                    }
+                  : null,
+              }))
+            : row.requests,
+        })),
+      }
+    : report;
+  console.log(JSON.stringify(compactForStdout));
 };
 if (values.live && !process.env.OPENAI_API_KEY) {
   publish({ status: 'LIVE_PREREQUISITES_MISSING', missing: ['OPENAI_API_KEY'], requests: 0 });

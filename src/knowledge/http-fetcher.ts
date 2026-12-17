@@ -4,7 +4,7 @@ import { request as httpsRequest } from "node:https";
 import type { RequestOptions } from "node:https";
 import { isDnsPollutionIp, isPublicIp } from "../boundary/urls.ts";
 import { extractReadablePage, type PageData } from "./html-extract.ts";
-import { decodeTextBytes, decompressBounded, PublicWebError, type PublicWebErrorCode } from "./http-decode.ts";
+import { decodeTextBytes, decompressBounded, parseRetryAfterMs, PublicWebError, type PublicWebErrorCode } from "./http-decode.ts";
 import { SEARCH_BUDGET } from "./search-budget.ts";
 
 export { PublicWebError, type PublicWebErrorCode };
@@ -240,7 +240,14 @@ export class PublicHttpFetcher {
 
   async postJson(url: string, headers: Readonly<Record<string, string>>, body: unknown, deadline: number, signal?: AbortSignal): Promise<unknown> {
     const encoded = new TextEncoder().encode(JSON.stringify(body));
-    const response = await this.#send(url, "POST", { ...headers, "content-type": "application/json" }, encoded, deadline, 0, signal);
+    return this.#readJson(await this.#send(url, "POST", { ...headers, "content-type": "application/json" }, encoded, deadline, 0, signal), deadline, signal);
+  }
+
+  async getJson(url: string, headers: Readonly<Record<string, string>>, deadline: number, signal?: AbortSignal): Promise<unknown> {
+    return this.#readJson(await this.#send(url, "GET", { ...headers, accept: "application/json" }, undefined, deadline, 0, signal), deadline, signal);
+  }
+
+  async #readJson(response: WireResponse, deadline: number, signal?: AbortSignal): Promise<unknown> {
     if (contentType(response.headers) !== "application/json") {
       response.destroy();
       throw new PublicWebError("invalid-response", "Search returned a non-JSON response");
@@ -379,7 +386,8 @@ export class PublicHttpFetcher {
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       response.destroy();
-      throw new PublicWebError("http-status", "Public request returned an unsuccessful HTTP status", response.statusCode);
+      const retryAfterMs = response.statusCode === 429 || response.statusCode === 503 ? parseRetryAfterMs(header(response.headers, "retry-after")) : undefined;
+      throw new PublicWebError("http-status", "Public request returned an unsuccessful HTTP status", response.statusCode, retryAfterMs ? { retryAfterMs } : undefined);
     }
     return Object.assign(response, { url: url.href });
   }

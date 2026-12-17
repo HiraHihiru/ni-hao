@@ -306,3 +306,34 @@ test('inspectCapture and replayCapture support schema v12 archiveHint with recen
     f.close();
   }
 });
+
+test('KnowledgeStore recordTrace and diagnose preserve supplement searchMeta', () => {
+  const f = dbFixture();
+  try {
+    f.store.claim({ key: '42:101:500', group: f.group, messageId: '500', text: 'check tinyfish trace' });
+    f.store.recordTrace('42:101:500', {
+      stage: 'supplement',
+      result: 'ok',
+      durationMs: 125,
+      evidenceIds: ['web:abc'],
+      searchMeta: {
+        provider: 'tinyfish',
+        attempts: [
+          { provider: 'tavily', status: 'failed', keyIndex: 0, keyCount: 1, durationMs: 42, code: 'http-status', httpStatus: 429, cooldownReason: 'rate-limit' },
+          { provider: 'tinyfish', status: 'ok', keyIndex: 0, keyCount: 1, durationMs: 80, candidateCount: 3 },
+        ],
+      },
+    });
+    const diag = diagnose(f.database, '101', '500');
+    assert.equal(diag.stages.length, 1);
+    assert.deepEqual(diag.stages[0]?.searchMeta, {
+      provider: 'tinyfish',
+      attempts: [
+        { provider: 'tavily', status: 'failed', keyIndex: 0, keyCount: 1, durationMs: 42, code: 'http-status', httpStatus: 429, cooldownReason: 'rate-limit' },
+        { provider: 'tinyfish', status: 'ok', keyIndex: 0, keyCount: 1, durationMs: 80, candidateCount: 3 },
+      ],
+    });
+  } finally {
+    f.close();
+  }
+});

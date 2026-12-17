@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { PageData } from './html-extract.ts';
-import { TavilySearch, selectPublicExcerpt } from './public-web.ts';
+import { selectPublicExcerpt, type SearchDiagnosticMeta, type SupplementResult as PublicSupplementResult } from './public-web.ts';
 import { SEARCH_EXCERPT_LOCATOR } from '../agent/domain.ts';
 import type { Supplement, SupplementResult } from '../agent/domain.ts';
 
@@ -14,10 +14,15 @@ function normalizeWebUrl(raw: string): string {
   }
 }
 
+export type PublicSearchRunner = Readonly<{
+  supplement(question: string, proposedQuery?: string, signal?: AbortSignal, seenCandidates?: Set<string>, publicContext?: readonly string[], privateContext?: readonly string[]): Promise<PublicSupplementResult & Readonly<{ searchMeta?: SearchDiagnosticMeta }>>;
+  extractPage(url: string, signal?: AbortSignal): Promise<PageData | undefined>;
+}>;
+
 export class PublicSupplement implements Supplement {
-  private search: TavilySearch;
+  private search: PublicSearchRunner;
   private fetchedPages = new Map<string, PageData>();
-  constructor(search: TavilySearch) { this.search = search; }
+  constructor(search: PublicSearchRunner) { this.search = search; }
 
   #putFetchedPage(key: string, page: PageData): void {
     if (this.fetchedPages.size >= 10 && !this.fetchedPages.has(key)) {
@@ -47,7 +52,10 @@ export class PublicSupplement implements Supplement {
   async retrieve(question: string, proposedQuery = question, signal?: AbortSignal, seenCandidates?: Set<string>, publicContext?: readonly string[], privateContext?: readonly string[]): Promise<SupplementResult> {
     const result = await this.search.supplement(question, proposedQuery, signal, seenCandidates, publicContext, privateContext);
     if (result.status === 'denied') return { kind: 'denied' };
-    const diagnostics = result.pageFailures ? { pageFailures: result.pageFailures } : {};
+    const diagnostics = {
+      ...(result.pageFailures ? { pageFailures: result.pageFailures } : {}),
+      ...(result.searchMeta ? { searchMeta: result.searchMeta } : {}),
+    };
     if (result.status === 'no-evidence') return { kind: 'empty', ...diagnostics };
     if (result.status === 'temporary-failure') {
       const { phase, reason, httpStatus } = result;

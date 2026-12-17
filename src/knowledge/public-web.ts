@@ -22,3 +22,23 @@ export {
   type SupplementResult,
   type TavilySearchOptions,
 } from "./tavily.ts";
+export { TinyFishSearchProvider, type TinyFishSearchOptions } from "./tinyfish.ts";
+export {
+  FallbackSearchCoordinator,
+  PUBLIC_SEARCH_PROVIDER_IDS,
+  parseApiKeyList,
+  parseProviderOrder,
+  sanitizeSearchMeta,
+  type PublicSearchProvider,
+  type PublicSearchProviderId,
+  type SearchCooldownReason,
+  type SearchDiagnosticMeta,
+  type SearchProviderAttempt,
+  type SearchProviderAttemptStatus,
+} from "./search-provider.ts";
+export {
+  CompositeWebSearch,
+  runWebSupplementPages,
+  type SupplementResultWithMeta,
+} from "./web-search-pipeline.ts";
+export { createConfiguredWebSearch } from "./web-search-config.ts";

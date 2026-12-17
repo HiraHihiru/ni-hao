@@ -13,24 +13,24 @@ interface StatusBeaconProps {
 
 const toneClasses: Record<BeaconTone, { pill: string; dot: string }> = {
   online: {
-    pill: "border-emerald-400/40 bg-emerald-500/10 text-emerald-200",
-    dot: "bg-emerald-400",
+    pill: "border-success-border bg-success-bg text-success-text",
+    dot: "bg-success-dot",
   },
   warn: {
-    pill: "border-amber-400/40 bg-amber-500/10 text-amber-200",
-    dot: "bg-amber-400",
+    pill: "border-warn-border bg-warn-bg text-warn-text",
+    dot: "bg-warn-dot",
   },
   offline: {
-    pill: "border-rose-500/45 bg-rose-500/10 text-rose-200",
-    dot: "bg-rose-400",
+    pill: "border-danger-border bg-danger-bg text-danger-text",
+    dot: "bg-danger-dot",
   },
   info: {
-    pill: "border-cyan-400/40 bg-cyan-500/10 text-cyan-200",
-    dot: "bg-cyan-400",
+    pill: "border-info-border bg-info-bg text-info-text",
+    dot: "bg-info-dot",
   },
   violet: {
-    pill: "border-violet-400/40 bg-violet-500/10 text-violet-200",
-    dot: "bg-violet-400",
+    pill: "border-violet-border bg-violet-bg text-violet-text",
+    dot: "bg-violet-dot",
   },
 };
 
@@ -45,13 +45,13 @@ export function StatusBeacon({
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-2 rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold uppercase tracking-wider",
+        "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium",
         styles.pill,
         className
       )}
     >
-      <span className="relative flex h-2 w-2 items-center justify-center">
-        {pulse && (
+      <span className="relative flex h-1.5 w-1.5 items-center justify-center" aria-hidden="true">
+        {pulse && tone === "online" && (
           <span
             className={cn(
               "animate-hud-pulse-ring absolute inline-flex h-full w-full rounded-full",
@@ -59,7 +59,7 @@ export function StatusBeacon({
             )}
           />
         )}
-        <span className={cn("relative inline-flex h-2 w-2 rounded-full", styles.dot)} />
+        <span className={cn("relative inline-flex h-1.5 w-1.5 rounded-full", styles.dot)} />
       </span>
       {Icon ? <Icon className="h-3.5 w-3.5" /> : null}
       <span>{label}</span>

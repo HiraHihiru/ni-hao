@@ -24,6 +24,7 @@ import {
   XCircle,
 } from "lucide-react";
 import type {
+  ManagedSearchProviderItem,
   ManagedSettingsView,
   MetaData,
   ModelProbeResult,
@@ -32,10 +33,9 @@ import type {
   ModelToolMode,
   ModelVendor,
   OneBotProbeResult,
-  ManagedSearchProviderItem,
+  ReasoningEffort,
   SearchProviderId,
   TestSearchResult,
-  ReasoningEffort,
 } from "@/types/api";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -53,12 +53,10 @@ import {
   TOOL_MODE_OPTIONS,
   VENDOR_PRESETS,
 } from "@/lib/settings-presets";
-import { HudFrame } from "@/components/sasuga/hud-frame";
 import { GroupPreferencesPanel } from "@/components/sasuga/group-preferences-panel";
 import { TactileButton } from "@/components/sasuga/tactile-button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
   SelectContent,
@@ -66,7 +64,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/toast";
 
 interface SettingsViewProps {
@@ -74,6 +72,21 @@ interface SettingsViewProps {
   refreshTick: number;
   onReloadBootstrap: () => Promise<void> | void;
 }
+
+type SettingsSectionId = "models" | "onebot" | "access" | "group-prefs" | "directories";
+
+const SETTINGS_SECTIONS: Array<{
+  id: SettingsSectionId;
+  label: string;
+  desc: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: "models", label: "模型路由", desc: "主力、备用与 Dream 模型", icon: Cpu },
+  { id: "onebot", label: "OneBot 与群聊", desc: "协议端连接与群别名", icon: Radio },
+  { id: "access", label: "联网与权限", desc: "搜索引擎与管理员白名单", icon: Globe },
+  { id: "group-prefs", label: "群 Bot 偏好", desc: "群人设与硬性规范", icon: Bot },
+  { id: "directories", label: "目录与观测", desc: "工作区路径与 Phoenix", icon: FolderCog },
+];
 
 interface EditableModelProfile {
   id: string;
@@ -126,7 +139,10 @@ function normalizeSearchProviders(
 ): ManagedSearchProviderItem[] {
   const result: ManagedSearchProviderItem[] = [];
   for (const item of raw ?? []) {
-    if ((item.id === "tavily" || item.id === "tinyfish") && !result.some((r) => r.id === item.id)) {
+    if (
+      (item.id === "tavily" || item.id === "tinyfish") &&
+      !result.some((r) => r.id === item.id)
+    ) {
       result.push({ id: item.id, enabled: item.enabled !== false });
     }
   }
@@ -142,7 +158,15 @@ function getLoopbackOrigin(raw: string): string | null {
     const u = new URL(trimmed);
     if (u.protocol !== "http:") return null;
     if (u.hostname !== "127.0.0.1" && u.hostname !== "::1" && u.hostname !== "[::1]") return null;
-    if (!u.port || u.pathname !== "/v1/traces" || u.username || u.password || u.search || u.hash || u.href !== trimmed) {
+    if (
+      !u.port ||
+      u.pathname !== "/v1/traces" ||
+      u.username ||
+      u.password ||
+      u.search ||
+      u.hash ||
+      u.href !== trimmed
+    ) {
       return null;
     }
     return u.origin;
@@ -195,7 +219,7 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
   const [loading, setLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState<string | null>(null);
   const [settings, setSettings] = React.useState<ManagedSettingsView | null>(null);
-  const [activeTab, setActiveTab] = React.useState("models");
+  const [activeTab, setActiveTab] = React.useState<SettingsSectionId>("models");
   const [saving, setSaving] = React.useState(false);
 
   // Tab 1: Models
@@ -305,7 +329,8 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
       data.webAndAccess.tinyfishKeyCount ?? (data.webAndAccess.hasTinyfishKey ? 1 : 0)
     );
     setTinyfishDraft("");
-    setClearTinyfish(false);((data.webAndAccess.adminIds ?? []).join(", "));
+    setClearTinyfish(false);
+    setAdminQqCsv((data.webAndAccess.adminIds ?? []).join(", "));
     setDefaultVisibility(data.webAndAccess.channelClearance ?? "private");
 
     setBackupDir(data.directories.backupDir ?? "");
@@ -427,7 +452,11 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
       pushToast({ tone: "error", title: "请填写 Base URL 和模型名称" });
       return;
     }
-    if (!selectedProfile.apiKeyDraft.trim() && selectedEndpointChanged && !selectedProfile.clearApiKey) {
+    if (
+      !selectedProfile.apiKeyDraft.trim() &&
+      selectedEndpointChanged &&
+      !selectedProfile.clearApiKey
+    ) {
       pushToast({
         tone: "error",
         title: "接口地址已变更，请先输入新接口的 API Key 再测试",
@@ -474,6 +503,23 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
       await api.ops.lifecycle(running ? "restart" : "start");
     } catch {
       await api.ops.lifecycle("restart");
+    }
+  };
+
+  const handleQuickRestart = async () => {
+    if (!canLifecycle || saving) return;
+    setSaving(true);
+    try {
+      await triggerRestartOrStart();
+      pushToast({ tone: "success", title: "已触发 Bot 启动/重启" });
+    } catch (err) {
+      pushToast({
+        tone: "error",
+        title: "重启 Bot 失败",
+        detail: err instanceof Error ? err.message : "未知错误",
+      });
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -600,7 +646,7 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
       const groups = parsedGroups.length > 0 ? parsedGroups : ["local-default"];
       const updated = await api.settings.updateOneBot({
         enabled: onebotEnabled,
-        selfId: onebotEnabled ? (botQq.trim() || "0") : "0",
+        selfId: onebotEnabled ? botQq.trim() || "0" : "0",
         groups,
         primaryGroup: groups[0],
         groupAliases: parseGroupAliasesText(aliasesText),
@@ -655,7 +701,11 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
   };
 
   const handleSaveDirectories = async () => {
-    if (!settings?.directories.database || !settings.directories.logDirectory || !settings.directories.stateDirectory) {
+    if (
+      !settings?.directories.database ||
+      !settings.directories.logDirectory ||
+      !settings.directories.stateDirectory
+    ) {
       pushToast({ tone: "error", title: "缺少核心工作区目录信息" });
       return;
     }
@@ -689,7 +739,8 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
       pushToast({
         tone: "error",
         title: "Phoenix OTLP 端点无效",
-        detail: "仅支持本机回环 http://127.0.0.1:<port>/v1/traces 或 http://[::1]:<port>/v1/traces",
+        detail:
+          "仅支持本机回环 http://127.0.0.1:<port>/v1/traces 或 http://[::1]:<port>/v1/traces",
       });
       return;
     }
@@ -747,1170 +798,1293 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
 
   return (
     <div className="space-y-4">
-      {/* Top Status Bar */}
-      <HudFrame
-        tag="SETTINGS"
-        title="系统设置与加密凭证中心"
-        subtitle={`工作区：${settings?.workspaceDir || meta?.workspaceDir || "—"}`}
-        status={readonly ? "warn" : settings?.managedConfigActive ? "online" : "neutral"}
-        rightSlot={
+      {/* 顶部紧凑摘要条 */}
+      <div className="rounded-xl border border-default bg-surface px-4 py-3.5 shadow-[var(--shadow-card)]">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-semibold text-primary">系统设置与凭证中心</h2>
+              {settings ? (
+                <Badge variant={settings.managedConfigActive ? "emerald" : "neutral"}>
+                  <ShieldCheck className="h-3 w-3" />
+                  {settings.managedConfigActive ? "受管加密配置已激活" : "只读外部配置"}
+                </Badge>
+              ) : null}
+              {readonly ? (
+                <Badge variant="amber">
+                  <Lock className="h-3 w-3" />
+                  只读模式
+                </Badge>
+              ) : null}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+              <span>工作区：</span>
+              <span className="break-all font-mono text-secondary">
+                {settings?.workspaceDir || meta?.workspaceDir || "—"}
+              </span>
+            </div>
+          </div>
+
           <div className="flex flex-wrap items-center gap-2">
-            {settings ? (
-              <Badge variant={settings.managedConfigActive ? "emerald" : "neutral"}>
-                <ShieldCheck className="h-3 w-3" />
-                {settings.managedConfigActive ? "受管加密配置已启用" : "保留原外部配置（未修改）"}
-              </Badge>
-            ) : null}
-            {readonly ? (
-              <Badge variant="amber">
-                <Lock className="h-3 w-3" />
-                只读模式
-              </Badge>
+            {canLifecycle ? (
+              <TactileButton
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={saving}
+                onClick={() => void handleQuickRestart()}
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                重启 / 启动 Bot
+              </TactileButton>
             ) : null}
           </div>
-        }
-      >
+        </div>
+
         {readonly ? (
-          <div className="rounded-md border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+          <div className="mt-3 rounded-lg border border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn-text">
             当前管理台处于只读模式（--readonly），仅可查看配置与测试连通性，无法写入或修改密钥。
           </div>
         ) : (
-          <div className="text-xs text-slate-400">
-            所有 API Key 与 OneBot Token 均使用当前 Windows 账户 DPAPI 加密存储，表单留空将保持已保存密钥不变。
-          </div>
+          <p className="mt-2 text-xs text-muted">
+            所有 API Key 与 OneBot Token 均使用当前 Windows 账户 DPAPI 加密存储，密码框留空保存将保持原密钥不变。
+          </p>
         )}
-      </HudFrame>
+      </div>
 
       {loadError ? (
-        <div className="rounded-md border border-rose-500/45 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
+        <div className="rounded-xl border border-danger-border bg-danger-bg px-4 py-3 text-xs text-danger-text">
           {loadError}
         </div>
       ) : null}
 
       {loading && !settings ? (
-        <div className="flex items-center gap-2 rounded-md border border-cyan-400/20 bg-[#0d111a] p-6 font-mono text-xs text-cyan-300">
-          <Loader2 className="h-4 w-4 animate-spin" />
+        <div className="flex items-center gap-2 rounded-xl border border-default bg-surface p-6 text-xs text-secondary shadow-[var(--shadow-card)]">
+          <Loader2 className="h-4 w-4 animate-spin text-accent-fg" />
           正在加载受管配置...
         </div>
       ) : (
-        <Tabs value={activeTab} onValueChange={setActiveTab}>
-          <TabsList className="flex w-full flex-wrap gap-1 sm:inline-flex sm:w-auto">
-            <TabsTrigger value="models">
-              <Cpu className="h-3.5 w-3.5" />
-              模型方案
-            </TabsTrigger>
-            <TabsTrigger value="onebot">
-              <Radio className="h-3.5 w-3.5" />
-              OneBot 与群聊
-            </TabsTrigger>
-            <TabsTrigger value="access">
-              <Globe className="h-3.5 w-3.5" />
-              联网与权限
-            </TabsTrigger>
-            <TabsTrigger value="directories">
-              <FolderCog className="h-3.5 w-3.5" />
-              工作区与目录
-            </TabsTrigger>
-            <TabsTrigger value="group-prefs">
-              <Bot className="h-3.5 w-3.5" />
-              群 Bot 偏好
-            </TabsTrigger>
-          </TabsList>
+        <div className="flex flex-col gap-5 lg:flex-row lg:items-start">
+          {/* 左侧分组导航（移动端横向折叠标签） */}
+          <nav
+            aria-label="设置分组"
+            className="flex flex-wrap gap-1.5 rounded-xl border border-default bg-surface p-2 shadow-[var(--shadow-card)] lg:w-52 lg:shrink-0 lg:flex-col"
+          >
+            {SETTINGS_SECTIONS.map((sec) => {
+              const Icon = sec.icon;
+              const active = activeTab === sec.id;
+              return (
+                <button
+                  key={sec.id}
+                  type="button"
+                  onClick={() => setActiveTab(sec.id)}
+                  className={cn(
+                    "flex cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left transition-colors",
+                    active
+                      ? "bg-accent-soft text-accent-fg"
+                      : "text-secondary hover:bg-hover hover:text-primary"
+                  )}
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-semibold">{sec.label}</div>
+                    <div className="hidden truncate text-[11px] opacity-80 lg:block">
+                      {sec.desc}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </nav>
 
-          {/* Sub-Tab 1: Model Profiles */}
-          <TabsContent value="models" className="space-y-4">
-            <HudFrame
-              tag="MODELS"
-              title="多模型方案与路由"
-              subtitle="可配置多个模型方案，并分别指定群聊主力模型与离线 Dream 模型"
-            >
+          {/* 右侧主工作区 */}
+          <div className="min-w-0 flex-1 space-y-4">
+            {/* 1. 模型路由 */}
+            {activeTab === "models" ? (
               <div className="space-y-4">
-                {/* Active, Fallback & Dream Role Selectors */}
-                <div className="grid gap-3 rounded-md border border-cyan-400/15 bg-[#07090f] p-3 sm:grid-cols-3">
-                  <div className="space-y-1.5">
-                    <label className="block text-xs font-medium text-cyan-200">
-                      群聊主力模型 (activeProfileId)
-                    </label>
-                    <Select
-                      value={activeProfileId}
-                      onValueChange={(v) => {
-                        setActiveProfileId(v);
-                        if (fallbackProfileId === v) setFallbackProfileId("");
-                      }}
-                      disabled={readonly}
-                    >
-                      <SelectTrigger className="h-9 text-xs">
-                        <SelectValue placeholder="选择主力模型" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {profiles.map((p) => (
-                          <SelectItem key={p.id} value={p.id}>
-                            {p.name || p.id} ({p.model || "未填模型"})
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label className="block text-xs font-medium text-amber-200">
-                      备用容灾模型 (fallbackProfileId)
-                    </label>
-                    <Select
-                      value={fallbackProfileId || "__none__"}
-                      onValueChange={(v) =>
-                        setFallbackProfileId(v === "__none__" ? "" : v)
-                      }
-                      disabled={readonly}
-                    >
-                      <SelectTrigger className="h-9 text-xs">
-                        <SelectValue placeholder="不启用自动回退" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="__none__">不启用自动回退</SelectItem>
-                        {profiles
-                          .filter((p) => p.id !== activeProfileId)
-                          .map((p) => (
-                            <SelectItem key={p.id} value={p.id}>
-                              {p.name || p.id} ({p.model || "未填模型"})
-                            </SelectItem>
-                          ))}
-                      </SelectContent>
-                    </Select>
-                    <p className="text-[11px] text-slate-400">
-                      主力模型超时、5xx 或 401/429 时自动切换，连续失败触发短暂冷却。
+                <section className="rounded-xl border border-default bg-surface shadow-[var(--shadow-card)]">
+                  <header className="border-b border-default px-5 py-4">
+                    <h3 className="text-[15px] font-semibold text-primary">多模型方案与路由</h3>
+                    <p className="text-xs text-muted">
+                      配置多个模型方案，并指定群聊主力模型、备用容灾模型与离线 Dream 模型
                     </p>
-                  </div>
+                  </header>
 
-                  <div className="space-y-1.5">
-                    <label className="block text-xs font-medium text-violet-200">
-                      离线 Dream 模型 (dreamProfileId)
-                    </label>
-                    <Select
-                      value={dreamProfileId || "__follow_active__"}
-                      onValueChange={(v) =>
-                        setDreamProfileId(v === "__follow_active__" ? "" : v)
-                      }
-                      disabled={readonly}
-                    >
-                      <SelectTrigger className="h-9 text-xs">
-                        <SelectValue placeholder="跟随主力模型" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="__follow_active__">跟随群聊主力模型</SelectItem>
-                        {profiles.map((p) => (
-                          <SelectItem key={p.id} value={p.id}>
-                            {p.name || p.id} ({p.model || "未填模型"})
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
+                  <div className="space-y-5 p-5">
+                    {/* 角色路由选择器 */}
+                    <div className="grid gap-3 rounded-xl border border-default bg-subtle p-4 sm:grid-cols-3">
+                      <div className="space-y-1.5">
+                        <label className="block text-xs font-medium text-primary">
+                          群聊主力模型
+                        </label>
+                        <Select
+                          value={activeProfileId}
+                          onValueChange={(v) => {
+                            setActiveProfileId(v);
+                            if (fallbackProfileId === v) setFallbackProfileId("");
+                          }}
+                          disabled={readonly}
+                        >
+                          <SelectTrigger className="h-9 bg-surface text-xs">
+                            <SelectValue placeholder="选择主力模型" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {profiles.map((p) => (
+                              <SelectItem key={p.id} value={p.id}>
+                                {p.name || p.id} ({p.model || "未填模型"})
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
 
-                {/* Profile List + Editor */}
-                <div className="grid gap-4 lg:grid-cols-3">
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono text-[11px] uppercase text-slate-400">
-                        模型方案列表 ({profiles.length})
-                      </span>
-                      <TactileButton
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={readonly}
-                        onClick={handleAddProfile}
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                        新增方案
-                      </TactileButton>
-                    </div>
-                    <div className="space-y-1.5">
-                      {profiles.map((p) => {
-                        const selected = p.id === selectedProfile?.id;
-                        return (
-                          <div
-                            key={p.id}
-                            className={cn(
-                              "flex items-center justify-between gap-2 rounded-md border px-3 py-2 transition-colors",
-                              selected
-                                ? "border-cyan-400/50 bg-cyan-500/15"
-                                : "border-cyan-400/15 bg-[#07090f] hover:border-cyan-400/30"
-                            )}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedProfileId(p.id);
-                                setModelProbe(null);
-                              }}
-                              className="min-w-0 flex-1 text-left cursor-pointer"
-                            >
-                              <div className="truncate text-xs font-semibold text-slate-100">
-                                {p.name || p.id}
-                              </div>
-                              <div className="truncate font-mono text-[10px] text-slate-400">
-                                {p.model || "—"}
-                              </div>
-                              <div className="mt-1 flex flex-wrap gap-1">
-                                {p.id === activeProfileId ? (
-                                  <Badge variant="cyan">主力</Badge>
-                                ) : null}
-                                {p.id === fallbackProfileId ? (
-                                  <Badge variant="amber">备用</Badge>
-                                ) : null}
-                                {p.id === dreamProfileId ? (
-                                  <Badge variant="violet">Dream</Badge>
-                                ) : null}
-                              </div>
-                            </button>
-                            {profiles.length > 1 && !readonly ? (
-                              <button
-                                type="button"
-                                aria-label={`删除 ${p.name}`}
-                                onClick={() => handleDeleteProfile(p.id)}
-                                className="rounded p-1 text-slate-500 hover:bg-rose-500/15 hover:text-rose-300 cursor-pointer"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            ) : null}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {selectedProfile ? (
-                    <div className="space-y-3 rounded-md border border-cyan-400/15 bg-[#07090f] p-3.5 lg:col-span-2">
-                      {/* Vendor Quick-Fill */}
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="mr-1 text-[11px] text-slate-400">
-                            模板填充（仅修改当前方案）：
-                          </span>
-                          {VENDOR_PRESETS.map((preset) => (
-                            <TactileButton
-                              key={preset.id}
-                              type="button"
-                              size="sm"
-                              variant={selectedProfile.vendor === preset.id ? "default" : "outline"}
-                              disabled={readonly}
-                              onClick={() => applyVendorPreset(preset.id)}
-                            >
-                              {preset.label}
-                            </TactileButton>
-                          ))}
-                        </div>
-                        <p className="text-[11px] text-slate-400">
-                          预设只修改当前选中的「{selectedProfile.name || selectedProfile.id}」（同一方案只存 1 把 API Key）；如需同时保留多套接口与密钥，请点左侧「新增方案」。
+                      <div className="space-y-1.5">
+                        <label className="block text-xs font-medium text-primary">
+                          备用容灾模型
+                        </label>
+                        <Select
+                          value={fallbackProfileId || "__none__"}
+                          onValueChange={(v) =>
+                            setFallbackProfileId(v === "__none__" ? "" : v)
+                          }
+                          disabled={readonly}
+                        >
+                          <SelectTrigger className="h-9 bg-surface text-xs">
+                            <SelectValue placeholder="不启用自动回退" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="__none__">不启用自动回退</SelectItem>
+                            {profiles
+                              .filter((p) => p.id !== activeProfileId)
+                              .map((p) => (
+                                <SelectItem key={p.id} value={p.id}>
+                                  {p.name || p.id} ({p.model || "未填模型"})
+                                </SelectItem>
+                              ))}
+                          </SelectContent>
+                        </Select>
+                        <p className="text-[11px] text-muted">
+                          主力超时、5xx 或 401/429 时自动切换。
                         </p>
                       </div>
 
-                      {activePreset?.hint ? (
-                        <div className="rounded border border-cyan-400/20 bg-cyan-500/8 px-3 py-2 text-[11px] leading-relaxed text-slate-300">
-                          {activePreset.hint}
-                        </div>
-                      ) : null}
-
-                      <div className="grid gap-3 sm:grid-cols-2">
-                        <div className="space-y-1.5">
-                          <label className="block text-xs text-slate-300">方案名称</label>
-                          <Input
-                            value={selectedProfile.name}
-                            disabled={readonly}
-                            onChange={(e) => updateSelectedProfile({ name: e.target.value })}
-                            className="text-xs"
-                          />
-                        </div>
-                        <div className="space-y-1.5">
-                          <label className="block text-xs text-slate-300">模型名称</label>
-                          <Input
-                            value={selectedProfile.model}
-                            disabled={readonly}
-                            onChange={(e) => updateSelectedProfile({ model: e.target.value })}
-                            placeholder={activePreset?.modelPlaceholder || "按服务商填写模型 ID"}
-                            className="font-mono text-xs"
-                          />
-                        </div>
-                        <div className="space-y-1.5 sm:col-span-2">
-                          <label className="block text-xs text-slate-300">Base URL</label>
-                          <Input
-                            value={selectedProfile.baseUrl}
-                            disabled={readonly}
-                            onChange={(e) =>
-                              updateSelectedProfile({
-                                baseUrl: e.target.value,
-                                vendor: inferVendorFromBaseUrl(e.target.value),
-                              })
-                            }
-                            placeholder={activePreset?.baseUrlPlaceholder || "https://your-gateway.example.com/v1"}
-                            className="font-mono text-xs"
-                          />
-                        </div>
-
-                        <div className="space-y-1.5 sm:col-span-2">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <label className="flex items-center gap-1.5 text-xs text-slate-300">
-                              <KeyRound className="h-3.5 w-3.5 text-cyan-400" />
-                              API Key
-                            </label>
-                            {selectedProfile.apiKeyConfigured && !selectedProfile.clearApiKey ? (
-                              <div className="flex items-center gap-2">
-                                {selectedProfile.apiKeyDraft.trim() ? (
-                                  <Badge variant="cyan">
-                                    将在保存时写入新密钥（覆盖 {selectedProfile.apiKeyMasked || "****"}）
-                                  </Badge>
-                                ) : (
-                                  <Badge variant={selectedEndpointChanged ? "amber" : "emerald"}>
-                                    {selectedEndpointChanged
-                                      ? `原密钥属 ${persistedHostLabel || "原接口"} · ${selectedProfile.apiKeyMasked || "****"}（换接口请重填，保存将覆盖）`
-                                      : `已配置 · ${selectedProfile.apiKeyMasked || "****"}`}
-                                  </Badge>
-                                )}
-                                {!readonly ? (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      updateSelectedProfile({
-                                        clearApiKey: true,
-                                        apiKeyDraft: "",
-                                      })
-                                    }
-                                    className="text-[11px] text-rose-300 hover:underline cursor-pointer"
-                                  >
-                                    清除密钥
-                                  </button>
-                                ) : null}
-                              </div>
-                            ) : selectedProfile.clearApiKey ? (
-                              <Badge variant="amber">将在保存时清除原密钥</Badge>
-                            ) : (
-                              <Badge variant="neutral">未配置</Badge>
-                            )}
-                          </div>
-                          <Input
-                            type="password"
-                            value={selectedProfile.apiKeyDraft}
-                            disabled={readonly}
-                            onChange={(e) =>
-                              updateSelectedProfile({
-                                apiKeyDraft: e.target.value,
-                                clearApiKey: false,
-                              })
-                            }
-                            placeholder={
-                              selectedEndpointChanged && !selectedProfile.clearApiKey
-                                ? "接口已切换：请输入新接口 API Key（留空保存将沿用原密钥，填入新 Key 将覆盖）"
-                                : selectedProfile.apiKeyConfigured
-                                  ? "留空保持已保存的 DPAPI 密钥，输入新 Key 将覆盖"
-                                  : "sk-..."
-                            }
-                            autoComplete="off"
-                            className="font-mono text-xs"
-                          />
-                        </div>
-                      </div>
-
-                      {/* Collapsible Advanced Parameters */}
-                      <div className="rounded border border-cyan-400/15 bg-[#0d111a]">
-                        <button
-                          type="button"
-                          onClick={() => setShowAdvancedModel((v) => !v)}
-                          className="flex w-full items-center justify-between px-3 py-2 text-xs text-slate-300 hover:text-cyan-200 cursor-pointer"
+                      <div className="space-y-1.5">
+                        <label className="block text-xs font-medium text-primary">
+                          离线 Dream 模型
+                        </label>
+                        <Select
+                          value={dreamProfileId || "__follow_active__"}
+                          onValueChange={(v) =>
+                            setDreamProfileId(v === "__follow_active__" ? "" : v)
+                          }
+                          disabled={readonly}
                         >
-                          <span>进阶参数 (toolMode, reasoningEffort, maxOutputTokens, vision, timeoutMs)</span>
-                          {showAdvancedModel ? (
-                            <ChevronUp className="h-4 w-4 text-cyan-400" />
-                          ) : (
-                            <ChevronDown className="h-4 w-4 text-cyan-400" />
-                          )}
-                        </button>
-                        {showAdvancedModel ? (
-                          <div className="grid gap-3 border-t border-cyan-400/15 p-3 sm:grid-cols-2">
-                            <div className="space-y-1">
-                              <label className="block text-[11px] text-slate-400">toolMode</label>
-                              <Select
-                                value={selectedProfile.toolMode}
-                                disabled={readonly}
-                                onValueChange={(v) =>
-                                  updateSelectedProfile({ toolMode: v as ModelToolMode })
-                                }
-                              >
-                                <SelectTrigger className="h-8 text-xs">
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  {TOOL_MODE_OPTIONS.map((opt) => (
-                                    <SelectItem key={opt.value} value={opt.value}>
-                                      {opt.label}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            </div>
-                            <div className="space-y-1">
-                              <label className="block text-[11px] text-slate-400">
-                                reasoningEffort
-                              </label>
-                              <Select
-                                value={selectedProfile.reasoningEffort}
-                                disabled={readonly}
-                                onValueChange={(v) =>
-                                  updateSelectedProfile({ reasoningEffort: v as ReasoningEffort })
-                                }
-                              >
-                                <SelectTrigger className="h-8 text-xs">
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  {REASONING_EFFORT_OPTIONS.map((opt) => (
-                                    <SelectItem key={opt.value} value={opt.value}>
-                                      {opt.label}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            </div>
-                            <div className="space-y-1">
-                              <label className="block text-[11px] text-slate-400">
-                                maxOutputTokens
-                              </label>
-                              <Input
-                                type="number"
-                                min={128}
-                                disabled={readonly}
-                                value={selectedProfile.maxOutputTokens}
-                                onChange={(e) =>
-                                  updateSelectedProfile({ maxOutputTokens: e.target.value })
-                                }
-                                placeholder="1800"
-                                className="h-8 font-mono text-xs"
-                              />
-                            </div>
-                            <div className="space-y-1">
-                              <label className="block text-[11px] text-slate-400">
-                                timeoutMs (首包等待毫秒，流式额外宽限)
-                              </label>
-                              <Input
-                                type="number"
-                                min={1000}
-                                max={180000}
-                                disabled={readonly}
-                                value={selectedProfile.timeoutMs}
-                                onChange={(e) =>
-                                  updateSelectedProfile({ timeoutMs: e.target.value })
-                                }
-                                placeholder="60000"
-                                className="h-8 font-mono text-xs"
-                              />
-                            </div>
-                            <div className="sm:col-span-2">
-                              <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  disabled={readonly}
-                                  checked={selectedProfile.vision}
-                                  onChange={(e) =>
-                                    updateSelectedProfile({ vision: e.target.checked })
-                                  }
-                                  className="h-4 w-4 accent-cyan-400"
-                                />
-                                启用视觉/图片理解 (vision)
-                              </label>
-                            </div>
-                          </div>
-                        ) : null}
+                          <SelectTrigger className="h-9 bg-surface text-xs">
+                            <SelectValue placeholder="跟随主力模型" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="__follow_active__">跟随群聊主力模型</SelectItem>
+                            {profiles.map((p) => (
+                              <SelectItem key={p.id} value={p.id}>
+                                {p.name || p.id} ({p.model || "未填模型"})
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
                       </div>
+                    </div>
 
-                      {/* Connectivity Probe */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                        <TactileButton
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={testingModel}
-                          onClick={() => void handleTestModel()}
-                        >
-                          {testingModel ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Wifi className="h-3.5 w-3.5" />
-                          )}
-                          {testingModel ? "测试中..." : "测试连通性"}
-                        </TactileButton>
-
-                        <div className="flex flex-wrap items-center gap-2">
+                    {/* 左侧方案列表 + 右侧表单详情卡 */}
+                    <div className="grid gap-4 lg:grid-cols-12">
+                      <div className="space-y-2.5 lg:col-span-4">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-semibold text-secondary">
+                            模型方案列表（{profiles.length}）
+                          </span>
                           <TactileButton
                             type="button"
                             size="sm"
                             variant="outline"
-                            disabled={readonly || saving}
-                            onClick={() => void handleSaveModels(false)}
+                            disabled={readonly}
+                            onClick={handleAddProfile}
                           >
-                            <Save className="h-3.5 w-3.5" />
-                            仅保存
-                          </TactileButton>
-                          <TactileButton
-                            type="button"
-                            size="sm"
-                            variant="emerald"
-                            disabled={!canLifecycle || saving}
-                            onClick={() => void handleSaveModels(true)}
-                          >
-                            <RotateCcw className="h-3.5 w-3.5" />
-                            保存并重启/启动 Bot
+                            <Plus className="h-3.5 w-3.5" />
+                            新增方案
                           </TactileButton>
                         </div>
-                      </div>
 
-                      {modelProbe ? (
-                        <div
-                          className={cn(
-                            "flex items-start gap-2 rounded border px-3 py-2 text-xs",
-                            modelProbe.reachable
-                              ? "border-emerald-400/45 bg-emerald-500/10 text-emerald-200"
-                              : "border-rose-500/45 bg-rose-500/10 text-rose-200"
-                          )}
-                        >
-                          {modelProbe.reachable ? (
-                            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-                          ) : (
-                            <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-                          )}
-                          <div className="min-w-0">
-                            <div className="font-semibold">
-                              {modelProbe.reachable
-                                ? `模型连通正常${modelProbe.latencyMs !== undefined ? ` (${modelProbe.latencyMs} ms)` : ""}`
-                                : "模型连通失败"}
-                            </div>
-                            <div className="text-[11px] opacity-90">
-                              {modelProbe.message}
-                              {modelProbe.suggestion ? `（${modelProbe.suggestion}）` : ""}
-                            </div>
-                          </div>
-                        </div>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </div>
-              </div>
-            </HudFrame>
-          </TabsContent>
-
-          {/* Sub-Tab 2: OneBot & Groups */}
-          <TabsContent value="onebot" className="space-y-4">
-            <HudFrame
-              tag="ONEBOT V11"
-              title="OneBot v11 协议端与群聊配置"
-              subtitle="协议中立连接标准 OneBot v11 正向 WebSocket 协议端"
-            >
-              <div className="space-y-4">
-                <label className="flex items-center justify-between rounded-md border border-cyan-400/20 bg-[#07090f] px-3.5 py-2.5 cursor-pointer">
-                  <div>
-                    <div className="text-xs font-semibold text-slate-100">启用 OneBot v11 协议端</div>
-                    <div className="text-[11px] text-slate-400">
-                      关闭时仅运行本地知识库与控制台，不连接 QQ 协议端
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    disabled={readonly}
-                    checked={onebotEnabled}
-                    onChange={(e) => setOnebotEnabled(e.target.checked)}
-                    className="h-4 w-4 accent-cyan-400"
-                  />
-                </label>
-
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <label className="block text-xs text-slate-300">Bot QQ 号</label>
-                    <Input
-                      value={botQq}
-                      disabled={readonly}
-                      onChange={(e) => setBotQq(e.target.value)}
-                      placeholder="123456789"
-                      className="font-mono text-xs"
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <label className="block text-xs text-slate-300">OneBot WebSocket 地址</label>
-                    <Input
-                      value={wsUrl}
-                      disabled={readonly}
-                      onChange={(e) => {
-                        setWsUrl(e.target.value);
-                        setOnebotProbe(null);
-                      }}
-                      placeholder="ws://127.0.0.1:3001"
-                      className="font-mono text-xs"
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <label className="block text-xs text-slate-300">OneBot Token</label>
-                      {tokenConfigured && !clearToken ? (
-                        <div className="flex items-center gap-2">
-                          <Badge variant="emerald">已配置 · {tokenMasked || "****"}</Badge>
-                          {!readonly ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setClearToken(true);
-                                setTokenDraft("");
-                              }}
-                              className="text-[11px] text-rose-300 hover:underline cursor-pointer"
-                            >
-                              清除
-                            </button>
-                          ) : null}
-                        </div>
-                      ) : clearToken ? (
-                        <Badge variant="amber">保存后将清除</Badge>
-                      ) : null}
-                    </div>
-                    <Input
-                      type="password"
-                      value={tokenDraft}
-                      disabled={readonly}
-                      onChange={(e) => {
-                        setTokenDraft(e.target.value);
-                        setClearToken(false);
-                        setOnebotProbe(null);
-                      }}
-                      placeholder={tokenConfigured ? "留空保持原 Token" : "可选鉴权 Token"}
-                      autoComplete="off"
-                      className="font-mono text-xs"
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <label className="block text-xs text-slate-300">协议端 WebUI URL（可选）</label>
-                    <Input
-                      value={webuiUrl}
-                      disabled={readonly}
-                      onChange={(e) => setWebuiUrl(e.target.value)}
-                      placeholder="http://127.0.0.1:6099/webui"
-                      className="font-mono text-xs"
-                    />
-                  </div>
-                  <div className="space-y-1.5 sm:col-span-2">
-                    <label className="block text-xs text-slate-300">监听群号列表（逗号分隔）</label>
-                    <Input
-                      value={groupsCsv}
-                      disabled={readonly}
-                      onChange={(e) => setGroupsCsv(e.target.value)}
-                      placeholder="100001, 100002"
-                      className="font-mono text-xs"
-                    />
-                  </div>
-                  <div className="space-y-1.5 sm:col-span-2">
-                    <label className="block text-xs text-slate-300">
-                      群别名编辑器（每行一条：别名=群号）
-                    </label>
-                    <Textarea
-                      value={aliasesText}
-                      disabled={readonly}
-                      onChange={(e) => setAliasesText(e.target.value)}
-                      placeholder={"新生答疑群=100001\n教务通知群=100002"}
-                      className="min-h-[84px] font-mono text-xs"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-cyan-400/12 pt-3">
-                  <TactileButton
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={testingOnebot}
-                    onClick={() => void handleTestOnebot()}
-                  >
-                    {testingOnebot ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Radio className="h-3.5 w-3.5" />
-                    )}
-                    {testingOnebot ? "测试中..." : "测试 OneBot 连通性"}
-                  </TactileButton>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <TactileButton
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={readonly || saving}
-                      onClick={() => void handleSaveOnebot(false)}
-                    >
-                      <Save className="h-3.5 w-3.5" />
-                      仅保存
-                    </TactileButton>
-                    <TactileButton
-                      type="button"
-                      size="sm"
-                      variant="emerald"
-                      disabled={readonly || !onebotEnabled || saving}
-                      onClick={() => void handleSaveOnebot(true)}
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" />
-                      保存并重启/启动 Bot
-                    </TactileButton>
-                  </div>
-                </div>
-
-                {onebotProbe ? (
-                  <div
-                    className={cn(
-                      "flex items-start gap-2 rounded border px-3 py-2 text-xs",
-                      onebotProbe.state === "online"
-                        ? "border-emerald-400/45 bg-emerald-500/10 text-emerald-200"
-                        : "border-rose-500/45 bg-rose-500/10 text-rose-200"
-                    )}
-                  >
-                    {onebotProbe.state === "online" ? (
-                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-                    ) : (
-                      <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-                    )}
-                    <div className="min-w-0">
-                      <div className="font-semibold">
-                        {onebotProbe.state === "online"
-                          ? "OneBot 协议端在线且健康"
-                          : `OneBot 协议端状态：${onebotProbe.state}`}
-                      </div>
-                      <div className="text-[11px] opacity-90">
-                        {onebotProbe.reason ||
-                          (onebotProbe.state === "online"
-                            ? "协议端握手与 get_status 均正常"
-                            : "请检查 WebSocket 地址与 Token")}
-                      </div>
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-            </HudFrame>
-          </TabsContent>
-
-          {/* Sub-Tab 3: Access & Web Search */}
-          <TabsContent value="access" className="space-y-4">
-            <HudFrame
-              tag="ACCESS"
-              title="联网补充搜索与权限策略"
-              subtitle="配置公网搜索源优先级与回退、API Key、管理员 QQ 白名单与默认资料密级"
-            >
-              <div className="space-y-4">
-                <label className="flex items-center justify-between rounded-md border border-cyan-400/20 bg-[#07090f] px-3.5 py-2.5 cursor-pointer">
-                  <div>
-                    <div className="text-xs font-semibold text-slate-100">启用联网补充搜索</div>
-                    <div className="text-[11px] text-slate-400">
-                      允许按配置的搜索源顺序检索公开信息并自动回退
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    disabled={readonly}
-                    checked={webSearchEnabled}
-                    onChange={(e) => setWebSearchEnabled(e.target.checked)}
-                    className="h-4 w-4 accent-cyan-400"
-                  />
-                </label>
-
-                <div className="rounded-md border border-cyan-400/15 bg-[#07090f] px-3 py-2 text-[11px] leading-relaxed text-slate-400">
-                  按顺序依次尝试已启用源；遇到 429/额度耗尽/鉴权失败/5xx/超时/0 结果自动回退下一顺位，单 Key 429/鉴权错自动轮换同源下一个 Key，故障源临时冷却防止拖慢回复。
-                </div>
-
-                <div className="space-y-3">
-                  {searchProviders.map((sp, idx) => {
-                    const meta = SEARCH_PROVIDER_META[sp.id];
-                    const isTavily = sp.id === "tavily";
-                    const configured = isTavily ? tavilyConfigured : tinyfishConfigured;
-                    const masked = isTavily ? tavilyMasked : tinyfishMasked;
-                    const keyCount = isTavily ? tavilyKeyCount : tinyfishKeyCount;
-                    const draft = isTavily ? tavilyDraft : tinyfishDraft;
-                    const clearing = isTavily ? clearTavily : clearTinyfish;
-                    const setDraft = isTavily ? setTavilyDraft : setTinyfishDraft;
-                    const setClearing = isTavily ? setClearTavily : setClearTinyfish;
-                    const probe = searchProbeResults[sp.id];
-                    const hint = masked || "****";
-                    return (
-                      <div
-                        key={sp.id}
-                        className="space-y-2.5 rounded-md border border-cyan-400/20 bg-[#07090f] p-3"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <Badge variant={idx === 0 ? "cyan" : "neutral"}>
-                              {idx === 0 ? "#1 主引擎" : `#${idx + 1} 备用回退`}
-                            </Badge>
-                            <div>
-                              <div className="text-xs font-semibold text-slate-100">{meta.name}</div>
-                              <div className="text-[11px] text-slate-400">{meta.capability}</div>
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-300">
-                              <input
-                                type="checkbox"
-                                disabled={readonly}
-                                checked={sp.enabled}
-                                onChange={(e) => toggleSearchProvider(sp.id, e.target.checked)}
-                                className="h-4 w-4 accent-cyan-400"
-                              />
-                              启用
-                            </label>
-                            <TactileButton
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={readonly || idx === 0}
-                              onClick={() => moveSearchProvider(idx, -1)}
-                              aria-label="上移"
-                            >
-                              <ChevronUp className="h-3.5 w-3.5" />
-                            </TactileButton>
-                            <TactileButton
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={readonly || idx === searchProviders.length - 1}
-                              onClick={() => moveSearchProvider(idx, 1)}
-                              aria-label="下移"
-                            >
-                              <ChevronDown className="h-3.5 w-3.5" />
-                            </TactileButton>
-                            <TactileButton
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={testingSearchProvider !== null}
-                              onClick={() => void handleTestSearch(sp.id)}
-                            >
-                              {testingSearchProvider === sp.id ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : (
-                                <Radio className="h-3.5 w-3.5" />
-                              )}
-                              {testingSearchProvider === sp.id ? "测试中..." : "测试连通性"}
-                            </TactileButton>
-                          </div>
-                        </div>
-
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <label className="block text-xs text-slate-300">{meta.keyLabel}</label>
-                            {configured && !clearing ? (
-                              <div className="flex items-center gap-2">
-                                <Badge variant="emerald">
-                                  {keyCount > 1
-                                    ? `已配置 · ${keyCount} 个 Key · ${hint}`
-                                    : `已配置 · ${hint}`}
-                                </Badge>
-                                {!readonly ? (
+                        <div className="space-y-2">
+                          {profiles.map((p) => {
+                            const selected = p.id === selectedProfile?.id;
+                            return (
+                              <div
+                                key={p.id}
+                                className={cn(
+                                  "flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 transition-colors",
+                                  selected
+                                    ? "border-accent-border bg-accent-soft"
+                                    : "border-default bg-subtle/50 hover:border-strong hover:bg-hover"
+                                )}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedProfileId(p.id);
+                                    setModelProbe(null);
+                                  }}
+                                  className="min-w-0 flex-1 cursor-pointer text-left"
+                                >
+                                  <div className="truncate text-xs font-semibold text-primary">
+                                    {p.name || p.id}
+                                  </div>
+                                  <div className="truncate font-mono text-[11px] text-muted">
+                                    {p.model || "—"}
+                                  </div>
+                                  <div className="mt-1.5 flex flex-wrap gap-1">
+                                    {p.id === activeProfileId ? (
+                                      <Badge variant="cyan">主力</Badge>
+                                    ) : null}
+                                    {p.id === fallbackProfileId ? (
+                                      <Badge variant="amber">备用</Badge>
+                                    ) : null}
+                                    {p.id === dreamProfileId ? (
+                                      <Badge variant="violet">Dream</Badge>
+                                    ) : null}
+                                  </div>
+                                </button>
+                                {profiles.length > 1 && !readonly ? (
                                   <button
                                     type="button"
-                                    onClick={() => {
-                                      setClearing(true);
-                                      setDraft("");
-                                    }}
-                                    className="cursor-pointer text-[11px] text-rose-300 hover:underline"
+                                    aria-label={`删除 ${p.name}`}
+                                    onClick={() => handleDeleteProfile(p.id)}
+                                    className="cursor-pointer rounded-md p-1.5 text-muted transition-colors hover:bg-danger-bg hover:text-danger-text"
                                   >
-                                    清除
+                                    <Trash2 className="h-3.5 w-3.5" />
                                   </button>
                                 ) : null}
                               </div>
-                            ) : clearing ? (
-                              <Badge variant="amber">保存后将清除</Badge>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {selectedProfile ? (
+                        <div className="space-y-4 rounded-xl border border-default bg-subtle/40 p-4 lg:col-span-8">
+                          {/* 厂商预设按钮组 */}
+                          <div className="space-y-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="mr-1 text-xs text-muted">厂商预设填充：</span>
+                              {VENDOR_PRESETS.map((preset) => (
+                                <TactileButton
+                                  key={preset.id}
+                                  type="button"
+                                  size="sm"
+                                  variant={
+                                    selectedProfile.vendor === preset.id ? "default" : "outline"
+                                  }
+                                  disabled={readonly}
+                                  onClick={() => applyVendorPreset(preset.id)}
+                                >
+                                  {preset.label}
+                                </TactileButton>
+                              ))}
+                            </div>
+                            <p className="text-[11px] text-muted">
+                              预设仅修改当前选中的「{selectedProfile.name || selectedProfile.id}」；如需保留多套接口与密钥，请点左侧「新增方案」。
+                            </p>
+                          </div>
+
+                          {activePreset?.hint ? (
+                            <div className="rounded-lg border border-info-border bg-info-bg px-3 py-2 text-xs leading-relaxed text-info-text">
+                              {activePreset.hint}
+                            </div>
+                          ) : null}
+
+                          {/* 基础字段 */}
+                          <div className="grid gap-3 sm:grid-cols-2">
+                            <div className="space-y-1.5">
+                              <label className="block text-xs font-medium text-secondary">
+                                方案名称
+                              </label>
+                              <Input
+                                value={selectedProfile.name}
+                                disabled={readonly}
+                                onChange={(e) => updateSelectedProfile({ name: e.target.value })}
+                                className="bg-surface text-xs"
+                              />
+                            </div>
+                            <div className="space-y-1.5">
+                              <label className="block text-xs font-medium text-secondary">
+                                模型名称
+                              </label>
+                              <Input
+                                value={selectedProfile.model}
+                                disabled={readonly}
+                                onChange={(e) => updateSelectedProfile({ model: e.target.value })}
+                                placeholder={
+                                  activePreset?.modelPlaceholder || "按服务商填写模型 ID"
+                                }
+                                className="bg-surface font-mono text-xs"
+                              />
+                            </div>
+                            <div className="space-y-1.5 sm:col-span-2">
+                              <label className="block text-xs font-medium text-secondary">
+                                接口地址（Base URL）
+                              </label>
+                              <Input
+                                value={selectedProfile.baseUrl}
+                                disabled={readonly}
+                                onChange={(e) =>
+                                  updateSelectedProfile({
+                                    baseUrl: e.target.value,
+                                    vendor: inferVendorFromBaseUrl(e.target.value),
+                                  })
+                                }
+                                placeholder={
+                                  activePreset?.baseUrlPlaceholder ||
+                                  "https://your-gateway.example.com/v1"
+                                }
+                                className="bg-surface font-mono text-xs"
+                              />
+                            </div>
+
+                            <div className="space-y-1.5 sm:col-span-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <label className="flex items-center gap-1.5 text-xs font-medium text-secondary">
+                                  <KeyRound className="h-3.5 w-3.5 text-accent-fg" />
+                                  API Key
+                                </label>
+                                {selectedProfile.apiKeyConfigured && !selectedProfile.clearApiKey ? (
+                                  <div className="flex items-center gap-2">
+                                    {selectedProfile.apiKeyDraft.trim() ? (
+                                      <Badge variant="cyan">
+                                        保存时覆盖（原{" "}
+                                        <span className="font-mono">
+                                          {selectedProfile.apiKeyMasked || "****"}
+                                        </span>
+                                        ）
+                                      </Badge>
+                                    ) : (
+                                      <Badge
+                                        variant={selectedEndpointChanged ? "amber" : "emerald"}
+                                      >
+                                        {selectedEndpointChanged
+                                          ? `原密钥属 ${persistedHostLabel || "原接口"} · ${selectedProfile.apiKeyMasked || "****"}（换接口请重填）`
+                                          : `已配置 · ${selectedProfile.apiKeyMasked || "****"}`}
+                                      </Badge>
+                                    )}
+                                    {!readonly ? (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          updateSelectedProfile({
+                                            clearApiKey: true,
+                                            apiKeyDraft: "",
+                                          })
+                                        }
+                                        className="cursor-pointer text-xs text-danger-text hover:underline"
+                                      >
+                                        清除密钥
+                                      </button>
+                                    ) : null}
+                                  </div>
+                                ) : selectedProfile.clearApiKey ? (
+                                  <Badge variant="amber">将在保存时清除原密钥</Badge>
+                                ) : (
+                                  <Badge variant="neutral">未配置</Badge>
+                                )}
+                              </div>
+                              <Input
+                                type="password"
+                                value={selectedProfile.apiKeyDraft}
+                                disabled={readonly}
+                                onChange={(e) =>
+                                  updateSelectedProfile({
+                                    apiKeyDraft: e.target.value,
+                                    clearApiKey: false,
+                                  })
+                                }
+                                placeholder={
+                                  selectedEndpointChanged && !selectedProfile.clearApiKey
+                                    ? "接口已切换：请输入新接口 API Key（留空保存将沿用原密钥）"
+                                    : selectedProfile.apiKeyConfigured
+                                      ? "留空保持已保存的 DPAPI 密钥，输入新 Key 将覆盖"
+                                      : "sk-..."
+                                }
+                                autoComplete="off"
+                                className="bg-surface font-mono text-xs"
+                              />
+                            </div>
+                          </div>
+
+                          {/* 高级设置折叠区 */}
+                          <div className="rounded-lg border border-default bg-surface">
+                            <button
+                              type="button"
+                              onClick={() => setShowAdvancedModel((v) => !v)}
+                              className="flex w-full cursor-pointer items-center justify-between px-3.5 py-2.5 text-xs font-medium text-secondary hover:text-primary"
+                            >
+                              <span>
+                                高级参数（工具模式、推理强度、最大输出、超时与视觉能力）
+                              </span>
+                              {showAdvancedModel ? (
+                                <ChevronUp className="h-4 w-4 text-muted" />
+                              ) : (
+                                <ChevronDown className="h-4 w-4 text-muted" />
+                              )}
+                            </button>
+                            {showAdvancedModel ? (
+                              <div className="grid gap-3 border-t border-default p-3.5 sm:grid-cols-2">
+                                <div className="space-y-1">
+                                  <label className="block text-xs text-muted">工具调用模式</label>
+                                  <Select
+                                    value={selectedProfile.toolMode}
+                                    disabled={readonly}
+                                    onValueChange={(v) =>
+                                      updateSelectedProfile({ toolMode: v as ModelToolMode })
+                                    }
+                                  >
+                                    <SelectTrigger className="h-8 text-xs">
+                                      <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                      {TOOL_MODE_OPTIONS.map((opt) => (
+                                        <SelectItem key={opt.value} value={opt.value}>
+                                          {opt.label}
+                                        </SelectItem>
+                                      ))}
+                                    </SelectContent>
+                                  </Select>
+                                </div>
+                                <div className="space-y-1">
+                                  <label className="block text-xs text-muted">推理强度</label>
+                                  <Select
+                                    value={selectedProfile.reasoningEffort}
+                                    disabled={readonly}
+                                    onValueChange={(v) =>
+                                      updateSelectedProfile({
+                                        reasoningEffort: v as ReasoningEffort,
+                                      })
+                                    }
+                                  >
+                                    <SelectTrigger className="h-8 text-xs">
+                                      <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                      {REASONING_EFFORT_OPTIONS.map((opt) => (
+                                        <SelectItem key={opt.value} value={opt.value}>
+                                          {opt.label}
+                                        </SelectItem>
+                                      ))}
+                                    </SelectContent>
+                                  </Select>
+                                </div>
+                                <div className="space-y-1">
+                                  <label className="block text-xs text-muted">
+                                    最大输出 Token 数
+                                  </label>
+                                  <Input
+                                    type="number"
+                                    min={128}
+                                    disabled={readonly}
+                                    value={selectedProfile.maxOutputTokens}
+                                    onChange={(e) =>
+                                      updateSelectedProfile({ maxOutputTokens: e.target.value })
+                                    }
+                                    placeholder="1800"
+                                    className="h-8 font-mono text-xs tabular-nums"
+                                  />
+                                </div>
+                                <div className="space-y-1">
+                                  <label className="block text-xs text-muted">
+                                    首包超时（毫秒，流式额外宽限）
+                                  </label>
+                                  <Input
+                                    type="number"
+                                    min={1000}
+                                    max={180000}
+                                    disabled={readonly}
+                                    value={selectedProfile.timeoutMs}
+                                    onChange={(e) =>
+                                      updateSelectedProfile({ timeoutMs: e.target.value })
+                                    }
+                                    placeholder="60000"
+                                    className="h-8 font-mono text-xs tabular-nums"
+                                  />
+                                </div>
+                                <div className="sm:col-span-2">
+                                  <label className="flex cursor-pointer items-center gap-2 text-xs text-primary">
+                                    <input
+                                      type="checkbox"
+                                      disabled={readonly}
+                                      checked={selectedProfile.vision}
+                                      onChange={(e) =>
+                                        updateSelectedProfile({ vision: e.target.checked })
+                                      }
+                                      className="h-4 w-4 accent-accent"
+                                    />
+                                    启用视觉 / 图片理解能力
+                                  </label>
+                                </div>
+                              </div>
                             ) : null}
                           </div>
-                          <Textarea
-                            rows={2}
-                            value={draft}
-                            disabled={readonly}
-                            onChange={(e) => {
-                              setDraft(e.target.value);
-                              setClearing(false);
-                            }}
-                            placeholder={configured ? "已配置则留空保持原 Key；可每行输入 1 个 Key" : meta.placeholder}
-                            autoComplete="off"
-                            spellCheck={false}
-                            className="font-mono text-xs"
-                          />
-                        </div>
 
-                        {probe ? (
-                          <div
-                            className={cn(
-                              "rounded border px-2.5 py-1.5 text-[11px]",
-                              probe.ok
-                                ? "border-emerald-400/30 bg-emerald-500/10 text-emerald-200"
-                                : "border-rose-400/30 bg-rose-500/10 text-rose-200"
-                            )}
-                          >
-                            {probe.ok
-                              ? `可用 · 返回 ${probe.resultCount ?? 0} 条 · ${probe.latencyMs} ms`
-                              : `${probe.message || probe.code || "测试失败"}${
-                                  probe.httpStatus ? ` (HTTP ${probe.httpStatus})` : ""
-                                }`}
+                          {/* 测试与保存按钮 */}
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                            <TactileButton
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={testingModel}
+                              onClick={() => void handleTestModel()}
+                            >
+                              {testingModel ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Wifi className="h-3.5 w-3.5" />
+                              )}
+                              {testingModel ? "测试中..." : "测试连通性"}
+                            </TactileButton>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              <TactileButton
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={readonly || saving}
+                                onClick={() => void handleSaveModels(false)}
+                              >
+                                <Save className="h-3.5 w-3.5" />
+                                仅保存
+                              </TactileButton>
+                              <TactileButton
+                                type="button"
+                                size="sm"
+                                variant="emerald"
+                                disabled={!canLifecycle || saving}
+                                onClick={() => void handleSaveModels(true)}
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" />
+                                保存并重启/启动 Bot
+                              </TactileButton>
+                            </div>
                           </div>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                </div>
 
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <label className="flex items-center gap-1.5 text-xs text-slate-300">
-                      <Shield className="h-3.5 w-3.5 text-cyan-400" />
-                      管理员 QQ 白名单（逗号分隔）
-                    </label>
-                    <Input
-                      value={adminQqCsv}
-                      disabled={readonly}
-                      onChange={(e) => setAdminQqCsv(e.target.value)}
-                      placeholder="例如：10001, 10002"
-                      className="font-mono text-xs"
-                    />
+                          {/* 测试连通性反馈卡 */}
+                          {modelProbe ? (
+                            <div
+                              className={cn(
+                                "flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs",
+                                modelProbe.reachable
+                                  ? "border-success-border bg-success-bg text-success-text"
+                                  : "border-danger-border bg-danger-bg text-danger-text"
+                              )}
+                            >
+                              {modelProbe.reachable ? (
+                                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                              ) : (
+                                <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                              )}
+                              <div className="min-w-0">
+                                <div className="font-semibold">
+                                  {modelProbe.reachable
+                                    ? `模型连通正常${modelProbe.latencyMs !== undefined ? `（${modelProbe.latencyMs} ms）` : ""}`
+                                    : "模型连通失败"}
+                                </div>
+                                <div className="mt-0.5 text-[11px] opacity-90">
+                                  {modelProbe.message}
+                                  {modelProbe.suggestion ? `（${modelProbe.suggestion}）` : ""}
+                                </div>
+                              </div>
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
                   </div>
-
-                  <div className="space-y-1.5">
-                    <label className="block text-xs text-slate-300">默认资料密级</label>
-                    <Select
-                      value={defaultVisibility}
-                      disabled={readonly}
-                      onValueChange={(v) => setDefaultVisibility(v as "private" | "public")}
-                    >
-                      <SelectTrigger className="h-9 text-xs">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="private">private (仅内部/管理员可见)</SelectItem>
-                        <SelectItem value="public">public (群聊公开可引用)</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-
-                <div className="flex justify-end border-t border-cyan-400/12 pt-3">
-                  <TactileButton
-                    type="button"
-                    size="sm"
-                    disabled={readonly || saving}
-                    onClick={() => void handleSaveAccess()}
-                  >
-                    <Save className="h-3.5 w-3.5" />
-                    保存权限与联网设置
-                  </TactileButton>
-                </div>
+                </section>
               </div>
-            </HudFrame>
-          </TabsContent>
+            ) : null}
 
-          {/* Sub-Tab 4: Workspace & Directories */}
-          <TabsContent value="directories" className="space-y-4">
-            <HudFrame
-              tag="DIRECTORIES"
-              title="工作区与目录路径"
-              subtitle="核心工作区路径由受管清单锁定；备份、抓包与服务清单路径可按需调整"
-            >
-              <div className="space-y-4">
-                <div className="grid gap-2.5 sm:grid-cols-2">
-                  {[
-                    { label: "workspaceDir (只读)", value: settings?.directories.workspaceDir },
-                    { label: "database (只读)", value: settings?.directories.database },
-                    { label: "logDirectory (只读)", value: settings?.directories.logDirectory },
-                    { label: "stateDirectory (只读)", value: settings?.directories.stateDirectory },
-                  ].map((item) => (
-                    <div
-                      key={item.label}
-                      className="rounded border border-cyan-400/15 bg-[#07090f] p-2.5"
-                    >
-                      <div className="font-mono text-[10px] uppercase text-slate-400">
-                        {item.label}
+            {/* 2. OneBot 与群聊 */}
+            {activeTab === "onebot" ? (
+              <section className="rounded-xl border border-default bg-surface shadow-[var(--shadow-card)]">
+                <header className="border-b border-default px-5 py-4">
+                  <h3 className="text-[15px] font-semibold text-primary">
+                    OneBot v11 协议端与群聊配置
+                  </h3>
+                  <p className="text-xs text-muted">
+                    协议中立连接标准 OneBot v11 正向 WebSocket 协议端
+                  </p>
+                </header>
+
+                <div className="space-y-4 p-5">
+                  <label className="flex cursor-pointer items-center justify-between rounded-xl border border-default bg-subtle px-4 py-3">
+                    <div>
+                      <div className="text-xs font-semibold text-primary">
+                        启用 OneBot v11 协议端
                       </div>
-                      <div className="mt-1 break-all font-mono text-xs text-slate-200">
-                        {item.value || "—"}
+                      <div className="mt-0.5 text-xs text-muted">
+                        关闭时仅运行本地知识库与控制台，不连接 QQ 协议端
                       </div>
                     </div>
-                  ))}
-                </div>
+                    <input
+                      type="checkbox"
+                      disabled={readonly}
+                      checked={onebotEnabled}
+                      onChange={(e) => setOnebotEnabled(e.target.checked)}
+                      className="h-4 w-4 accent-accent"
+                    />
+                  </label>
 
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <label className="block text-xs text-slate-300">备份目录 (backupDir)</label>
-                    <Input
-                      value={backupDir}
-                      disabled={readonly}
-                      onChange={(e) => setBackupDir(e.target.value)}
-                      className="font-mono text-xs"
-                    />
+                  <div className="grid gap-3.5 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <label className="block text-xs font-medium text-secondary">Bot QQ 号</label>
+                      <Input
+                        value={botQq}
+                        disabled={readonly}
+                        onChange={(e) => setBotQq(e.target.value)}
+                        placeholder="123456789"
+                        className="font-mono text-xs tabular-nums"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="block text-xs font-medium text-secondary">
+                        OneBot WebSocket 地址
+                      </label>
+                      <Input
+                        value={wsUrl}
+                        disabled={readonly}
+                        onChange={(e) => {
+                          setWsUrl(e.target.value);
+                          setOnebotProbe(null);
+                        }}
+                        placeholder="ws://127.0.0.1:3001"
+                        className="font-mono text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="block text-xs font-medium text-secondary">
+                          OneBot Token
+                        </label>
+                        {tokenConfigured && !clearToken ? (
+                          <div className="flex items-center gap-2">
+                            <Badge variant="emerald">
+                              已配置 ·{" "}
+                              <span className="font-mono">{tokenMasked || "****"}</span>
+                            </Badge>
+                            {!readonly ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setClearToken(true);
+                                  setTokenDraft("");
+                                }}
+                                className="cursor-pointer text-xs text-danger-text hover:underline"
+                              >
+                                清除
+                              </button>
+                            ) : null}
+                          </div>
+                        ) : clearToken ? (
+                          <Badge variant="amber">保存后将清除</Badge>
+                        ) : null}
+                      </div>
+                      <Input
+                        type="password"
+                        value={tokenDraft}
+                        disabled={readonly}
+                        onChange={(e) => {
+                          setTokenDraft(e.target.value);
+                          setClearToken(false);
+                          setOnebotProbe(null);
+                        }}
+                        placeholder={tokenConfigured ? "留空保持原 Token" : "可选鉴权 Token"}
+                        autoComplete="off"
+                        className="font-mono text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="block text-xs font-medium text-secondary">
+                        协议端 WebUI 地址（可选）
+                      </label>
+                      <Input
+                        value={webuiUrl}
+                        disabled={readonly}
+                        onChange={(e) => setWebuiUrl(e.target.value)}
+                        placeholder="http://127.0.0.1:6099/webui"
+                        className="font-mono text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1.5 sm:col-span-2">
+                      <label className="block text-xs font-medium text-secondary">
+                        监听群号列表（逗号分隔）
+                      </label>
+                      <Input
+                        value={groupsCsv}
+                        disabled={readonly}
+                        onChange={(e) => setGroupsCsv(e.target.value)}
+                        placeholder="100001, 100002"
+                        className="font-mono text-xs tabular-nums"
+                      />
+                    </div>
+                    <div className="space-y-1.5 sm:col-span-2">
+                      <label className="block text-xs font-medium text-secondary">
+                        群别名编辑器（每行一条：别名=群号）
+                      </label>
+                      <Textarea
+                        value={aliasesText}
+                        disabled={readonly}
+                        onChange={(e) => setAliasesText(e.target.value)}
+                        placeholder={"新生答疑群=100001\n教务通知群=100002"}
+                        className="min-h-[88px] font-mono text-xs"
+                      />
+                    </div>
                   </div>
-                  <div className="space-y-1.5">
-                    <label className="block text-xs text-slate-300">抓包/追踪目录 (captureDir)</label>
-                    <Input
-                      value={captureDir}
-                      disabled={readonly}
-                      onChange={(e) => setCaptureDir(e.target.value)}
-                      className="font-mono text-xs"
-                    />
-                  </div>
-                  <div className="space-y-1.5 sm:col-span-2">
-                    <label className="block text-xs text-slate-300">
-                      服务清单路径 (inventoryPath)
-                    </label>
-                    <Input
-                      value={inventoryPath}
-                      disabled={readonly}
-                      onChange={(e) => setInventoryPath(e.target.value)}
-                      className="font-mono text-xs"
-                    />
-                  </div>
-                </div>
 
-                <div className="flex justify-end border-t border-cyan-400/12 pt-3">
-                  <TactileButton
-                    type="button"
-                    size="sm"
-                    disabled={readonly || saving}
-                    onClick={() => void handleSaveDirectories()}
-                  >
-                    <Save className="h-3.5 w-3.5" />
-                    保存目录设置
-                  </TactileButton>
-                </div>
-
-                <div className="space-y-2 rounded-md border border-cyan-400/15 bg-[#07090f] p-3">
-                  <div className="text-xs font-semibold text-slate-200">
-                    导入其他 deployment.json
-                  </div>
-                  <div className="flex flex-col gap-2 sm:flex-row">
-                    <Input
-                      value={importManifestPath}
-                      disabled={readonly}
-                      onChange={(e) => setImportManifestPath(e.target.value)}
-                      placeholder="输入另一个 deployment.json 的完整路径"
-                      className="flex-1 font-mono text-xs"
-                    />
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-default pt-4">
                     <TactileButton
                       type="button"
                       size="sm"
                       variant="outline"
-                      disabled={readonly || importingManifest}
-                      onClick={() => void handleImportManifest()}
+                      disabled={testingOnebot}
+                      onClick={() => void handleTestOnebot()}
                     >
-                      {importingManifest ? (
+                      {testingOnebot ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (
-                        <FileJson className="h-3.5 w-3.5" />
+                        <Radio className="h-3.5 w-3.5" />
                       )}
-                      导入其他 deployment.json
+                      {testingOnebot ? "测试中..." : "测试 OneBot 连通性"}
                     </TactileButton>
-                  </div>
-                </div>
-              </div>
-            </HudFrame>
 
-            <HudFrame
-              tag="PHOENIX / TRACE"
-              title="Phoenix 轨迹采集与观测"
-              subtitle="启用后将自动写入 managed-settings.ps1 的 QQBOT_TRACE_* 环境变量"
-              status={tracingEnabled ? "online" : "neutral"}
-              rightSlot={<Activity className="h-4 w-4 text-cyan-400" />}
-            >
-              <div className="space-y-4">
-                <label className="flex items-center justify-between rounded-md border border-cyan-400/20 bg-[#07090f] px-3.5 py-2.5 cursor-pointer">
-                  <div>
-                    <div className="text-xs font-semibold text-slate-100">
-                      启用 Phoenix / OpenTelemetry 轨迹采集
-                    </div>
-                    <div className="text-[11px] text-slate-400">
-                      开启后将向本机 Phoenix OTLP 端点上报链路 Span（脱敏后）
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    disabled={readonly}
-                    checked={tracingEnabled}
-                    onChange={(e) => setTracingEnabled(e.target.checked)}
-                    className="h-4 w-4 accent-cyan-400"
-                  />
-                </label>
-
-                <div className="space-y-1.5">
-                  <label className="block text-xs text-slate-300">Phoenix OTLP 采集端点</label>
-                  <Input
-                    value={traceEndpoint}
-                    disabled={readonly}
-                    onChange={(e) => setTraceEndpoint(e.target.value)}
-                    placeholder="http://127.0.0.1:16006/v1/traces"
-                    className="font-mono text-xs"
-                  />
-                  <div className="text-[11px] text-slate-400">
-                    仅支持本机回环 http://127.0.0.1:&lt;port&gt;/v1/traces 或 http://[::1]:&lt;port&gt;/v1/traces
-                  </div>
-                </div>
-
-                <div className="rounded border border-cyan-400/15 bg-[#07090f] p-2.5">
-                  <div className="font-mono text-[10px] uppercase text-slate-400">
-                    当前抓包/追踪目录绑定 (captureDir)
-                  </div>
-                  <div className="mt-1 break-all font-mono text-xs text-slate-200">
-                    {captureDir || settings?.directories.captureDir || "—"}
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-cyan-400/12 pt-3">
-                  <div>
-                    {tracingEnabled && phoenixOrigin ? (
+                    <div className="flex flex-wrap items-center gap-2">
                       <TactileButton
                         type="button"
                         size="sm"
                         variant="outline"
-                        onClick={() => window.open(phoenixOrigin, "_blank", "noopener,noreferrer")}
+                        disabled={readonly || saving}
+                        onClick={() => void handleSaveOnebot(false)}
                       >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                        打开 Phoenix UI
+                        <Save className="h-3.5 w-3.5" />
+                        仅保存
                       </TactileButton>
-                    ) : null}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <TactileButton
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={readonly || saving}
-                      onClick={() => void handleSaveTracing(false)}
-                    >
-                      <Save className="h-3.5 w-3.5" />
-                      仅保存轨迹设置
-                    </TactileButton>
-                    {canLifecycle ? (
                       <TactileButton
                         type="button"
                         size="sm"
                         variant="emerald"
-                        disabled={saving}
-                        onClick={() => void handleSaveTracing(true)}
+                        disabled={readonly || !onebotEnabled || saving}
+                        onClick={() => void handleSaveOnebot(true)}
                       >
                         <RotateCcw className="h-3.5 w-3.5" />
                         保存并重启/启动 Bot
                       </TactileButton>
-                    ) : null}
+                    </div>
+                  </div>
+
+                  {onebotProbe ? (
+                    <div
+                      className={cn(
+                        "flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs",
+                        onebotProbe.state === "online"
+                          ? "border-success-border bg-success-bg text-success-text"
+                          : "border-danger-border bg-danger-bg text-danger-text"
+                      )}
+                    >
+                      {onebotProbe.state === "online" ? (
+                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                      ) : (
+                        <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                      )}
+                      <div className="min-w-0">
+                        <div className="font-semibold">
+                          {onebotProbe.state === "online"
+                            ? "OneBot 协议端在线且健康"
+                            : `OneBot 协议端状态：${onebotProbe.state}`}
+                        </div>
+                        <div className="mt-0.5 text-[11px] opacity-90">
+                          {onebotProbe.reason ||
+                            (onebotProbe.state === "online"
+                              ? "协议端握手与状态检查均正常"
+                              : "请检查 WebSocket 地址与 Token")}
+                        </div>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              </section>
+            ) : null}
+
+            {/* 3. 联网与权限 */}
+            {activeTab === "access" ? (
+              <section className="rounded-xl border border-default bg-surface shadow-[var(--shadow-card)]">
+                <header className="border-b border-default px-5 py-4">
+                  <h3 className="text-[15px] font-semibold text-primary">
+                    联网补充搜索与权限策略
+                  </h3>
+                  <p className="text-xs text-muted">
+                    配置公网搜索源优先级与回退、API Key、管理员 QQ 白名单与默认资料密级
+                  </p>
+                </header>
+
+                <div className="space-y-5 p-5">
+                  <label className="flex cursor-pointer items-center justify-between rounded-xl border border-default bg-subtle px-4 py-3">
+                    <div>
+                      <div className="text-xs font-semibold text-primary">启用联网补充搜索</div>
+                      <div className="mt-0.5 text-xs text-muted">
+                        允许按配置的搜索源顺序检索公开信息并自动回退
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      disabled={readonly}
+                      checked={webSearchEnabled}
+                      onChange={(e) => setWebSearchEnabled(e.target.checked)}
+                      className="h-4 w-4 accent-accent"
+                    />
+                  </label>
+
+                  <div className="rounded-lg border border-info-border bg-info-bg px-3.5 py-2.5 text-xs leading-relaxed text-info-text">
+                    按顺序依次尝试已启用源；遇到 429、额度耗尽、鉴权失败、5xx、超时或 0 结果时自动回退下一顺位，单 Key 异常自动轮换同源下一个 Key。
+                  </div>
+
+                  {/* 搜索引擎优先级排序卡 */}
+                  <div className="space-y-3">
+                    {searchProviders.map((sp, idx) => {
+                      const spMeta = SEARCH_PROVIDER_META[sp.id];
+                      const isTavily = sp.id === "tavily";
+                      const configured = isTavily ? tavilyConfigured : tinyfishConfigured;
+                      const masked = isTavily ? tavilyMasked : tinyfishMasked;
+                      const keyCount = isTavily ? tavilyKeyCount : tinyfishKeyCount;
+                      const draft = isTavily ? tavilyDraft : tinyfishDraft;
+                      const clearing = isTavily ? clearTavily : clearTinyfish;
+                      const setDraft = isTavily ? setTavilyDraft : setTinyfishDraft;
+                      const setClearing = isTavily ? setClearTavily : setClearTinyfish;
+                      const probe = searchProbeResults[sp.id];
+                      const hint = masked || "****";
+                      return (
+                        <div
+                          key={sp.id}
+                          className="space-y-3 rounded-xl border border-default bg-subtle/40 p-4"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2.5">
+                              <Badge variant={idx === 0 ? "cyan" : "neutral"}>
+                                {idx === 0 ? "#1 主引擎" : `#${idx + 1} 备用回退`}
+                              </Badge>
+                              <div>
+                                <div className="text-xs font-semibold text-primary">
+                                  {spMeta.name}
+                                </div>
+                                <div className="text-[11px] text-muted">{spMeta.capability}</div>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-default bg-surface px-2.5 py-1 text-xs text-secondary">
+                                <input
+                                  type="checkbox"
+                                  disabled={readonly}
+                                  checked={sp.enabled}
+                                  onChange={(e) =>
+                                    toggleSearchProvider(sp.id, e.target.checked)
+                                  }
+                                  className="h-3.5 w-3.5 accent-accent"
+                                />
+                                启用
+                              </label>
+                              <TactileButton
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={readonly || idx === 0}
+                                onClick={() => moveSearchProvider(idx, -1)}
+                                aria-label="上移"
+                              >
+                                <ChevronUp className="h-3.5 w-3.5" />
+                              </TactileButton>
+                              <TactileButton
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={readonly || idx === searchProviders.length - 1}
+                                onClick={() => moveSearchProvider(idx, 1)}
+                                aria-label="下移"
+                              >
+                                <ChevronDown className="h-3.5 w-3.5" />
+                              </TactileButton>
+                              <TactileButton
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={testingSearchProvider !== null}
+                                onClick={() => void handleTestSearch(sp.id)}
+                              >
+                                {testingSearchProvider === sp.id ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Radio className="h-3.5 w-3.5" />
+                                )}
+                                {testingSearchProvider === sp.id ? "测试中..." : "测试搜索"}
+                              </TactileButton>
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <label className="text-xs font-medium text-secondary">
+                                {spMeta.keyLabel}
+                              </label>
+                              {configured && !clearing ? (
+                                <div className="flex items-center gap-2">
+                                  <Badge variant="emerald">
+                                    {keyCount > 1
+                                      ? `已配置 · ${keyCount} 个 Key · `
+                                      : "已配置 · "}
+                                    <span className="font-mono">{hint}</span>
+                                  </Badge>
+                                  {!readonly ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setClearing(true);
+                                        setDraft("");
+                                      }}
+                                      className="cursor-pointer text-xs text-danger-text hover:underline"
+                                    >
+                                      清除
+                                    </button>
+                                  ) : null}
+                                </div>
+                              ) : clearing ? (
+                                <Badge variant="amber">保存后将清除</Badge>
+                              ) : null}
+                            </div>
+                            <Textarea
+                              rows={2}
+                              value={draft}
+                              disabled={readonly}
+                              onChange={(e) => {
+                                setDraft(e.target.value);
+                                setClearing(false);
+                              }}
+                              placeholder={
+                                configured
+                                  ? "已配置则留空保持原 Key；可每行输入 1 个 Key"
+                                  : spMeta.placeholder
+                              }
+                              autoComplete="off"
+                              spellCheck={false}
+                              className="bg-surface font-mono text-xs"
+                            />
+                          </div>
+
+                          {probe ? (
+                            <div
+                              className={cn(
+                                "rounded-lg border px-3 py-2 text-xs",
+                                probe.ok
+                                  ? "border-success-border bg-success-bg text-success-text"
+                                  : "border-danger-border bg-danger-bg text-danger-text"
+                              )}
+                            >
+                              {probe.ok
+                                ? `可用 · 返回 ${probe.resultCount ?? 0} 条 · ${probe.latencyMs} ms`
+                                : `${probe.message || probe.code || "测试失败"}${
+                                    probe.httpStatus ? ` (HTTP ${probe.httpStatus})` : ""
+                                  }`}
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* 权限字段 */}
+                  <div className="grid gap-3.5 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <label className="flex items-center gap-1.5 text-xs font-medium text-secondary">
+                        <Shield className="h-3.5 w-3.5 text-accent-fg" />
+                        管理员 QQ 白名单（逗号分隔）
+                      </label>
+                      <Input
+                        value={adminQqCsv}
+                        disabled={readonly}
+                        onChange={(e) => setAdminQqCsv(e.target.value)}
+                        placeholder="例如：10001, 10002"
+                        className="font-mono text-xs tabular-nums"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="block text-xs font-medium text-secondary">
+                        默认资料密级
+                      </label>
+                      <Select
+                        value={defaultVisibility}
+                        disabled={readonly}
+                        onValueChange={(v) => setDefaultVisibility(v as "private" | "public")}
+                      >
+                        <SelectTrigger className="h-9 text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="private">仅内部/管理员可见（private）</SelectItem>
+                          <SelectItem value="public">群聊公开可引用（public）</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end border-t border-default pt-4">
+                    <TactileButton
+                      type="button"
+                      size="sm"
+                      disabled={readonly || saving}
+                      onClick={() => void handleSaveAccess()}
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      保存权限与联网设置
+                    </TactileButton>
                   </div>
                 </div>
-              </div>
-            </HudFrame>
-          </TabsContent>
+              </section>
+            ) : null}
 
-          {/* Sub-Tab 5: Group Bot Preferences */}
-          <TabsContent value="group-prefs" className="space-y-4">
-            <GroupPreferencesPanel
-              meta={meta}
-              readonly={readonly}
-              refreshTick={refreshTick}
-            />
-          </TabsContent>
-        </Tabs>
+            {/* 4. 群 Bot 偏好 */}
+            {activeTab === "group-prefs" ? (
+              <GroupPreferencesPanel
+                meta={meta}
+                readonly={readonly}
+                refreshTick={refreshTick}
+              />
+            ) : null}
+
+            {/* 5. 目录与观测 */}
+            {activeTab === "directories" ? (
+              <div className="space-y-4">
+                <section className="rounded-xl border border-default bg-surface shadow-[var(--shadow-card)]">
+                  <header className="border-b border-default px-5 py-4">
+                    <h3 className="text-[15px] font-semibold text-primary">工作区与目录路径</h3>
+                    <p className="text-xs text-muted">
+                      核心工作区路径由受管清单锁定；备份、抓包与服务清单路径可按需调整
+                    </p>
+                  </header>
+
+                  <div className="space-y-4 p-5">
+                    <div className="grid gap-2.5 sm:grid-cols-2">
+                      {[
+                        { label: "工作区目录（只读）", value: settings?.directories.workspaceDir },
+                        { label: "数据库文件（只读）", value: settings?.directories.database },
+                        { label: "日志目录（只读）", value: settings?.directories.logDirectory },
+                        { label: "状态目录（只读）", value: settings?.directories.stateDirectory },
+                      ].map((item) => (
+                        <div
+                          key={item.label}
+                          className="rounded-lg border border-default bg-subtle p-3"
+                        >
+                          <div className="text-[11px] font-medium text-muted">{item.label}</div>
+                          <div className="mt-1 break-all font-mono text-xs text-primary">
+                            {item.value || "—"}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="grid gap-3.5 sm:grid-cols-2">
+                      <div className="space-y-1.5">
+                        <label className="block text-xs font-medium text-secondary">
+                          备份目录（backupDir）
+                        </label>
+                        <Input
+                          value={backupDir}
+                          disabled={readonly}
+                          onChange={(e) => setBackupDir(e.target.value)}
+                          className="font-mono text-xs"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="block text-xs font-medium text-secondary">
+                          抓包/追踪目录（captureDir）
+                        </label>
+                        <Input
+                          value={captureDir}
+                          disabled={readonly}
+                          onChange={(e) => setCaptureDir(e.target.value)}
+                          className="font-mono text-xs"
+                        />
+                      </div>
+                      <div className="space-y-1.5 sm:col-span-2">
+                        <label className="block text-xs font-medium text-secondary">
+                          服务清单路径（inventoryPath）
+                        </label>
+                        <Input
+                          value={inventoryPath}
+                          disabled={readonly}
+                          onChange={(e) => setInventoryPath(e.target.value)}
+                          className="font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex justify-end border-t border-default pt-4">
+                      <TactileButton
+                        type="button"
+                        size="sm"
+                        disabled={readonly || saving}
+                        onClick={() => void handleSaveDirectories()}
+                      >
+                        <Save className="h-3.5 w-3.5" />
+                        保存目录设置
+                      </TactileButton>
+                    </div>
+
+                    <div className="space-y-2 rounded-xl border border-default bg-subtle/50 p-3.5">
+                      <div className="text-xs font-semibold text-primary">
+                        导入其他 deployment.json
+                      </div>
+                      <div className="flex flex-col gap-2 sm:flex-row">
+                        <Input
+                          value={importManifestPath}
+                          disabled={readonly}
+                          onChange={(e) => setImportManifestPath(e.target.value)}
+                          placeholder="输入另一个 deployment.json 的完整路径"
+                          className="flex-1 bg-surface font-mono text-xs"
+                        />
+                        <TactileButton
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={readonly || importingManifest}
+                          onClick={() => void handleImportManifest()}
+                        >
+                          {importingManifest ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <FileJson className="h-3.5 w-3.5" />
+                          )}
+                          导入配置清单
+                        </TactileButton>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                <section className="rounded-xl border border-default bg-surface shadow-[var(--shadow-card)]">
+                  <header className="flex flex-wrap items-center justify-between gap-2 border-b border-default px-5 py-4">
+                    <div className="flex items-center gap-2.5">
+                      <Activity className="h-4 w-4 text-accent-fg" />
+                      <div>
+                        <h3 className="text-[15px] font-semibold text-primary">
+                          Phoenix 轨迹采集与观测
+                        </h3>
+                        <p className="text-xs text-muted">
+                          启用后将自动写入受管配置文件的轨迹采集环境变量
+                        </p>
+                      </div>
+                    </div>
+                    <Badge variant={tracingEnabled ? "emerald" : "neutral"}>
+                      {tracingEnabled ? "已启用" : "未启用"}
+                    </Badge>
+                  </header>
+
+                  <div className="space-y-4 p-5">
+                    <label className="flex cursor-pointer items-center justify-between rounded-xl border border-default bg-subtle px-4 py-3">
+                      <div>
+                        <div className="text-xs font-semibold text-primary">
+                          启用 Phoenix / OpenTelemetry 轨迹采集
+                        </div>
+                        <div className="mt-0.5 text-xs text-muted">
+                          开启后将向本机 Phoenix OTLP 端点上报链路 Span（脱敏后）
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        disabled={readonly}
+                        checked={tracingEnabled}
+                        onChange={(e) => setTracingEnabled(e.target.checked)}
+                        className="h-4 w-4 accent-accent"
+                      />
+                    </label>
+
+                    <div className="space-y-1.5">
+                      <label className="block text-xs font-medium text-secondary">
+                        Phoenix OTLP 采集端点
+                      </label>
+                      <Input
+                        value={traceEndpoint}
+                        disabled={readonly}
+                        onChange={(e) => setTraceEndpoint(e.target.value)}
+                        placeholder="http://127.0.0.1:16006/v1/traces"
+                        className="font-mono text-xs"
+                      />
+                      <div className="text-[11px] text-muted">
+                        仅支持本机回环{" "}
+                        <span className="font-mono">http://127.0.0.1:&lt;port&gt;/v1/traces</span>{" "}
+                        或{" "}
+                        <span className="font-mono">http://[::1]:&lt;port&gt;/v1/traces</span>
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg border border-default bg-subtle p-3">
+                      <div className="text-[11px] font-medium text-muted">
+                        当前抓包/追踪目录绑定（captureDir）
+                      </div>
+                      <div className="mt-1 break-all font-mono text-xs text-primary">
+                        {captureDir || settings?.directories.captureDir || "—"}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-default pt-4">
+                      <div>
+                        {tracingEnabled && phoenixOrigin ? (
+                          <TactileButton
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() =>
+                              window.open(phoenixOrigin, "_blank", "noopener,noreferrer")
+                            }
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            打开 Phoenix UI
+                          </TactileButton>
+                        ) : null}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <TactileButton
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={readonly || saving}
+                          onClick={() => void handleSaveTracing(false)}
+                        >
+                          <Save className="h-3.5 w-3.5" />
+                          仅保存轨迹设置
+                        </TactileButton>
+                        {canLifecycle ? (
+                          <TactileButton
+                            type="button"
+                            size="sm"
+                            variant="emerald"
+                            disabled={saving}
+                            onClick={() => void handleSaveTracing(true)}
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            保存并重启/启动 Bot
+                          </TactileButton>
+                        ) : null}
+                      </div>
+                    </div>
+                  </div>
+                </section>
+              </div>
+            ) : null}
+          </div>
+        </div>
       )}
     </div>
   );

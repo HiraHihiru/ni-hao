@@ -14,18 +14,18 @@ export function DialogContent({
 }: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>) {
   return (
     <DialogPrimitive.Portal>
-      <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs" />
+      <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-overlay backdrop-blur-xs" />
       <DialogPrimitive.Content
         className={cn(
-          "fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-md border border-cyan-400/35 bg-[#0d111a] p-5 text-slate-100 shadow-[0_0_40px_rgba(34,211,238,0.14)] focus:outline-none",
+          "fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-xl border border-default bg-surface p-5 text-primary shadow-[var(--shadow-popover)] focus:outline-none",
           className
         )}
         {...props}
       >
         {children}
         <DialogPrimitive.Close
-          aria-label="Close"
-          className="absolute right-3.5 top-3.5 rounded p-1 text-slate-400 hover:bg-cyan-500/15 hover:text-cyan-200 cursor-pointer"
+          aria-label="关闭"
+          className="absolute right-3.5 top-3.5 rounded-md p-1 text-muted hover:bg-hover hover:text-primary cursor-pointer"
         >
           <X className="h-4 w-4" />
         </DialogPrimitive.Close>
@@ -44,7 +44,7 @@ export function DialogTitle({
 }: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Title>) {
   return (
     <DialogPrimitive.Title
-      className={cn("text-sm font-mono font-semibold uppercase tracking-wider text-cyan-200", className)}
+      className={cn("text-base font-semibold text-primary", className)}
       {...props}
     />
   );
@@ -56,7 +56,7 @@ export function DialogDescription({
 }: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Description>) {
   return (
     <DialogPrimitive.Description
-      className={cn("text-xs text-slate-300 leading-relaxed", className)}
+      className={cn("text-[13px] leading-relaxed text-secondary", className)}
       {...props}
     />
   );

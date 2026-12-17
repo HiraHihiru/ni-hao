@@ -35,6 +35,118 @@ interface KnowledgeBaseViewProps {
 
 const ACCEPTED_EXTENSIONS = ".pdf,.docx,.md,.txt,.markdown,.json,.csv,.log";
 
+const STATUS_LABELS: Record<string, string> = {
+  verified: "已启用",
+  draft: "草稿",
+  rejected: "已下线",
+};
+
+const VISIBILITY_LABELS: Record<string, string> = {
+  private: "群内私有",
+  public: "公开",
+};
+
+const SOURCE_TYPE_LABELS: Record<string, string> = {
+  document: "文档",
+  pdf: "PDF",
+  qa: "问答",
+  web: "网页",
+  notion: "Notion",
+  "group-distilled": "群聊提炼",
+};
+
+function getStatusVariant(status: string): "emerald" | "crimson" | "amber" {
+  if (status === "verified") return "emerald";
+  if (status === "rejected") return "crimson";
+  return "amber";
+}
+
+function formatStatusLabel(status: string): string {
+  return STATUS_LABELS[status] ?? status;
+}
+
+function formatVisibilityLabel(visibility: string): string {
+  return VISIBILITY_LABELS[visibility] ?? visibility;
+}
+
+function formatSourceTypeLabel(sourceType: string): string {
+  return SOURCE_TYPE_LABELS[sourceType] ?? sourceType;
+}
+
+interface SourceRowActionsProps {
+  src: KbSourceItem;
+  busy: boolean;
+  confirming: boolean;
+  deleting: boolean;
+  onOffline: (src: KbSourceItem) => void;
+  onRequestDelete: (sourceId: string) => void;
+  onConfirmDelete: (sourceId: string, title?: string) => void;
+  onCancelDelete: () => void;
+}
+
+function SourceRowActions({
+  src,
+  busy,
+  confirming,
+  deleting,
+  onOffline,
+  onRequestDelete,
+  onConfirmDelete,
+  onCancelDelete,
+}: SourceRowActionsProps) {
+  const canDelete = src.status === "rejected" || src.status === "draft";
+
+  if (src.status === "verified") {
+    return (
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => onOffline(src)}
+        className="cursor-pointer rounded-lg border border-default bg-surface px-2.5 py-1 text-xs font-medium text-secondary transition-colors hover:border-warn-border hover:bg-warn-bg hover:text-warn-text disabled:pointer-events-none disabled:opacity-50"
+      >
+        下线
+      </button>
+    );
+  }
+
+  if (!canDelete) return null;
+
+  if (confirming) {
+    return (
+      <>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onConfirmDelete(src.sourceId, src.title)}
+          className="cursor-pointer rounded-lg border border-danger-border bg-danger-bg px-2.5 py-1 text-xs font-semibold text-danger-text transition-colors hover:border-danger-dot/60 disabled:pointer-events-none disabled:opacity-50"
+        >
+          {deleting ? "删除中..." : "确认删除"}
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onCancelDelete}
+          className="cursor-pointer rounded-lg border border-default bg-surface px-2.5 py-1 text-xs font-medium text-muted transition-colors hover:bg-hover hover:text-primary disabled:pointer-events-none disabled:opacity-50"
+        >
+          取消
+        </button>
+      </>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      disabled={busy}
+      onClick={() => onRequestDelete(src.sourceId)}
+      className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-danger-border bg-danger-bg px-2.5 py-1 text-xs font-medium text-danger-text transition-colors hover:border-danger-dot/60 disabled:pointer-events-none disabled:opacity-50"
+    >
+      <Trash2 className="h-3.5 w-3.5" />
+      删除
+    </button>
+  );
+}
+
 export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseViewProps) {
   const { pushToast } = useToast();
   const readonly = Boolean(meta?.readonly);
@@ -106,8 +218,8 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
     } catch (err) {
       pushToast({
         tone: "error",
-        title: "Failed to load KB sources",
-        detail: err instanceof Error ? err.message : "Unknown error",
+        title: "加载知识源失败",
+        detail: err instanceof Error ? err.message : "未知错误",
       });
     } finally {
       setLoadingSources(false);
@@ -130,8 +242,8 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
     } catch (err) {
       pushToast({
         tone: "error",
-        title: "Failed to open source",
-        detail: err instanceof Error ? err.message : "Unknown error",
+        title: "打开资料详情失败",
+        detail: err instanceof Error ? err.message : "未知错误",
       });
     } finally {
       setDetailLoading(false);
@@ -152,8 +264,8 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
     } catch (err) {
       pushToast({
         tone: "error",
-        title: "Failed to load more text",
-        detail: err instanceof Error ? err.message : "Unknown error",
+        title: "加载更多正文失败",
+        detail: err instanceof Error ? err.message : "未知错误",
       });
     } finally {
       setDetailLoading(false);
@@ -171,8 +283,8 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
       });
       pushToast({
         tone: "success",
-        title: "Source Updated",
-        detail: `${selectedSource.sourceId} -> ${patchStatus} (${patchVisibility})`,
+        title: "资料状态已更新",
+        detail: `${selectedSource.sourceId} -> ${formatStatusLabel(patchStatus)} (${formatVisibilityLabel(patchVisibility)})`,
       });
       setSelectedSource({ ...selectedSource, status: patchStatus, visibility: patchVisibility });
       if (patchStatus === "verified" && confirmDeleteId === selectedSource.sourceId) {
@@ -182,8 +294,8 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
     } catch (err) {
       pushToast({
         tone: "error",
-        title: "Update failed",
-        detail: err instanceof Error ? err.message : "Unknown error",
+        title: "更新状态失败",
+        detail: err instanceof Error ? err.message : "未知错误",
       });
     } finally {
       setPatching(false);
@@ -212,7 +324,7 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
       pushToast({
         tone: "error",
         title: "下线失败",
-        detail: err instanceof Error ? err.message : "Unknown error",
+        detail: err instanceof Error ? err.message : "未知错误",
       });
     } finally {
       setPatching(false);
@@ -237,7 +349,7 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
       pushToast({
         tone: "error",
         title: "删除资料失败",
-        detail: err instanceof Error ? err.message : "Unknown error",
+        detail: err instanceof Error ? err.message : "未知错误",
       });
     } finally {
       setDeletingSourceId(null);
@@ -259,8 +371,8 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
     } catch (err) {
       pushToast({
         tone: "error",
-        title: "KB search failed",
-        detail: err instanceof Error ? err.message : "Unknown error",
+        title: "知识检索失败",
+        detail: err instanceof Error ? err.message : "未知错误",
       });
     } finally {
       setSearching(false);
@@ -287,7 +399,7 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
         : "";
       pushToast({
         tone: "success",
-        title: "File Imported",
+        title: "文件导入成功",
         detail: `${selectedFile.name}${tagDetail}`,
       });
       setSelectedFile(null);
@@ -296,8 +408,8 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
     } catch (err) {
       pushToast({
         tone: "error",
-        title: "File import failed",
-        detail: err instanceof Error ? err.message : "Unknown error",
+        title: "文件导入失败",
+        detail: err instanceof Error ? err.message : "未知错误",
       });
     } finally {
       setImportBusy(false);
@@ -321,7 +433,7 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
       const tagDetail = tagging
         ? ` · AI 标签: ${tagging.status ?? "unknown"} (${tagging.taggedChunks ?? 0} chunks${tagging.reason ? `, ${tagging.reason}` : ""})`
         : "";
-      pushToast({ tone: "success", title: "Markdown Imported", detail: `${mdTitle.trim()}${tagDetail}` });
+      pushToast({ tone: "success", title: "Markdown 导入成功", detail: `${mdTitle.trim()}${tagDetail}` });
       setMdKey("");
       setMdTitle("");
       setMdBody("");
@@ -329,8 +441,8 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
     } catch (err) {
       pushToast({
         tone: "error",
-        title: "Markdown import failed",
-        detail: err instanceof Error ? err.message : "Unknown error",
+        title: "Markdown 导入失败",
+        detail: err instanceof Error ? err.message : "未知错误",
       });
     } finally {
       setImportBusy(false);
@@ -347,14 +459,14 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
     setImportBusy(true);
     try {
       await api.kb.importUrls({ group, urls });
-      pushToast({ tone: "success", title: "URLs Queued", detail: `${urls.length} URL(s) imported` });
+      pushToast({ tone: "success", title: "网页链接已入库", detail: `已导入 ${urls.length} 个链接` });
       setUrlsInput("");
       await loadSources();
     } catch (err) {
       pushToast({
         tone: "error",
-        title: "URL import failed",
-        detail: err instanceof Error ? err.message : "Unknown error",
+        title: "网页导入失败",
+        detail: err instanceof Error ? err.message : "未知错误",
       });
     } finally {
       setImportBusy(false);
@@ -374,7 +486,7 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
         records: valid,
         visibility: qaVisibility,
       });
-      pushToast({ tone: "success", title: "Q&A Imported", detail: `${valid.length} record(s)` });
+      pushToast({ tone: "success", title: "问答对导入成功", detail: `共 ${valid.length} 组问答` });
       setQaKey("");
       setQaTitle("");
       setQaRecords([{ question: "", answer: "" }]);
@@ -382,8 +494,8 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
     } catch (err) {
       pushToast({
         tone: "error",
-        title: "Q&A import failed",
-        detail: err instanceof Error ? err.message : "Unknown error",
+        title: "问答对导入失败",
+        detail: err instanceof Error ? err.message : "未知错误",
       });
     } finally {
       setImportBusy(false);
@@ -396,182 +508,151 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
         <TabsList className="w-full justify-start overflow-x-auto">
           <TabsTrigger value="sources">
             <BookOpen className="h-3.5 w-3.5" />
-            Sources ({totalSources})
+            资料列表 ({totalSources})
           </TabsTrigger>
           <TabsTrigger value="search">
             <Search className="h-3.5 w-3.5" />
-            Evidence Search
+            检索测试
           </TabsTrigger>
           <TabsTrigger value="import">
             <FileUp className="h-3.5 w-3.5" />
-            Ingest / Import
+            导入资料
           </TabsTrigger>
         </TabsList>
 
         {/* SOURCES TAB */}
         <TabsContent value="sources">
           <HudFrame
-            tag="KB INDEX"
-            title="Knowledge Sources"
-            subtitle="Inspect chunks, visibility, and active status"
-            rightSlot={
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="w-28">
-                  <Select
-                    value={statusFilter}
-                    onValueChange={(v) => {
-                      setStatusFilter(v);
-                      setOffset(0);
-                    }}
-                  >
-                    <SelectTrigger className="h-8 text-[11px] font-mono">
-                      <SelectValue placeholder="Status" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">all status</SelectItem>
-                      <SelectItem value="verified">verified</SelectItem>
-                      <SelectItem value="draft">draft</SelectItem>
-                      <SelectItem value="rejected">rejected</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="w-28">
-                  <Select
-                    value={visibilityFilter}
-                    onValueChange={(v) => {
-                      setVisibilityFilter(v);
-                      setOffset(0);
-                    }}
-                  >
-                    <SelectTrigger className="h-8 text-[11px] font-mono">
-                      <SelectValue placeholder="Visibility" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">all vis</SelectItem>
-                      <SelectItem value="private">private</SelectItem>
-                      <SelectItem value="public">public</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="w-32">
-                  <Select
-                    value={sourceTypeFilter}
-                    onValueChange={(v) => {
-                      setSourceTypeFilter(v);
-                      setOffset(0);
-                    }}
-                  >
-                    <SelectTrigger className="h-8 text-[11px] font-mono">
-                      <SelectValue placeholder="Type" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">all types</SelectItem>
-                      <SelectItem value="document">document</SelectItem>
-                      <SelectItem value="pdf">pdf</SelectItem>
-                      <SelectItem value="qa">qa</SelectItem>
-                      <SelectItem value="web">web</SelectItem>
-                      <SelectItem value="notion">notion</SelectItem>
-                      <SelectItem value="group-distilled">group-distilled</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-            }
+            title="知识源索引"
+            subtitle="查看知识条目、可见范围、状态并执行下线或清理"
           >
+            {/* Filter toolbar */}
+            <div className="mb-4 flex flex-wrap items-center gap-2.5">
+              <div className="w-32">
+                <Select
+                  value={statusFilter}
+                  onValueChange={(v) => {
+                    setStatusFilter(v);
+                    setOffset(0);
+                  }}
+                >
+                  <SelectTrigger className="h-9 text-xs">
+                    <SelectValue placeholder="状态" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">全部状态</SelectItem>
+                    <SelectItem value="verified">已启用</SelectItem>
+                    <SelectItem value="draft">草稿</SelectItem>
+                    <SelectItem value="rejected">已下线</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="w-32">
+                <Select
+                  value={visibilityFilter}
+                  onValueChange={(v) => {
+                    setVisibilityFilter(v);
+                    setOffset(0);
+                  }}
+                >
+                  <SelectTrigger className="h-9 text-xs">
+                    <SelectValue placeholder="可见范围" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">全部范围</SelectItem>
+                    <SelectItem value="private">群内私有</SelectItem>
+                    <SelectItem value="public">公开</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="w-36">
+                <Select
+                  value={sourceTypeFilter}
+                  onValueChange={(v) => {
+                    setSourceTypeFilter(v);
+                    setOffset(0);
+                  }}
+                >
+                  <SelectTrigger className="h-9 text-xs">
+                    <SelectValue placeholder="类型" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">全部类型</SelectItem>
+                    <SelectItem value="document">文档</SelectItem>
+                    <SelectItem value="pdf">PDF</SelectItem>
+                    <SelectItem value="qa">问答</SelectItem>
+                    <SelectItem value="web">网页</SelectItem>
+                    <SelectItem value="notion">Notion</SelectItem>
+                    <SelectItem value="group-distilled">群聊提炼</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
             {loadingSources && !sources.length ? (
-              <div className="py-8 text-center font-mono text-xs text-slate-400">
-                Loading knowledge index...
+              <div className="py-10 text-center text-sm text-muted">
+                正在加载知识库索引...
               </div>
             ) : !sources.length ? (
-              <div className="py-8 text-center font-mono text-xs text-slate-500">
-                No sources match the active filters.
+              <div className="rounded-lg border border-dashed border-default bg-subtle/40 py-10 text-center text-sm text-muted">
+                当前筛选条件下暂无知识条目。
               </div>
             ) : (
               <>
                 {/* Desktop table */}
                 <div className="hidden overflow-x-auto md:block">
-                  <table className="w-full border-collapse text-left text-xs">
+                  <table className="w-full border-collapse text-left text-sm">
                     <thead>
-                      <tr className="border-b border-cyan-400/15 font-mono text-[10px] uppercase tracking-wider text-slate-400">
-                        <th className="py-2 pr-3">Title / ID</th>
-                        <th className="py-2 px-3">Type</th>
-                        <th className="py-2 px-3">Status</th>
-                        <th className="py-2 px-3">Visibility</th>
-                        <th className="py-2 px-3 text-right">Chunks</th>
-                        {!readonly ? <th className="py-2 pl-3 text-right">Actions</th> : null}
+                      <tr className="border-b border-default text-xs font-medium text-muted">
+                        <th className="py-2.5 pr-3">标题 / ID</th>
+                        <th className="py-2.5 px-3">类型</th>
+                        <th className="py-2.5 px-3">状态</th>
+                        <th className="py-2.5 px-3">可见范围</th>
+                        <th className="py-2.5 px-3 text-right">切片数</th>
+                        {!readonly ? <th className="py-2.5 pl-3 text-right">操作</th> : null}
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-cyan-400/10">
+                    <tbody className="divide-y divide-default">
                       {sources.map((src) => {
                         const busy = patching || deletingSourceId === src.sourceId;
-                        const canDelete = src.status === "rejected" || src.status === "draft";
                         const confirming = confirmDeleteId === src.sourceId;
                         return (
                           <tr
                             key={src.sourceId}
                             onClick={() => void openSourceDetail(src.sourceId)}
-                            className="cursor-pointer transition-colors hover:bg-cyan-500/8"
+                            className="cursor-pointer transition-colors hover:bg-subtle/70"
                           >
-                            <td className="py-2.5 pr-3">
-                              <div className="font-medium text-slate-100">{src.title || src.sourceId}</div>
-                              <div className="font-mono text-[10px] text-slate-400">{src.sourceId}</div>
+                            <td className="py-3 pr-3">
+                              <div className="font-medium text-primary">{src.title || src.sourceId}</div>
+                              <div className="mt-0.5 font-mono text-[11px] text-muted">{src.sourceId}</div>
                             </td>
-                            <td className="py-2.5 px-3 font-mono text-[11px] text-slate-300">
-                              {src.sourceType || src.kind}
+                            <td className="py-3 px-3 text-xs text-secondary">
+                              {formatSourceTypeLabel(src.sourceType || src.kind)}
                             </td>
-                            <td className="py-2.5 px-3">
-                              <Badge variant={src.status === "verified" ? "emerald" : src.status === "rejected" ? "crimson" : "amber"}>
-                                {src.status}
+                            <td className="py-3 px-3">
+                              <Badge variant={getStatusVariant(src.status)}>
+                                {formatStatusLabel(src.status)}
                               </Badge>
                             </td>
-                            <td className="py-2.5 px-3">
-                              <Badge variant="cyan">{src.visibility}</Badge>
+                            <td className="py-3 px-3">
+                              <Badge variant="cyan">{formatVisibilityLabel(src.visibility)}</Badge>
                             </td>
-                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-cyan-300">
+                            <td className="py-3 px-3 text-right font-mono text-xs tabular-nums text-primary">
                               {src.chunkCount}
                             </td>
                             {!readonly ? (
-                              <td className="py-2.5 pl-3 text-right" onClick={(e) => e.stopPropagation()}>
+                              <td className="py-3 pl-3 text-right" onClick={(e) => e.stopPropagation()}>
                                 <div className="inline-flex items-center justify-end gap-1.5">
-                                  {src.status === "verified" ? (
-                                    <button
-                                      type="button"
-                                      disabled={busy}
-                                      onClick={() => void handleQuickOffline(src)}
-                                      className="rounded border border-slate-600/60 bg-slate-800/60 px-2 py-1 font-mono text-[10px] text-slate-300 hover:border-amber-400/50 hover:text-amber-200 disabled:opacity-50 cursor-pointer"
-                                    >
-                                      下线
-                                    </button>
-                                  ) : canDelete && confirming ? (
-                                    <>
-                                      <button
-                                        type="button"
-                                        disabled={busy}
-                                        onClick={() => void handleDeleteSource(src.sourceId, src.title)}
-                                        className="rounded border border-rose-500/60 bg-rose-500/20 px-2 py-1 font-mono text-[10px] font-semibold text-rose-200 hover:bg-rose-500/30 disabled:opacity-50 cursor-pointer"
-                                      >
-                                        {deletingSourceId === src.sourceId ? "删除中..." : "确认删除"}
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={busy}
-                                        onClick={() => setConfirmDeleteId(null)}
-                                        className="rounded border border-slate-600/60 px-2 py-1 font-mono text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer"
-                                      >
-                                        取消
-                                      </button>
-                                    </>
-                                  ) : canDelete ? (
-                                    <button
-                                      type="button"
-                                      disabled={busy}
-                                      onClick={() => setConfirmDeleteId(src.sourceId)}
-                                      className="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1 font-mono text-[10px] text-rose-300 hover:bg-rose-500/20 disabled:opacity-50 cursor-pointer"
-                                    >
-                                      <Trash2 className="h-3 w-3" />
-                                      删除
-                                    </button>
-                                  ) : null}
+                                  <SourceRowActions
+                                    src={src}
+                                    busy={busy}
+                                    confirming={confirming}
+                                    deleting={deletingSourceId === src.sourceId}
+                                    onOffline={(item) => void handleQuickOffline(item)}
+                                    onRequestDelete={(id) => setConfirmDeleteId(id)}
+                                    onConfirmDelete={(id, title) => void handleDeleteSource(id, title)}
+                                    onCancelDelete={() => setConfirmDeleteId(null)}
+                                  />
                                 </div>
                               </td>
                             ) : null}
@@ -586,74 +667,48 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                 <div className="space-y-2.5 md:hidden">
                   {sources.map((src) => {
                     const busy = patching || deletingSourceId === src.sourceId;
-                    const canDelete = src.status === "rejected" || src.status === "draft";
                     const confirming = confirmDeleteId === src.sourceId;
                     return (
                       <div
                         key={src.sourceId}
                         onClick={() => void openSourceDetail(src.sourceId)}
-                        className="w-full cursor-pointer rounded border border-cyan-400/18 bg-[#07090f] p-3 text-left active:bg-cyan-500/10"
+                        className="w-full cursor-pointer rounded-xl border border-default bg-subtle p-3.5 text-left transition-colors active:bg-hover"
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <div className="truncate text-xs font-semibold text-slate-100">
+                            <div className="truncate text-sm font-semibold text-primary">
                               {src.title || src.sourceId}
                             </div>
-                            <div className="truncate font-mono text-[10px] text-slate-400">
+                            <div className="mt-0.5 truncate font-mono text-[11px] text-muted">
                               {src.sourceId}
                             </div>
                           </div>
-                          <span className="font-mono text-xs font-semibold tabular-nums text-cyan-300">
-                            {src.chunkCount}c
+                          <span className="shrink-0 font-mono text-xs font-semibold tabular-nums text-accent-fg">
+                            {src.chunkCount} 切片
                           </span>
                         </div>
-                        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap gap-1.5">
-                            <Badge variant={src.status === "verified" ? "emerald" : src.status === "rejected" ? "crimson" : "amber"}>{src.status}</Badge>
-                            <Badge variant="cyan">{src.visibility}</Badge>
-                            <Badge variant="neutral">{src.sourceType || src.kind}</Badge>
+                            <Badge variant={getStatusVariant(src.status)}>
+                              {formatStatusLabel(src.status)}
+                            </Badge>
+                            <Badge variant="cyan">{formatVisibilityLabel(src.visibility)}</Badge>
+                            <Badge variant="neutral">
+                              {formatSourceTypeLabel(src.sourceType || src.kind)}
+                            </Badge>
                           </div>
                           {!readonly ? (
                             <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-                              {src.status === "verified" ? (
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => void handleQuickOffline(src)}
-                                  className="rounded border border-slate-600/60 bg-slate-800/60 px-2 py-1 font-mono text-[10px] text-slate-300"
-                                >
-                                  下线
-                                </button>
-                              ) : canDelete && confirming ? (
-                                <>
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() => void handleDeleteSource(src.sourceId, src.title)}
-                                    className="rounded border border-rose-500/60 bg-rose-500/20 px-2 py-1 font-mono text-[10px] font-semibold text-rose-200"
-                                  >
-                                    {deletingSourceId === src.sourceId ? "删除中..." : "确认删除"}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() => setConfirmDeleteId(null)}
-                                    className="rounded border border-slate-600/60 px-2 py-1 font-mono text-[10px] text-slate-400"
-                                  >
-                                    取消
-                                  </button>
-                                </>
-                              ) : canDelete ? (
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => setConfirmDeleteId(src.sourceId)}
-                                  className="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1 font-mono text-[10px] text-rose-300"
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                  删除
-                                </button>
-                              ) : null}
+                              <SourceRowActions
+                                src={src}
+                                busy={busy}
+                                confirming={confirming}
+                                deleting={deletingSourceId === src.sourceId}
+                                onOffline={(item) => void handleQuickOffline(item)}
+                                onRequestDelete={(id) => setConfirmDeleteId(id)}
+                                onConfirmDelete={(id, title) => void handleDeleteSource(id, title)}
+                                onCancelDelete={() => setConfirmDeleteId(null)}
+                              />
                             </div>
                           ) : null}
                         </div>
@@ -663,9 +718,14 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                 </div>
 
                 {/* Pagination */}
-                <div className="mt-4 flex items-center justify-between border-t border-cyan-400/12 pt-3 font-mono text-[11px] text-slate-400">
-                  <span className="tabular-nums">
-                    Showing {offset + 1}–{offset + sources.length} of {totalSources}
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-default pt-3 text-xs text-muted">
+                  <span>
+                    当前显示第{" "}
+                    <span className="font-mono tabular-nums text-secondary">
+                      {offset + 1}–{offset + sources.length}
+                    </span>{" "}
+                    条，共{" "}
+                    <span className="font-mono tabular-nums text-secondary">{totalSources}</span> 条
                   </span>
                   <div className="flex gap-2">
                     <TactileButton
@@ -674,7 +734,7 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                       disabled={offset === 0 || loadingSources}
                       onClick={() => setOffset((o) => Math.max(0, o - limit))}
                     >
-                      Prev
+                      上一页
                     </TactileButton>
                     <TactileButton
                       size="sm"
@@ -682,7 +742,7 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                       disabled={!hasMoreSources || loadingSources}
                       onClick={() => setOffset((o) => o + limit)}
                     >
-                      Next
+                      下一页
                     </TactileButton>
                   </div>
                 </div>
@@ -693,58 +753,62 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
 
         {/* SEARCH TAB */}
         <TabsContent value="search">
-          <HudFrame tag="RETRIEVAL" title="Hybrid KB Evidence Search">
-            <form onSubmit={handleSearch} className="flex flex-col gap-2.5 sm:flex-row">
+          <HudFrame title="混合检索测试" subtitle="输入关键词验证知识库召回片段与可见范围">
+            <form onSubmit={handleSearch} className="flex flex-col gap-3 sm:flex-row">
               <Input
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Query knowledge base chunks..."
-                className="flex-1"
+                placeholder="输入检索关键词或问题..."
+                className="h-10 flex-1"
               />
               <div className="w-full sm:w-36">
                 <Select value={searchClearance} onValueChange={setSearchClearance}>
-                  <SelectTrigger className="font-mono text-xs">
-                    <SelectValue placeholder="Clearance" />
+                  <SelectTrigger className="h-10 text-xs">
+                    <SelectValue placeholder="可见范围" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="private">private</SelectItem>
-                    <SelectItem value="public">public</SelectItem>
+                    <SelectItem value="private">群内私有</SelectItem>
+                    <SelectItem value="public">公开</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
-              <TactileButton type="submit" disabled={searching || !searchQuery.trim()}>
-                <Search className="h-3.5 w-3.5" />
-                {searching ? "Scanning..." : "Search"}
+              <TactileButton
+                type="submit"
+                className="h-10 px-5"
+                disabled={searching || !searchQuery.trim()}
+              >
+                <Search className="h-4 w-4" />
+                {searching ? "检索中..." : "检索"}
               </TactileButton>
             </form>
 
-            <div className="mt-4 space-y-3">
+            <div className="mt-5 space-y-3">
               {searchResults.map((res) => (
                 <div
                   key={res.evidenceId}
-                  className="rounded border border-cyan-400/20 bg-[#07090f] p-3"
+                  className="rounded-xl border border-default bg-subtle/60 p-4 transition-colors hover:bg-subtle"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-xs font-semibold text-cyan-200">
+                      <span className="text-sm font-semibold text-primary">
                         {res.title || res.sourceId}
                       </span>
                       <Badge variant="neutral">{res.locator}</Badge>
-                      <Badge variant="cyan">{res.visibility}</Badge>
+                      <Badge variant="cyan">{formatVisibilityLabel(res.visibility)}</Badge>
                     </div>
-                    <span className="font-mono text-[10px] tabular-nums text-slate-500">
+                    <span className="font-mono text-[11px] tabular-nums text-muted">
                       {res.evidenceId}
                     </span>
                   </div>
-                  <p className="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-slate-300">
+                  <p className="mt-2.5 whitespace-pre-wrap text-sm leading-relaxed text-secondary">
                     {res.text}
                   </p>
                 </div>
               ))}
               {!searching && searchResults.length === 0 ? (
-                <p className="py-6 text-center font-mono text-xs text-slate-500">
-                  Enter a query to inspect retrieved evidence chunks.
-                </p>
+                <div className="rounded-lg border border-dashed border-default bg-subtle/40 py-10 text-center text-sm text-muted">
+                  输入关键词以检索命中的知识片段。
+                </div>
               ) : null}
             </div>
           </HudFrame>
@@ -752,17 +816,17 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
 
         {/* IMPORT TAB */}
         <TabsContent value="import">
-          <HudFrame tag="INGESTION" title="Import Knowledge Payload">
+          <HudFrame title="导入知识资料" subtitle="支持文件上传、Markdown 文档、网页抓取与问答对录入">
             {readonly ? (
-              <div className="rounded border border-amber-400/35 bg-amber-500/10 p-3 font-mono text-xs text-amber-200">
-                Read-only mode is active. Ingestion controls are disabled.
+              <div className="rounded-lg border border-warn-border bg-warn-bg p-3.5 text-xs text-warn-text">
+                当前处于只读模式，知识库导入功能已禁用。
               </div>
             ) : (
               <Tabs defaultValue="file">
                 <TabsList className="w-full justify-start overflow-x-auto">
                   <TabsTrigger value="file">
                     <UploadCloud className="h-3.5 w-3.5" />
-                    File
+                    上传文件
                   </TabsTrigger>
                   <TabsTrigger value="markdown">
                     <BookOpen className="h-3.5 w-3.5" />
@@ -770,15 +834,15 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                   </TabsTrigger>
                   <TabsTrigger value="urls">
                     <Globe className="h-3.5 w-3.5" />
-                    URLs
+                    网页链接
                   </TabsTrigger>
                   <TabsTrigger value="qa">
                     <MessageSquarePlus className="h-3.5 w-3.5" />
-                    Q&A
+                    问答对
                   </TabsTrigger>
                 </TabsList>
 
-                <TabsContent value="file" className="space-y-3">
+                <TabsContent value="file" className="space-y-4 pt-2">
                   <label
                     onDragOver={(e) => {
                       e.preventDefault();
@@ -792,20 +856,27 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                       if (f) setSelectedFile(f);
                     }}
                     className={cn(
-                      "flex cursor-pointer flex-col items-center justify-center gap-2 rounded-md border-2 border-dashed p-6 text-center transition-colors",
+                      "flex cursor-pointer flex-col items-center justify-center gap-2.5 rounded-xl border-2 border-dashed p-8 text-center transition-colors",
                       dragOver
-                        ? "border-cyan-400 bg-cyan-500/10"
-                        : "border-cyan-400/25 bg-[#07090f] hover:border-cyan-400/50"
+                        ? "border-accent bg-accent-soft"
+                        : "border-strong bg-subtle/50 hover:border-accent"
                     )}
                   >
-                    <UploadCloud className="h-7 w-7 text-cyan-400" />
-                    <div className="font-mono text-xs text-slate-200">
-                      {selectedFile
-                        ? `${selectedFile.name} (${Math.round(selectedFile.size / 1024)} KB)`
-                        : "Drop document here or click to browse"}
+                    <UploadCloud className="h-8 w-8 text-accent-fg" />
+                    <div className="text-sm font-medium text-primary">
+                      {selectedFile ? (
+                        <>
+                          {selectedFile.name}{" "}
+                          <span className="font-mono text-xs tabular-nums text-muted">
+                            ({Math.round(selectedFile.size / 1024)} KB)
+                          </span>
+                        </>
+                      ) : (
+                        "拖拽文档到此处，或点击选择文件"
+                      )}
                     </div>
-                    <div className="font-mono text-[10px] text-slate-500">
-                      Supports {ACCEPTED_EXTENSIONS}
+                    <div className="text-xs text-muted">
+                      支持格式：<span className="font-mono">{ACCEPTED_EXTENSIONS}</span>
                     </div>
                     <input
                       type="file"
@@ -817,27 +888,27 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
 
                   <div className="grid gap-3 sm:grid-cols-2">
                     <Input
-                      placeholder="Optional custom title"
+                      placeholder="可选自定义标题"
                       value={fileTitle}
                       onChange={(e) => setFileTitle(e.target.value)}
                     />
                     <Select value={fileVisibility} onValueChange={setFileVisibility}>
-                      <SelectTrigger className="font-mono text-xs">
+                      <SelectTrigger className="text-xs">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="private">private</SelectItem>
-                        <SelectItem value="public">public</SelectItem>
+                        <SelectItem value="private">群内私有</SelectItem>
+                        <SelectItem value="public">公开</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
 
-                  <label className="flex cursor-pointer items-center gap-2 font-mono text-xs text-slate-300">
+                  <label className="flex cursor-pointer items-center gap-2 text-xs text-secondary">
                     <input
                       type="checkbox"
                       checked={fileAiTagging}
                       onChange={(e) => setFileAiTagging(e.target.checked)}
-                      className="accent-cyan-400"
+                      className="h-4 w-4 rounded border-default accent-accent"
                     />
                     AI 生成检索别名（可选：调用 Dream 模型生成同义词与常见问法；未配置或超时自动降级为原文入库）
                   </label>
@@ -846,108 +917,108 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                     disabled={!selectedFile || importBusy}
                     onClick={() => void handleImportFile()}
                   >
-                    <FileUp className="h-3.5 w-3.5" />
-                    {importBusy ? "Uploading..." : "Ingest File"}
+                    <FileUp className="h-4 w-4" />
+                    {importBusy ? "上传中..." : "导入文件"}
                   </TactileButton>
                 </TabsContent>
 
-                <TabsContent value="markdown">
-                  <form onSubmit={handleImportMarkdown} className="space-y-3">
+                <TabsContent value="markdown" className="pt-2">
+                  <form onSubmit={handleImportMarkdown} className="space-y-4">
                     <div className="grid gap-3 sm:grid-cols-3">
                       <Input
-                        placeholder="Unique key (e.g. deploy-guide)"
+                        placeholder="唯一标识 Key（如 deploy-guide）"
                         value={mdKey}
                         onChange={(e) => setMdKey(e.target.value)}
                         required
                       />
                       <Input
-                        placeholder="Document title"
+                        placeholder="文档标题"
                         value={mdTitle}
                         onChange={(e) => setMdTitle(e.target.value)}
                         required
                       />
                       <Select value={mdVisibility} onValueChange={setMdVisibility}>
-                        <SelectTrigger className="font-mono text-xs">
+                        <SelectTrigger className="text-xs">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="private">private</SelectItem>
-                          <SelectItem value="public">public</SelectItem>
+                          <SelectItem value="private">群内私有</SelectItem>
+                          <SelectItem value="public">公开</SelectItem>
                         </SelectContent>
                       </Select>
                     </div>
                     <Textarea
-                      placeholder="# Markdown content..."
-                      className="min-h-[160px] font-mono"
+                      placeholder="# 输入 Markdown 正文..."
+                      className="min-h-[180px] font-mono text-xs"
                       value={mdBody}
                       onChange={(e) => setMdBody(e.target.value)}
                       required
                     />
-                    <label className="flex cursor-pointer items-center gap-2 font-mono text-xs text-slate-300">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-secondary">
                       <input
                         type="checkbox"
                         checked={mdAiTagging}
                         onChange={(e) => setMdAiTagging(e.target.checked)}
-                        className="accent-cyan-400"
+                        className="h-4 w-4 rounded border-default accent-accent"
                       />
                       AI 生成检索别名（可选：调用 Dream 模型生成同义词与常见问法；未配置或超时自动降级为原文入库）
                     </label>
                     <TactileButton type="submit" disabled={importBusy}>
-                      {importBusy ? "Importing..." : "Ingest Markdown"}
+                      {importBusy ? "导入中..." : "导入 Markdown"}
                     </TactileButton>
                   </form>
                 </TabsContent>
 
-                <TabsContent value="urls">
-                  <form onSubmit={handleImportUrls} className="space-y-3">
+                <TabsContent value="urls" className="pt-2">
+                  <form onSubmit={handleImportUrls} className="space-y-4">
                     <Textarea
-                      placeholder="https://example.com/docs&#10;https://example.com/faq"
-                      className="min-h-[140px] font-mono"
+                      placeholder="每行输入一个网页链接，例如：&#10;https://example.com/docs&#10;https://example.com/faq"
+                      className="min-h-[150px] font-mono text-xs"
                       value={urlsInput}
                       onChange={(e) => setUrlsInput(e.target.value)}
                       required
                     />
                     <TactileButton type="submit" disabled={importBusy}>
-                      {importBusy ? "Fetching..." : "Ingest URLs"}
+                      {importBusy ? "抓取中..." : "导入网页"}
                     </TactileButton>
                   </form>
                 </TabsContent>
 
-                <TabsContent value="qa">
-                  <form onSubmit={handleImportQa} className="space-y-3">
+                <TabsContent value="qa" className="pt-2">
+                  <form onSubmit={handleImportQa} className="space-y-4">
                     <div className="grid gap-3 sm:grid-cols-3">
                       <Input
-                        placeholder="Q&A bundle key"
+                        placeholder="问答包标识 Key"
                         value={qaKey}
                         onChange={(e) => setQaKey(e.target.value)}
                         required
                       />
                       <Input
-                        placeholder="Bundle title"
+                        placeholder="问答包标题"
                         value={qaTitle}
                         onChange={(e) => setQaTitle(e.target.value)}
                         required
                       />
                       <Select value={qaVisibility} onValueChange={setQaVisibility}>
-                        <SelectTrigger className="font-mono text-xs">
+                        <SelectTrigger className="text-xs">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="private">private</SelectItem>
-                          <SelectItem value="public">public</SelectItem>
+                          <SelectItem value="private">群内私有</SelectItem>
+                          <SelectItem value="public">公开</SelectItem>
                         </SelectContent>
                       </Select>
                     </div>
 
-                    <div className="space-y-2.5">
+                    <div className="space-y-3">
                       {qaRecords.map((rec, idx) => (
                         <div
                           key={idx}
-                          className="space-y-2 rounded border border-cyan-400/15 bg-[#07090f] p-3"
+                          className="space-y-2.5 rounded-xl border border-default bg-subtle/60 p-3.5"
                         >
                           <div className="flex items-center justify-between">
-                            <span className="font-mono text-[10px] uppercase text-slate-400">
-                              Pair #{idx + 1}
+                            <span className="text-xs font-medium text-muted">
+                              问答组 #{idx + 1}
                             </span>
                             {qaRecords.length > 1 ? (
                               <button
@@ -955,15 +1026,15 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                                 onClick={() =>
                                   setQaRecords((prev) => prev.filter((_, i) => i !== idx))
                                 }
-                                className="text-rose-400 hover:text-rose-300 cursor-pointer"
-                                aria-label="Remove Q&A pair"
+                                className="cursor-pointer rounded p-1 text-danger-text transition-colors hover:bg-danger-bg"
+                                aria-label="删除问答组"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </button>
                             ) : null}
                           </div>
                           <Input
-                            placeholder="Question"
+                            placeholder="问题"
                             value={rec.question}
                             onChange={(e) =>
                               setQaRecords((prev) =>
@@ -974,8 +1045,8 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                             }
                           />
                           <Textarea
-                            placeholder="Answer"
-                            className="min-h-[70px]"
+                            placeholder="回答"
+                            className="min-h-[76px]"
                             value={rec.answer}
                             onChange={(e) =>
                               setQaRecords((prev) =>
@@ -999,10 +1070,10 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                         }
                       >
                         <Plus className="h-3.5 w-3.5" />
-                        Add Pair
+                        新增问答组
                       </TactileButton>
                       <TactileButton type="submit" size="sm" disabled={importBusy}>
-                        {importBusy ? "Importing..." : "Ingest Q&A"}
+                        {importBusy ? "导入中..." : "导入问答对"}
                       </TactileButton>
                     </div>
                   </form>
@@ -1028,25 +1099,29 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
             <>
               <SheetHeader>
                 <SheetTitle>{selectedSource.title || selectedSource.sourceId}</SheetTitle>
-                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-400">
-                  <span>{selectedSource.sourceId}</span>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+                  <span className="font-mono">{selectedSource.sourceId}</span>
                   <span>·</span>
-                  <span className="tabular-nums">{selectedSource.chunkCount} chunks</span>
+                  <span>
+                    <span className="font-mono tabular-nums">{selectedSource.chunkCount}</span> 切片
+                  </span>
                   <span>·</span>
-                  <span className="tabular-nums">{selectedSource.totalChars} chars</span>
+                  <span>
+                    <span className="font-mono tabular-nums">{selectedSource.totalChars}</span> 字符
+                  </span>
                 </div>
               </SheetHeader>
 
-              <div className="mb-3 flex flex-wrap items-center gap-2 rounded border border-cyan-400/15 bg-[#07090f] p-2.5">
+              <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-default bg-subtle p-3">
                 <div className="w-32">
                   <Select value={patchStatus} onValueChange={setPatchStatus} disabled={readonly}>
-                    <SelectTrigger className="h-8 text-[11px] font-mono">
+                    <SelectTrigger className="h-8 text-xs">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="verified">verified</SelectItem>
-                      <SelectItem value="draft">draft</SelectItem>
-                      <SelectItem value="rejected">rejected</SelectItem>
+                      <SelectItem value="verified">已启用</SelectItem>
+                      <SelectItem value="draft">草稿</SelectItem>
+                      <SelectItem value="rejected">已下线</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
@@ -1056,12 +1131,12 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                     onValueChange={setPatchVisibility}
                     disabled={readonly}
                   >
-                    <SelectTrigger className="h-8 text-[11px] font-mono">
+                    <SelectTrigger className="h-8 text-xs">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="private">private</SelectItem>
-                      <SelectItem value="public">public</SelectItem>
+                      <SelectItem value="private">群内私有</SelectItem>
+                      <SelectItem value="public">公开</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
@@ -1070,13 +1145,13 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                   disabled={readonly || patching || deletingSourceId === selectedSource.sourceId}
                   onClick={() => void handlePatchSource()}
                 >
-                  {patching ? "Saving..." : "Apply Status"}
+                  {patching ? "保存中..." : "保存变更"}
                 </TactileButton>
                 {!readonly ? (
                   selectedSource.status === "verified" ? (
                     <div className="ml-auto flex items-center gap-2">
-                      <span className="font-mono text-[10px] text-slate-400">
-                        如需永久删除，请先下线为 rejected
+                      <span className="text-xs text-muted">
+                        如需永久删除，请先下线
                       </span>
                       <TactileButton
                         size="sm"
@@ -1090,10 +1165,10 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                   ) : (
                     <TactileButton
                       size="sm"
-                      variant="outline"
+                      variant="destructive"
                       disabled={patching || deletingSourceId === selectedSource.sourceId}
                       onClick={() => setConfirmDeleteId(selectedSource.sourceId)}
-                      className="ml-auto border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20"
+                      className="ml-auto"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                       永久删除
@@ -1105,20 +1180,20 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
               {!readonly &&
               selectedSource.status !== "verified" &&
               confirmDeleteId === selectedSource.sourceId ? (
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded border border-rose-500/45 bg-rose-950/35 px-3 py-2 text-xs text-rose-200">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger-border bg-danger-bg px-3.5 py-2.5 text-xs text-danger-text">
                   <span>
                     永久删除《{selectedSource.title || selectedSource.sourceId}》将同步清理{" "}
-                    {selectedSource.chunkCount} 个切片与检索索引，不可恢复。
+                    <span className="font-mono tabular-nums">{selectedSource.chunkCount}</span>{" "}
+                    个切片与检索索引，不可恢复。
                   </span>
                   <div className="flex items-center gap-2">
                     <TactileButton
                       size="sm"
-                      variant="outline"
+                      variant="destructive"
                       disabled={deletingSourceId === selectedSource.sourceId}
                       onClick={() =>
                         void handleDeleteSource(selectedSource.sourceId, selectedSource.title)
                       }
-                      className="border-rose-500/60 bg-rose-500/25 text-rose-100 hover:bg-rose-500/35"
                     >
                       {deletingSourceId === selectedSource.sourceId ? "删除中..." : "确认永久删除"}
                     </TactileButton>
@@ -1134,8 +1209,8 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                 </div>
               ) : null}
 
-              <div className="min-h-0 flex-1 overflow-y-auto rounded border border-cyan-400/15 bg-[#07090f] p-3">
-                <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-slate-200">
+              <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-default bg-subtle/60 p-4">
+                <pre className="whitespace-pre-wrap font-mono text-xs leading-relaxed text-primary">
                   {detailText}
                 </pre>
               </div>
@@ -1148,7 +1223,7 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                     disabled={detailLoading}
                     onClick={() => void loadMoreDetailText()}
                   >
-                    {detailLoading ? "Loading..." : "Load More Text"}
+                    {detailLoading ? "加载中..." : "加载更多"}
                   </TactileButton>
                 </div>
               ) : null}

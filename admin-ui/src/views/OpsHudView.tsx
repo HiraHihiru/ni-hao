@@ -87,14 +87,46 @@ function observationTone(obs: OpsServiceObservation): "emerald" | "amber" | "cri
 }
 
 function qqStateLabel(qq: QqOnlineStatusData | null, probing: boolean): string {
-  if (probing && !qq) return "PROBING";
-  if (!qq || qq.state === "not-configured") return "NOT CONFIGURED";
-  if (qq.state === "online") return "QQ ONLINE";
-  if (qq.state === "offline") return "QQ OFFLINE";
-  if (qq.state === "auth-failed") return "AUTH FAILED";
-  if (qq.state === "timeout") return "TIMEOUT";
-  if (qq.state === "unreachable") return "UNREACHABLE";
-  return "ERROR";
+  if (probing && !qq) return "检测中";
+  if (!qq || qq.state === "not-configured") return "未配置";
+  if (qq.state === "online") return "QQ 在线";
+  if (qq.state === "offline") return "已掉线";
+  if (qq.state === "auth-failed") return "鉴权失败";
+  if (qq.state === "timeout") return "连接超时";
+  if (qq.state === "unreachable") return "无法连接";
+  return "状态异常";
+}
+
+function runtimeStatusLabel(rtStatus: string, loading: boolean, hasHealth: boolean): string {
+  if (loading && !hasHealth) return "检测中";
+  if (
+    rtStatus === "observed-live" ||
+    rtStatus === "online" ||
+    rtStatus === "running" ||
+    rtStatus === "healthy"
+  ) {
+    return "在线";
+  }
+  if (
+    rtStatus === "stale" ||
+    rtStatus === "unavailable" ||
+    rtStatus === "degraded" ||
+    rtStatus === "starting"
+  ) {
+    return "异常";
+  }
+  if (rtStatus === "not-running" || rtStatus === "stopped" || rtStatus === "offline") {
+    return "未运行";
+  }
+  return "未知";
+}
+
+function lifecycleActionLabel(action: LifecycleAction | null): string {
+  if (action === "start") return "启动 Bot";
+  if (action === "restart") return "重启 Bot";
+  if (action === "stop") return "停止 Bot";
+  if (action === "check-model") return "检查模型连通性";
+  return "";
 }
 
 function qqBadgeVariant(
@@ -142,7 +174,7 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
       const data = await api.ops.health(group);
       setHealth(data);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load health telemetry");
+      setError(err instanceof Error ? err.message : "加载运行状态失败");
     } finally {
       setLoading(false);
     }
@@ -184,7 +216,7 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
       pushToast({
         tone: "error",
         title: "QQ 在线检测失败",
-        detail: err instanceof Error ? err.message : "Unknown error",
+        detail: err instanceof Error ? err.message : "未知错误",
       });
     } finally {
       setQqProbing(false);
@@ -252,8 +284,8 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
       const res = await api.ops.lifecycle(action);
       pushToast({
         tone: "success",
-        title: `Lifecycle: ${action.toUpperCase()}`,
-        detail: typeof res.message === "string" ? res.message : "Command completed.",
+        title: `${lifecycleActionLabel(action)}成功`,
+        detail: typeof res.message === "string" ? res.message : "操作已完成。",
       });
       await loadHealth();
       if (qqStatusEnabled) {
@@ -262,8 +294,8 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
     } catch (err) {
       pushToast({
         tone: "error",
-        title: `Lifecycle ${action} failed`,
-        detail: err instanceof Error ? err.message : "Unknown error",
+        title: `${lifecycleActionLabel(action)}失败`,
+        detail: err instanceof Error ? err.message : "未知错误",
       });
     } finally {
       setActionBusy(null);
@@ -286,14 +318,14 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
       setLastBackup(res);
       pushToast({
         tone: "success",
-        title: "Backup Snapshot Created",
+        title: "数据库快照已创建",
         detail: `${res.filename} (${res.integrity})`,
       });
     } catch (err) {
       pushToast({
         tone: "error",
-        title: "Backup failed",
-        detail: err instanceof Error ? err.message : "Unknown error",
+        title: "创建数据库快照失败",
+        detail: err instanceof Error ? err.message : "未知错误",
       });
     } finally {
       setActionBusy(null);
@@ -379,24 +411,29 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
       : null;
 
   const activeAlert = qqAlert ?? runtimeAlert ?? preflightAlert;
+  const rtStatusLabel = runtimeStatusLabel(rtStatus, loading, Boolean(health));
+  const errCount = db?.states ? (db.states.failed ?? 0) + (db.states.uncertain ?? 0) : null;
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       {error ? (
-        <div className="rounded-md border border-rose-500/45 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
+        <div
+          role="alert"
+          className="rounded-xl border border-danger-border bg-danger-bg px-4 py-3 text-xs text-danger-text"
+        >
           {error}
         </div>
       ) : null}
 
       {!onebotEnabled && meta ? (
-        <div className="flex flex-col gap-3 rounded-md border border-cyan-400/30 bg-cyan-500/8 px-4 py-3 text-slate-100 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-3 rounded-xl border border-info-border bg-info-bg px-4 py-3.5 text-primary sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-3">
-            <Radio className="mt-0.5 h-5 w-5 shrink-0 text-cyan-400" />
+            <Radio className="mt-0.5 h-5 w-5 shrink-0 text-info-text" />
             <div className="min-w-0">
-              <div className="text-sm font-semibold tracking-tight text-cyan-100">
+              <div className="text-sm font-semibold text-info-text">
                 当前处于本地知识库模式（未接入 OneBot 协议端）
               </div>
-              <div className="mt-0.5 text-xs text-slate-400">
+              <div className="mt-0.5 text-xs text-secondary">
                 可直接使用知识库管理、文档导入与 Dream 审核；如需接入 QQ 群聊，可随时前往设置启用 OneBot v11。
               </div>
             </div>
@@ -419,21 +456,16 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
         <div
           role="alert"
           className={cn(
-            "flex flex-col gap-3 rounded-md border px-4 py-3 sm:flex-row sm:items-center sm:justify-between",
+            "flex flex-col gap-3 rounded-xl border px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between",
             activeAlert.severity === "crimson"
-              ? "border-rose-500/60 bg-rose-500/12 text-rose-100 shadow-[0_0_24px_rgba(244,63,94,0.18)]"
-              : "border-amber-400/55 bg-amber-500/12 text-amber-100 shadow-[0_0_20px_rgba(251,191,36,0.14)]"
+              ? "border-danger-border bg-danger-bg text-danger-text"
+              : "border-warn-border bg-warn-bg text-warn-text"
           )}
         >
           <div className="flex items-start gap-3">
-            <AlertTriangle
-              className={cn(
-                "mt-0.5 h-5 w-5 shrink-0",
-                activeAlert.severity === "crimson" ? "text-rose-400" : "text-amber-400"
-              )}
-            />
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
             <div className="min-w-0">
-              <div className="text-sm font-semibold tracking-tight">{activeAlert.title}</div>
+              <div className="text-sm font-semibold">{activeAlert.title}</div>
               <div className="mt-0.5 font-mono text-[11px] opacity-85">{activeAlert.detail}</div>
             </div>
           </div>
@@ -461,12 +493,100 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
         </div>
       ) : null}
 
-      <div className="grid gap-4 lg:grid-cols-3">
-        {/* Runtime & QQ Online Telemetry */}
+      {/* 4-Column KPI Overview */}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {/* KPI 1: Bot Runtime Status */}
+        <div className="rounded-xl border border-default bg-surface p-4 shadow-[var(--shadow-card)]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-muted">Bot 运行状态</span>
+            <StatusBeacon
+              label={rtStatusLabel}
+              tone={isOnline ? "online" : isWarn ? "warn" : "offline"}
+              icon={Activity}
+            />
+          </div>
+          <div className="mt-2.5 text-xl font-semibold text-primary">{rtStatusLabel}</div>
+          <div className="mt-1.5 flex items-center gap-2 text-xs text-secondary">
+            <span className="truncate">{rt?.process ?? "—"}</span>
+            <span className="text-muted">·</span>
+            <span className="font-mono tabular-nums text-muted">
+              PID {rt?.runtime?.pid ?? "—"}
+            </span>
+          </div>
+        </div>
+
+        {/* KPI 2: QQ Online Status */}
+        <div className="rounded-xl border border-default bg-surface p-4 shadow-[var(--shadow-card)]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-muted">QQ 在线状态</span>
+            {qqStatusEnabled ? (
+              <TactileButton
+                size="sm"
+                variant="ghost"
+                className="h-6 px-2 text-[11px]"
+                disabled={qqProbing}
+                onClick={() => void loadQqStatus({ manual: true })}
+              >
+                <RefreshCw className={cn("h-3 w-3", qqProbing && "animate-spin")} />
+                {qqProbing ? "检测中" : "一键检测"}
+              </TactileButton>
+            ) : (
+              <Badge variant="neutral">未启用</Badge>
+            )}
+          </div>
+          <div className="mt-2.5 flex items-center gap-2">
+            <span className="text-xl font-semibold text-primary">
+              {qqStateLabel(qqStatus, qqProbing)}
+            </span>
+            <Badge variant={qqBadgeVariant(qqStatus)}>
+              <Radio className="h-3 w-3" />
+              {qqStatus?.state === "online" ? "正常" : qqStatus?.configured ? "异常" : "未配置"}
+            </Badge>
+          </div>
+          <div className="mt-1.5 text-xs text-muted tabular-nums">
+            {qqStatus?.checkedAt
+              ? `上次检测 ${formatRelativeTime(qqStatus.checkedAt)}`
+              : "尚未执行在线探活"}
+          </div>
+        </div>
+
+        {/* KPI 3: Knowledge Base Scale */}
+        <div className="rounded-xl border border-default bg-surface p-4 shadow-[var(--shadow-card)]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-muted">知识库规模</span>
+            <Database className="h-4 w-4 text-muted" />
+          </div>
+          <div className="mt-2.5 text-xl font-semibold tabular-nums text-primary">
+            {db?.sources !== undefined ? `${db.sources} 个来源` : "—"}
+          </div>
+          <div className="mt-1.5 text-xs tabular-nums text-secondary">
+            {db?.chunks !== undefined ? `${db.chunks} 个知识切片` : "暂无切片统计"}
+          </div>
+        </div>
+
+        {/* KPI 4: Message Processing Stats */}
+        <div className="rounded-xl border border-default bg-surface p-4 shadow-[var(--shadow-card)]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-muted">消息处理统计</span>
+            <Activity className="h-4 w-4 text-muted" />
+          </div>
+          <div className="mt-2.5 text-xl font-semibold tabular-nums text-primary">
+            {db?.messages !== undefined ? `${db.messages} 条消息` : "—"}
+          </div>
+          <div className="mt-1.5 text-xs tabular-nums text-secondary">
+            {db?.states
+              ? `已发送 ${db.states.sent ?? 0} · 异常 ${errCount ?? 0}`
+              : "暂无投递统计"}
+          </div>
+        </div>
+      </div>
+
+      {/* 2:1 Main Grid */}
+      <div className="grid gap-5 lg:grid-cols-3">
+        {/* Left: Process & Runtime Control */}
         <HudFrame
-          tag="RUNTIME"
-          title="Bot Process & QQ Session"
-          subtitle={rt?.runtime?.instanceId ? `Instance ${rt.runtime.instanceId}` : "Live daemon telemetry"}
+          title="进程与运行控制"
+          subtitle={rt?.runtime?.instanceId ? `实例 ${rt.runtime.instanceId}` : "实时守护进程遥测"}
           status={qqStatus?.state === "offline" || qqStatus?.state === "unreachable" ? "offline" : hudStatus}
           className="lg:col-span-2"
           rightSlot={
@@ -476,7 +596,7 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
                 {qqStateLabel(qqStatus, qqProbing)}
               </Badge>
               <StatusBeacon
-                label={loading && !health ? "POLLING" : rtStatus.toUpperCase()}
+                label={rtStatusLabel}
                 tone={isOnline ? "online" : isWarn ? "warn" : "offline"}
                 icon={Activity}
               />
@@ -485,79 +605,90 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
         >
           <div className="space-y-4">
             <ChippingGauge
-              label="Heartbeat Vitality"
+              label="心跳健康度"
               value={hbVitality}
-              readout={hbMs !== null ? `${formatDurationMs(hbMs)} ago` : "NO SIGNAL"}
+              readout={hbMs !== null ? `${formatDurationMs(hbMs)}前` : "无信号"}
               tone={hbVitality >= 70 ? "emerald" : hbVitality >= 35 ? "amber" : "crimson"}
             />
 
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <div className="rounded border border-cyan-400/15 bg-[#07090f] p-2.5">
-                <div className="font-mono text-[10px] uppercase text-slate-400">Process</div>
-                <div className="mt-1 font-mono text-xs font-semibold text-slate-100">
+              <div className="rounded-lg border border-default bg-subtle p-3">
+                <div className="text-xs text-muted">进程名称</div>
+                <div className="mt-1 truncate text-sm font-semibold text-primary">
                   {rt?.process ?? "—"}
                 </div>
               </div>
-              <div className="rounded border border-cyan-400/15 bg-[#07090f] p-2.5">
-                <div className="font-mono text-[10px] uppercase text-slate-400">PID</div>
-                <div className="mt-1 font-mono text-xs font-semibold tabular-nums text-cyan-300">
+              <div className="rounded-lg border border-default bg-subtle p-3">
+                <div className="text-xs text-muted">进程 PID</div>
+                <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-primary">
                   {rt?.runtime?.pid ?? "—"}
                 </div>
               </div>
-              <div className="rounded border border-cyan-400/15 bg-[#07090f] p-2.5">
-                <div className="font-mono text-[10px] uppercase text-slate-400">OneBot</div>
-                <div className="mt-1 font-mono text-xs font-semibold text-slate-100">
-                  {rt?.connection ?? "—"}
+              <div className="rounded-lg border border-default bg-subtle p-3">
+                <div className="text-xs text-muted">OneBot 连接</div>
+                <div className="mt-1 truncate text-sm font-semibold text-primary">
+                  {rt?.connection === "connected"
+                    ? "已连接"
+                    : rt?.connection === "disconnected"
+                      ? "未连接"
+                      : rt?.connection ?? "—"}
                 </div>
               </div>
-              <div className="rounded border border-cyan-400/15 bg-[#07090f] p-2.5">
-                <div className="font-mono text-[10px] uppercase text-slate-400">QQ Login</div>
+              <div className="rounded-lg border border-default bg-subtle p-3">
+                <div className="text-xs text-muted">QQ 登录态</div>
                 <div
                   className={cn(
-                    "mt-1 font-mono text-xs font-semibold",
+                    "mt-1 text-sm font-semibold",
                     qqStatus?.state === "online"
-                      ? "text-emerald-300"
+                      ? "text-success-text"
                       : qqStatus && qqStatus.state !== "not-configured"
-                        ? "text-rose-300"
-                        : "text-slate-400"
+                        ? "text-danger-text"
+                        : "text-secondary"
                   )}
                 >
                   {qqStatus?.configured
                     ? qqStatus.online === true && qqStatus.good === true
-                      ? "online & good"
-                      : qqStatus.state
+                      ? "在线且正常"
+                      : qqStateLabel(qqStatus, false)
                     : "未配置探针"}
                 </div>
                 {qqStatus?.checkedAt ? (
-                  <div className="mt-1 font-mono text-[10px] tabular-nums text-slate-500">
-                    上次检测 {new Date(qqStatus.checkedAt).toLocaleTimeString([], { hour12: false })} ({formatRelativeTime(qqStatus.checkedAt)})
+                  <div className="mt-1 font-mono text-[11px] tabular-nums text-muted">
+                    {new Date(qqStatus.checkedAt).toLocaleTimeString([], { hour12: false })} (
+                    {formatRelativeTime(qqStatus.checkedAt)})
                   </div>
                 ) : null}
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 rounded border border-cyan-400/12 bg-[#131926]/70 px-3 py-2 text-[11px] font-mono">
-              <Cpu className="h-3.5 w-3.5 text-cyan-400" />
-              <span className="text-slate-400">Model:</span>
-              <span className="text-cyan-200">
-                {rt?.runtime?.provider ? `${rt.runtime.provider}/` : ""}
-                {rt?.runtime?.model ?? "—"}
-              </span>
-              <span className="text-slate-600">|</span>
-              <span className="text-slate-400">Started:</span>
-              <span className="tabular-nums text-slate-200">
-                {formatRelativeTime(rt?.runtime?.startedAt)}
-              </span>
-              <span className="text-slate-600">|</span>
-              <span className="text-slate-400">Rev:</span>
-              <span className="tabular-nums text-slate-200">
-                {rt?.runtime?.gitRevision ? rt.runtime.gitRevision.slice(0, 8) : "—"}
-              </span>
-              {rt?.runtime?.gitDirty ? <Badge variant="amber">DIRTY</Badge> : null}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-default bg-subtle px-3.5 py-2.5 text-xs text-secondary">
+              <div className="flex items-center gap-1.5">
+                <Cpu className="h-3.5 w-3.5 text-accent-fg" />
+                <span className="text-muted">当前模型：</span>
+                <span className="font-mono font-medium text-primary">
+                  {rt?.runtime?.provider ? `${rt.runtime.provider}/` : ""}
+                  {rt?.runtime?.model ?? "—"}
+                </span>
+              </div>
+              <span className="text-border-strong">|</span>
+              <div className="flex items-center gap-1.5">
+                <span className="text-muted">启动时间：</span>
+                <span className="tabular-nums text-primary">
+                  {formatRelativeTime(rt?.runtime?.startedAt)}
+                </span>
+              </div>
+              <span className="text-border-strong">|</span>
+              <div className="flex items-center gap-1.5">
+                <span className="text-muted">代码版本：</span>
+                <span className="font-mono tabular-nums text-primary">
+                  {rt?.runtime?.gitRevision ? rt.runtime.gitRevision.slice(0, 8) : "—"}
+                </span>
+                {rt?.runtime?.gitDirty ? <Badge variant="amber">有未提交修改</Badge> : null}
+              </div>
             </div>
 
             {/* Lifecycle & Quick Controls */}
-            <div className="flex flex-wrap items-center gap-2 border-t border-cyan-400/12 pt-3">
+            <div className="flex flex-wrap items-center gap-2 border-t border-default pt-3.5">
               <TactileButton
                 size="sm"
                 variant="emerald"
@@ -565,7 +696,7 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
                 onClick={() => handleLifecycleClick("start")}
               >
                 <Play className="h-3.5 w-3.5" />
-                Start
+                启动
               </TactileButton>
               <TactileButton
                 size="sm"
@@ -574,7 +705,7 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
                 onClick={() => handleLifecycleClick("restart")}
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                Restart
+                重启
               </TactileButton>
               <TactileButton
                 size="sm"
@@ -583,7 +714,7 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
                 onClick={() => handleLifecycleClick("stop")}
               >
                 <Square className="h-3.5 w-3.5" />
-                Stop
+                停止
               </TactileButton>
               <TactileButton
                 size="sm"
@@ -592,7 +723,7 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
                 onClick={() => handleLifecycleClick("check-model")}
               >
                 <Zap className="h-3.5 w-3.5" />
-                Check Model
+                检查模型
               </TactileButton>
               <TactileButton
                 size="sm"
@@ -604,71 +735,63 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
                 {qqProbing ? "检测中..." : "检测 QQ 在线"}
               </TactileButton>
               {!meta?.capabilities?.lifecycle ? (
-                <span className="font-mono text-[10px] text-slate-500">
-                  Lifecycle disabled by server capability
-                </span>
+                <span className="text-xs text-muted">服务端未开启生命周期控制</span>
               ) : readonly ? (
-                <span className="font-mono text-[10px] text-amber-400/80">
-                  Read-only mode active
-                </span>
+                <span className="text-xs text-warn-text">当前处于只读模式</span>
               ) : null}
             </div>
           </div>
         </HudFrame>
 
-        {/* Database & Backup */}
+        {/* Right: Storage & Backup */}
         <HudFrame
-          tag="STORAGE"
-          title="SQLite & Inventory"
-          subtitle={`Group ${group}`}
+          title="存储与备份"
+          subtitle={`群 ${group}`}
           status={dbOk ? "online" : db ? "warn" : "neutral"}
-          rightSlot={<Database className="h-4 w-4 text-cyan-400" />}
+          rightSlot={<Database className="h-4 w-4 text-muted" />}
         >
           <div className="space-y-4">
             <ChippingGauge
-              label="Database Integrity"
+              label="数据库完整性"
               value={dbScore}
-              readout={db?.integrity?.toUpperCase() ?? "UNKNOWN"}
+              readout={dbOk ? "正常" : db?.integrity ?? "未知"}
               tone={dbOk ? "emerald" : "amber"}
-              segments={8}
             />
 
             <div className="grid grid-cols-2 gap-2.5">
-              <div className="rounded border border-cyan-400/15 bg-[#07090f] p-2.5">
-                <div className="font-mono text-[10px] uppercase text-slate-400">Sources</div>
-                <div className="mt-1 font-mono text-base font-bold tabular-nums text-cyan-300">
+              <div className="rounded-lg border border-default bg-subtle p-2.5">
+                <div className="text-xs text-muted">来源数</div>
+                <div className="mt-1 text-base font-semibold tabular-nums text-primary">
                   {db?.sources ?? "—"}
                 </div>
               </div>
-              <div className="rounded border border-cyan-400/15 bg-[#07090f] p-2.5">
-                <div className="font-mono text-[10px] uppercase text-slate-400">Chunks</div>
-                <div className="mt-1 font-mono text-base font-bold tabular-nums text-emerald-300">
+              <div className="rounded-lg border border-default bg-subtle p-2.5">
+                <div className="text-xs text-muted">切片数</div>
+                <div className="mt-1 text-base font-semibold tabular-nums text-primary">
                   {db?.chunks ?? "—"}
                 </div>
               </div>
-              <div className="rounded border border-cyan-400/15 bg-[#07090f] p-2.5">
-                <div className="font-mono text-[10px] uppercase text-slate-400">Messages</div>
-                <div className="mt-1 font-mono text-base font-bold tabular-nums text-slate-100">
+              <div className="rounded-lg border border-default bg-subtle p-2.5">
+                <div className="text-xs text-muted">消息总数</div>
+                <div className="mt-1 text-base font-semibold tabular-nums text-primary">
                   {db?.messages ?? "—"}
                 </div>
               </div>
-              <div className="rounded border border-cyan-400/15 bg-[#07090f] p-2.5">
-                <div className="font-mono text-[10px] uppercase text-slate-400">Sent / Err</div>
-                <div className="mt-1 font-mono text-sm font-bold tabular-nums text-slate-100">
-                  {db?.states
-                    ? `${db.states.sent ?? 0} / ${(db.states.failed ?? 0) + (db.states.uncertain ?? 0)}`
-                    : "—"}
+              <div className="rounded-lg border border-default bg-subtle p-2.5">
+                <div className="text-xs text-muted">已发送 / 异常</div>
+                <div className="mt-1 text-sm font-semibold tabular-nums text-primary">
+                  {db?.states ? `${db.states.sent ?? 0} / ${errCount ?? 0}` : "—"}
                 </div>
               </div>
             </div>
 
             {db?.reason ? (
-              <p className="rounded border border-amber-400/30 bg-amber-500/10 p-2 font-mono text-[11px] text-amber-200">
+              <p className="rounded-lg border border-warn-border bg-warn-bg p-2.5 text-xs text-warn-text">
                 {db.reason}
               </p>
             ) : null}
 
-            <div className="border-t border-cyan-400/12 pt-3">
+            <div className="border-t border-default pt-3.5">
               <TactileButton
                 size="sm"
                 className="w-full"
@@ -676,13 +799,13 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
                 onClick={handleBackup}
               >
                 <Archive className="h-3.5 w-3.5" />
-                {actionBusy === "backup" ? "Snapshotting..." : "Create DB Backup"}
+                {actionBusy === "backup" ? "正在创建快照..." : "创建数据库快照"}
               </TactileButton>
               {lastBackup ? (
-                <div className="mt-2 rounded border border-emerald-400/25 bg-emerald-500/5 p-2 font-mono text-[10px] text-emerald-200">
-                  <div className="truncate font-semibold">{lastBackup.filename}</div>
-                  <div className="mt-0.5 tabular-nums text-slate-300">
-                    {lastBackup.kind} · {lastBackup.sources} src · {lastBackup.chunks} chunks
+                <div className="mt-2.5 rounded-lg border border-success-border bg-success-bg p-2.5 text-xs text-success-text">
+                  <div className="truncate font-mono font-medium">{lastBackup.filename}</div>
+                  <div className="mt-0.5 tabular-nums opacity-85">
+                    {lastBackup.kind} · {lastBackup.sources} 个来源 · {lastBackup.chunks} 个切片
                   </div>
                 </div>
               ) : null}
@@ -691,10 +814,9 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
         </HudFrame>
       </div>
 
-      {/* Services Mesh & OneBot WebUI Quick Launch */}
+      {/* Bottom: External Services & Protocol Matrix */}
       <HudFrame
-        tag="SERVICES"
-        title="Sidecar & OneBot Matrix"
+        title="外部服务与协议端矩阵"
         subtitle={
           health?.services?.configured === false
             ? "未传入 --inventory 静态清单"
@@ -722,7 +844,7 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
               title="设置协议端 WebUI 快捷地址"
             >
               <Settings2 className="h-3.5 w-3.5" />
-              {effectiveOnebotUrl ? "修改地址" : "配置协议端 WebUI"}
+              {effectiveOnebotUrl ? "修改地址" : "配置快捷地址"}
             </TactileButton>
             <Badge
               variant={
@@ -734,24 +856,26 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
               }
             >
               {health?.services?.configured === false
-                ? "NOT CONFIGURED"
+                ? "未配置"
                 : health?.services?.ready
-                  ? "ALL READY"
-                  : "CHECK PROBES"}
+                  ? "全部就绪"
+                  : "请检查探针"}
             </Badge>
           </div>
         }
       >
         {health?.services?.configured === false ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 py-2 font-mono text-xs text-slate-400">
-            <div className="flex items-center gap-2">
-              <Server className="h-4 w-4 text-slate-500" />
-              <span>未配置 `--inventory`（传入 `services.json` 可展示 OneBot 协议端 / 依赖服务路径与 TCP 探活状态）。</span>
-            </div>
+          <div className="flex items-center gap-2 py-2 text-xs text-secondary">
+            <Server className="h-4 w-4 shrink-0 text-muted" />
+            <span>
+              未配置 <code className="font-mono">--inventory</code>（传入{" "}
+              <code className="font-mono">services.json</code> 可展示 OneBot 协议端与依赖服务路径及 TCP
+              探活状态）。
+            </span>
           </div>
         ) : !groupedServices.length ? (
-          <div className="flex items-center gap-2 py-2 font-mono text-xs text-slate-400">
-            <Server className="h-4 w-4 text-slate-500" />
+          <div className="flex items-center gap-2 py-2 text-xs text-secondary">
+            <Server className="h-4 w-4 shrink-0 text-muted" />
             <span>清单未返回任何检查项。</span>
           </div>
         ) : (
@@ -760,14 +884,12 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
               {groupedServices.map((svc) => (
                 <div
                   key={svc.service}
-                  className="rounded border border-cyan-400/15 bg-[#07090f] p-3"
+                  className="rounded-lg border border-default bg-subtle p-3"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="font-mono text-xs font-semibold uppercase tracking-wide text-slate-100">
-                      {svc.service}
-                    </div>
+                    <div className="text-xs font-semibold text-primary">{svc.service}</div>
                     <Badge variant={svc.ok ? "emerald" : "crimson"}>
-                      {svc.ok ? "READY" : "ISSUE"}
+                      {svc.ok ? "就绪" : "异常"}
                     </Badge>
                   </div>
                   <div className="mt-2.5 flex flex-wrap gap-1.5">
@@ -775,7 +897,7 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
                       <Badge
                         key={`${obs.service}-${obs.check}-${idx}`}
                         variant={observationTone(obs)}
-                        className="font-mono text-[10px]"
+                        className="font-mono text-[11px]"
                       >
                         {obs.check}: {obs.status}
                       </Badge>
@@ -784,8 +906,9 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
                 </div>
               ))}
             </div>
-            <p className="font-mono text-[10px] text-slate-500">
-              说明：静态路径与 TCP 探活仅表示端口可达，不代表 QQ 已登录；登录态以上方 OneBot `get_status` 探测结果为准。
+            <p className="text-xs text-muted">
+              说明：静态路径与 TCP 探活仅表示端口可达，不代表 QQ 已登录；登录态以上方 OneBot{" "}
+              <code className="font-mono">get_status</code> 探测结果为准。
             </p>
           </div>
         )}
@@ -796,15 +919,15 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
         <DialogContent>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 text-amber-400" />
-              Confirm Lifecycle: {pendingAction?.toUpperCase()}
+              <AlertTriangle className="h-4 w-4 text-warn-text" />
+              确认执行：{lifecycleActionLabel(pendingAction)}
             </DialogTitle>
             <DialogDescription>
               {pendingAction === "check-model"
-                ? "Running check-model will execute 1 live model API call against the configured provider to verify inference health."
+                ? "执行模型检查将向当前配置的模型服务商发起 1 次真实 API 调用，以验证推理连通性。"
                 : pendingAction === "stop"
-                  ? "Stopping the bot daemon will disconnect active QQ group listeners until started again."
-                  : "Restarting the bot daemon will briefly interrupt active message handling."}
+                  ? "停止 Bot 守护进程后，QQ 群消息监听将暂停，直到重新启动。"
+                  : "重启 Bot 守护进程期间，正在进行的群消息处理会短暂中断。"}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -814,7 +937,7 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
               disabled={actionBusy !== null}
               onClick={() => setPendingAction(null)}
             >
-              Cancel
+              取消
             </TactileButton>
             <TactileButton
               variant={pendingAction === "stop" ? "destructive" : pendingAction === "check-model" ? "violet" : "amber"}
@@ -822,7 +945,7 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
               disabled={actionBusy !== null}
               onClick={() => pendingAction && void executeLifecycle(pendingAction)}
             >
-              {actionBusy ? "Executing..." : `Confirm ${pendingAction}`}
+              {actionBusy ? "正在执行..." : `确认${lifecycleActionLabel(pendingAction)}`}
             </TactileButton>
           </DialogFooter>
         </DialogContent>
@@ -833,7 +956,7 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
         <DialogContent>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <ExternalLink className="h-4 w-4 text-cyan-400" />
+              <ExternalLink className="h-4 w-4 text-accent-fg" />
               配置协议端 WebUI 快捷入口
             </DialogTitle>
             <DialogDescription>
@@ -851,7 +974,7 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
               className="font-mono text-xs"
             />
             {onebotUrlError ? (
-              <p className="font-mono text-[11px] text-rose-300">{onebotUrlError}</p>
+              <p className="text-xs text-danger-text">{onebotUrlError}</p>
             ) : null}
             <DialogFooter>
               <TactileButton

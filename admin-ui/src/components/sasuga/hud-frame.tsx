@@ -13,17 +13,17 @@ interface HudFrameProps extends Omit<React.HTMLAttributes<HTMLDivElement>, "titl
 }
 
 const statusBorder: Record<HudStatus, string> = {
-  online: "border-emerald-400/30 shadow-[0_0_24px_rgba(52,211,153,0.06)]",
-  warn: "border-amber-400/35 shadow-[0_0_24px_rgba(251,191,36,0.07)]",
-  offline: "border-rose-500/35 shadow-[0_0_24px_rgba(244,63,94,0.07)]",
-  neutral: "border-cyan-400/20 shadow-[0_0_24px_rgba(34,211,238,0.05)]",
+  online: "border-default",
+  warn: "border-warn-border",
+  offline: "border-danger-border",
+  neutral: "border-default",
 };
 
-const cornerColor: Record<HudStatus, string> = {
-  online: "border-emerald-400/80",
-  warn: "border-amber-400/85",
-  offline: "border-rose-400/85",
-  neutral: "border-cyan-400/75",
+const statusDot: Record<HudStatus, string | null> = {
+  online: "bg-success-dot",
+  warn: "bg-warn-dot",
+  offline: "bg-danger-dot",
+  neutral: null,
 };
 
 export function HudFrame({
@@ -37,58 +37,40 @@ export function HudFrame({
   children,
   ...props
 }: HudFrameProps) {
+  const dot = statusDot[status];
   return (
     <section
       className={cn(
-        "relative min-w-0 rounded-md border bg-[#0d111a]/95 backdrop-blur-xs",
+        "relative min-w-0 rounded-xl border bg-surface shadow-[var(--shadow-card)]",
         statusBorder[status],
         className
       )}
       {...props}
     >
-      {/* Tactical corner brackets */}
-      <span
-        aria-hidden="true"
-        className={cn("pointer-events-none absolute -left-px -top-px h-2.5 w-2.5 border-l-2 border-t-2", cornerColor[status])}
-      />
-      <span
-        aria-hidden="true"
-        className={cn("pointer-events-none absolute -right-px -top-px h-2.5 w-2.5 border-r-2 border-t-2", cornerColor[status])}
-      />
-      <span
-        aria-hidden="true"
-        className={cn("pointer-events-none absolute -bottom-px -left-px h-2.5 w-2.5 border-b-2 border-l-2", cornerColor[status])}
-      />
-      <span
-        aria-hidden="true"
-        className={cn("pointer-events-none absolute -bottom-px -right-px h-2.5 w-2.5 border-b-2 border-r-2", cornerColor[status])}
-      />
-
       {(title || tag || rightSlot) && (
         <header
           className={cn(
-            "flex flex-wrap items-center justify-between gap-2 px-4 py-2.5",
-            !collapsed && "border-b border-cyan-400/12"
+            "flex flex-wrap items-center justify-between gap-2 px-4 py-3",
+            !collapsed && "border-b border-default"
           )}
         >
           <div className="flex min-w-0 items-center gap-2.5">
+            {dot ? <span aria-hidden="true" className={cn("h-2 w-2 shrink-0 rounded-full", dot)} /> : null}
             {tag ? (
-              <span className="rounded border border-cyan-400/30 bg-cyan-500/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-widest text-cyan-300">
+              <span className="shrink-0 rounded-md bg-subtle px-1.5 py-0.5 text-[11px] font-medium text-muted">
                 {tag}
               </span>
             ) : null}
             <div className="min-w-0">
               {title ? (
-                <h2 className="truncate font-mono text-xs font-semibold uppercase tracking-wider text-slate-100">
-                  {title}
-                </h2>
+                <h2 className="truncate text-[15px] font-semibold text-primary">{title}</h2>
               ) : null}
-              {subtitle ? (
-                <p className="truncate text-[11px] text-slate-400">{subtitle}</p>
-              ) : null}
+              {subtitle ? <p className="truncate text-xs text-muted">{subtitle}</p> : null}
             </div>
           </div>
-          {rightSlot ? <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{rightSlot}</div> : null}
+          {rightSlot ? (
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{rightSlot}</div>
+          ) : null}
         </header>
       )}
 

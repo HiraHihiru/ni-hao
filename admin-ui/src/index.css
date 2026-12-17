@@ -1,92 +1,177 @@
 @import "tailwindcss";
 
-@layer base {
-  :root {
-    --hud-bg: #07090f;
-    --hud-panel: #0d111a;
-    --hud-card: #131926;
-    --hud-border: rgba(34, 211, 238, 0.18);
-    --hud-cyan: #22d3ee;
-    --hud-emerald: #34d399;
-    --hud-amber: #fbbf24;
-    --hud-crimson: #f43f5e;
-    --hud-violet: #a78bfa;
-  }
+@custom-variant dark (&:where(.dark, .dark *));
 
+:root {
+  color-scheme: light;
+
+  --bg-canvas: #f6f7f9;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f1f3f6;
+  --bg-hover: #eaedf2;
+  --border-default: #e4e7ec;
+  --border-strong: #d0d5dd;
+  --text-primary: #111827;
+  --text-secondary: #4b5563;
+  --text-muted: #6b7280;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.08);
+  --accent-border: rgba(37, 99, 235, 0.25);
+  --accent-fg: #1d4ed8;
+
+  --success-bg: #ecfdf3;
+  --success-border: #abefc6;
+  --success-text: #067647;
+  --success-dot: #16a34a;
+  --warn-bg: #fffaeb;
+  --warn-border: #fedf89;
+  --warn-text: #b54708;
+  --warn-dot: #d97706;
+  --danger-bg: #fef3f2;
+  --danger-border: #fecdca;
+  --danger-text: #b42318;
+  --danger-dot: #dc2626;
+  --info-bg: #eff6ff;
+  --info-border: #bfdbfe;
+  --info-text: #1d4ed8;
+  --info-dot: #2563eb;
+  --violet-bg: #f5f3ff;
+  --violet-border: #ddd6fe;
+  --violet-text: #6d28d9;
+  --violet-dot: #7c3aed;
+
+  --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.04), 0 1px 3px rgba(16, 24, 40, 0.02);
+  --shadow-popover: 0 12px 28px -4px rgba(16, 24, 40, 0.12), 0 4px 10px -2px rgba(16, 24, 40, 0.05);
+  --overlay: rgba(16, 24, 40, 0.45);
+  --scrollbar-thumb: rgba(16, 24, 40, 0.18);
+  --scrollbar-thumb-hover: rgba(16, 24, 40, 0.32);
+}
+
+html.dark {
+  color-scheme: dark;
+
+  --bg-canvas: #0b0d11;
+  --bg-surface: #13161c;
+  --bg-subtle: #191d25;
+  --bg-hover: #202530;
+  --border-default: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text-primary: #f3f4f6;
+  --text-secondary: #a1a8b8;
+  --text-muted: #71798a;
+  --accent: #3b82f6;
+  --accent-hover: #2563eb;
+  --accent-soft: rgba(59, 130, 246, 0.14);
+  --accent-border: rgba(59, 130, 246, 0.34);
+  --accent-fg: #93c5fd;
+
+  --success-bg: rgba(34, 197, 94, 0.12);
+  --success-border: rgba(34, 197, 94, 0.28);
+  --success-text: #86efac;
+  --success-dot: #22c55e;
+  --warn-bg: rgba(245, 158, 11, 0.12);
+  --warn-border: rgba(245, 158, 11, 0.28);
+  --warn-text: #fcd34d;
+  --warn-dot: #f59e0b;
+  --danger-bg: rgba(239, 68, 68, 0.12);
+  --danger-border: rgba(239, 68, 68, 0.3);
+  --danger-text: #fca5a5;
+  --danger-dot: #ef4444;
+  --info-bg: rgba(59, 130, 246, 0.12);
+  --info-border: rgba(59, 130, 246, 0.3);
+  --info-text: #93c5fd;
+  --info-dot: #3b82f6;
+  --violet-bg: rgba(139, 92, 246, 0.14);
+  --violet-border: rgba(139, 92, 246, 0.3);
+  --violet-text: #c4b5fd;
+  --violet-dot: #8b5cf6;
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(255, 255, 255, 0.02);
+  --shadow-popover: 0 16px 36px -6px rgba(0, 0, 0, 0.6), 0 4px 12px -2px rgba(0, 0, 0, 0.4);
+  --overlay: rgba(0, 0, 0, 0.62);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.14);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.26);
+}
+
+@theme inline {
+  --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+
+  --color-canvas: var(--bg-canvas);
+  --color-surface: var(--bg-surface);
+  --color-subtle: var(--bg-subtle);
+  --color-hover: var(--bg-hover);
+  --color-default: var(--border-default);
+  --color-strong: var(--border-strong);
+  --color-primary: var(--text-primary);
+  --color-secondary: var(--text-secondary);
+  --color-muted: var(--text-muted);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-border: var(--accent-border);
+  --color-accent-fg: var(--accent-fg);
+  --color-overlay: var(--overlay);
+
+  --color-success-bg: var(--success-bg);
+  --color-success-border: var(--success-border);
+  --color-success-text: var(--success-text);
+  --color-success-dot: var(--success-dot);
+  --color-warn-bg: var(--warn-bg);
+  --color-warn-border: var(--warn-border);
+  --color-warn-text: var(--warn-text);
+  --color-warn-dot: var(--warn-dot);
+  --color-danger-bg: var(--danger-bg);
+  --color-danger-border: var(--danger-border);
+  --color-danger-text: var(--danger-text);
+  --color-danger-dot: var(--danger-dot);
+  --color-info-bg: var(--info-bg);
+  --color-info-border: var(--info-border);
+  --color-info-text: var(--info-text);
+  --color-info-dot: var(--info-dot);
+  --color-violet-bg: var(--violet-bg);
+  --color-violet-border: var(--violet-border);
+  --color-violet-text: var(--violet-text);
+  --color-violet-dot: var(--violet-dot);
+}
+
+@layer base {
   * {
-    border-color: var(--hud-border);
+    border-color: var(--border-default);
   }
 
   html,
   body {
-    background-color: var(--hud-bg);
-    color: #e2e8f0;
-    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
   }
-}
 
-/* Subtle tactical grid backdrop */
-.hud-grid-bg {
-  background-image:
-    linear-gradient(to right, rgba(34, 211, 238, 0.035) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(34, 211, 238, 0.035) 1px, transparent 1px);
-  background-size: 28px 28px;
-}
-
-.hud-scanline {
-  background: repeating-linear-gradient(
-    to bottom,
-    transparent 0px,
-    transparent 2px,
-    rgba(34, 211, 238, 0.018) 3px,
-    rgba(34, 211, 238, 0.018) 4px
-  );
-}
-
-/* Keyframes for Sasuga tactical micro-interactions */
-@keyframes hud-glint {
-  0% {
-    transform: translateX(-140%) skewX(-20deg);
-  }
-  100% {
-    transform: translateX(240%) skewX(-20deg);
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]) {
+    cursor: pointer;
   }
 }
 
 @keyframes hud-shake {
   0%, 100% { transform: translateX(0); }
-  20% { transform: translateX(-7px); }
-  40% { transform: translateX(7px); }
-  60% { transform: translateX(-5px); }
-  80% { transform: translateX(5px); }
-}
-
-@keyframes hud-stamp {
-  0% {
-    opacity: 0;
-    transform: scale(1.45) rotate(-8deg);
-  }
-  60% {
-    opacity: 1;
-    transform: scale(0.95) rotate(-4deg);
-  }
-  100% {
-    opacity: 1;
-    transform: scale(1) rotate(-4deg);
-  }
+  20% { transform: translateX(-5px); }
+  40% { transform: translateX(5px); }
+  60% { transform: translateX(-3px); }
+  80% { transform: translateX(3px); }
 }
 
 @keyframes hud-pulse-ring {
   0% {
-    transform: scale(0.9);
-    opacity: 0.75;
+    transform: scale(1);
+    opacity: 0.55;
   }
   70% {
-    transform: scale(1.8);
+    transform: scale(2.2);
     opacity: 0;
   }
   100% {
-    transform: scale(1.8);
+    transform: scale(2.2);
     opacity: 0;
   }
 }
@@ -95,43 +180,15 @@
   animation: hud-shake 0.36s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
 }
 
-.animate-hud-stamp {
-  animation: hud-stamp 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
 .animate-hud-pulse-ring {
-  animation: hud-pulse-ring 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  animation: hud-pulse-ring 2.4s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }
 
-.tactile-glint::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  width: 45%;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    rgba(34, 211, 238, 0.16),
-    transparent
-  );
-  transform: translateX(-140%) skewX(-20deg);
-  pointer-events: none;
-}
-
-.fx-enabled .tactile-glint:hover::after {
-  animation: hud-glint 0.65s ease-out;
-}
-
-/* Respect both OS reduced motion and CALM toggle */
 @media (prefers-reduced-motion: reduce) {
   .animate-hud-shake,
-  .animate-hud-stamp,
   .animate-hud-pulse-ring,
   .animate-pulse,
   .animate-spin {
-    animation: none !important;
-  }
-  .fx-enabled .tactile-glint:hover::after {
     animation: none !important;
   }
   * {
@@ -139,30 +196,20 @@
   }
 }
 
-.fx-calm .animate-hud-pulse-ring,
-.fx-calm .animate-pulse {
-  animation: none !important;
-}
-
-.fx-calm * {
-  transition-duration: 0.01ms !important;
-}
-
-/* Custom slim dark scrollbars */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #07090f;
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(34, 211, 238, 0.22);
-  border-radius: 3px;
+  background: var(--scrollbar-thumb);
+  border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(34, 211, 238, 0.42);
+  background: var(--scrollbar-thumb-hover);
 }

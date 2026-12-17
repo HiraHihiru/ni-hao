@@ -17,6 +17,13 @@ interface ToastContextValue {
 
 const ToastContext = React.createContext<ToastContextValue | null>(null);
 
+const TOAST_STYLES: Record<ToastTone, { icon: typeof Info; box: string; iconColor: string }> = {
+  success: { icon: CheckCircle2, box: "border-success-border", iconColor: "text-success-dot" },
+  warn: { icon: AlertTriangle, box: "border-warn-border", iconColor: "text-warn-dot" },
+  error: { icon: XCircle, box: "border-danger-border", iconColor: "text-danger-dot" },
+  info: { icon: Info, box: "border-info-border", iconColor: "text-info-dot" },
+};
+
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [items, setItems] = React.useState<ToastMessage[]>([]);
 
@@ -40,42 +47,29 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         className="pointer-events-none fixed bottom-20 right-4 z-[60] flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 md:bottom-5"
       >
         {items.map((item) => {
-          const Icon =
-            item.tone === "success"
-              ? CheckCircle2
-              : item.tone === "warn"
-                ? AlertTriangle
-                : item.tone === "error"
-                  ? XCircle
-                  : Info;
-          const toneStyle =
-            item.tone === "success"
-              ? "border-emerald-400/45 text-emerald-200"
-              : item.tone === "warn"
-                ? "border-amber-400/45 text-amber-200"
-                : item.tone === "error"
-                  ? "border-rose-500/50 text-rose-200"
-                  : "border-cyan-400/45 text-cyan-200";
+          const style = TOAST_STYLES[item.tone];
+          const Icon = style.icon;
           return (
             <div
               key={item.id}
+              role={item.tone === "error" ? "alert" : "status"}
               className={cn(
-                "pointer-events-auto flex items-start gap-2.5 rounded-md border bg-[#0d111a]/95 px-3 py-2.5 shadow-[0_8px_24px_rgba(0,0,0,0.6)] backdrop-blur-xs",
-                toneStyle
+                "pointer-events-auto flex items-start gap-2.5 rounded-xl border bg-surface px-3.5 py-3 shadow-[var(--shadow-popover)]",
+                style.box
               )}
             >
-              <Icon className="mt-0.5 h-4 w-4 shrink-0" />
+              <Icon className={cn("mt-0.5 h-4 w-4 shrink-0", style.iconColor)} />
               <div className="min-w-0 flex-1">
-                <div className="text-xs font-mono font-semibold">{item.title}</div>
+                <div className="text-[13px] font-medium text-primary">{item.title}</div>
                 {item.detail ? (
-                  <div className="mt-0.5 text-[11px] text-slate-300 break-words">{item.detail}</div>
+                  <div className="mt-0.5 break-words text-xs text-secondary">{item.detail}</div>
                 ) : null}
               </div>
               <button
                 type="button"
                 onClick={() => dismiss(item.id)}
-                className="rounded p-0.5 text-slate-400 hover:text-slate-100 cursor-pointer"
-                aria-label="Dismiss notification"
+                className="rounded-md p-0.5 text-muted hover:bg-hover hover:text-primary cursor-pointer"
+                aria-label="关闭通知"
               >
                 <X className="h-3.5 w-3.5" />
               </button>

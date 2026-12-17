@@ -12,7 +12,6 @@ import {
 import type { GroupPreferencesView, MetaData } from "@/types/api";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { HudFrame } from "@/components/sasuga/hud-frame";
 import { TactileButton } from "@/components/sasuga/tactile-button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -69,6 +68,33 @@ const DEFAULT_LIMITS = {
   defaultPersonaMaxChars: 800,
   hardPolicyMaxChars: 800,
 };
+
+const PRECEDENCE_TIERS = [
+  {
+    level: "L0",
+    title: "系统底线",
+    desc: "安全与事实核验",
+    boxClass: "border-danger-border bg-danger-bg text-danger-text",
+  },
+  {
+    level: "L1",
+    title: "群硬性规范",
+    desc: "管理员锁定，不可覆盖",
+    boxClass: "border-warn-border bg-warn-bg text-warn-text",
+  },
+  {
+    level: "L2",
+    title: "个人偏好",
+    desc: "群成员对话自定",
+    boxClass: "border-success-border bg-success-bg text-success-text",
+  },
+  {
+    level: "L3",
+    title: "群默认人设",
+    desc: "群内默认语气风格",
+    boxClass: "border-info-border bg-info-bg text-info-text",
+  },
+] as const;
 
 function formatGroupLabel(group: string, aliases?: Record<string, string>): string {
   const alias = aliases?.[group]?.trim();
@@ -185,7 +211,7 @@ export function GroupPreferencesPanel({
       pushToast({
         tone: "success",
         title: "群 Bot 偏好已保存",
-        detail: `群 ${formatGroupLabel(saved.group, meta?.groupAliases)} · Revision #${saved.revision} 已实时生效`,
+        detail: `群 ${formatGroupLabel(saved.group, meta?.groupAliases)} · 修订 #${saved.revision} 已实时生效`,
       });
     } catch (err) {
       pushToast({
@@ -213,7 +239,7 @@ export function GroupPreferencesPanel({
       pushToast({
         tone: "success",
         title: "已清空本群偏好并保存",
-        detail: `群 ${formatGroupLabel(saved.group, meta?.groupAliases)} 已恢复默认行为（Revision #${saved.revision}）`,
+        detail: `群 ${formatGroupLabel(saved.group, meta?.groupAliases)} 已恢复默认行为（修订 #${saved.revision}）`,
       });
     } catch (err) {
       pushToast({
@@ -233,36 +259,40 @@ export function GroupPreferencesPanel({
       : "默认群";
 
   return (
-    <HudFrame
-      tag="GROUP PREFS"
-      title={
-        <span className="flex min-w-0 items-center gap-2 break-words">
-          <Bot className="h-4 w-4 shrink-0 text-cyan-300" />
-          <span className="min-w-0 break-words">群 Bot 偏好与裁决规则</span>
-        </span>
-      }
-      subtitle="按群配置默认人设与不可覆盖的硬性规范，即时写入 SQLite 并热生效"
-      rightSlot={
-        <Badge variant="emerald" className="max-w-full shrink-0">
+    <section className="min-w-0 rounded-xl border border-default bg-surface shadow-[var(--shadow-card)]">
+      {/* Header */}
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-default px-5 py-4">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-default bg-subtle text-accent-fg">
+            <Bot className="h-4 w-4" />
+          </div>
+          <div className="min-w-0">
+            <h2 className="truncate text-[15px] font-semibold text-primary">
+              群 Bot 偏好与裁决规则
+            </h2>
+            <p className="truncate text-xs text-muted">
+              按群配置默认人设与不可覆盖的硬性规范，即时写入 SQLite 并热生效
+            </p>
+          </div>
+        </div>
+        <Badge variant="emerald" className="shrink-0">
           <Database className="h-3 w-3 shrink-0" />
-          <span className="truncate">SQLite 热生效</span>
+          <span>SQLite 热生效</span>
         </Badge>
-      }
-    >
-      <div className="min-w-0 space-y-4">
-        {/* Group Selector & Status Strip */}
-        <div className="grid min-w-0 gap-3 rounded-md border border-cyan-400/15 bg-[#07090f] p-3 md:grid-cols-[minmax(0,280px)_minmax(0,1fr)] md:items-end">
-          <div className="min-w-0 space-y-1.5">
-            <label className="block text-xs font-medium text-cyan-200">
-              目标群聊 (group)
-            </label>
+      </header>
+
+      <div className="min-w-0 space-y-5 p-5">
+        {/* 群选择器与修订状态横向条 */}
+        <div className="flex min-w-0 flex-col gap-3 rounded-xl border border-default bg-subtle p-3.5 md:flex-row md:items-center md:justify-between">
+          <div className="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
+            <label className="shrink-0 text-xs font-medium text-secondary">目标群聊</label>
             {groupOptions.length > 0 ? (
               <Select
                 value={selectedGroup}
                 onValueChange={setSelectedGroup}
                 disabled={loading && !prefView}
               >
-                <SelectTrigger className="h-9 min-w-0 text-xs">
+                <SelectTrigger className="h-9 w-full min-w-[220px] sm:w-64 text-xs">
                   <SelectValue placeholder="选择群聊" />
                 </SelectTrigger>
                 <SelectContent>
@@ -274,54 +304,64 @@ export function GroupPreferencesPanel({
                 </SelectContent>
               </Select>
             ) : (
-              <div className="flex h-9 min-w-0 items-center rounded-md border border-cyan-400/20 bg-[#0d111a] px-3 font-mono text-xs text-slate-400">
+              <div className="flex h-9 min-w-0 items-center rounded-lg border border-default bg-surface px-3 font-mono text-xs tabular-nums text-secondary">
                 <span className="truncate">{activeGroupLabel}</span>
               </div>
             )}
           </div>
 
-          <div className="flex min-w-0 flex-wrap items-center gap-2 text-[11px] font-mono text-slate-300">
-            <Badge variant="cyan" className="max-w-full">
-              SQLite 实时热生效（无需重启 Bot）
-            </Badge>
+          <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted">
+            <Badge variant="cyan">无需重启 Bot</Badge>
             <Badge variant="neutral">
-              Revision #{prefView?.revision ?? 0}
+              <span className="tabular-nums">修订 #{prefView?.revision ?? 0}</span>
             </Badge>
-            <span className="min-w-0 break-words text-slate-400">
+            <span className="min-w-0 break-words tabular-nums">
               最后更新：{formatUpdatedAt(prefView?.updatedAt ?? 0)}
             </span>
           </div>
         </div>
 
-        {/* Three-tier precedence explanation card */}
-        <div className="min-w-0 rounded-md border border-cyan-400/20 bg-[#07090f]/90 p-3">
-          <div className="mb-1.5 flex min-w-0 flex-wrap items-center gap-2">
-            <Layers className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
-            <span className="text-xs font-semibold text-cyan-200">
-              三层优先级裁决说明
+        {/* 四阶优先级裁决步骤卡片 */}
+        <div className="min-w-0 space-y-2.5 rounded-xl border border-default bg-subtle/60 p-4">
+          <div className="flex items-center gap-2">
+            <Layers className="h-4 w-4 shrink-0 text-accent-fg" />
+            <span className="text-xs font-semibold text-primary">
+              优先级裁决顺序（从高到低）
             </span>
           </div>
-          <p className="min-w-0 break-words font-mono text-xs leading-relaxed text-slate-200">
-            <span className="text-rose-300">L0 系统安全与事实</span>
-            <span className="mx-1.5 text-slate-500">&gt;</span>
-            <span className="text-amber-300">L1 群硬性规范</span>
-            <span className="mx-1.5 text-slate-500">&gt;</span>
-            <span className="text-emerald-300">L2 个人偏好</span>
-            <span className="mx-1.5 text-slate-500">&gt;</span>
-            <span className="text-cyan-300">L3 群默认人设</span>
-          </p>
-          <p className="mt-1.5 min-w-0 break-words text-[11px] text-slate-400">
+
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            {PRECEDENCE_TIERS.map((tier, idx) => (
+              <div
+                key={tier.level}
+                className={cn(
+                  "flex flex-col gap-1 rounded-lg border px-3 py-2.5",
+                  tier.boxClass
+                )}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold">
+                    {tier.level} · {tier.title}
+                  </span>
+                  {idx < PRECEDENCE_TIERS.length - 1 ? (
+                    <span className="text-[11px] opacity-75">高于下级</span>
+                  ) : null}
+                </div>
+                <span className="text-[11px] opacity-90">{tier.desc}</span>
+              </div>
+            ))}
+          </div>
+
+          <p className="text-xs leading-relaxed text-muted">
             群成员可通过对话设置个人偏好（L2），它会覆盖群默认人设（L3），但无法绕过管理员在此处设定的群硬性规范（L1）与系统底线（L0）。
           </p>
         </div>
 
-        {/* Quick Templates */}
+        {/* 快速预设模板 */}
         <div className="min-w-0 space-y-2">
-          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-            <span className="flex items-center gap-1.5 text-xs font-medium text-slate-300">
-              <Sparkles className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
-              快速预设模板（仅填入草稿，不自动保存）
-            </span>
+          <div className="flex items-center gap-1.5 text-xs font-medium text-secondary">
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent-fg" />
+            <span>快速预设模板（仅填入草稿，不自动保存）</span>
           </div>
           <div className="flex min-w-0 flex-wrap gap-2">
             {PREFERENCE_TEMPLATES.map((tpl) => (
@@ -340,25 +380,25 @@ export function GroupPreferencesPanel({
         </div>
 
         {loadError ? (
-          <div className="min-w-0 break-words rounded-md border border-rose-500/45 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+          <div className="min-w-0 break-words rounded-lg border border-danger-border bg-danger-bg px-3.5 py-2.5 text-xs text-danger-text">
             {loadError}
           </div>
         ) : null}
 
         {loading && !prefView ? (
-          <div className="flex items-center gap-2 rounded-md border border-cyan-400/20 bg-[#07090f] p-4 font-mono text-xs text-cyan-300">
-            <Loader2 className="h-4 w-4 animate-spin" />
+          <div className="flex items-center gap-2 rounded-xl border border-default bg-subtle p-4 text-xs text-secondary">
+            <Loader2 className="h-4 w-4 animate-spin text-accent-fg" />
             正在读取群 Bot 偏好...
           </div>
         ) : (
           <div className="min-w-0 space-y-4">
             {/* Field 1: defaultPersona */}
-            <div className="min-w-0 space-y-2 rounded-md border border-cyan-400/15 bg-[#07090f]/75 p-3">
+            <div className="min-w-0 space-y-2 rounded-xl border border-default bg-subtle/40 p-4">
               <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <label
                     htmlFor="group-default-persona"
-                    className="text-xs font-semibold text-cyan-200"
+                    className="text-xs font-semibold text-primary"
                   >
                     群默认人设 / 风格
                   </label>
@@ -366,8 +406,8 @@ export function GroupPreferencesPanel({
                 </div>
                 <span
                   className={cn(
-                    "font-mono text-[11px]",
-                    personaOverLimit ? "text-rose-300" : "text-slate-400"
+                    "text-xs tabular-nums",
+                    personaOverLimit ? "font-medium text-danger-text" : "text-muted"
                   )}
                 >
                   {defaultPersona.length} / {limits.defaultPersonaMaxChars}
@@ -380,32 +420,32 @@ export function GroupPreferencesPanel({
                 value={defaultPersona}
                 onChange={(e) => setDefaultPersona(e.target.value)}
                 placeholder="例如：保持简洁直接的技术交流语气，优先给出命令与代码结论，少用寒暄..."
-                className="min-w-0 break-words font-sans text-xs leading-relaxed"
+                className="min-w-0 break-words bg-surface text-xs leading-relaxed"
               />
               {personaOverLimit ? (
-                <p className="text-[11px] text-rose-300">
+                <p className="text-xs text-danger-text">
                   已超出最大长度限制（{limits.defaultPersonaMaxChars} 字），请精简后再保存。
                 </p>
               ) : null}
             </div>
 
             {/* Field 2: hardPolicy */}
-            <div className="min-w-0 space-y-2 rounded-md border border-amber-400/20 bg-[#07090f]/75 p-3">
+            <div className="min-w-0 space-y-2 rounded-xl border border-warn-border bg-warn-bg/40 p-4">
               <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <label
                     htmlFor="group-hard-policy"
-                    className="flex items-center gap-1.5 text-xs font-semibold text-amber-200"
+                    className="flex items-center gap-1.5 text-xs font-semibold text-primary"
                   >
-                    <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                    <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-warn-text" />
                     群硬性规范（选填）
                   </label>
                   <Badge variant="amber">L1 · 高于个人偏好 · 不可覆盖</Badge>
                 </div>
                 <span
                   className={cn(
-                    "font-mono text-[11px]",
-                    policyOverLimit ? "text-rose-300" : "text-slate-400"
+                    "text-xs tabular-nums",
+                    policyOverLimit ? "font-medium text-danger-text" : "text-muted"
                   )}
                 >
                   {hardPolicy.length} / {limits.hardPolicyMaxChars}
@@ -418,17 +458,17 @@ export function GroupPreferencesPanel({
                 value={hardPolicy}
                 onChange={(e) => setHardPolicy(e.target.value)}
                 placeholder="例如：禁止编造未验证的配置路径；涉及线上运维操作必须附带回滚说明..."
-                className="min-w-0 break-words border-amber-400/20 font-sans text-xs leading-relaxed focus-visible:border-amber-400/70 focus-visible:ring-amber-400/40"
+                className="min-w-0 break-words bg-surface text-xs leading-relaxed focus-visible:border-warn-dot"
               />
               {policyOverLimit ? (
-                <p className="text-[11px] text-rose-300">
+                <p className="text-xs text-danger-text">
                   已超出最大长度限制（{limits.hardPolicyMaxChars} 字），请精简后再保存。
                 </p>
               ) : null}
             </div>
 
             {/* Actions */}
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2 pt-1">
               <TactileButton
                 type="button"
                 size="sm"
@@ -457,6 +497,6 @@ export function GroupPreferencesPanel({
           </div>
         )}
       </div>
-    </HudFrame>
+    </section>
   );
 }

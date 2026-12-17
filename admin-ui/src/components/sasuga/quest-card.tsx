@@ -53,6 +53,19 @@ function deriveDreamPreview(item: DreamQueueItem): { title: string; body: string
   return { title, body: p?.summary || "" };
 }
 
+const KIND_LABELS: Record<string, string> = {
+  "gap-fill-kb": "知识补充",
+  "gap-promote-eval": "评测晋升",
+  "group-distill": "群聊提炼",
+  "source-tag-enrich": "标签增强",
+};
+
+const STATUS_LABELS: Record<string, string> = {
+  pending: "待审核",
+  approved: "已通过",
+  rejected: "已拒绝",
+};
+
 export function QuestCard({ item, readonly, onReview }: QuestCardProps) {
   const derived = deriveDreamPreview(item);
   const [editing, setEditing] = React.useState(false);
@@ -102,100 +115,98 @@ export function QuestCard({ item, readonly, onReview }: QuestCardProps) {
           ? "emerald"
           : "cyan";
 
+  const effectiveStatus =
+    stamp === "APPROVED" ? "approved" : stamp === "REJECTED" ? "rejected" : item.status || "pending";
+
   const statusTone =
-    item.status === "approved"
+    effectiveStatus === "approved"
       ? "emerald"
-      : item.status === "rejected"
+      : effectiveStatus === "rejected"
         ? "crimson"
         : "amber";
 
   return (
     <article
       className={cn(
-        "relative rounded-md border border-violet-400/25 bg-[#131926]/90 p-4 transition-colors hover:border-violet-400/45",
-        stamp === "APPROVED" && "border-emerald-400/50",
-        stamp === "REJECTED" && "border-rose-500/50"
+        "relative flex flex-col justify-between rounded-xl border border-default bg-surface p-4 shadow-[var(--shadow-card)] transition-colors hover:border-strong",
+        effectiveStatus === "approved" && "border-success-border",
+        effectiveStatus === "rejected" && "border-danger-border"
       )}
     >
-      {stamp && (
-        <div
-          className={cn(
-            "animate-hud-stamp pointer-events-none absolute right-4 top-3 rounded border-2 px-2.5 py-0.5 font-mono text-xs font-bold tracking-widest",
-            stamp === "APPROVED"
-              ? "border-emerald-400 bg-emerald-500/15 text-emerald-300"
-              : "border-rose-400 bg-rose-500/15 text-rose-300"
-          )}
-        >
-          {stamp}
-        </div>
-      )}
-
-      <div className="flex flex-wrap items-start justify-between gap-2 pr-20">
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant={kindTone}>
-            <Sparkles className="h-3 w-3" />
-            {item.kind || "candidate"}
-          </Badge>
-          <Badge variant={statusTone}>{item.status || "pending"}</Badge>
-          {(item.kind === "gap-fill-kb" || item.kind === "group-distill") && item.payload?.targetSourceId ? (
-            <Badge variant="cyan">
-              合并更新: {item.payload.targetSourceId} ({item.payload.mergeMode ?? "append"})
+      <div>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge variant={kindTone}>
+              <Sparkles className="h-3 w-3" />
+              {KIND_LABELS[item.kind] ?? (item.kind || "候选提案")}
             </Badge>
-          ) : null}
-          <span className="font-mono text-[11px] tabular-nums text-slate-400">
-            #{item.id}
-          </span>
-        </div>
-        <span className="font-mono text-[11px] tabular-nums text-slate-400">
-          {formatRelativeTime(item.createdAt)}
-        </span>
-      </div>
+            {(item.kind === "gap-fill-kb" || item.kind === "group-distill") &&
+            item.payload?.targetSourceId ? (
+              <Badge variant="cyan">
+                合并更新: {item.payload.targetSourceId} ({item.payload.mergeMode ?? "append"})
+              </Badge>
+            ) : null}
+            <span className="font-mono text-[11px] tabular-nums text-muted">
+              #{item.id}
+            </span>
+          </div>
 
-      {editing ? (
-        <div className="mt-3 space-y-2.5">
-          {!isTagEnrich ? (
-            <div>
-              <label className="mb-1 block font-mono text-[10px] uppercase tracking-wider text-slate-400">
-                Draft Title
-              </label>
-              <Input value={title} onChange={(e) => setTitle(e.target.value)} />
-            </div>
-          ) : null}
-          <div>
-            <label className="mb-1 block font-mono text-[10px] uppercase tracking-wider text-slate-400">
-              {isTagEnrich ? "Tag Lines" : "Draft Markdown"}
-            </label>
-            <Textarea
-              value={markdown}
-              onChange={(e) => setMarkdown(e.target.value)}
-              className="min-h-[130px] font-mono text-xs"
-            />
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-[11px] tabular-nums text-muted">
+              {formatRelativeTime(item.createdAt)}
+            </span>
+            <Badge variant={statusTone}>
+              {STATUS_LABELS[effectiveStatus] ?? effectiveStatus}
+            </Badge>
           </div>
         </div>
-      ) : (
-        <div className="mt-2.5 space-y-1.5">
-          <h4 className="text-sm font-semibold text-slate-100">{title}</h4>
-          {markdown ? (
-            <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded border border-cyan-400/10 bg-[#07090f]/80 p-2.5 font-mono text-[11px] leading-relaxed text-slate-300">
-              {markdown}
-            </pre>
-          ) : (
-            <p className="text-xs italic text-slate-500">No draft body provided.</p>
-          )}
-        </div>
-      )}
 
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-cyan-400/10 pt-3">
+        {editing ? (
+          <div className="mt-3 space-y-2.5">
+            {!isTagEnrich ? (
+              <div>
+                <label className="mb-1 block text-xs font-medium text-secondary">
+                  草稿标题
+                </label>
+                <Input value={title} onChange={(e) => setTitle(e.target.value)} />
+              </div>
+            ) : null}
+            <div>
+              <label className="mb-1 block text-xs font-medium text-secondary">
+                {isTagEnrich ? "标签行" : "草稿内容 (Markdown)"}
+              </label>
+              <Textarea
+                value={markdown}
+                onChange={(e) => setMarkdown(e.target.value)}
+                className="min-h-[140px] font-mono text-xs"
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="mt-3 space-y-2">
+            <h4 className="text-sm font-semibold leading-snug text-primary">{title}</h4>
+            {markdown ? (
+              <div className="max-h-52 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-default bg-subtle p-3 text-xs leading-relaxed text-secondary">
+                {markdown}
+              </div>
+            ) : (
+              <p className="text-xs italic text-muted">暂无草稿正文。</p>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-default pt-3">
         <div className="flex flex-wrap items-center gap-2">
           {!isTagEnrich ? (
-            <div className="w-36">
+            <div className="w-32">
               <Select value={visibility} onValueChange={setVisibility} disabled={readonly || !isPending}>
-                <SelectTrigger className="h-8 text-[11px] font-mono">
-                  <SelectValue placeholder="Visibility" />
+                <SelectTrigger className="h-8 text-xs">
+                  <SelectValue placeholder="可见性" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="private">private</SelectItem>
-                  <SelectItem value="public">public</SelectItem>
+                  <SelectItem value="private">群内私有</SelectItem>
+                  <SelectItem value="public">公开可见</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -208,7 +219,7 @@ export function QuestCard({ item, readonly, onReview }: QuestCardProps) {
             onClick={() => setEditing((v) => !v)}
           >
             {editing ? <Eye className="h-3.5 w-3.5" /> : <Edit3 className="h-3.5 w-3.5" />}
-            {editing ? "Preview" : "Edit Draft"}
+            {editing ? "预览" : "编辑草稿"}
           </TactileButton>
         </div>
 
@@ -221,7 +232,7 @@ export function QuestCard({ item, readonly, onReview }: QuestCardProps) {
             onClick={() => handleAction("reject")}
           >
             <X className="h-3.5 w-3.5" />
-            {busy === "reject" ? "Rejecting..." : "Reject"}
+            {busy === "reject" ? "拒绝中..." : "拒绝"}
           </TactileButton>
           <TactileButton
             type="button"
@@ -231,7 +242,7 @@ export function QuestCard({ item, readonly, onReview }: QuestCardProps) {
             onClick={() => handleAction("approve")}
           >
             <Check className="h-3.5 w-3.5" />
-            {busy === "approve" ? "Approving..." : "Approve"}
+            {busy === "approve" ? "通过中..." : "通过"}
           </TactileButton>
         </div>
       </div>

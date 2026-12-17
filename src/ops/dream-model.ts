@@ -1,7 +1,7 @@
 import { createOpenAI } from '@ai-sdk/openai';
 import { Output, streamText } from 'ai';
 import type { z } from 'zod';
-import { responsesCompatibility, STREAM_REQUEST_LIMITS } from '../model/model-settings.ts';
+import { responsesCompatibility, STREAM_REQUEST_LIMITS, type ModelConfig } from '../model/model-settings.ts';
 import type { RedactedGapForDream, RedactedMessageForDream } from './dream-redact.ts';
 import {
   gapTriageOutputSchema,
@@ -22,6 +22,9 @@ export interface DreamModelConfig {
   readonly apiKey: string;
   readonly model: string;
   readonly baseUrl: string;
+  readonly reasoningEffort?: ModelConfig['reasoningEffort'];
+  readonly timeoutMs?: number;
+  readonly maxOutputTokens?: number;
 }
 
 export function configuredDreamModelConfig(env: NodeJS.ProcessEnv): DreamModelConfig {
@@ -55,11 +58,17 @@ const GROUP_DISTILL_SYSTEM = [
 export class OpenAIDreamModel implements DreamModel {
   private modelName: string;
   private baseUrl: string;
+  private reasoningEffort: ModelConfig['reasoningEffort'] | undefined;
+  private timeoutMs: number;
+  private maxOutputTokens: number;
   private provider: ReturnType<typeof createOpenAI>;
 
   constructor(config: DreamModelConfig, request?: typeof fetch) {
     this.modelName = config.model;
     this.baseUrl = config.baseUrl;
+    this.reasoningEffort = config.reasoningEffort;
+    this.timeoutMs = Math.max(10_000, Math.trunc(config.timeoutMs ?? 120_000));
+    this.maxOutputTokens = Math.max(4096, Math.trunc(config.maxOutputTokens ?? 8192));
     this.provider = createOpenAI({
       baseURL: config.baseUrl.replace(/\/$/, ''),
       apiKey: config.apiKey,
@@ -74,33 +83,45 @@ export class OpenAIDreamModel implements DreamModel {
     signal?: AbortSignal,
   ): Promise<T> {
     let streamError: unknown;
+    const timeoutSignal = AbortSignal.timeout(this.timeoutMs);
+    const abortSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
     const streamed = streamText({
       model: this.provider.responses(this.modelName),
       instructions,
       messages: [{ role: 'user', content: payload }],
       output: Output.object({ schema }),
-      maxOutputTokens: 4000,
-      maxRetries: 0,
+      maxOutputTokens: this.maxOutputTokens,
+      maxRetries: 1,
       ...STREAM_REQUEST_LIMITS,
       providerOptions: {
         openai: {
           store: false,
           strictJsonSchema: false,
-          ...responsesCompatibility({ baseUrl: this.baseUrl }).reasoning,
+          ...responsesCompatibility({ baseUrl: this.baseUrl, reasoningEffort: this.reasoningEffort }).reasoning,
         },
       },
       onError: ({ error }) => {
         streamError ??= error;
       },
-      abortSignal: signal,
+      abortSignal,
     });
     try {
       const [value, finishReason] = await Promise.all([streamed.output, streamed.finishReason]);
       if (streamError) throw streamError;
-      if (finishReason !== 'stop') throw new Error(`Dream model stream ended with ${finishReason}`);
+      if (finishReason === 'length') {
+        throw new Error(`Dream 模型输出被截断（maxOutputTokens=${this.maxOutputTokens}），请缩小窗口或换用输出上限更高的模型`);
+      }
+      if (finishReason !== 'stop') throw new Error(`Dream 模型响应异常结束（${finishReason}）`);
       return value;
     } catch (caught) {
-      throw streamError ?? caught;
+      if (timeoutSignal.aborted && !signal?.aborted) {
+        throw new Error(`Dream 模型请求超时（${Math.round(this.timeoutMs / 1000)}s），可在设置中切换更快的模型方案或增大超时时间`);
+      }
+      if (signal?.aborted) {
+        throw caught instanceof Error ? caught : new DOMException('Aborted', 'AbortError');
+      }
+      const err = streamError ?? caught;
+      throw err instanceof Error ? new Error(err.message.slice(0, 300)) : new Error('Dream 模型请求失败');
     }
   }
 

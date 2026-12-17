@@ -478,3 +478,72 @@ test('resolveReadableSource and readLocalSourceDocument handle title/id/partial 
     assert.equal(store.readLocalSourceDocument(GROUP, priv.sourceId, 'public'), undefined);
   } finally { store.close(); }
 });
+
+test('deleteSource requires non-verified status and cleans up chunks, FTS5, tags, and catalog cleanly', () => {
+  const store = new KnowledgeStore(':memory:');
+  try {
+    const verified = store.importSource(GROUP, {
+      key: 'keep-guide',
+      title: '保留指南',
+      text: '# 保留指南\n\n这是长期保留的指南文档，关键词 alpha-keep。',
+      kind: 'local',
+      visibility: 'public',
+      status: 'verified',
+    });
+    const toRemove = store.importSource(GROUP, {
+      key: 'dirty-guide',
+      title: '误传文档',
+      text: '# 误传文档\n\n这是需要清理的脏数据，关键词 zeta-dirty。',
+      kind: 'local',
+      visibility: 'private',
+      status: 'verified',
+    });
+    const draftDoc = store.importSource(GROUP, {
+      key: 'draft-note',
+      title: '草稿笔记',
+      text: '# 草稿笔记\n\n尚未发布的草稿。',
+      kind: 'local',
+      visibility: 'private',
+      status: 'draft',
+    });
+
+    store.enrichSourceTags(GROUP, toRemove.sourceId, ['别名清除词']);
+    assert.equal(store.retrieve(GROUP, '别名清除词', 4, 'private').length, 1);
+
+    // Verified source cannot be deleted directly
+    assert.deepEqual(store.deleteSource(GROUP, toRemove.sourceId), {
+      deleted: false,
+      reason: 'active-source',
+      status: 'verified',
+    });
+    assert.equal(store.retrieve(GROUP, 'zeta-dirty', 4, 'private').length, 1);
+
+    // Cross-group delete refuses cleanly
+    const otherGroup = groupScope('group-other');
+    assert.deepEqual(store.deleteSource(otherGroup, toRemove.sourceId), {
+      deleted: false,
+      reason: 'not-found',
+    });
+
+    // Offline (rejected) then delete cleans chunks, FTS5, chunk_tags, and sourceCatalog
+    assert.equal(store.updateSourceStatus(GROUP, toRemove.sourceId, 'rejected').updated, true);
+    const deletedRejected = store.deleteSource(GROUP, toRemove.sourceId);
+    assert.equal(deletedRejected.deleted, true);
+    if (deletedRejected.deleted) {
+      assert.equal(deletedRejected.title, '误传文档');
+      assert.ok(deletedRejected.deletedChunks >= 1);
+    }
+
+    // Draft source can also be deleted directly
+    const deletedDraft = store.deleteSource(GROUP, draftDoc.sourceId);
+    assert.equal(deletedDraft.deleted, true);
+
+    assert.equal(store.readSource(GROUP, toRemove.sourceId), undefined);
+    assert.equal(store.retrieve(GROUP, 'zeta-dirty', 4, 'private').length, 0);
+    assert.equal(store.retrieve(GROUP, '别名清除词', 4, 'private').length, 0);
+    assert.deepEqual(store.sourceCatalog(GROUP, 'private'), { total: 1, titles: ['保留指南'] });
+    assert.equal(store.listSources(GROUP).total, 1);
+    assert.equal(store.retrieve(GROUP, 'alpha-keep', 4, 'public')[0]?.title, '保留指南');
+    assert.equal(verified.sourceId.length > 0, true);
+  } finally { store.close(); }
+});

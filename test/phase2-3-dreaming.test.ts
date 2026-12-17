@@ -951,3 +951,126 @@ test('OpenAIDreamModel normalizes null optional fields from non-strict JSON resp
   assert.equal(distillItem.payload.kind === 'group-distill' ? distillItem.payload.targetSourceId : 'unexpected', undefined);
   assert.equal(distillItem.payload.kind === 'group-distill' ? distillItem.payload.mergeMode : 'unexpected', undefined);
 });
+
+test('OpenAIDreamModel & runDream normalize uppercase/underscore slugs, strip extra keys, and coerce numeric IDs', async t => {
+  const { store, dreamStore } = fixture(t);
+
+  store.gaps.record({
+    group,
+    messageKey: '42:101:960',
+    messageId: '960',
+    senderId: '77',
+    signal: 'rapid-followup',
+    question: '控制台地址在哪里看？',
+    replyExcerpt: '默认是 127.0.0.1:4311',
+    localQueries: ['控制台'],
+    toolsUsed: ['local-search'],
+    evidenceCount: 0,
+  }, baseNow - 30_000);
+
+  const model = new OpenAIDreamModel(
+    { apiKey: 'sk-test-dream', model: 'gpt-6.1-sol', baseUrl: 'https://example.invalid', reasoningEffort: 'low', timeoutMs: 30_000 },
+    async () => sseJsonResponse({
+      extraTopField: 'should-be-stripped',
+      promoteEval: [{
+        topic: '控制台地址引导',
+        category: 'local',
+        question: '控制台地址在哪里看？',
+        context: '群内重复追问',
+        expectedBehavior: '给出管理台地址说明',
+        attribution: 'retrieval',
+        failureTags: ['Turn_Failure', '  Bad Slug!  '],
+        rubric: [{ id: 'Check_Case_1', criterion: '清晰说明', severity: 'critical', extraRubricNote: 'strip' }],
+        gapIds: ['1'],
+        extraNote: 'strip-me',
+      }],
+      ignoredGapIds: null,
+      hotGapTopics: null,
+    }),
+  );
+
+  const report = await runDream({ store, dreamStore, model, group, dryRun: false, now: baseNow });
+  assert.equal(report.createdItems.promoteEval, 1);
+  const items = listDreamItems(dreamStore, group, { kind: 'gap-promote-eval', status: 'pending' });
+  assert.equal(items.length, 1);
+  const payload = items[0]!.payload;
+  assert.equal(payload.kind, 'gap-promote-eval');
+  if (payload.kind === 'gap-promote-eval') {
+    assert.deepEqual(payload.failureTags, ['turn-failure', 'bad-slug']);
+    assert.equal(payload.rubric[0]!.id, 'check-case-1');
+    assert.deepEqual(payload.gapIds, [1]);
+  }
+});
+
+test('runDream runs triageGaps and distillGroupChat concurrently when maxLlmCalls >= 2 and respects maxLlmCalls === 1', async t => {
+  const { store, dreamStore } = fixture(t);
+
+  store.gaps.record({
+    group,
+    messageKey: '42:101:970',
+    messageId: '970',
+    senderId: '77',
+    signal: 'unknown',
+    question: '怎么备份 SQLite？',
+    replyExcerpt: '暂时未知',
+    localQueries: ['备份'],
+    toolsUsed: ['local-search'],
+    evidenceCount: 0,
+  }, baseNow - 40_000);
+
+  store.groupMessages.record({
+    group,
+    messageId: 'conc-m-1',
+    senderId: '77',
+    text: '备份可以直接在 Ops HUD 点 Backup。',
+  }, baseNow - 20_000);
+
+  let bothStarted = false;
+  let releaseTriage: (() => void) | undefined;
+  const triageGate = new Promise<void>(resolve => { releaseTriage = resolve; });
+
+  const concurrentModel: DreamModel = {
+    async triageGaps() {
+      await triageGate;
+      return { fillKb: [], promoteEval: [], enrichTags: [], ignoredGapIds: [], hotGapTopics: [] };
+    },
+    async distillGroupChat() {
+      bothStarted = true;
+      releaseTriage?.();
+      return { distillations: [], reportSummary: { hotTopics: [], resolvedHighlights: [] } };
+    },
+  };
+
+  const r1 = await runDream({ store, dreamStore, model: concurrentModel, group, dryRun: true, maxLlmCalls: 2, now: baseNow });
+  assert.equal(bothStarted, true);
+  assert.equal(r1.llmCalls, 2);
+
+  let distillCalled = false;
+  const singleBudgetModel: DreamModel = {
+    async triageGaps() {
+      return { fillKb: [], promoteEval: [], enrichTags: [], ignoredGapIds: [], hotGapTopics: [] };
+    },
+    async distillGroupChat() {
+      distillCalled = true;
+      return { distillations: [], reportSummary: { hotTopics: [], resolvedHighlights: [] } };
+    },
+  };
+  const r2 = await runDream({ store, dreamStore, model: singleBudgetModel, group, dryRun: true, maxLlmCalls: 1, now: baseNow + 100 });
+  assert.equal(distillCalled, false);
+  assert.equal(r2.llmCalls, 1);
+});
+
+test('OpenAIDreamModel aborts cleanly when caller signal cancels', async () => {
+  const controller = new AbortController();
+  const model = new OpenAIDreamModel(
+    { apiKey: 'sk-test-dream', model: 'gpt-6.1-sol', baseUrl: 'https://example.invalid', timeoutMs: 30_000 },
+    async (_url, init) => {
+      controller.abort(new DOMException('Cancelled by client', 'AbortError'));
+      throw init?.signal?.reason ?? new DOMException('Aborted', 'AbortError');
+    },
+  );
+  await assert.rejects(
+    model.distillGroupChat({ group: '101', date: '2026-12-15', messages: [{ ref: 'M1', speaker: 'User_A', text: 'hi', receivedAt: baseNow }] }, controller.signal),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError',
+  );
+});

@@ -64,6 +64,7 @@ export function ensureKnowledgeStoreSchema(db: DatabaseSync): void {
   if (!diagnosticColumns.has('send_diagnostic_json')) db.exec('ALTER TABLE message_diagnostics ADD COLUMN send_diagnostic_json TEXT');
   if (!diagnosticColumns.has('failure_json')) db.exec('ALTER TABLE message_diagnostics ADD COLUMN failure_json TEXT');
   if (!diagnosticColumns.has('page_failures_json')) db.exec('ALTER TABLE message_diagnostics ADD COLUMN page_failures_json TEXT');
+  if (!diagnosticColumns.has('search_meta_json')) db.exec('ALTER TABLE message_diagnostics ADD COLUMN search_meta_json TEXT');
   const convColumns = new Set(db.prepare('PRAGMA table_info(conversations)').all().map(row => row.name));
   if (!convColumns.has('prompt_epoch')) {
     db.exec('ALTER TABLE conversations ADD COLUMN prompt_epoch TEXT');

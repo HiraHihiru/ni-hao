@@ -4,7 +4,19 @@ import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync } from 'node:
 import { Assistant } from '../src/agent/assistant.ts';
 import { groupScope } from '../src/agent/domain.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
-import { PublicHttpFetcher, PublicWebError, SafePublicQuery, TavilySearch, type DnsResolver, type HttpDial } from '../src/knowledge/public-web.ts';
+import {
+  CompositeWebSearch,
+  PublicHttpFetcher,
+  PublicWebError,
+  SafePublicQuery,
+  TavilySearch,
+  TinyFishSearchProvider,
+  createConfiguredWebSearch,
+  parseApiKeyList,
+  parseProviderOrder,
+  type DnsResolver,
+  type HttpDial,
+} from '../src/knowledge/public-web.ts';
 import { PublicSupplement } from '../src/knowledge/supplement.ts';
 import { UrlReader, readUrlResultSchema } from '../src/knowledge/url-reader.ts';
 import { SEARCH_BUDGET } from '../src/knowledge/search-budget.ts';
@@ -1064,4 +1076,210 @@ test('TavilySearch per-URL concurrent extractFallback isolates slow failures fro
   assert.match(fastEv.text, /Recovered independently of hanging URL/);
   assert.ok(hangEv && /^web-excerpt:/u.test(hangEv.id));
   assert.deepEqual(res.pageFailures, [{ candidate: 1, code: 'challenge', httpStatus: 403 }]);
+});
+
+function routedHarness(
+  handler: (opts: { hostname: string; path: string; method: string; headers: Readonly<Record<string, string>>; body: string }) => Reply | undefined,
+  dns: DnsResolver = publicDns,
+) {
+  const calls: Array<{ hostname: string; path: string; method: string; headers: Readonly<Record<string, string>>; body: string }> = [];
+  const dial: HttpDial = (opts, callback) => {
+    const entry = { hostname: opts.hostname, path: opts.path, method: opts.method, headers: opts.headers, body: '' };
+    opts.lookup(opts.hostname, {}, () => undefined);
+    calls.push(entry);
+    let destroyed = false;
+    return {
+      once: () => undefined,
+      end: (body) => {
+        entry.body = body ? new TextDecoder().decode(body) : '';
+        const reply = handler(entry) ?? {};
+        queueMicrotask(() => callback({
+          statusCode: reply.status ?? 200,
+          headers: reply.headers ?? { 'content-type': 'application/json' },
+          body: (async function* () {
+            for (const chunk of reply.chunks ?? []) {
+              if (!destroyed) yield typeof chunk === 'string' ? encoder.encode(chunk) : chunk;
+            }
+          })(),
+          destroy: () => { destroyed = true; },
+        }));
+      },
+      destroy: () => { destroyed = true; },
+    };
+  };
+  return { fetcher: PublicHttpFetcher.forTesting(dns, dial), calls };
+}
+
+test('TinyFishSearchProvider searches via GET X-API-Key and extracts via TinyFetch with DLP guard', async () => {
+  const { fetcher, calls } = routedHarness(({ hostname, path, method }) => {
+    if (hostname === 'api.search.tinyfish.ai' && method === 'GET' && path.startsWith('/?query=')) {
+      return {
+        chunks: [JSON.stringify({
+          results: [
+            { title: 'TinyFish   Docs', url: 'https://docs.example.com/tinyfish', snippet: 'Fast agent search' },
+            { title: 'Insecure HTTP', url: 'http://insecure.example.com/skip', snippet: 'Must be filtered' },
+          ],
+        })],
+      };
+    }
+    if (hostname === 'api.fetch.tinyfish.ai' && method === 'POST') {
+      return {
+        chunks: [JSON.stringify({
+          results: [
+            { url: 'https://docs.example.com/tinyfish', final_url: 'https://docs.example.com/tinyfish', text: '# TinyFish Docs\n\nClean markdown body.' },
+            { url: 'https://secret.example.com/leak', text: 'Leaked sk-1234567890abcdefghijklmnop token' },
+          ],
+        })],
+      };
+    }
+    return { status: 404, chunks: ['{}'] };
+  });
+
+  const tinyfish = new TinyFishSearchProvider({ apiKey: 'tf-key-1' }, fetcher);
+  const query = SafePublicQuery.fromProposal('TinyFish API usage', 'TinyFish search API')!;
+  const candidates = await tinyfish.searchCandidates(query, 5, Date.now() + 5000);
+  assert.equal(calls[0]?.headers['x-api-key'], 'tf-key-1');
+  assert.deepEqual(candidates, [{
+    url: 'https://docs.example.com/tinyfish',
+    title: 'TinyFish Docs',
+    content: 'Fast agent search',
+  }]);
+
+  const extracted = await tinyfish.extractUrls(['https://docs.example.com/tinyfish', 'https://secret.example.com/leak'], Date.now() + 5000);
+  assert.equal(extracted.size, 1);
+  assert.match(extracted.get('https://docs.example.com/tinyfish')?.text ?? '', /Clean markdown body/);
+
+  const badShape = routedHarness(() => ({ chunks: ['{"bad":true}'] })).fetcher;
+  await rejectsCode(new TinyFishSearchProvider({ apiKey: 'tf-key-1' }, badShape).searchCandidates(query, 5, Date.now() + 5000), 'invalid-response');
+});
+
+test('CompositeWebSearch supports priority order, key rotation, soft empty fallback, cooldown breaker, and TinyFetch fallback', async () => {
+  assert.deepEqual(parseApiKeyList('k1\nk2, k1 ; k3'), ['k1', 'k2', 'k3']);
+  assert.deepEqual(parseProviderOrder(undefined), ['tavily', 'tinyfish']);
+  assert.deepEqual(parseProviderOrder('tinyfish,tavily'), ['tinyfish', 'tavily']);
+  assert.deepEqual(parseProviderOrder(''), []);
+
+  let now = Date.now();
+  let tavilyCalls = 0;
+  let tinyfishCalls = 0;
+  let tinyfishMode: 'rate-limit-then-ok' | 'empty' | 'ok' | 'always-500' = 'rate-limit-then-ok';
+  const h = routedHarness(({ hostname, method, headers }): Reply | undefined => {
+    if (hostname === 'api.search.tinyfish.ai') {
+      tinyfishCalls++;
+      if (tinyfishMode === 'rate-limit-then-ok') {
+        if (headers['x-api-key'] === 'tf-k1') {
+          return { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '30' }, chunks: ['{"error":"rate"}'] };
+        }
+        return {
+          chunks: [JSON.stringify({ results: [{ url: 'https://tiny.example.com/page', title: 'Tiny Result', snippet: 'Snippet A' }] })],
+        };
+      }
+      if (tinyfishMode === 'empty') return { chunks: ['{"results":[]}'] };
+      if (tinyfishMode === 'always-500') return { status: 500, chunks: ['{"error":"down"}'] };
+      return { chunks: [JSON.stringify({ results: [{ url: 'https://tiny.example.com/page2', title: 'Tiny Recovered', snippet: 'Snippet B' }] })] };
+    }
+    if (hostname === 'api.tavily.com' && method === 'POST') {
+      tavilyCalls++;
+      return { chunks: [JSON.stringify({ results: [{ url: 'https://tavily.example.com/doc', title: 'Tavily Fallback', content: 'Fallback snippet' }] })] };
+    }
+    if (hostname === 'tiny.example.com') {
+      return { status: 403, headers: { 'content-type': 'text/html', 'cf-mitigated': 'challenge' }, chunks: ['blocked'] };
+    }
+    if (hostname === 'api.fetch.tinyfish.ai') {
+      return {
+        chunks: [JSON.stringify({
+          results: [{ url: 'https://tiny.example.com/page', text: '# Tiny Result\n\nRecovered via TinyFetch.' }],
+        })],
+      };
+    }
+    if (hostname === 'tavily.example.com') {
+      return { headers: { 'content-type': 'text/html' }, chunks: ['<title>Tavily Fallback</title><p>Full content from Tavily result.</p>'] };
+    }
+    return { status: 404, chunks: ['{}'] };
+  });
+
+  // 1. Key rotation within TinyFish (tf-k1 hits 429 with Retry-After -> tf-k2 succeeds, TinyFetch recovers 403 page)
+  const composite = new CompositeWebSearch({
+    providers: [
+      new TinyFishSearchProvider({ apiKeys: ['tf-k1', 'tf-k2'], extractFallback: true }, h.fetcher),
+      new TavilySearch({ apiKey: 'tv-k1', includeRawContent: true, extractFallback: true }, h.fetcher),
+    ],
+    extractFallback: true,
+    now: () => now,
+  }, h.fetcher);
+  const res1 = await new PublicSupplement(composite).retrieve('Agent tools', 'agent tools');
+  assert.equal(res1.kind, 'evidence');
+  assert.equal(tavilyCalls, 0);
+  assert.equal(tinyfishCalls, 2);
+  if (res1.kind === 'evidence') {
+    assert.match(res1.evidence[0]?.text ?? '', /Recovered via TinyFetch/);
+    assert.equal(res1.searchMeta?.provider, 'tinyfish');
+    assert.equal(res1.searchMeta?.attempts.length, 2);
+    assert.equal(res1.searchMeta?.attempts[0]?.status, 'failed');
+    assert.equal(res1.searchMeta?.attempts[0]?.httpStatus, 429);
+    assert.equal(res1.searchMeta?.attempts[1]?.status, 'ok');
+    assert.equal(res1.searchMeta?.attempts[1]?.keyIndex, 1);
+  }
+
+  // 2. Empty 0 results triggers soft fallback to Tavily WITHOUT tripping TinyFish cooldown
+  tinyfishMode = 'empty';
+  const res2 = await composite.supplement('Zero hit query', 'zero hit query');
+  assert.equal(res2.status, 'evidence');
+  assert.equal(res2.searchMeta?.provider, 'tavily');
+  assert.equal(res2.searchMeta?.attempts[0]?.provider, 'tinyfish');
+  assert.equal(res2.searchMeta?.attempts[0]?.status, 'empty');
+
+  tinyfishMode = 'ok';
+  const res3 = await composite.supplement('Recovered without cooldown', 'tiny recovered');
+  assert.equal(res3.status, 'evidence');
+  assert.equal(res3.searchMeta?.provider, 'tinyfish');
+
+  // 3. Transient circuit breaker: 3 consecutive 500s open cooldown -> next call skips TinyFish immediately, then probes after 60s
+  tinyfishMode = 'always-500';
+  for (let i = 0; i < 3; i++) {
+    const r = await composite.supplement(`Burst ${i}`, `burst ${i}`);
+    assert.equal(r.status, 'evidence');
+    assert.equal(r.searchMeta?.provider, 'tavily');
+  }
+  const callsBeforeCooldown = tinyfishCalls;
+  const skippedRes = await composite.supplement('During cooldown', 'during cooldown');
+  assert.equal(skippedRes.status, 'evidence');
+  assert.equal(tinyfishCalls, callsBeforeCooldown);
+  assert.equal(skippedRes.searchMeta?.attempts[0]?.status, 'skipped-cooldown');
+  assert.equal(skippedRes.searchMeta?.attempts[0]?.cooldownReason, 'transient');
+
+  now += 61_000;
+  tinyfishMode = 'ok';
+  const afterCooldown = await composite.supplement('After cooldown', 'after cooldown');
+  assert.equal(afterCooldown.status, 'evidence');
+  assert.equal(afterCooldown.searchMeta?.provider, 'tinyfish');
+  assert.ok(tinyfishCalls > callsBeforeCooldown);
+
+  // 4. Env ordering & privacy DLP block
+  const envSearch = createConfiguredWebSearch({
+    QQBOT_WEB_SEARCH_PROVIDERS: 'tinyfish,tavily',
+    TINYFISH_API_KEY: 'tf-env',
+    TAVILY_API_KEY: 'tv-env',
+  }, h.fetcher);
+  assert.deepEqual(envSearch.providerIds(), ['tinyfish', 'tavily']);
+  assert.deepEqual(await envSearch.supplement('今天天气怎么样', 'SECRET_XY', undefined, new Set(), undefined, ['内部代号 SECRET_XY']), { status: 'denied' });
+});
+
+test('TinyFishSearchProvider sends default ttl=3600 on TinyFetch and honors custom fetchTtlSec', async () => {
+  const fetchBodies: Array<{ urls?: string[]; format?: string; ttl?: number }> = [];
+  const h = routedHarness(({ hostname, method, body }): Reply | undefined => {
+    if (hostname === 'api.fetch.tinyfish.ai' && method === 'POST') {
+      fetchBodies.push(JSON.parse(body));
+      return { chunks: [JSON.stringify({ results: [{ url: 'https://docs.example.com/p', text: '# Fresh Doc\n\nLive content.' }] })] };
+    }
+    return { status: 404, chunks: ['{}'] };
+  });
+
+  const defaultTiny = new TinyFishSearchProvider({ apiKey: 'tf-k1' }, h.fetcher);
+  await defaultTiny.extractUrls(['https://docs.example.com/p'], Date.now() + 5000);
+  assert.equal(fetchBodies[0]?.ttl, 3600);
+
+  const liveTiny = new TinyFishSearchProvider({ apiKey: 'tf-k1', fetchTtlSec: 0 }, h.fetcher);
+  await liveTiny.extractUrls(['https://docs.example.com/p'], Date.now() + 5000);
+  assert.equal(fetchBodies[1]?.ttl, 0);
 });

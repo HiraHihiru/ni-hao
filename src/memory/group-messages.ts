@@ -1,11 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { GroupScope, IncomingFileRef } from '../agent/domain.ts';
+import type { GroupScope, IncomingFileRef, IncomingImageRef } from '../agent/domain.ts';
 import { DEFAULT_RECENT_GROUP_MAX_MINUTES } from '../boundary/access.ts';
 import { sanitizeGroupDisplayName } from '../boundary/display-name.ts';
 import { requestedUrls } from '../boundary/urls.ts';
 import {
   decodeGroupFileMeta,
+  decodeGroupImagesMeta,
   encodeGroupFileMeta,
+  encodeGroupImagesMeta,
   FILE_CROSS_EVENT_DEDUP_MS,
   FILE_EXACT_DEDUP_MS,
   isSameGroupFileByNameSize,
@@ -39,6 +41,7 @@ export interface GroupMessageEntry {
   readonly text: string;
   readonly mediaSummary?: string;
   readonly file?: IncomingFileRef;
+  readonly images?: readonly IncomingImageRef[];
 }
 
 export interface RecentGroupMessage {
@@ -48,6 +51,7 @@ export interface RecentGroupMessage {
   readonly text: string;
   readonly media?: string;
   readonly file?: Readonly<{ ref: string; name: string; size?: number }>;
+  readonly images?: readonly Readonly<{ ref: string }>[];
   readonly minutesAgo: number;
 }
 
@@ -57,6 +61,7 @@ export interface RecentGroupActivity {
   readonly byCurrentSender: boolean;
   readonly hasPublicLink: boolean;
   readonly hasRecentFile?: boolean;
+  readonly hasRecentImage?: boolean;
 }
 
 
@@ -177,6 +182,7 @@ export class GroupMessageStore {
       if (!cols.has('sender_name')) this.db.exec('ALTER TABLE group_messages ADD COLUMN sender_name TEXT');
       if (!cols.has('is_bot')) this.db.exec('ALTER TABLE group_messages ADD COLUMN is_bot INTEGER NOT NULL DEFAULT 0');
       if (!cols.has('file_meta_json')) this.db.exec('ALTER TABLE group_messages ADD COLUMN file_meta_json TEXT');
+      if (!cols.has('image_meta_json')) this.db.exec('ALTER TABLE group_messages ADD COLUMN image_meta_json TEXT');
     }
   }
 
@@ -198,6 +204,7 @@ export class GroupMessageStore {
     const isBot = entry.isBot ? 1 : 0;
     const senderName = isBot ? '助手' : (sanitizeGroupDisplayName(entry.senderName) ?? null);
     let fileMetaJson = encodeGroupFileMeta(entry.file);
+    const imageMetaJson = encodeGroupImagesMeta(entry.images);
     const run = () => {
       if (entry.file) {
         const candidates = this.db.prepare(
@@ -230,8 +237,8 @@ export class GroupMessageStore {
         }
       }
       this.db.prepare(
-        'INSERT OR IGNORE INTO group_messages(scope,message_id,sender_id,sender_name,is_bot,reply_to_id,text,media_summary,file_meta_json,received_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
-      ).run(entry.group, entry.messageId, entry.senderId, senderName, isBot, entry.replyToId ?? null, text, mediaSummary, fileMetaJson, now);
+        'INSERT OR IGNORE INTO group_messages(scope,message_id,sender_id,sender_name,is_bot,reply_to_id,text,media_summary,file_meta_json,image_meta_json,received_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+      ).run(entry.group, entry.messageId, entry.senderId, senderName, isBot, entry.replyToId ?? null, text, mediaSummary, fileMetaJson, imageMetaJson, now);
       this.db.prepare('DELETE FROM group_messages WHERE received_at<=?').run(now - GROUP_MESSAGE_TTL_MS);
       this.db.prepare(
         'DELETE FROM group_messages WHERE rowid NOT IN (SELECT rowid FROM group_messages ORDER BY received_at DESC, rowid DESC LIMIT ?)',
@@ -248,7 +255,7 @@ export class GroupMessageStore {
     currentMessageId: string,
     currentSenderId: string | undefined,
     now = Date.now(),
-    options?: { minutes?: number; maxMinutes?: number; limit?: number; cursor?: string; aliases?: Map<string, string>; registerFile?: (ref: IncomingFileRef) => string },
+    options?: { minutes?: number; maxMinutes?: number; limit?: number; cursor?: string; aliases?: Map<string, string>; registerFile?: (ref: IncomingFileRef) => string; registerImage?: (ref: IncomingImageRef) => string },
   ): RecentGroupPage {
     const maxMinutes = clampInt(options?.maxMinutes, DEFAULT_RECENT_GROUP_MAX_MINUTES, 1, RECENT_GROUP_MAX_MINUTES_CAP);
     const minutes = clampInt(options?.minutes, maxMinutes, 1, maxMinutes);
@@ -273,8 +280,9 @@ export class GroupMessageStore {
     const senderNameExpr = hasSenderName ? 'g.sender_name' : 'NULL AS sender_name';
     const isBotExpr = hasIsBot ? 'g.is_bot' : '0 AS is_bot';
     const fileMetaExpr = cols.has('file_meta_json') ? 'g.file_meta_json' : 'NULL AS file_meta_json';
+    const imageMetaExpr = cols.has('image_meta_json') ? 'g.image_meta_json' : 'NULL AS image_meta_json';
     const fetched = this.db.prepare(
-      `SELECT g.rowid AS rowid,g.sender_id,${senderNameExpr},${isBotExpr},g.text,g.media_summary,${fileMetaExpr},g.received_at,p.rowid AS reply_rowid
+      `SELECT g.rowid AS rowid,g.sender_id,${senderNameExpr},${isBotExpr},g.text,g.media_summary,${fileMetaExpr},${imageMetaExpr},g.received_at,p.rowid AS reply_rowid
        FROM group_messages g
        LEFT JOIN group_messages p ON p.scope=g.scope AND p.message_id=g.reply_to_id
        WHERE ${clauses.join(' AND ')}
@@ -308,6 +316,8 @@ export class GroupMessageStore {
       const replyRowId = row.reply_rowid === null || row.reply_rowid === undefined ? undefined : Number(row.reply_rowid);
       const decodedFile = decodeGroupFileMeta(row.file_meta_json);
       const fileRef = decodedFile && options?.registerFile ? options.registerFile(decodedFile) : undefined;
+      const decodedImages = options?.registerImage ? decodeGroupImagesMeta(row.image_meta_json) : [];
+      const imageRefs = decodedImages.map(img => ({ ref: options!.registerImage!(img) }));
       return {
         ref: `m${Number(row.rowid)}`,
         ...(replyRowId ? { replyTo: `m${replyRowId}` } : {}),
@@ -315,6 +325,7 @@ export class GroupMessageStore {
         text,
         ...(media ? { media } : {}),
         ...(decodedFile && fileRef ? { file: { ref: fileRef, name: decodedFile.name, ...(decodedFile.size !== undefined ? { size: decodedFile.size } : {}) } } : {}),
+        ...(imageRefs.length ? { images: imageRefs } : {}),
         minutesAgo,
       };
     });
@@ -355,19 +366,23 @@ export class GroupMessageStore {
       clauses.push('received_at>?');
       params.push(Math.trunc(options.after));
     }
-    if (this.columns().has('is_bot')) clauses.push('is_bot=0');
-    const fileCol = this.columns().has('file_meta_json') ? 'file_meta_json' : 'NULL AS file_meta_json';
+    const cols = this.columns();
+    if (cols.has('is_bot')) clauses.push('is_bot=0');
+    const fileCol = cols.has('file_meta_json') ? 'file_meta_json' : 'NULL AS file_meta_json';
+    const imageCol = cols.has('image_meta_json') ? 'image_meta_json' : 'NULL AS image_meta_json';
     const rows = this.db.prepare(
-      `SELECT sender_id,text,${fileCol},received_at FROM group_messages WHERE ${clauses.join(' AND ')} ORDER BY received_at DESC, rowid DESC LIMIT 40`,
+      `SELECT sender_id,text,${fileCol},${imageCol},received_at FROM group_messages WHERE ${clauses.join(' AND ')} ORDER BY received_at DESC, rowid DESC LIMIT 40`,
     ).all(...params);
     if (!rows.length) return undefined;
     const hasRecentFile = rows.some(row => typeof row.file_meta_json === 'string' && row.file_meta_json.length > 0);
+    const hasRecentImage = rows.some(row => typeof row.image_meta_json === 'string' && row.image_meta_json.length > 0);
     return {
       newMessagesSinceLastReply: rows.length,
       latestSecondsAgo: Math.max(0, Math.round((now - Number(rows[0]!.received_at)) / 1000)),
       byCurrentSender: Boolean(currentSenderId && rows.some(row => String(row.sender_id) === currentSenderId)),
       hasPublicLink: rows.some(row => requestedUrls(String(row.text)).length > 0),
       ...(hasRecentFile ? { hasRecentFile: true } : {}),
+      ...(hasRecentImage ? { hasRecentImage: true } : {}),
     };
   }
 }

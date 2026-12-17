@@ -1,7 +1,7 @@
 import { lstatSync, readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { extractSenderDisplayName } from '../boundary/display-name.ts';
-import type { GroupFileLoadResult, GroupScope, ImageMediaType, IncomingFileRef, IncomingImageRef, MediaPort, ResolvedImage, ResolvedReplyContext } from '../agent/domain.ts';
+import type { GroupFileLoadResult, GroupScope, ImageMediaType, ImageSource, IncomingFileRef, IncomingImageRef, MediaPort, ResolvedImage, ResolvedReplyContext } from '../agent/domain.ts';
 import { PublicHttpFetcher, PublicWebError } from '../knowledge/http-fetcher.ts';
 import { loadOneBotGroupFile } from './file-resolver.ts';
 import type { OneBotClient } from './onebot-client.ts';
@@ -163,7 +163,7 @@ export class OneBotMediaResolver implements MediaPort {
   }
 
   async loadImages(
-    refs: readonly (IncomingImageRef & { source: 'current' | 'reply' })[],
+    refs: readonly (IncomingImageRef & { source: ImageSource })[],
     signal?: AbortSignal,
   ): Promise<{ images: readonly ResolvedImage[]; warnings: readonly string[] }> {
     const images: ResolvedImage[] = [];

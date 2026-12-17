@@ -1,40 +1,32 @@
 import { hasPrivateSecret } from "../boundary/dlp.ts";
 import { extractReadablePage, readableText, type PageData } from "./html-extract.ts";
-import { asNetworkError, PublicHttpFetcher, PublicWebError, type PublicWebErrorCode } from "./http-fetcher.ts";
+import { PublicHttpFetcher, PublicWebError, asNetworkError } from "./http-fetcher.ts";
 import { SafePublicQuery } from "./safe-query.ts";
 import { SEARCH_BUDGET } from "./search-budget.ts";
+import { parseApiKeyList, type PublicSearchProvider } from "./search-provider.ts";
 import {
-  isRecoverablePageFailure,
-  isShortDisjointFromExcerpt,
   isUnusableWebPage,
   normalizePublicHttpsUrl,
-  searchExcerpt,
-  tryExtractRawContent,
-  type AttemptedCandidate,
   type PageReadFailure,
   type SearchCandidate,
-  type SearchPage,
 } from "./tavily-helpers.ts";
+import { runWebSupplementPages, type SupplementResult } from "./web-search-pipeline.ts";
 
-export type { PageReadFailure };
-
-export type SupplementResult = (
-  | Readonly<{ status: "denied" }>
-  | Readonly<{ status: "no-evidence" }>
-  | Readonly<{ status: "evidence"; pages: readonly SearchPage[] }>
-  | Readonly<{ status: "temporary-failure"; phase: "search" | "page"; reason: PublicWebErrorCode; httpStatus?: number }>
-) & Readonly<{ pageFailures?: readonly PageReadFailure[] }>;
+export type { PageReadFailure, SupplementResult };
 
 export type TavilySearchOptions = Readonly<{
   apiKey?: string;
+  apiKeys?: readonly string[];
   maxResults?: number;
   timeoutMs?: number;
   extractFallback?: boolean;
   includeRawContent?: boolean;
 }>;
 
-export class TavilySearch {
-  readonly #apiKey: string | undefined;
+export class TavilySearch implements PublicSearchProvider {
+  readonly id = "tavily" as const;
+  readonly label = "Tavily";
+  readonly #apiKeys: readonly string[];
   readonly #fetcher: PublicHttpFetcher;
   readonly #maxResults: number;
   readonly #timeoutMs: number;
@@ -49,7 +41,7 @@ export class TavilySearch {
     ) {
       throw new PublicWebError("denied", "Invalid search limits");
     }
-    this.#apiKey = config.apiKey?.trim() || undefined;
+    this.#apiKeys = parseApiKeyList(config.apiKeys ?? config.apiKey);
     this.#maxResults = Math.max(1, Math.min(SEARCH_BUDGET.pagesPerSearch, Math.trunc(config.maxResults ?? SEARCH_BUDGET.pagesPerSearch)));
     this.#timeoutMs = Math.min(SEARCH_BUDGET.supplementMs, config.timeoutMs ?? SEARCH_BUDGET.supplementMs);
     this.#extractFallback = Boolean(config.extractFallback);
@@ -57,8 +49,17 @@ export class TavilySearch {
     this.#fetcher = fetcher;
   }
 
-  async extractUrls(urls: readonly string[], deadline: number, signal?: AbortSignal): Promise<Map<string, PageData>> {
-    if (!this.#apiKey || urls.length === 0 || signal?.aborted || Date.now() >= deadline) {
+  isConfigured(): boolean {
+    return this.#apiKeys.length > 0;
+  }
+
+  keyCount(): number {
+    return this.#apiKeys.length;
+  }
+
+  async extractUrls(urls: readonly string[], deadline: number, signal?: AbortSignal, keyIndex = 0): Promise<Map<string, PageData>> {
+    const apiKey = this.#apiKeys[keyIndex];
+    if (!apiKey || urls.length === 0 || signal?.aborted || Date.now() >= deadline) {
       return new Map();
     }
     const batch: string[] = [];
@@ -74,7 +75,7 @@ export class TavilySearch {
     try {
       const raw = await this.#fetcher.postJson(
         "https://api.tavily.com/extract",
-        { authorization: `Bearer ${this.#apiKey}` },
+        { authorization: `Bearer ${apiKey}` },
         { urls: batch, extract_depth: "basic", format: "markdown" },
         deadline,
         signal,
@@ -107,7 +108,7 @@ export class TavilySearch {
   }
 
   async extractPage(url: string, signal?: AbortSignal): Promise<PageData | undefined> {
-    if (!this.#extractFallback || !this.#apiKey || signal?.aborted) return undefined;
+    if (!this.#extractFallback || !this.isConfigured() || signal?.aborted) return undefined;
     const normalized = normalizePublicHttpsUrl(url);
     if (!normalized) return undefined;
     const results = await this.extractUrls(
@@ -119,21 +120,29 @@ export class TavilySearch {
   }
 
   async search(query: SafePublicQuery, deadline = Date.now() + this.#timeoutMs, signal?: AbortSignal): Promise<readonly string[]> {
-    return (await this.#searchCandidates(query, deadline, signal)).map(candidate => candidate.url);
+    return (await this.searchCandidates(query, this.#maxResults, deadline, signal)).map(candidate => candidate.url);
   }
 
-  async #searchCandidates(query: SafePublicQuery, deadline: number, signal?: AbortSignal): Promise<readonly SearchCandidate[]> {
+  async searchCandidates(
+    query: SafePublicQuery,
+    maxResults: number,
+    deadline: number,
+    signal?: AbortSignal,
+    keyIndex = 0,
+  ): Promise<readonly SearchCandidate[]> {
     if (!(query instanceof SafePublicQuery)) throw new PublicWebError("denied", "A planned public query is required");
     const queryText = query.value();
     if (!queryText) throw new PublicWebError("denied", "A planned public query is required");
-    if (!this.#apiKey) throw new PublicWebError("dependency-unavailable", "Tavily search is not configured");
+    const apiKey = this.#apiKeys[keyIndex];
+    if (!apiKey) throw new PublicWebError("dependency-unavailable", "Tavily search is not configured");
+    const limit = Math.max(1, Math.min(maxResults, this.#maxResults));
     const raw = await this.#fetcher.postJson(
       "https://api.tavily.com/search",
-      { authorization: `Bearer ${this.#apiKey}` },
+      { authorization: `Bearer ${apiKey}` },
       {
         query: queryText,
         search_depth: "basic",
-        max_results: this.#maxResults,
+        max_results: limit,
         include_answer: false,
         include_raw_content: this.#includeRawContent ? "markdown" : false,
       },
@@ -162,7 +171,7 @@ export class TavilySearch {
         ...(typeof content === "string" ? { content: content.slice(0, SEARCH_BUDGET.excerptChars) } : {}),
         ...(typeof rawContent === "string" ? { rawContent: rawContent.slice(0, SEARCH_BUDGET.documentMaxChars * 2) } : {}),
       });
-      if (candidates.length === this.#maxResults) break;
+      if (candidates.length === limit) break;
     }
     return candidates;
   }
@@ -180,123 +189,19 @@ export class TavilySearch {
     const deadline = Date.now() + this.#timeoutMs;
     let candidates: readonly SearchCandidate[];
     try {
-      candidates = await this.#searchCandidates(query, deadline, signal);
+      candidates = await this.searchCandidates(query, this.#maxResults, deadline, signal);
     } catch (error) {
       const { code, httpStatus } = asNetworkError(error);
       return { status: "temporary-failure", phase: "search", reason: code, ...(httpStatus === undefined ? {} : { httpStatus }) };
     }
-    const attempted = candidates.flatMap((result, index) => {
-      const canonical = new URL(result.url);
-      const url = canonical.href;
-      canonical.hash = "";
-      if (seenCandidates.has(canonical.href)) return [];
-      seenCandidates.add(canonical.href);
-      return [{ ...result, url, candidate: index + 1 }];
+    return runWebSupplementPages({
+      candidates,
+      fetcher: this.#fetcher,
+      timeoutMs: this.#timeoutMs,
+      deadline,
+      seenCandidates,
+      ...(signal ? { signal } : {}),
+      ...(this.#extractFallback && this.isConfigured() ? { extractUrls: (urls, d, s) => this.extractUrls(urls, d, s) } : {}),
     });
-    const slots: Array<SearchPage | undefined> = new Array(attempted.length).fill(undefined);
-    for (const [index, candidate] of attempted.entries()) {
-      const rawPage = tryExtractRawContent(candidate, signal);
-      if (rawPage) slots[index] = rawPage;
-    }
-    const missingIndices = attempted.flatMap((_, index) => (slots[index] === undefined ? [index] : []));
-    const failures = new Map<number, PageReadFailure>();
-    const cloudExtractableIndices = new Set<number>();
-    if (missingIndices.length > 0) {
-      const pageBudgetMs = Math.min(this.#fetcher.timeoutMs, SEARCH_BUDGET.supplementPageTimeoutMs, this.#timeoutMs);
-      const pageDeadline = Math.min(deadline, Date.now() + pageBudgetMs);
-      const settled = await Promise.allSettled(
-        missingIndices.map(index => this.#fetcher.fetchByDeadline(attempted[index]!.url, pageDeadline, signal)),
-      );
-      for (const [pos, result] of settled.entries()) {
-        const index = missingIndices[pos]!;
-        const candidate = attempted[index]!;
-        if (result.status === "fulfilled" && !isUnusableWebPage(result.value.title, result.value.text, result.value.url)) {
-          const excerpt = !signal?.aborted ? searchExcerpt(candidate) : undefined;
-          if (excerpt && isShortDisjointFromExcerpt(result.value, excerpt)) {
-            failures.set(index, { candidate: candidate.candidate, code: "no-readable-text" });
-            const fetchedTitle = result.value.title.trim().toLocaleLowerCase();
-            const candidateTitle = candidate.title?.trim().toLocaleLowerCase();
-            if (!candidateTitle || fetchedTitle !== candidateTitle) {
-              slots[index] = excerpt;
-            }
-            continue;
-          }
-          slots[index] = {
-            ...result.value,
-            ...(result.value.url !== candidate.url ? { requestedUrl: candidate.url } : {}),
-          };
-          continue;
-        }
-        const error = result.status === "rejected" ? asNetworkError(result.reason) : undefined;
-        if (error?.code === "denied" && error.cloudExtractable) {
-          cloudExtractableIndices.add(index);
-        }
-        const httpStatus = error?.httpStatus;
-        failures.set(index, {
-          candidate: candidate.candidate,
-          code: error?.code ?? "no-readable-text",
-          ...(httpStatus === undefined ? {} : { httpStatus }),
-        });
-        if (!signal?.aborted) {
-          const excerpt = searchExcerpt(candidate, error);
-          if (excerpt) slots[index] = excerpt;
-        }
-      }
-    }
-    await this.#applyExtractFallback(attempted, slots, failures, cloudExtractableIndices, deadline, signal);
-    const pages = slots.filter((page): page is SearchPage => page !== undefined);
-    const pageFailures = [...failures.values()];
-    const diagnostics = pageFailures.length ? { pageFailures } : {};
-    if (pages.length) return { status: "evidence", pages, ...diagnostics };
-    const first = pageFailures.find(failure => failure.code !== "no-readable-text");
-    if (first && first.code !== "no-readable-text") {
-      const { code, httpStatus } = first;
-      return {
-        status: "temporary-failure",
-        phase: "page",
-        reason: code,
-        ...(httpStatus === undefined ? {} : { httpStatus }),
-        ...diagnostics,
-      };
-    }
-    return { status: "no-evidence", ...diagnostics };
-  }
-
-  async #applyExtractFallback(
-    attempted: readonly AttemptedCandidate[],
-    slots: Array<SearchPage | undefined>,
-    failures: Map<number, PageReadFailure>,
-    cloudExtractableIndices: ReadonlySet<number>,
-    deadline: number,
-    signal?: AbortSignal,
-  ): Promise<void> {
-    if (!this.#extractFallback || !this.#apiKey || signal?.aborted || deadline - Date.now() <= 1500) {
-      return;
-    }
-    const eligibleIndices: number[] = [];
-    for (const [index, failure] of failures.entries()) {
-      if (isRecoverablePageFailure(failure) || cloudExtractableIndices.has(index)) {
-        eligibleIndices.push(index);
-      }
-    }
-    if (eligibleIndices.length === 0) return;
-    const extractDeadline = Math.min(deadline, Date.now() + 12_000);
-    const settled = await Promise.allSettled(
-      eligibleIndices.map(index => this.extractUrls([attempted[index]!.url], extractDeadline, signal)),
-    );
-    for (const [pos, result] of settled.entries()) {
-      if (result.status !== "fulfilled" || result.value.size === 0) continue;
-      const index = eligibleIndices[pos]!;
-      const candidate = attempted[index]!;
-      const normalized = normalizePublicHttpsUrl(candidate.url);
-      if (!normalized) continue;
-      const extracted = result.value.get(normalized) ?? result.value.values().next().value;
-      if (!extracted) continue;
-      slots[index] = {
-        ...extracted,
-        ...(extracted.url !== candidate.url ? { requestedUrl: candidate.url } : {}),
-      };
-      failures.delete(index);
-    }
   }
 }

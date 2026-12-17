@@ -189,6 +189,7 @@ export class PromptTurn {
     this.append({
       kind: 'control',
       turn: this.turn,
+      currentQuestion: this.input.question,
       execution: status,
       evidenceIds: evidence.map(item => promptHandle(this.turn, item.id)),
       historyIds: recalled.map(item => promptHandle(this.turn, item.id)),

@@ -9,6 +9,7 @@ import { groupScope, parseGroupScopes } from './agent/domain.ts';
 import { KnowledgeStore } from './knowledge/store.ts';
 import { Assistant } from './agent/assistant.ts';
 import { CommandCodeModel, OpenAIModel, configuredModelIdentity, DemoAgentModel, DemoModel } from './model/model.ts';
+import { FallbackAnswerModel, parseFallbackOpenAIConfig } from './model/fallback-model.ts';
 import type { AnswerModel, Supplement } from './agent/domain.ts';
 import { RuntimeLease } from './ops/runtime-lease.ts';
 import { importDocument, importLinks, importQa } from './knowledge/importer.ts';
@@ -20,10 +21,10 @@ import { modelAcceptance } from './model/model-acceptance.ts';
 import { runDreamCli } from './ops/dream-cli.ts';
 import { PublicSupplement } from './knowledge/supplement.ts';
 import { modelRequestSettings } from './model/model-settings.ts';
-import { TavilySearch } from './knowledge/public-web.ts';
+import { createConfiguredWebSearch } from './knowledge/public-web.ts';
 
 function configuredSupplement(): Supplement {
-  return new PublicSupplement(new TavilySearch({ apiKey: process.env.TAVILY_API_KEY, includeRawContent: true, extractFallback: true }));
+  return new PublicSupplement(createConfiguredWebSearch(process.env));
 }
 
 function configuredModel(signal?: AbortSignal): AnswerModel {
@@ -31,7 +32,9 @@ function configuredModel(signal?: AbortSignal): AnswerModel {
   if (identity.provider === 'openai') {
     const key = process.env.OPENAI_API_KEY;
     if (!key) throw new Error('OPENAI_API_KEY is not configured');
-    return new OpenAIModel({ apiKey: key, model: identity.model, baseUrl: process.env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1', ...modelRequestSettings(process.env), signal });
+    const primary = new OpenAIModel({ apiKey: key, model: identity.model, baseUrl: process.env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1', ...modelRequestSettings(process.env), signal });
+    const fallbackConfig = parseFallbackOpenAIConfig(process.env, signal);
+    return fallbackConfig ? new FallbackAnswerModel({ primary, fallback: new OpenAIModel(fallbackConfig) }) : primary;
   }
   const key = process.env.COMMANDCODE_API_KEY;
   if (!key) throw new Error('COMMANDCODE_API_KEY is not configured');
@@ -53,6 +56,19 @@ async function runImportCommand(store: KnowledgeStore, group: ReturnType<typeof 
   } else {
     console.log(JSON.stringify(command === 'import-qa' ? importQa(store, group, input, { visibility }) : importDocument(store, group, input, { visibility })));
   }
+}
+
+function doctorReport(): string {
+  const identity = configuredModelIdentity();
+  const searchProviders = createConfiguredWebSearch(process.env).providerIds();
+  const fallbackModel = process.env.QQBOT_FALLBACK_OPENAI_MODEL?.trim() || null;
+  const fallbackModelConfigured = Boolean(process.env.QQBOT_FALLBACK_OPENAI_API_KEY?.trim() && fallbackModel);
+  const modelConfigured = Boolean(identity.provider === 'openai' ? process.env.OPENAI_API_KEY : process.env.COMMANDCODE_API_KEY);
+  return JSON.stringify({
+    node: process.version, modelProvider: identity.provider, model: identity.model, modelConfigured,
+    fallbackModelConfigured, fallbackModel, searchConfigured: searchProviders.length > 0, searchProviders,
+    oneBotConfigured: Boolean(process.env.ONEBOT_WS_URL), note: 'Configuration presence is not live verification.',
+  });
 }
 
 let stoppedBySignal = false;
@@ -86,11 +102,7 @@ async function main(): Promise<void> {
   }
   if ((values['capture-dir'] || values['trace-endpoint']) && !['run', 'replay'].includes(command)) throw new Error('Tracing is supported only for run and replay');
   if (values.capture) throw new Error('--capture is only for trace-replay');
-  if (command === 'doctor') {
-    const identity = configuredModelIdentity();
-    console.log(JSON.stringify({ node: process.version, modelProvider: identity.provider, model: identity.model, modelConfigured: Boolean(identity.provider === 'openai' ? process.env.OPENAI_API_KEY : process.env.COMMANDCODE_API_KEY), searchConfigured: Boolean(process.env.TAVILY_API_KEY), oneBotConfigured: Boolean(process.env.ONEBOT_WS_URL), note: 'Configuration presence is not live verification.' }));
-    return;
-  }
+  if (command === 'doctor') { console.log(doctorReport()); return; }
   if (!['import', 'import-pdf', 'import-qa', 'import-links', 'import-notion', 'replay', 'run', 'model-check', 'diagnose'].includes(command)) throw new Error('Unknown command. Use --help');
   if (values.visibility !== undefined && !['import', 'import-pdf', 'import-qa', 'import-notion'].includes(command)) throw new Error('--visibility is supported only for import, import-pdf, import-qa, and import-notion');
   const visibility = values.visibility !== undefined ? parseSourceVisibility(values.visibility) : undefined;

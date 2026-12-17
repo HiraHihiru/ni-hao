@@ -196,14 +196,14 @@ test('readonly mode blocks all mutating endpoints with 403 READONLY', async t =>
     ['POST', '/api/ops/lifecycle', { action: 'start' }],
     ['POST', '/api/ops/backup', {}],
     ['PATCH', '/api/kb/sources/src1/status', { status: 'verified' }],
+    ['DELETE', '/api/kb/sources/src1', undefined],
     ['POST', '/api/kb/import', { format: 'markdown', key: 'k', title: 't', markdown: 'm' }],
     ['POST', '/api/dream/run', { demo: true }],
     ['POST', '/api/dream/items/item1/review', { action: 'approve' }],
   ] as const) {
     const res = await fetch(`${baseUrl}${path}`, {
       method,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+      ...(body !== undefined ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
     });
     assert.equal(res.status, 403, `Expected 403 for ${method} ${path}`);
     assert.equal(((await res.json()) as { code?: string }).code, 'READONLY');
@@ -432,6 +432,28 @@ test('kb endpoints support import (all 5 formats), list, read, status patch, and
   })).json() as { ok: boolean; data: { count: number } };
   assert.equal(privateSearch.ok, true);
   assert.equal(privateSearch.data.count, 1);
+
+  // Verified source cannot be deleted until marked rejected/draft
+  const activeDelete = await fetch(`${baseUrl}/api/kb/sources/${mdImport.data.sourceId}`, { method: 'DELETE' });
+  assert.equal(activeDelete.status, 409);
+  assert.equal(((await activeDelete.json()) as { code?: string }).code, 'SOURCE_ACTIVE');
+
+  const offlineRes = await fetch(`${baseUrl}/api/kb/sources/${mdImport.data.sourceId}/status`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: 'rejected' }),
+  });
+  assert.equal(offlineRes.status, 200);
+
+  const deleteRes = await fetch(`${baseUrl}/api/kb/sources/${mdImport.data.sourceId}`, { method: 'DELETE' });
+  assert.equal(deleteRes.status, 200);
+  const deleteBody = (await deleteRes.json()) as { ok: boolean; data: { deleted: boolean; deletedChunks: number } };
+  assert.equal(deleteBody.ok, true);
+  assert.equal(deleteBody.data.deleted, true);
+  assert.ok(deleteBody.data.deletedChunks >= 1);
+
+  assert.equal((await fetch(`${baseUrl}/api/kb/sources/${mdImport.data.sourceId}`)).status, 404);
+  assert.equal((await fetch(`${baseUrl}/api/kb/sources/${mdImport.data.sourceId}`, { method: 'DELETE' })).status, 404);
 });
 
 test('dream endpoints run demo dreaming, list queue, and approve/reject items', async t => {
@@ -826,6 +848,14 @@ test('import-manifest is non-destructive until settings are saved and preserves 
         probedModelName = input.model;
         return { reachable: true, latencyMs: 12, provider: 'openai', code: 'ok', message: 'ok' };
       },
+      probeSearch: async input => ({
+        ok: true,
+        provider: input.provider,
+        keyCount: input.apiKeys.length,
+        resultCount: 2,
+        latencyMs: 15,
+        message: 'ok',
+      }),
     },
   );
 
@@ -922,12 +952,39 @@ test('import-manifest is non-destructive until settings are saved and preserves 
     body: JSON.stringify({
       publicWebEnabled: true,
       tavilyKey: 'tvly-secret-12345',
+      tinyfishKey: 'tf-key-alpha-1111\ntf-key-beta-2222',
+      searchProviders: [
+        { id: 'tinyfish', enabled: true },
+        { id: 'tavily', enabled: true },
+      ],
       adminIds: ['10001'],
       channelClearance: 'public',
     }),
-  })).json() as { ok: boolean; data: { settings: { webAndAccess: { tavilyKeyHint: string } } } };
+  })).json() as {
+    ok: boolean;
+    data: {
+      settings: {
+        webAndAccess: {
+          tavilyKeyHint: string;
+          tavilyKeyCount: number;
+          hasTinyfishKey: boolean;
+          tinyfishKeyHint: string;
+          tinyfishKeyCount: number;
+          searchProviders: Array<{ id: string; enabled: boolean }>;
+        };
+      };
+    };
+  };
   assert.equal(savedAccess.ok, true);
   assert.equal(savedAccess.data.settings.webAndAccess.tavilyKeyHint, 'tvl****2345');
+  assert.equal(savedAccess.data.settings.webAndAccess.tavilyKeyCount, 1);
+  assert.equal(savedAccess.data.settings.webAndAccess.hasTinyfishKey, true);
+  assert.equal(savedAccess.data.settings.webAndAccess.tinyfishKeyCount, 2);
+  assert.equal(savedAccess.data.settings.webAndAccess.tinyfishKeyHint, 'tf-****1111 (+1)');
+  assert.deepEqual(savedAccess.data.settings.webAndAccess.searchProviders, [
+    { id: 'tinyfish', enabled: true },
+    { id: 'tavily', enabled: true },
+  ]);
 
   const parseManagedEnv = (ps1: string): Record<string, string> => {
     const env: Record<string, string> = {};
@@ -937,10 +994,63 @@ test('import-manifest is non-destructive until settings are saved and preserves 
     }
     return env;
   };
-  const accessAllowed = parseAccessConfig(parseManagedEnv(readFileSync(join(existingWs, 'managed-settings.ps1'), 'utf8')));
+  const ps1Allowed = readFileSync(join(existingWs, 'managed-settings.ps1'), 'utf8');
+  const envAllowed = parseManagedEnv(ps1Allowed);
+  assert.equal(envAllowed.QQBOT_WEB_SEARCH_PROVIDERS, 'tinyfish,tavily');
+  assert.match(ps1Allowed, /tinyfish-api-key\.dpapi/u);
+  const accessAllowed = parseAccessConfig(envAllowed);
   assert.equal(accessAllowed.publicWeb, 'allowed');
   assert.equal(accessAllowed.channelClearance, 'public');
   assert.equal(accessAllowed.adminIds?.has('10001'), true);
+
+  const savedAccessCleared = await (await fetch(`${baseUrl}/api/settings/access`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      publicWebEnabled: true,
+      clearTinyfishKey: true,
+      searchProviders: [
+        { id: 'tavily', enabled: true },
+        { id: 'tinyfish', enabled: false },
+      ],
+      adminIds: ['10001'],
+      channelClearance: 'public',
+    }),
+  })).json() as {
+    ok: boolean;
+    data: { settings: { webAndAccess: { hasTinyfishKey: boolean; tinyfishKeyCount: number } } };
+  };
+  assert.equal(savedAccessCleared.ok, true);
+  assert.equal(savedAccessCleared.data.settings.webAndAccess.hasTinyfishKey, false);
+  assert.equal(savedAccessCleared.data.settings.webAndAccess.tinyfishKeyCount, 0);
+  const envCleared = parseManagedEnv(readFileSync(join(existingWs, 'managed-settings.ps1'), 'utf8'));
+  assert.equal(envCleared.QQBOT_WEB_SEARCH_PROVIDERS, 'tavily');
+
+  const testSearchMissing = await (await fetch(`${baseUrl}/api/settings/test-search`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'tinyfish' }),
+  })).json() as { ok: boolean; code?: string };
+  assert.equal(testSearchMissing.ok, false);
+  assert.equal(testSearchMissing.code, 'VALIDATION_ERROR');
+
+  const testSearchWithKey = await (await fetch(`${baseUrl}/api/settings/test-search`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'tinyfish', apiKey: 'tf-inline-1\ntf-inline-2' }),
+  })).json() as { ok: boolean; data: { ok: boolean; provider: string; keyCount: number; resultCount: number } };
+  assert.equal(testSearchWithKey.ok, true);
+  assert.equal(testSearchWithKey.data.provider, 'tinyfish');
+  assert.equal(testSearchWithKey.data.keyCount, 2);
+
+  const testSearchSaved = await (await fetch(`${baseUrl}/api/settings/test-search`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'tavily' }),
+  })).json() as { ok: boolean; data: { ok: boolean; provider: string; keyCount: number } };
+  assert.equal(testSearchSaved.ok, true);
+  assert.equal(testSearchSaved.data.provider, 'tavily');
+  assert.equal(testSearchSaved.data.keyCount, 1);
 
   const savedAccessDisabled = await (await fetch(`${baseUrl}/api/settings/access`, {
     method: 'PUT',
@@ -1198,6 +1308,57 @@ test('dream DPAPI key resolution, scheduled auto-run, cursor reset, Phoenix sett
   assert.equal(tokenlessStatus.data.state, 'online');
   assert.equal(tokenlessStatus.data.online, true);
   assert.equal(sawAuthHeader, false);
+
+  // 1. Save fallbackProfileId alongside activeProfileId and verify managed-settings.ps1 export
+  const withFallback = await fetch(`${baseUrl}/api/settings/models`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      activeProfileId: 'main',
+      fallbackProfileId: 'dream-off',
+      dreamProfileId: 'dream-off',
+      profiles: [
+        { id: 'main', label: 'Main Model', baseUrl: 'https://api.openai.com/v1', model: 'gpt-6-luna' },
+        { id: 'dream-off', label: 'Night Dream', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+      ],
+    }),
+  });
+  assert.equal(withFallback.status, 200);
+  const ps1WithFallback = readFileSync(join(workspaceDir, 'managed-settings.ps1'), 'utf8');
+  assert.match(ps1WithFallback, /QQBOT_FALLBACK_OPENAI_BASE_URL = 'https:\/\/api\.deepseek\.com\/v1'/);
+  assert.match(ps1WithFallback, /QQBOT_FALLBACK_OPENAI_MODEL = 'deepseek-chat'/);
+
+  // 2. Rejects fallbackProfileId === activeProfileId or unknown profile
+  const sameFallback = await fetch(`${baseUrl}/api/settings/models`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      activeProfileId: 'main',
+      fallbackProfileId: 'main',
+      profiles: [
+        { id: 'main', label: 'Main Model', baseUrl: 'https://api.openai.com/v1', model: 'gpt-6-luna' },
+        { id: 'dream-off', label: 'Night Dream', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+      ],
+    }),
+  });
+  assert.equal(sameFallback.status, 400);
+
+  // 3. Clearing fallbackProfileId removes QQBOT_FALLBACK env vars from managed-settings.ps1
+  const withoutFallback = await fetch(`${baseUrl}/api/settings/models`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      activeProfileId: 'main',
+      dreamProfileId: 'dream-off',
+      profiles: [
+        { id: 'main', label: 'Main Model', baseUrl: 'https://api.openai.com/v1', model: 'gpt-6-luna' },
+        { id: 'dream-off', label: 'Night Dream', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+      ],
+    }),
+  });
+  assert.equal(withoutFallback.status, 200);
+  const ps1Cleared = readFileSync(join(workspaceDir, 'managed-settings.ps1'), 'utf8');
+  assert.match(ps1Cleared, /Remove-Item Env:\\QQBOT_FALLBACK_OPENAI_API_KEY/);
 
   // Configure dedicated Dream profile and verify DPAPI selection
   const saveModelsRes = await fetch(`${baseUrl}/api/settings/models`, {

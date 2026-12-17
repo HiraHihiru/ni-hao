@@ -15,18 +15,34 @@ export class PublicWebError extends Error {
   readonly code: PublicWebErrorCode;
   readonly httpStatus?: number;
   readonly cloudExtractable?: boolean;
+  readonly retryAfterMs?: number;
   constructor(
     code: PublicWebErrorCode,
     message: string,
     httpStatus?: number,
-    options?: Readonly<{ cloudExtractable?: boolean }>,
+    options?: Readonly<{ cloudExtractable?: boolean; retryAfterMs?: number }>,
   ) {
     super(message);
     this.code = code;
     this.httpStatus = httpStatus;
     if (options?.cloudExtractable === true) this.cloudExtractable = true;
+    if (options?.retryAfterMs !== undefined) this.retryAfterMs = options.retryAfterMs;
     this.name = "PublicWebError";
   }
+}
+
+export function parseRetryAfterMs(headerValue: string | undefined, nowMs = Date.now()): number | undefined {
+  const value = headerValue?.trim();
+  if (!value) return undefined;
+  let ms: number;
+  if (/^\d+$/u.test(value)) ms = Number(value) * 1000;
+  else {
+    const at = Date.parse(value);
+    if (!Number.isFinite(at)) return undefined;
+    ms = at - nowMs;
+  }
+  if (!Number.isFinite(ms) || ms <= 0) return undefined;
+  return Math.min(3_600_000, Math.max(1_000, Math.trunc(ms)));
 }
 
 const CHARSET_MAP = new Map<string, string>([

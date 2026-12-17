@@ -52,6 +52,9 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
   const [modelInfo, setModelInfo] = React.useState<DreamModelInfoView | null>(null);
   const [resettingCursor, setResettingCursor] = React.useState(false);
   const [runningDream, setRunningDream] = React.useState(false);
+  const [runError, setRunError] = React.useState<string | null>(null);
+  const [elapsedSec, setElapsedSec] = React.useState(0);
+  const runAbortRef = React.useRef<AbortController | null>(null);
   const [runOutput, setRunOutput] = React.useState<Record<string, unknown> | null>(null);
   const [reports, setReports] = React.useState<DreamReportItem[]>([]);
   const [loadingReports, setLoadingReports] = React.useState(false);
@@ -147,6 +150,23 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
     void loadSchedule();
   }, [loadSchedule, refreshTick]);
 
+  React.useEffect(() => {
+    if (!runningDream) return;
+    setElapsedSec(0);
+    const timer = window.setInterval(() => {
+      setElapsedSec((prev) => prev + 1);
+    }, 1000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [runningDream]);
+
+  React.useEffect(() => {
+    return () => {
+      runAbortRef.current?.abort();
+    };
+  }, []);
+
   const handleReview = async (
     itemId: string,
     action: "approve" | "reject",
@@ -176,17 +196,24 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
 
   const handleDreamRun = async (e: React.FormEvent) => {
     e.preventDefault();
+    setRunError(null);
     setRunningDream(true);
+    const clampedSinceHours = Math.max(1, Math.min(720, Math.trunc(Number(sinceHours) || 24)));
+    const controller = new AbortController();
+    runAbortRef.current = controller;
     try {
-      const res = await api.dream.run({
-        group,
-        mode: runMode,
-        sinceHours: Number(sinceHours) || 24,
-        dryRun,
-        demo,
-        includeReport,
-        useCursor,
-      });
+      const res = await api.dream.run(
+        {
+          group,
+          mode: runMode,
+          sinceHours: clampedSinceHours,
+          dryRun,
+          demo,
+          includeReport,
+          useCursor,
+        },
+        { signal: controller.signal }
+      );
       setRunOutput(res);
       if (typeof res.reportMarkdown === "string" && res.reportMarkdown.trim().length > 0) {
         setLivePreview({
@@ -214,12 +241,25 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
       });
       await Promise.all([loadQueue(), loadReports()]);
     } catch (err) {
-      pushToast({
-        tone: "error",
-        title: "Dream run failed",
-        detail: err instanceof Error ? err.message : "Unknown error",
-      });
+      if (
+        (err instanceof DOMException && err.name === "AbortError") ||
+        (err instanceof Error && err.name === "AbortError")
+      ) {
+        pushToast({
+          tone: "info",
+          title: "已取消本次 Dream 运行",
+        });
+      } else {
+        const msg = err instanceof Error ? err.message : "Unknown error";
+        setRunError(msg);
+        pushToast({
+          tone: "error",
+          title: "Dream run failed",
+          detail: msg,
+        });
+      }
     } finally {
+      runAbortRef.current = null;
       setRunningDream(false);
     }
   };
@@ -441,7 +481,7 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
                   disabled={readonly}
                   className="accent-violet-400"
                 />
-                dryRun
+                dryRun (仅预览不入库)
               </label>
               <label className="flex cursor-pointer items-center gap-2">
                 <input
@@ -475,14 +515,56 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
               </label>
             </div>
 
-            <TactileButton type="submit" variant="violet" disabled={readonly || runningDream}>
-              <Play className="h-3.5 w-3.5" />
-              {runningDream ? "Synthesizing..." : "Run Dream Cycle"}
-            </TactileButton>
+            <div className="flex flex-wrap items-center gap-2">
+              <TactileButton type="submit" variant="violet" disabled={readonly || runningDream}>
+                <Play className="h-3.5 w-3.5" />
+                {runningDream ? `Synthesizing... (${elapsedSec}s)` : "Run Dream Cycle"}
+              </TactileButton>
+              <TactileButton
+                type="button"
+                variant="outline"
+                disabled={!runningDream}
+                onClick={() => runAbortRef.current?.abort()}
+              >
+                取消
+              </TactileButton>
+            </div>
+
+            {runError !== null ? (
+              <div className="space-y-2 rounded border border-rose-500/40 bg-rose-500/10 p-3 font-mono text-xs text-rose-200">
+                <div className="break-all">{runError}</div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <TactileButton
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(runError);
+                        pushToast({ tone: "info", title: "已复制错误信息" });
+                      } catch {
+                        pushToast({ tone: "error", title: "复制失败" });
+                      }
+                    }}
+                  >
+                    复制错误
+                  </TactileButton>
+                  <TactileButton
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setRunError(null)}
+                  >
+                    关闭
+                  </TactileButton>
+                </div>
+              </div>
+            ) : null}
 
             {runOutput
               ? (() => {
                   const { reportMarkdown: _omittedReport, ...sanitizedRunOutput } = runOutput;
+                  const isDryRun = runOutput.dryRun === true;
                   const messagesRead = runOutput.messagesRead;
                   const gapsHandled = runOutput.gapsTriaged ?? runOutput.gapsRead;
                   const createdCount = Array.isArray(runOutput.createdItems)
@@ -495,20 +577,35 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
                             0
                           )
                         : undefined;
+                  const previewCount = Array.isArray(runOutput.previewItems)
+                    ? runOutput.previewItems.length
+                    : 0;
                   const remaining = runOutput.remainingMessages;
                   const modelLabel = runOutput.modelName ?? runOutput.modelMode;
                   return (
                     <div className="space-y-2 rounded border border-violet-400/20 bg-[#07090f] p-3">
                       <div className="flex flex-wrap items-center gap-2">
+                        {isDryRun ? <Badge variant="amber">试运行 · 未写入队列</Badge> : null}
                         <Badge variant="cyan">
                           消息读取: {typeof messagesRead === "number" ? messagesRead : "—"}
                         </Badge>
-                        <Badge variant="amber">
-                          盲区处理: {typeof gapsHandled === "number" ? gapsHandled : "—"}
-                        </Badge>
-                        <Badge variant="emerald">
-                          新增提案: {typeof createdCount === "number" ? createdCount : "—"}
-                        </Badge>
+                        {isDryRun ? (
+                          <>
+                            <Badge variant="amber">
+                              盲区扫描: {typeof runOutput.gapsRead === "number" ? runOutput.gapsRead : "—"}
+                            </Badge>
+                            <Badge variant="emerald">预览提案: {previewCount}</Badge>
+                          </>
+                        ) : (
+                          <>
+                            <Badge variant="amber">
+                              盲区处理: {typeof gapsHandled === "number" ? gapsHandled : "—"}
+                            </Badge>
+                            <Badge variant="emerald">
+                              新增提案: {typeof createdCount === "number" ? createdCount : "—"}
+                            </Badge>
+                          </>
+                        )}
                         <Badge variant="violet">
                           剩余未读: {typeof remaining === "number" ? remaining : "—"}
                         </Badge>
@@ -516,6 +613,11 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
                           <Badge variant="neutral">模型: {modelLabel}</Badge>
                         ) : null}
                       </div>
+                      {isDryRun ? (
+                        <div className="font-mono text-[11px] text-amber-200/90">
+                          当前为 dryRun 预览模式，不会写入待审队列或保存日报；取消勾选 dryRun 后再次运行即可正式入库。
+                        </div>
+                      ) : null}
                       <details className="group">
                         <summary className="cursor-pointer select-none font-mono text-[11px] text-slate-400 hover:text-cyan-300">
                           查看原始运行 JSON

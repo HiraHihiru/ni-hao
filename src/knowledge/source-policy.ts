@@ -86,3 +86,39 @@ export function updateSourceStatusRecord(
     origin: typeof row.origin === 'string' ? row.origin : null,
   };
 }
+
+export type DeleteSourceResult =
+  | { readonly deleted: true; readonly title: string; readonly deletedChunks: number }
+  | { readonly deleted: false; readonly reason: 'not-found' | 'active-source'; readonly status?: SourceStatus };
+
+function tableExists(db: DatabaseSync, name: string): boolean {
+  return db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name) !== undefined;
+}
+
+export function deleteSourceRecord(db: DatabaseSync, group: GroupScope, sourceId: string): DeleteSourceResult {
+  const row = db.prepare('SELECT id,title,status FROM sources WHERE id=? AND scope=?').get(sourceId, group);
+  if (!row) return { deleted: false, reason: 'not-found' };
+  const status: SourceStatus = row.status === 'draft' || row.status === 'rejected' ? row.status : 'verified';
+  if (status === 'verified') return { deleted: false, reason: 'active-source', status };
+  const run = (): number => {
+    if (tableExists(db, 'chunks_fts')) {
+      db.prepare('DELETE FROM chunks_fts WHERE rowid IN (SELECT rowid FROM chunks WHERE source_id=?)').run(sourceId);
+    }
+    if (tableExists(db, 'chunk_tags')) {
+      db.prepare('DELETE FROM chunk_tags WHERE chunk_id IN (SELECT id FROM chunks WHERE source_id=?)').run(sourceId);
+    }
+    const deletedChunks = Number(db.prepare('DELETE FROM chunks WHERE source_id=?').run(sourceId).changes);
+    db.prepare('DELETE FROM sources WHERE id=? AND scope=?').run(sourceId, group);
+    return deletedChunks;
+  };
+  if (db.isTransaction) return { deleted: true, title: String(row.title), deletedChunks: run() };
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const deletedChunks = run();
+    db.exec('COMMIT');
+    return { deleted: true, title: String(row.title), deletedChunks };
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    throw error;
+  }
+}

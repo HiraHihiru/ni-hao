@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { groupScope, parseGroupScopes, type GroupScope } from '../agent/domain.ts';
 import { KnowledgeStore } from '../knowledge/store.ts';
+import { parseApiKeyList, PUBLIC_SEARCH_PROVIDER_IDS, type PublicSearchProviderId } from '../knowledge/public-web.ts';
 import { DEFAULT_MODEL_TIMEOUT_MS } from '../model/model-settings.ts';
 import { deleteEncryptedSecret, isValidSecretId, maskSecretHint, readEncryptedSecret, writeEncryptedSecret, type SecretCipher } from './secret-store.ts';
 import {
@@ -38,15 +39,19 @@ export interface ManagedOneBotConfig {
   readonly primaryGroup: GroupScope; readonly groupAliases?: Readonly<Record<string, GroupScope>>;
   readonly wsUrl: string; readonly hasToken: boolean; readonly tokenHint: string; readonly webuiUrl?: string;
 }
+export type ManagedSearchProviderConfig = Readonly<{ id: PublicSearchProviderId; enabled: boolean }>;
 export interface ManagedWebAndAccessConfig {
   readonly publicWebEnabled: boolean; readonly hasTavilyKey: boolean; readonly tavilyKeyHint: string;
+  readonly hasTinyfishKey?: boolean; readonly tinyfishKeyHint?: string;
+  readonly tavilyKeyCount?: number; readonly tinyfishKeyCount?: number;
+  readonly searchProviders?: readonly ManagedSearchProviderConfig[];
   readonly adminIds: readonly string[]; readonly channelClearance: 'public' | 'private';
 }
 export interface ManagedAdminConfigFile {
   readonly schemaVersion: 1; readonly workspaceDir: string; readonly manifestPath: string;
   readonly deploymentId: string; readonly managedConfigActive: boolean; readonly previousConfigPath?: string;
   readonly directories: ManagedDirectories;
-  readonly models: { readonly activeProfileId: string; readonly dreamProfileId?: string; readonly profiles: readonly ModelProfileConfig[] };
+  readonly models: { readonly activeProfileId: string; readonly fallbackProfileId?: string; readonly dreamProfileId?: string; readonly profiles: readonly ModelProfileConfig[] };
   readonly onebot: ManagedOneBotConfig;
   readonly webAndAccess: ManagedWebAndAccessConfig;
   readonly tracing?: ManagedTracingConfig;
@@ -148,6 +153,34 @@ function writeAdminState(stateFilePath: string, state: AdminStateFile): void {
   writeJsonFile(stateFilePath, state);
 }
 
+export function normalizeSearchProviders(raw?: readonly ManagedSearchProviderConfig[]): readonly ManagedSearchProviderConfig[] {
+  const out: ManagedSearchProviderConfig[] = [];
+  for (const item of raw ?? []) {
+    if (PUBLIC_SEARCH_PROVIDER_IDS.includes(item.id) && !out.some(p => p.id === item.id)) out.push({ id: item.id, enabled: item.enabled });
+  }
+  for (const id of PUBLIC_SEARCH_PROVIDER_IDS) {
+    if (!out.some(p => p.id === id)) out.push({ id, enabled: true });
+  }
+  return out;
+}
+
+export function maskSecretListHint(keys: readonly string[]): string {
+  if (keys.length === 0) return '';
+  const first = maskSecretHint(keys[0]!);
+  return keys.length === 1 ? first : `${first} (+${keys.length - 1})`;
+}
+
+function hydrateWebAndAccess(raw: ManagedWebAndAccessConfig): ManagedWebAndAccessConfig {
+  return {
+    ...raw,
+    hasTinyfishKey: raw.hasTinyfishKey ?? false,
+    tinyfishKeyHint: raw.tinyfishKeyHint ?? '',
+    tavilyKeyCount: raw.tavilyKeyCount ?? (raw.hasTavilyKey ? 1 : 0),
+    tinyfishKeyCount: raw.tinyfishKeyCount ?? 0,
+    searchProviders: normalizeSearchProviders(raw.searchProviders),
+  };
+}
+
 export function readAdminConfig(workspaceDir: string): ManagedAdminConfigFile | undefined {
   const target = join(workspaceDir, 'admin-config.json');
   if (!existsSync(target)) return undefined;
@@ -156,6 +189,7 @@ export function readAdminConfig(workspaceDir: string): ManagedAdminConfigFile | 
     ...raw,
     tracing: raw.tracing ?? defaultTracingConfig(),
     dreamSchedule: raw.dreamSchedule ?? defaultDreamSchedule(),
+    webAndAccess: hydrateWebAndAccess(raw.webAndAccess),
   };
 }
 
@@ -263,7 +297,7 @@ export async function persistManagedConfig(
 export interface InitializeWorkspaceInput {
   readonly workspaceDir?: string; readonly deploymentId?: string; readonly model: ModelProfileInput;
   readonly onebot?: { readonly enabled: boolean; readonly selfId?: string; readonly groups?: readonly string[]; readonly primaryGroup?: string; readonly groupAliases?: Readonly<Record<string, string>>; readonly wsUrl?: string; readonly token?: string; readonly webuiUrl?: string };
-  readonly webAndAccess?: { readonly publicWebEnabled?: boolean; readonly tavilyKey?: string; readonly adminIds?: readonly string[]; readonly channelClearance?: 'public' | 'private' };
+  readonly webAndAccess?: { readonly publicWebEnabled?: boolean; readonly tavilyKey?: string; readonly tinyfishKey?: string; readonly searchProviders?: readonly ManagedSearchProviderConfig[]; readonly adminIds?: readonly string[]; readonly channelClearance?: 'public' | 'private' };
 }
 
 export async function initializeWorkspace(input: InitializeWorkspaceInput, deps: WorkspaceDeps) {
@@ -286,8 +320,10 @@ export async function initializeWorkspace(input: InitializeWorkspaceInput, deps:
   const wsUrl = obEnabled && input.onebot?.wsUrl ? assertUrl(input.onebot.wsUrl, 'wsUrl', ['ws:', 'wss:']) : '';
   const obTok = obEnabled ? input.onebot?.token?.trim() : undefined;
   if (obTok) await writeEncryptedSecret(workspaceDir, 'onebot-token', obTok, deps.cipher);
-  const tavilyKey = input.webAndAccess?.tavilyKey?.trim();
-  if (tavilyKey) await writeEncryptedSecret(workspaceDir, 'tavily-api-key', tavilyKey, deps.cipher);
+  const tavilyKeys = parseApiKeyList(input.webAndAccess?.tavilyKey);
+  const tinyfishKeys = parseApiKeyList(input.webAndAccess?.tinyfishKey);
+  if (tavilyKeys.length > 0) await writeEncryptedSecret(workspaceDir, 'tavily-api-key', tavilyKeys.join('\n'), deps.cipher);
+  if (tinyfishKeys.length > 0) await writeEncryptedSecret(workspaceDir, 'tinyfish-api-key', tinyfishKeys.join('\n'), deps.cipher);
   const config: ManagedAdminConfigFile = {
     schemaVersion: 1, workspaceDir, manifestPath: join(workspaceDir, 'deployment.json'), deploymentId, managedConfigActive: true, directories: dirs,
     models: { activeProfileId: profile.id, profiles: [profile] },
@@ -298,7 +334,10 @@ export async function initializeWorkspace(input: InitializeWorkspaceInput, deps:
       ...(input.onebot?.webuiUrl?.trim() ? { webuiUrl: assertUrl(input.onebot.webuiUrl, 'webuiUrl', ['http:', 'https:']) } : {}),
     },
     webAndAccess: {
-      publicWebEnabled: input.webAndAccess?.publicWebEnabled ?? false, hasTavilyKey: Boolean(tavilyKey), tavilyKeyHint: tavilyKey ? maskSecretHint(tavilyKey) : '',
+      publicWebEnabled: input.webAndAccess?.publicWebEnabled ?? false,
+      hasTavilyKey: tavilyKeys.length > 0, tavilyKeyHint: maskSecretListHint(tavilyKeys), tavilyKeyCount: tavilyKeys.length,
+      hasTinyfishKey: tinyfishKeys.length > 0, tinyfishKeyHint: maskSecretListHint(tinyfishKeys), tinyfishKeyCount: tinyfishKeys.length,
+      searchProviders: normalizeSearchProviders(input.webAndAccess?.searchProviders),
       adminIds: (input.webAndAccess?.adminIds ?? []).map(s => s.trim()).filter(Boolean), channelClearance: input.webAndAccess?.channelClearance ?? 'private',
     },
     tracing: defaultTracingConfig(),
@@ -342,7 +381,7 @@ export async function importExistingManifest(rawManifestPath: string, deps: Work
       wsUrl: existing?.onebot.wsUrl ?? '', hasToken: existing?.onebot.hasToken ?? false, tokenHint: existing?.onebot.tokenHint ?? '',
       ...(existing?.onebot.webuiUrl ? { webuiUrl: existing.onebot.webuiUrl } : {}),
     },
-    webAndAccess: existing?.webAndAccess ?? { publicWebEnabled: false, hasTavilyKey: false, tavilyKeyHint: '', adminIds: [], channelClearance: 'private' },
+    webAndAccess: hydrateWebAndAccess(existing?.webAndAccess ?? { publicWebEnabled: false, hasTavilyKey: false, tavilyKeyHint: '', adminIds: [], channelClearance: 'private' }),
     tracing: existing?.tracing ?? defaultTracingConfig(),
     dreamSchedule: existing?.dreamSchedule ?? defaultDreamSchedule(),
   };

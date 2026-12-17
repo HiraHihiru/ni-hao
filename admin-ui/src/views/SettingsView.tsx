@@ -32,6 +32,9 @@ import type {
   ModelToolMode,
   ModelVendor,
   OneBotProbeResult,
+  ManagedSearchProviderItem,
+  SearchProviderId,
+  TestSearchResult,
   ReasoningEffort,
 } from "@/types/api";
 import { api } from "@/lib/api";
@@ -89,6 +92,48 @@ interface EditableModelProfile {
   maxOutputTokens: string;
   vision: boolean;
   timeoutMs: string;
+}
+
+interface SearchProviderMeta {
+  name: string;
+  capability: string;
+  keyLabel: string;
+  placeholder: string;
+}
+
+const SEARCH_PROVIDER_META: Record<SearchProviderId, SearchProviderMeta> = {
+  tavily: {
+    name: "Tavily Search",
+    capability: "Tavily: Search + /extract 抓取兜底",
+    keyLabel: "Tavily API Key（每行一个，支持多 Key 轮换）",
+    placeholder: "tvly-...",
+  },
+  tinyfish: {
+    name: "TinyFish Search",
+    capability: "TinyFish: TinySearch + TinyFetch 抓取兜底",
+    keyLabel: "TinyFish API Key（每行一个，支持多 Key 轮换）",
+    placeholder: "sk-tinyfish-...",
+  },
+};
+
+const DEFAULT_SEARCH_PROVIDERS: ManagedSearchProviderItem[] = [
+  { id: "tavily", enabled: true },
+  { id: "tinyfish", enabled: true },
+];
+
+function normalizeSearchProviders(
+  raw: ManagedSearchProviderItem[] | undefined
+): ManagedSearchProviderItem[] {
+  const result: ManagedSearchProviderItem[] = [];
+  for (const item of raw ?? []) {
+    if ((item.id === "tavily" || item.id === "tinyfish") && !result.some((r) => r.id === item.id)) {
+      result.push({ id: item.id, enabled: item.enabled !== false });
+    }
+  }
+  for (const def of DEFAULT_SEARCH_PROVIDERS) {
+    if (!result.some((r) => r.id === def.id)) result.push({ ...def });
+  }
+  return result;
 }
 
 function getLoopbackOrigin(raw: string): string | null {
@@ -157,6 +202,7 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
   const [profiles, setProfiles] = React.useState<EditableModelProfile[]>([]);
   const [selectedProfileId, setSelectedProfileId] = React.useState<string>("");
   const [activeProfileId, setActiveProfileId] = React.useState<string>("");
+  const [fallbackProfileId, setFallbackProfileId] = React.useState<string>("");
   const [dreamProfileId, setDreamProfileId] = React.useState<string>("");
   const [showAdvancedModel, setShowAdvancedModel] = React.useState(false);
   const [testingModel, setTestingModel] = React.useState(false);
@@ -182,6 +228,20 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
   const [tavilyMasked, setTavilyMasked] = React.useState<string | null>(null);
   const [tavilyDraft, setTavilyDraft] = React.useState("");
   const [clearTavily, setClearTavily] = React.useState(false);
+  const [searchProviders, setSearchProviders] = React.useState<ManagedSearchProviderItem[]>(
+    DEFAULT_SEARCH_PROVIDERS
+  );
+  const [tavilyKeyCount, setTavilyKeyCount] = React.useState(0);
+  const [tinyfishConfigured, setTinyfishConfigured] = React.useState(false);
+  const [tinyfishMasked, setTinyfishMasked] = React.useState<string | null>(null);
+  const [tinyfishKeyCount, setTinyfishKeyCount] = React.useState(0);
+  const [tinyfishDraft, setTinyfishDraft] = React.useState("");
+  const [clearTinyfish, setClearTinyfish] = React.useState(false);
+  const [testingSearchProvider, setTestingSearchProvider] =
+    React.useState<SearchProviderId | null>(null);
+  const [searchProbeResults, setSearchProbeResults] = React.useState<
+    Partial<Record<SearchProviderId, TestSearchResult>>
+  >({});
   const [adminQqCsv, setAdminQqCsv] = React.useState("");
   const [defaultVisibility, setDefaultVisibility] = React.useState<"private" | "public">("private");
 
@@ -202,11 +262,18 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
     const validActiveId = editable.some((p) => p.id === data.models.activeProfileId)
       ? data.models.activeProfileId
       : editable[0]?.id || "";
+    const validFallbackId =
+      data.models.fallbackProfileId &&
+      data.models.fallbackProfileId !== validActiveId &&
+      editable.some((p) => p.id === data.models.fallbackProfileId)
+        ? data.models.fallbackProfileId
+        : "";
     const validDreamId =
       data.models.dreamProfileId && editable.some((p) => p.id === data.models.dreamProfileId)
         ? data.models.dreamProfileId
         : "";
     setActiveProfileId(validActiveId);
+    setFallbackProfileId(validFallbackId);
     setDreamProfileId(validDreamId);
     setSelectedProfileId((prev) =>
       editable.some((p) => p.id === prev) ? prev : validActiveId
@@ -228,7 +295,17 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
     setTavilyMasked(data.webAndAccess.tavilyKeyHint || null);
     setTavilyDraft("");
     setClearTavily(false);
-    setAdminQqCsv((data.webAndAccess.adminIds ?? []).join(", "));
+    setSearchProviders(normalizeSearchProviders(data.webAndAccess.searchProviders));
+    setTavilyKeyCount(
+      data.webAndAccess.tavilyKeyCount ?? (data.webAndAccess.hasTavilyKey ? 1 : 0)
+    );
+    setTinyfishConfigured(data.webAndAccess.hasTinyfishKey ?? false);
+    setTinyfishMasked(data.webAndAccess.tinyfishKeyHint || null);
+    setTinyfishKeyCount(
+      data.webAndAccess.tinyfishKeyCount ?? (data.webAndAccess.hasTinyfishKey ? 1 : 0)
+    );
+    setTinyfishDraft("");
+    setClearTinyfish(false);((data.webAndAccess.adminIds ?? []).join(", "));
     setDefaultVisibility(data.webAndAccess.channelClearance ?? "private");
 
     setBackupDir(data.directories.backupDir ?? "");
@@ -323,7 +400,14 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
       setSelectedProfileId(remaining[0]?.id ?? "");
     }
     if (activeProfileId === id) {
-      setActiveProfileId(remaining[0]?.id ?? "");
+      const nextActive = remaining[0]?.id ?? "";
+      setActiveProfileId(nextActive);
+      if (fallbackProfileId === nextActive) {
+        setFallbackProfileId("");
+      }
+    }
+    if (fallbackProfileId === id) {
+      setFallbackProfileId("");
     }
     if (dreamProfileId === id) {
       setDreamProfileId("");
@@ -403,10 +487,17 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
       const resolvedActiveId = profiles.some((p) => p.id === activeProfileId)
         ? activeProfileId
         : profiles[0]?.id || "";
+      const resolvedFallbackId =
+        fallbackProfileId &&
+        fallbackProfileId !== resolvedActiveId &&
+        profiles.some((p) => p.id === fallbackProfileId)
+          ? fallbackProfileId
+          : "";
       const resolvedDreamId =
         dreamProfileId && profiles.some((p) => p.id === dreamProfileId) ? dreamProfileId : "";
       const updated = await api.settings.updateModels({
         activeProfileId: resolvedActiveId,
+        ...(resolvedFallbackId ? { fallbackProfileId: resolvedFallbackId } : {}),
         ...(resolvedDreamId ? { dreamProfileId: resolvedDreamId } : {}),
         profiles: profiles.map(toProfileInput),
       });
@@ -427,6 +518,50 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleTestSearch = async (provider: SearchProviderId) => {
+    const draft = (provider === "tavily" ? tavilyDraft : tinyfishDraft).trim();
+    setTestingSearchProvider(provider);
+    setSearchProbeResults((prev) => {
+      const next = { ...prev };
+      delete next[provider];
+      return next;
+    });
+    try {
+      const res = await api.settings.testSearch({
+        provider,
+        ...(draft ? { apiKey: draft } : {}),
+      });
+      setSearchProbeResults((prev) => ({ ...prev, [provider]: res }));
+    } catch (err) {
+      setSearchProbeResults((prev) => ({
+        ...prev,
+        [provider]: {
+          ok: false,
+          provider,
+          keyCount: 0,
+          latencyMs: 0,
+          message: err instanceof Error ? err.message : "搜索源连通性测试失败",
+        },
+      }));
+    } finally {
+      setTestingSearchProvider(null);
+    }
+  };
+
+  const moveSearchProvider = (index: number, delta: -1 | 1) => {
+    setSearchProviders((prev) => {
+      const target = index + delta;
+      if (target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+  };
+
+  const toggleSearchProvider = (id: SearchProviderId, enabled: boolean) => {
+    setSearchProviders((prev) => prev.map((p) => (p.id === id ? { ...p, enabled } : p)));
   };
 
   const handleTestOnebot = async () => {
@@ -500,6 +635,9 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
         publicWebEnabled: webSearchEnabled,
         ...(tavilyDraft.trim() ? { tavilyKey: tavilyDraft.trim() } : {}),
         ...(clearTavily ? { clearTavilyKey: true } : {}),
+        ...(tinyfishDraft.trim() ? { tinyfishKey: tinyfishDraft.trim() } : {}),
+        ...(clearTinyfish ? { clearTinyfishKey: true } : {}),
+        searchProviders,
         adminIds: parseCsvIds(adminQqCsv),
         channelClearance: defaultVisibility,
       });
@@ -687,15 +825,18 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
               subtitle="可配置多个模型方案，并分别指定群聊主力模型与离线 Dream 模型"
             >
               <div className="space-y-4">
-                {/* Active & Dream Role Selectors */}
-                <div className="grid gap-3 rounded-md border border-cyan-400/15 bg-[#07090f] p-3 sm:grid-cols-2">
+                {/* Active, Fallback & Dream Role Selectors */}
+                <div className="grid gap-3 rounded-md border border-cyan-400/15 bg-[#07090f] p-3 sm:grid-cols-3">
                   <div className="space-y-1.5">
                     <label className="block text-xs font-medium text-cyan-200">
                       群聊主力模型 (activeProfileId)
                     </label>
                     <Select
                       value={activeProfileId}
-                      onValueChange={setActiveProfileId}
+                      onValueChange={(v) => {
+                        setActiveProfileId(v);
+                        if (fallbackProfileId === v) setFallbackProfileId("");
+                      }}
                       disabled={readonly}
                     >
                       <SelectTrigger className="h-9 text-xs">
@@ -709,6 +850,36 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
                         ))}
                       </SelectContent>
                     </Select>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-medium text-amber-200">
+                      备用容灾模型 (fallbackProfileId)
+                    </label>
+                    <Select
+                      value={fallbackProfileId || "__none__"}
+                      onValueChange={(v) =>
+                        setFallbackProfileId(v === "__none__" ? "" : v)
+                      }
+                      disabled={readonly}
+                    >
+                      <SelectTrigger className="h-9 text-xs">
+                        <SelectValue placeholder="不启用自动回退" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__none__">不启用自动回退</SelectItem>
+                        {profiles
+                          .filter((p) => p.id !== activeProfileId)
+                          .map((p) => (
+                            <SelectItem key={p.id} value={p.id}>
+                              {p.name || p.id} ({p.model || "未填模型"})
+                            </SelectItem>
+                          ))}
+                      </SelectContent>
+                    </Select>
+                    <p className="text-[11px] text-slate-400">
+                      主力模型超时、5xx 或 401/429 时自动切换，连续失败触发短暂冷却。
+                    </p>
                   </div>
 
                   <div className="space-y-1.5">
@@ -785,6 +956,9 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
                               <div className="mt-1 flex flex-wrap gap-1">
                                 {p.id === activeProfileId ? (
                                   <Badge variant="cyan">主力</Badge>
+                                ) : null}
+                                {p.id === fallbackProfileId ? (
+                                  <Badge variant="amber">备用</Badge>
                                 ) : null}
                                 {p.id === dreamProfileId ? (
                                   <Badge variant="violet">Dream</Badge>
@@ -1321,14 +1495,14 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
             <HudFrame
               tag="ACCESS"
               title="联网补充搜索与权限策略"
-              subtitle="配置 Tavily 联网检索、管理员 QQ 白名单与默认资料密级"
+              subtitle="配置公网搜索源优先级与回退、API Key、管理员 QQ 白名单与默认资料密级"
             >
               <div className="space-y-4">
                 <label className="flex items-center justify-between rounded-md border border-cyan-400/20 bg-[#07090f] px-3.5 py-2.5 cursor-pointer">
                   <div>
                     <div className="text-xs font-semibold text-slate-100">启用联网补充搜索</div>
                     <div className="text-[11px] text-slate-400">
-                      当本地知识库无匹配答案时，允许调用 Tavily 搜索公开信息补充回答
+                      允许按配置的搜索源顺序检索公开信息并自动回退
                     </div>
                   </div>
                   <input
@@ -1340,44 +1514,150 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
                   />
                 </label>
 
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div className="space-y-1.5 sm:col-span-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <label className="block text-xs text-slate-300">Tavily API Key</label>
-                      {tavilyConfigured && !clearTavily ? (
-                        <div className="flex items-center gap-2">
-                          <Badge variant="emerald">已配置 · {tavilyMasked || "****"}</Badge>
-                          {!readonly ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setClearTavily(true);
-                                setTavilyDraft("");
-                              }}
-                              className="text-[11px] text-rose-300 hover:underline cursor-pointer"
-                            >
-                              清除
-                            </button>
-                          ) : null}
-                        </div>
-                      ) : clearTavily ? (
-                        <Badge variant="amber">保存后将清除</Badge>
-                      ) : null}
-                    </div>
-                    <Input
-                      type="password"
-                      value={tavilyDraft}
-                      disabled={readonly}
-                      onChange={(e) => {
-                        setTavilyDraft(e.target.value);
-                        setClearTavily(false);
-                      }}
-                      placeholder={tavilyConfigured ? "留空保持原 Key" : "tvly-..."}
-                      autoComplete="off"
-                      className="font-mono text-xs"
-                    />
-                  </div>
+                <div className="rounded-md border border-cyan-400/15 bg-[#07090f] px-3 py-2 text-[11px] leading-relaxed text-slate-400">
+                  按顺序依次尝试已启用源；遇到 429/额度耗尽/鉴权失败/5xx/超时/0 结果自动回退下一顺位，单 Key 429/鉴权错自动轮换同源下一个 Key，故障源临时冷却防止拖慢回复。
+                </div>
 
+                <div className="space-y-3">
+                  {searchProviders.map((sp, idx) => {
+                    const meta = SEARCH_PROVIDER_META[sp.id];
+                    const isTavily = sp.id === "tavily";
+                    const configured = isTavily ? tavilyConfigured : tinyfishConfigured;
+                    const masked = isTavily ? tavilyMasked : tinyfishMasked;
+                    const keyCount = isTavily ? tavilyKeyCount : tinyfishKeyCount;
+                    const draft = isTavily ? tavilyDraft : tinyfishDraft;
+                    const clearing = isTavily ? clearTavily : clearTinyfish;
+                    const setDraft = isTavily ? setTavilyDraft : setTinyfishDraft;
+                    const setClearing = isTavily ? setClearTavily : setClearTinyfish;
+                    const probe = searchProbeResults[sp.id];
+                    const hint = masked || "****";
+                    return (
+                      <div
+                        key={sp.id}
+                        className="space-y-2.5 rounded-md border border-cyan-400/20 bg-[#07090f] p-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <Badge variant={idx === 0 ? "cyan" : "neutral"}>
+                              {idx === 0 ? "#1 主引擎" : `#${idx + 1} 备用回退`}
+                            </Badge>
+                            <div>
+                              <div className="text-xs font-semibold text-slate-100">{meta.name}</div>
+                              <div className="text-[11px] text-slate-400">{meta.capability}</div>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-300">
+                              <input
+                                type="checkbox"
+                                disabled={readonly}
+                                checked={sp.enabled}
+                                onChange={(e) => toggleSearchProvider(sp.id, e.target.checked)}
+                                className="h-4 w-4 accent-cyan-400"
+                              />
+                              启用
+                            </label>
+                            <TactileButton
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={readonly || idx === 0}
+                              onClick={() => moveSearchProvider(idx, -1)}
+                              aria-label="上移"
+                            >
+                              <ChevronUp className="h-3.5 w-3.5" />
+                            </TactileButton>
+                            <TactileButton
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={readonly || idx === searchProviders.length - 1}
+                              onClick={() => moveSearchProvider(idx, 1)}
+                              aria-label="下移"
+                            >
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            </TactileButton>
+                            <TactileButton
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={testingSearchProvider !== null}
+                              onClick={() => void handleTestSearch(sp.id)}
+                            >
+                              {testingSearchProvider === sp.id ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Radio className="h-3.5 w-3.5" />
+                              )}
+                              {testingSearchProvider === sp.id ? "测试中..." : "测试连通性"}
+                            </TactileButton>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="block text-xs text-slate-300">{meta.keyLabel}</label>
+                            {configured && !clearing ? (
+                              <div className="flex items-center gap-2">
+                                <Badge variant="emerald">
+                                  {keyCount > 1
+                                    ? `已配置 · ${keyCount} 个 Key · ${hint}`
+                                    : `已配置 · ${hint}`}
+                                </Badge>
+                                {!readonly ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setClearing(true);
+                                      setDraft("");
+                                    }}
+                                    className="cursor-pointer text-[11px] text-rose-300 hover:underline"
+                                  >
+                                    清除
+                                  </button>
+                                ) : null}
+                              </div>
+                            ) : clearing ? (
+                              <Badge variant="amber">保存后将清除</Badge>
+                            ) : null}
+                          </div>
+                          <Textarea
+                            rows={2}
+                            value={draft}
+                            disabled={readonly}
+                            onChange={(e) => {
+                              setDraft(e.target.value);
+                              setClearing(false);
+                            }}
+                            placeholder={configured ? "已配置则留空保持原 Key；可每行输入 1 个 Key" : meta.placeholder}
+                            autoComplete="off"
+                            spellCheck={false}
+                            className="font-mono text-xs"
+                          />
+                        </div>
+
+                        {probe ? (
+                          <div
+                            className={cn(
+                              "rounded border px-2.5 py-1.5 text-[11px]",
+                              probe.ok
+                                ? "border-emerald-400/30 bg-emerald-500/10 text-emerald-200"
+                                : "border-rose-400/30 bg-rose-500/10 text-rose-200"
+                            )}
+                          >
+                            {probe.ok
+                              ? `可用 · 返回 ${probe.resultCount ?? 0} 条 · ${probe.latencyMs} ms`
+                              : `${probe.message || probe.code || "测试失败"}${
+                                  probe.httpStatus ? ` (HTTP ${probe.httpStatus})` : ""
+                                }`}
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
                   <div className="space-y-1.5">
                     <label className="flex items-center gap-1.5 text-xs text-slate-300">
                       <Shield className="h-3.5 w-3.5 text-cyan-400" />

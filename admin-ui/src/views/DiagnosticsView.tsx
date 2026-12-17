@@ -5,6 +5,7 @@ import type {
   MetaData,
   OpsDiagnoseData,
   RecentMessageItem,
+  SearchMetaView,
   TraceFileItem,
 } from "@/types/api";
 import { api } from "@/lib/api";
@@ -47,6 +48,13 @@ function stateBadgeVariant(state: string): BadgeProps["variant"] {
     default:
       return "neutral";
   }
+}
+
+function attemptVariant(status: string): BadgeProps["variant"] {
+  if (status === "ok") return "emerald";
+  if (status === "empty" || status === "skipped-cooldown") return "amber";
+  if (status === "failed") return "crimson";
+  return "neutral";
 }
 
 function stageResultVariant(result: string): BadgeProps["variant"] {
@@ -262,6 +270,18 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
                       const stageName = String(st.stage ?? st.name ?? `Stage ${idx + 1}`);
                       const stageResult = typeof st.result === "string" ? st.result : null;
                       const errorCat = typeof st.errorCategory === "string" ? st.errorCategory : null;
+                      const rawMeta = (st as Record<string, unknown>).searchMeta;
+                      const searchMeta: SearchMetaView | null =
+                        stageName === "supplement" &&
+                        rawMeta &&
+                        typeof rawMeta === "object" &&
+                        !Array.isArray(rawMeta) &&
+                        ("provider" in rawMeta || "attempts" in rawMeta)
+                          ? (rawMeta as SearchMetaView)
+                          : null;
+                      const searchAttempts = Array.isArray(searchMeta?.attempts)
+                        ? searchMeta.attempts
+                        : [];
                       return (
                         <div
                           key={idx}
@@ -273,6 +293,22 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
                               <Badge variant={stageResultVariant(stageResult)}>{stageResult}</Badge>
                             ) : null}
                             {errorCat ? <Badge variant="crimson">{errorCat}</Badge> : null}
+                            {searchMeta?.provider ? (
+                              <Badge variant="cyan">source: {searchMeta.provider}</Badge>
+                            ) : null}
+                            {searchAttempts.map((attempt, ai) => (
+                              <Badge key={ai} variant={attemptVariant(attempt.status)}>
+                                {`${attempt.provider}: ${attempt.status}${
+                                  attempt.httpStatus
+                                    ? ` (${attempt.httpStatus})`
+                                    : attempt.candidateCount !== undefined && attempt.status === "ok"
+                                      ? ` (${attempt.candidateCount})`
+                                      : attempt.code && attempt.status === "failed"
+                                        ? ` (${attempt.code})`
+                                        : ""
+                                }`}
+                              </Badge>
+                            ))}
                           </div>
                           <span className="tabular-nums text-slate-300">
                             {typeof st.durationMs === "number"

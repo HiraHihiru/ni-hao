@@ -57,6 +57,8 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
   const [patchStatus, setPatchStatus] = React.useState("verified");
   const [patchVisibility, setPatchVisibility] = React.useState("private");
   const [patching, setPatching] = React.useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = React.useState<string | null>(null);
+  const [deletingSourceId, setDeletingSourceId] = React.useState<string | null>(null);
 
   // Search state
   const [searchQuery, setSearchQuery] = React.useState("");
@@ -117,6 +119,7 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
   }, [loadSources, refreshTick]);
 
   const openSourceDetail = async (sourceId: string) => {
+    setConfirmDeleteId(null);
     setDetailLoading(true);
     try {
       const detail = await api.kb.sourceDetail(sourceId, { group, offset: 0, maxChars: 8000 });
@@ -172,6 +175,9 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
         detail: `${selectedSource.sourceId} -> ${patchStatus} (${patchVisibility})`,
       });
       setSelectedSource({ ...selectedSource, status: patchStatus, visibility: patchVisibility });
+      if (patchStatus === "verified" && confirmDeleteId === selectedSource.sourceId) {
+        setConfirmDeleteId(null);
+      }
       await loadSources();
     } catch (err) {
       pushToast({
@@ -181,6 +187,60 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
       });
     } finally {
       setPatching(false);
+    }
+  };
+
+  const handleQuickOffline = async (src: Pick<KbSourceItem, "sourceId" | "visibility" | "title">) => {
+    setPatching(true);
+    try {
+      await api.kb.patchStatus(src.sourceId, {
+        group,
+        status: "rejected",
+        visibility: src.visibility || "private",
+      });
+      pushToast({
+        tone: "success",
+        title: "已下线为 rejected",
+        detail: `${src.title || src.sourceId}（现在可执行永久删除）`,
+      });
+      if (selectedSource?.sourceId === src.sourceId) {
+        setSelectedSource({ ...selectedSource, status: "rejected" });
+        setPatchStatus("rejected");
+      }
+      await loadSources();
+    } catch (err) {
+      pushToast({
+        tone: "error",
+        title: "下线失败",
+        detail: err instanceof Error ? err.message : "Unknown error",
+      });
+    } finally {
+      setPatching(false);
+    }
+  };
+
+  const handleDeleteSource = async (sourceId: string, title?: string) => {
+    setDeletingSourceId(sourceId);
+    try {
+      const res = await api.kb.deleteSource(sourceId, { group });
+      setConfirmDeleteId(null);
+      if (selectedSource?.sourceId === sourceId) {
+        setSelectedSource(null);
+      }
+      pushToast({
+        tone: "success",
+        title: "已永久删除资料",
+        detail: `${res.title || title || sourceId}（已清理 ${res.deletedChunks} 个切片与索引）`,
+      });
+      await loadSources();
+    } catch (err) {
+      pushToast({
+        tone: "error",
+        title: "删除资料失败",
+        detail: err instanceof Error ? err.message : "Unknown error",
+      });
+    } finally {
+      setDeletingSourceId(null);
     }
   };
 
@@ -437,69 +497,169 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                         <th className="py-2 px-3">Type</th>
                         <th className="py-2 px-3">Status</th>
                         <th className="py-2 px-3">Visibility</th>
-                        <th className="py-2 pl-3 text-right">Chunks</th>
+                        <th className="py-2 px-3 text-right">Chunks</th>
+                        {!readonly ? <th className="py-2 pl-3 text-right">Actions</th> : null}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-cyan-400/10">
-                      {sources.map((src) => (
-                        <tr
-                          key={src.sourceId}
-                          onClick={() => void openSourceDetail(src.sourceId)}
-                          className="cursor-pointer transition-colors hover:bg-cyan-500/8"
-                        >
-                          <td className="py-2.5 pr-3">
-                            <div className="font-medium text-slate-100">{src.title || src.sourceId}</div>
-                            <div className="font-mono text-[10px] text-slate-400">{src.sourceId}</div>
-                          </td>
-                          <td className="py-2.5 px-3 font-mono text-[11px] text-slate-300">
-                            {src.sourceType || src.kind}
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <Badge variant={src.status === "verified" ? "emerald" : src.status === "rejected" ? "crimson" : "amber"}>
-                              {src.status}
-                            </Badge>
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <Badge variant="cyan">{src.visibility}</Badge>
-                          </td>
-                          <td className="py-2.5 pl-3 text-right font-mono tabular-nums text-cyan-300">
-                            {src.chunkCount}
-                          </td>
-                        </tr>
-                      ))}
+                      {sources.map((src) => {
+                        const busy = patching || deletingSourceId === src.sourceId;
+                        const canDelete = src.status === "rejected" || src.status === "draft";
+                        const confirming = confirmDeleteId === src.sourceId;
+                        return (
+                          <tr
+                            key={src.sourceId}
+                            onClick={() => void openSourceDetail(src.sourceId)}
+                            className="cursor-pointer transition-colors hover:bg-cyan-500/8"
+                          >
+                            <td className="py-2.5 pr-3">
+                              <div className="font-medium text-slate-100">{src.title || src.sourceId}</div>
+                              <div className="font-mono text-[10px] text-slate-400">{src.sourceId}</div>
+                            </td>
+                            <td className="py-2.5 px-3 font-mono text-[11px] text-slate-300">
+                              {src.sourceType || src.kind}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <Badge variant={src.status === "verified" ? "emerald" : src.status === "rejected" ? "crimson" : "amber"}>
+                                {src.status}
+                              </Badge>
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <Badge variant="cyan">{src.visibility}</Badge>
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums text-cyan-300">
+                              {src.chunkCount}
+                            </td>
+                            {!readonly ? (
+                              <td className="py-2.5 pl-3 text-right" onClick={(e) => e.stopPropagation()}>
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  {src.status === "verified" ? (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => void handleQuickOffline(src)}
+                                      className="rounded border border-slate-600/60 bg-slate-800/60 px-2 py-1 font-mono text-[10px] text-slate-300 hover:border-amber-400/50 hover:text-amber-200 disabled:opacity-50 cursor-pointer"
+                                    >
+                                      下线
+                                    </button>
+                                  ) : canDelete && confirming ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={busy}
+                                        onClick={() => void handleDeleteSource(src.sourceId, src.title)}
+                                        className="rounded border border-rose-500/60 bg-rose-500/20 px-2 py-1 font-mono text-[10px] font-semibold text-rose-200 hover:bg-rose-500/30 disabled:opacity-50 cursor-pointer"
+                                      >
+                                        {deletingSourceId === src.sourceId ? "删除中..." : "确认删除"}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={busy}
+                                        onClick={() => setConfirmDeleteId(null)}
+                                        className="rounded border border-slate-600/60 px-2 py-1 font-mono text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer"
+                                      >
+                                        取消
+                                      </button>
+                                    </>
+                                  ) : canDelete ? (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => setConfirmDeleteId(src.sourceId)}
+                                      className="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1 font-mono text-[10px] text-rose-300 hover:bg-rose-500/20 disabled:opacity-50 cursor-pointer"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                      删除
+                                    </button>
+                                  ) : null}
+                                </div>
+                              </td>
+                            ) : null}
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
 
                 {/* Mobile stacked cards */}
                 <div className="space-y-2.5 md:hidden">
-                  {sources.map((src) => (
-                    <button
-                      key={src.sourceId}
-                      type="button"
-                      onClick={() => void openSourceDetail(src.sourceId)}
-                      className="w-full rounded border border-cyan-400/18 bg-[#07090f] p-3 text-left active:bg-cyan-500/10"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="truncate text-xs font-semibold text-slate-100">
-                            {src.title || src.sourceId}
+                  {sources.map((src) => {
+                    const busy = patching || deletingSourceId === src.sourceId;
+                    const canDelete = src.status === "rejected" || src.status === "draft";
+                    const confirming = confirmDeleteId === src.sourceId;
+                    return (
+                      <div
+                        key={src.sourceId}
+                        onClick={() => void openSourceDetail(src.sourceId)}
+                        className="w-full cursor-pointer rounded border border-cyan-400/18 bg-[#07090f] p-3 text-left active:bg-cyan-500/10"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="truncate text-xs font-semibold text-slate-100">
+                              {src.title || src.sourceId}
+                            </div>
+                            <div className="truncate font-mono text-[10px] text-slate-400">
+                              {src.sourceId}
+                            </div>
                           </div>
-                          <div className="truncate font-mono text-[10px] text-slate-400">
-                            {src.sourceId}
-                          </div>
+                          <span className="font-mono text-xs font-semibold tabular-nums text-cyan-300">
+                            {src.chunkCount}c
+                          </span>
                         </div>
-                        <span className="font-mono text-xs font-semibold tabular-nums text-cyan-300">
-                          {src.chunkCount}c
-                        </span>
+                        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap gap-1.5">
+                            <Badge variant={src.status === "verified" ? "emerald" : src.status === "rejected" ? "crimson" : "amber"}>{src.status}</Badge>
+                            <Badge variant="cyan">{src.visibility}</Badge>
+                            <Badge variant="neutral">{src.sourceType || src.kind}</Badge>
+                          </div>
+                          {!readonly ? (
+                            <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                              {src.status === "verified" ? (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handleQuickOffline(src)}
+                                  className="rounded border border-slate-600/60 bg-slate-800/60 px-2 py-1 font-mono text-[10px] text-slate-300"
+                                >
+                                  下线
+                                </button>
+                              ) : canDelete && confirming ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void handleDeleteSource(src.sourceId, src.title)}
+                                    className="rounded border border-rose-500/60 bg-rose-500/20 px-2 py-1 font-mono text-[10px] font-semibold text-rose-200"
+                                  >
+                                    {deletingSourceId === src.sourceId ? "删除中..." : "确认删除"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    className="rounded border border-slate-600/60 px-2 py-1 font-mono text-[10px] text-slate-400"
+                                  >
+                                    取消
+                                  </button>
+                                </>
+                              ) : canDelete ? (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => setConfirmDeleteId(src.sourceId)}
+                                  className="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1 font-mono text-[10px] text-rose-300"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                  删除
+                                </button>
+                              ) : null}
+                            </div>
+                          ) : null}
+                        </div>
                       </div>
-                      <div className="mt-2 flex flex-wrap gap-1.5">
-                        <Badge variant={src.status === "verified" ? "emerald" : src.status === "rejected" ? "crimson" : "amber"}>{src.status}</Badge>
-                        <Badge variant="cyan">{src.visibility}</Badge>
-                        <Badge variant="neutral">{src.sourceType || src.kind}</Badge>
-                      </div>
-                    </button>
-                  ))}
+                    );
+                  })}
                 </div>
 
                 {/* Pagination */}
@@ -854,7 +1014,15 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
       </Tabs>
 
       {/* Source Detail Sheet */}
-      <Sheet open={selectedSource !== null} onOpenChange={(open) => !open && setSelectedSource(null)}>
+      <Sheet
+        open={selectedSource !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setSelectedSource(null);
+            setConfirmDeleteId(null);
+          }
+        }}
+      >
         <SheetContent>
           {selectedSource ? (
             <>
@@ -899,12 +1067,72 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                 </div>
                 <TactileButton
                   size="sm"
-                  disabled={readonly || patching}
+                  disabled={readonly || patching || deletingSourceId === selectedSource.sourceId}
                   onClick={() => void handlePatchSource()}
                 >
                   {patching ? "Saving..." : "Apply Status"}
                 </TactileButton>
+                {!readonly ? (
+                  selectedSource.status === "verified" ? (
+                    <div className="ml-auto flex items-center gap-2">
+                      <span className="font-mono text-[10px] text-slate-400">
+                        如需永久删除，请先下线为 rejected
+                      </span>
+                      <TactileButton
+                        size="sm"
+                        variant="outline"
+                        disabled={patching}
+                        onClick={() => void handleQuickOffline(selectedSource)}
+                      >
+                        下线
+                      </TactileButton>
+                    </div>
+                  ) : (
+                    <TactileButton
+                      size="sm"
+                      variant="outline"
+                      disabled={patching || deletingSourceId === selectedSource.sourceId}
+                      onClick={() => setConfirmDeleteId(selectedSource.sourceId)}
+                      className="ml-auto border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      永久删除
+                    </TactileButton>
+                  )
+                ) : null}
               </div>
+
+              {!readonly &&
+              selectedSource.status !== "verified" &&
+              confirmDeleteId === selectedSource.sourceId ? (
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded border border-rose-500/45 bg-rose-950/35 px-3 py-2 text-xs text-rose-200">
+                  <span>
+                    永久删除《{selectedSource.title || selectedSource.sourceId}》将同步清理{" "}
+                    {selectedSource.chunkCount} 个切片与检索索引，不可恢复。
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <TactileButton
+                      size="sm"
+                      variant="outline"
+                      disabled={deletingSourceId === selectedSource.sourceId}
+                      onClick={() =>
+                        void handleDeleteSource(selectedSource.sourceId, selectedSource.title)
+                      }
+                      className="border-rose-500/60 bg-rose-500/25 text-rose-100 hover:bg-rose-500/35"
+                    >
+                      {deletingSourceId === selectedSource.sourceId ? "删除中..." : "确认永久删除"}
+                    </TactileButton>
+                    <TactileButton
+                      size="sm"
+                      variant="outline"
+                      disabled={deletingSourceId === selectedSource.sourceId}
+                      onClick={() => setConfirmDeleteId(null)}
+                    >
+                      取消
+                    </TactileButton>
+                  </div>
+                </div>
+              ) : null}
 
               <div className="min-h-0 flex-1 overflow-y-auto rounded border border-cyan-400/15 bg-[#07090f] p-3">
                 <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-slate-200">

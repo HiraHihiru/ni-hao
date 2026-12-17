@@ -6,6 +6,7 @@ import { groupScope } from '../agent/domain.ts';
 import type { Evidence, GroupScope, MessageState, Question, RuntimeDiagnosticSnapshot, TraceEvent, SourceInput } from '../agent/domain.ts';
 import { boundedConversation, conversationKey, CONVERSATION_TTL_MS, CONVERSATION_CAP } from '../memory/conversation.ts';
 import type { ConversationState, SessionCompaction } from '../memory/conversation.ts';
+import { sanitizeSearchMeta } from './public-web.ts';
 import { failureJson, parseFailureJson, sanitizePageFailures } from '../model/model-failure.ts';
 import { SEARCH_BUDGET, SEARCH_TRACE_LIMIT } from './search-budget.ts';
 import { asSlashCommand } from '../boundary/slash-command.ts';
@@ -20,7 +21,7 @@ import type { ChannelClearance, SourceStatus, SourceVisibility } from '../bounda
 import { GroupMessageStore } from '../memory/group-messages.ts';
 import { KnowledgeGapStore } from '../memory/knowledge-gaps.ts';
 import { GroupPreferenceStore } from '../memory/group-preferences.ts';
-import { assertPublicSourceSafe, normalizeSourceMeta, sanitizeCatalogTitle, sourceVisibilityFilter, updateSourceStatusRecord } from './source-policy.ts';
+import { assertPublicSourceSafe, deleteSourceRecord, normalizeSourceMeta, sanitizeCatalogTitle, sourceVisibilityFilter, updateSourceStatusRecord } from './source-policy.ts';
 import { listGroupSources, listSourceChunks, readGroupSource, readLocalSourceDocument, readSourceFullMarkdown, resolveReadableLocalSource, updateGroupSourceContent } from './source-admin.ts';
 import { applySourceChunkTags, enrichSourceChunkTags, ensureChunkFtsSchema, replaceSourceChunks, retrieveEvidence } from './chunk-fts.ts';
 import { ensureKnowledgeStoreSchema, chunks, splitConversationState, decodeConversationRow, listRecentGroupMessages } from './store-helpers.ts';
@@ -78,6 +79,7 @@ export class KnowledgeStore {
     return this.db.prepare(`SELECT title FROM sources WHERE ${clauses.join(' AND ')} ORDER BY title,id LIMIT 20`).all(group).map(row => sanitizeCatalogTitle(String(row.title)));
   }
   updateSourceStatus(group: GroupScope, sourceId: string, status: SourceStatus, visibility?: SourceVisibility) { if (this.readonlyMode) throw new Error('Store is read-only'); return updateSourceStatusRecord(this.db, group, sourceId, status, visibility); }
+  deleteSource(group: GroupScope, sourceId: string) { if (this.readonlyMode) throw new Error('Store is read-only'); return deleteSourceRecord(this.db, group, sourceId); }
   listSources(group: GroupScope, options?: Parameters<typeof listGroupSources>[2]) { return listGroupSources(this.db, group, options); }
   listSourceChunks(group: GroupScope, sourceId: string) { return listSourceChunks(this.db, group, sourceId); }
   listRecentMessages(group: GroupScope, options?: Parameters<typeof listRecentGroupMessages>[2]) { return listRecentGroupMessages(this.db, group, options); }
@@ -146,9 +148,10 @@ export class KnowledgeStore {
   recordTrace(key: string, event: TraceEvent): void {
     const sequence = Number(this.db.prepare('SELECT COALESCE(MAX(sequence),0)+1 AS next FROM message_diagnostics WHERE message_key=?').get(key)?.next ?? 1);
     const pageFailures = event.stage === 'supplement' ? sanitizePageFailures(event.pageFailures) : undefined;
+    const searchMeta = event.stage === 'supplement' ? sanitizeSearchMeta(event.searchMeta) : undefined;
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      this.db.prepare('INSERT INTO message_diagnostics(message_key,sequence,stage,result,duration_ms,evidence_ids,error_category,recorded_at,failure_json,send_diagnostic_json,page_failures_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(key, sequence, event.stage, event.result, Math.max(0, Math.min(600000, Math.round(event.durationMs))), JSON.stringify(event.evidenceIds.slice(0, SEARCH_BUDGET.evidenceCount).map(id => id.slice(0, 100))), event.errorCategory ?? null, Date.now(), failureJson(event.failure), JSON.stringify(event.stage === 'send' ? sanitizeSendDiagnostic(event.sendDiagnostic, event.result === 'uncertain' ? 'unknown' : event.result) : undefined) ?? null, pageFailures ? JSON.stringify(pageFailures) : null);
+      this.db.prepare('INSERT INTO message_diagnostics(message_key,sequence,stage,result,duration_ms,evidence_ids,error_category,recorded_at,failure_json,send_diagnostic_json,page_failures_json,search_meta_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(key, sequence, event.stage, event.result, Math.max(0, Math.min(600000, Math.round(event.durationMs))), JSON.stringify(event.evidenceIds.slice(0, SEARCH_BUDGET.evidenceCount).map(id => id.slice(0, 100))), event.errorCategory ?? null, Date.now(), failureJson(event.failure), JSON.stringify(event.stage === 'send' ? sanitizeSendDiagnostic(event.sendDiagnostic, event.result === 'uncertain' ? 'unknown' : event.result) : undefined) ?? null, pageFailures ? JSON.stringify(pageFailures) : null, searchMeta ? JSON.stringify(searchMeta) : null);
       this.db.prepare('DELETE FROM message_diagnostics WHERE message_key=? AND sequence<=?').run(key, sequence - SEARCH_TRACE_LIMIT);
       this.db.exec('COMMIT');
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
@@ -168,15 +171,20 @@ export class KnowledgeStore {
       const sendColumn = columns.has('send_diagnostic_json') ? 'send_diagnostic_json' : 'NULL AS send_diagnostic_json';
       const failureColumn = columns.has('failure_json') ? 'failure_json' : 'NULL AS failure_json';
       const pageFailuresColumn = columns.has('page_failures_json') ? 'page_failures_json' : 'NULL AS page_failures_json';
-      const rows = this.db.prepare(`SELECT stage,result,duration_ms,evidence_ids,error_category,recorded_at,${failureColumn},${sendColumn},${pageFailuresColumn} FROM message_diagnostics WHERE message_key=? ORDER BY sequence LIMIT ${SEARCH_TRACE_LIMIT}`).all(message.key);
+      const searchMetaColumn = columns.has('search_meta_json') ? 'search_meta_json' : 'NULL AS search_meta_json';
+      const rows = this.db.prepare(`SELECT stage,result,duration_ms,evidence_ids,error_category,recorded_at,${failureColumn},${sendColumn},${pageFailuresColumn},${searchMetaColumn} FROM message_diagnostics WHERE message_key=? ORDER BY sequence LIMIT ${SEARCH_TRACE_LIMIT}`).all(message.key);
       return rows.map(row => {
         const failure = parseFailureJson(row.failure_json);
         const sendDiagnostic = parseSendDiagnosticJson(row.send_diagnostic_json, row.stage, row.result);
         let pageFailures: TraceEvent['pageFailures'];
+        let searchMeta: TraceEvent['searchMeta'];
+        if (row.stage === 'supplement' && typeof row.search_meta_json === 'string' && row.search_meta_json.length <= 4096) {
+          try { searchMeta = sanitizeSearchMeta(JSON.parse(row.search_meta_json)); } catch { searchMeta = undefined; }
+        }
         if (row.stage === 'supplement' && typeof row.page_failures_json === 'string' && row.page_failures_json.length <= 1024) {
           try { pageFailures = sanitizePageFailures(JSON.parse(row.page_failures_json)); } catch { pageFailures = undefined; }
         }
-        return { stage: String(row.stage) as TraceEvent['stage'], result: String(row.result) as TraceEvent['result'], durationMs: Number(row.duration_ms), evidenceIds: JSON.parse(String(row.evidence_ids)) as string[], recordedAt: Number(row.recorded_at), ...(row.error_category ? { errorCategory: String(row.error_category) as NonNullable<TraceEvent['errorCategory']> } : {}), ...(failure ? { failure } : {}), ...(sendDiagnostic ? { sendDiagnostic } : {}), ...(pageFailures ? { pageFailures } : {}) };
+        return { stage: String(row.stage) as TraceEvent['stage'], result: String(row.result) as TraceEvent['result'], durationMs: Number(row.duration_ms), evidenceIds: JSON.parse(String(row.evidence_ids)) as string[], recordedAt: Number(row.recorded_at), ...(row.error_category ? { errorCategory: String(row.error_category) as NonNullable<TraceEvent['errorCategory']> } : {}), ...(failure ? { failure } : {}), ...(sendDiagnostic ? { sendDiagnostic } : {}), ...(pageFailures ? { pageFailures } : {}), ...(searchMeta ? { searchMeta } : {}) };
       });
     } catch { return undefined; }
   }

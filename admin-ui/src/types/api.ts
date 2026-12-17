@@ -381,10 +381,52 @@ export interface ManagedOneBotSettingsView {
   webuiUrl?: string;
 }
 
+export type SearchProviderId = "tavily" | "tinyfish";
+
+export interface ManagedSearchProviderItem {
+  id: SearchProviderId;
+  enabled: boolean;
+}
+
+export interface TestSearchInput {
+  provider: SearchProviderId;
+  apiKey?: string;
+  query?: string;
+}
+
+export interface TestSearchResult {
+  ok: boolean;
+  provider: SearchProviderId;
+  keyCount: number;
+  resultCount?: number;
+  latencyMs: number;
+  code?: string;
+  httpStatus?: number;
+  message?: string;
+}
+
+export interface SearchProviderAttemptView {
+  provider: string;
+  status: string;
+  httpStatus?: number;
+  candidateCount?: number;
+  code?: string;
+}
+
+export interface SearchMetaView {
+  provider?: string;
+  attempts?: SearchProviderAttemptView[];
+}
+
 export interface ManagedWebAndAccessView {
   publicWebEnabled: boolean;
   hasTavilyKey: boolean;
   tavilyKeyHint?: string;
+  hasTinyfishKey?: boolean;
+  tinyfishKeyHint?: string;
+  tavilyKeyCount?: number;
+  tinyfishKeyCount?: number;
+  searchProviders?: ManagedSearchProviderItem[];
   adminIds: string[];
   channelClearance: "private" | "public";
 }
@@ -407,6 +449,7 @@ export interface ManagedSettingsView {
   manifestPath?: string;
   models: {
     activeProfileId: string;
+    fallbackProfileId?: string;
     dreamProfileId?: string;
     profiles: ModelProfileView[];
   };
@@ -443,6 +486,7 @@ export interface SetupInitializeInput {
 
 export interface UpdateModelsInput {
   activeProfileId: string;
+  fallbackProfileId?: string;
   dreamProfileId?: string;
   profiles: ModelProfileInput[];
 }
@@ -463,6 +507,9 @@ export interface UpdateAccessInput {
   publicWebEnabled: boolean;
   tavilyKey?: string;
   clearTavilyKey?: boolean;
+  tinyfishKey?: string;
+  clearTinyfishKey?: boolean;
+  searchProviders?: ManagedSearchProviderItem[];
   adminIds: string[];
   channelClearance: "private" | "public";
 }

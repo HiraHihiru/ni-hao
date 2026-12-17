@@ -81,6 +81,7 @@ export interface GroupMessageRecord {
   readonly text: string;
   readonly mediaSummary?: string;
   readonly file?: IncomingFileRef;
+  readonly images?: readonly IncomingImageRef[];
 }
 
 export function parseGroupMessageLog(raw: unknown, allowed: ReadonlySet<GroupScope>, selfId: string): GroupMessageRecord | null {
@@ -113,6 +114,7 @@ export function parseGroupMessageLog(raw: unknown, allowed: ReadonlySet<GroupSco
   const parts: string[] = [];
   let replyToId: string | undefined;
   let imageCount = 0;
+  const images: IncomingImageRef[] = [];
   let firstFile: IncomingFileRef | undefined;
   for (const segment of raw.message) {
     if (!record(segment) || !record(segment.data)) continue;
@@ -135,6 +137,10 @@ export function parseGroupMessageLog(raw: unknown, allowed: ReadonlySet<GroupSco
       replyToId = identity(segment.data.id) ?? undefined;
     } else if (segment.type === 'image') {
       imageCount++;
+      if (images.length < 2) {
+        const ref = parseImageRef(segment.data);
+        if (ref) images.push(ref);
+      }
     } else if (segment.type === 'file' && !firstFile) {
       firstFile = parseFileRef(segment.data);
     }
@@ -154,6 +160,7 @@ export function parseGroupMessageLog(raw: unknown, allowed: ReadonlySet<GroupSco
     text,
     ...(mediaSummary ? { mediaSummary } : {}),
     ...(firstFile ? { file: firstFile } : {}),
+    ...(images.length ? { images } : {}),
   };
 }
 

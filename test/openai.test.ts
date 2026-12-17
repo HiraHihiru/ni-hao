@@ -583,3 +583,55 @@ test('split wait-vs-stream deadlines keep active HTTP 200 streams alive past tim
     t.mock.timers.reset();
   }
 });
+
+test('PromptTurn emits trailing control.currentQuestion and keeps cross-turn PromptEpoch prefix unchanged', () => {
+  const turn1 = new PromptTurn({
+    format: 'qqbot-context-v9',
+    revision: 2,
+    key: '42:101:anchor-1',
+    question: '你好',
+    preferences: [],
+    conversation: { history: [] },
+  });
+  const req1 = turn1.request([], [], { toolPolicy: { publicWeb: 'allowed' }, step: 1, toolsUsed: [], lastActionInvalid: false });
+  const ctrl1 = JSON.parse(req1.blocks.at(-1)!.json) as { kind: string; turn: string; currentQuestion?: string };
+  assert.equal(ctrl1.kind, 'control');
+  assert.equal(ctrl1.turn, req1.turn);
+  assert.equal(ctrl1.currentQuestion, '你好');
+  assert.equal(req1.blocks.at(-1)!.checkpoint, false);
+
+  const convAfter1 = {
+    history: [
+      { role: 'user' as const, text: '你好' },
+      { role: 'assistant' as const, text: '你好呀，欢迎来聊～喵！', historyId: 'm-anchor-1' },
+    ],
+  };
+  const epoch1 = turn1.confirmed('你好呀，欢迎来聊～喵！', convAfter1);
+  assert.ok(epoch1);
+  assert.equal(epoch1!.blocks.some(block => (JSON.parse(block.json) as { kind: string }).kind === 'control'), false);
+
+  const turn2 = new PromptTurn({
+    format: 'qqbot-context-v9',
+    revision: 2,
+    key: '42:101:anchor-2',
+    question: '推荐点 galgame 玩',
+    preferences: [],
+    conversation: { ...convAfter1, promptEpoch: epoch1 },
+  });
+  const req2Step1 = turn2.request([], [], { toolPolicy: { publicWeb: 'allowed' }, step: 1, toolsUsed: [], lastActionInvalid: false });
+  assert.deepEqual(req2Step1.blocks.slice(0, epoch1!.blocks.length), epoch1!.blocks);
+  const rounds = req2Step1.blocks
+    .map(block => JSON.parse(block.json) as { kind: string; question?: string })
+    .filter(block => block.kind === 'round')
+    .map(block => block.question);
+  assert.deepEqual(rounds, ['你好', '推荐点 galgame 玩']);
+  const ctrl2Step1 = JSON.parse(req2Step1.blocks.at(-1)!.json) as { kind: string; turn: string; currentQuestion?: string };
+  assert.equal(ctrl2Step1.turn, req2Step1.turn);
+  assert.equal(ctrl2Step1.currentQuestion, '推荐点 galgame 玩');
+
+  const req2Step2 = turn2.request(evidence, [], { toolPolicy: { publicWeb: 'allowed' }, step: 2, toolsUsed: ['local-search'], lastActionInvalid: false });
+  assert.deepEqual(req2Step2.blocks.slice(0, epoch1!.blocks.length), epoch1!.blocks);
+  const ctrl2Step2 = JSON.parse(req2Step2.blocks.at(-1)!.json) as { kind: string; turn: string; currentQuestion?: string };
+  assert.equal(ctrl2Step2.turn, req2Step2.turn);
+  assert.equal(ctrl2Step2.currentQuestion, '推荐点 galgame 玩');
+});

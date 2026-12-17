@@ -25,6 +25,8 @@ import type {
   SetupStatusData,
   TestModelInput,
   TestOneBotInput,
+  TestSearchInput,
+  TestSearchResult,
   UpdateAccessInput,
   UpdateDirectoriesInput,
   UpdateModelsInput,
@@ -153,6 +155,12 @@ export const api = {
         body: JSON.stringify(body),
       }),
 
+    deleteSource: (sourceId: string, params: { group?: string }) =>
+      request<{ group: string; sourceId: string; deleted: boolean; title: string; deletedChunks: number }>(
+        `/api/kb/sources/${encodeURIComponent(sourceId)}${buildQuery(params)}`,
+        { method: "DELETE" }
+      ),
+
     search: (body: { group?: string; query: string; limit?: number; clearance?: string }) =>
       request<KbSearchResponse>("/api/kb/search", {
         method: "POST",
@@ -219,22 +227,26 @@ export const api = {
     reports: (params: { group?: string; limit?: number }) =>
       request<DreamReportsResponse>(`/api/dream/reports${buildQuery(params)}`),
 
-    run: (body: {
-      group?: string;
-      mode?: string;
-      sinceHours?: number;
-      dryRun?: boolean;
-      demo?: boolean;
-      includeReport?: boolean;
-      useCursor?: boolean;
-      resetCursor?: boolean;
-      maxMessages?: number;
-      maxGaps?: number;
-      maxLlmCalls?: number;
-    }) =>
+    run: (
+      body: {
+        group?: string;
+        mode?: string;
+        sinceHours?: number;
+        dryRun?: boolean;
+        demo?: boolean;
+        includeReport?: boolean;
+        useCursor?: boolean;
+        resetCursor?: boolean;
+        maxMessages?: number;
+        maxGaps?: number;
+        maxLlmCalls?: number;
+      },
+      options?: { signal?: AbortSignal }
+    ) =>
       request<Record<string, unknown>>("/api/dream/run", {
         method: "POST",
         body: JSON.stringify(body),
+        ...(options?.signal ? { signal: options.signal } : {}),
       }),
 
     schedule: () => request<DreamScheduleResponse>("/api/dream/schedule"),
@@ -330,6 +342,11 @@ export const api = {
       }),
     testOneBot: (body: TestOneBotInput) =>
       request<OneBotProbeResult>("/api/settings/test-onebot", {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+    testSearch: (body: TestSearchInput) =>
+      request<TestSearchResult>("/api/settings/test-search", {
         method: "POST",
         body: JSON.stringify(body),
       }),

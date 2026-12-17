@@ -2,6 +2,8 @@ import { z } from 'zod';
 
 const reasoningEnum = z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']);
 const toolModeEnum = z.enum(['native', 'json']);
+const searchProviderIdEnum = z.enum(['tavily', 'tinyfish']);
+const searchProviderEntrySchema = z.object({ id: searchProviderIdEnum, enabled: z.boolean() }).strict();
 
 const modelProfileInputSchema = z.object({
   id: z.string().trim().min(1).max(64),
@@ -34,7 +36,9 @@ export const initializeSchema = z.object({
   }).strict().optional(),
   webAndAccess: z.object({
     publicWebEnabled: z.boolean().optional(),
-    tavilyKey: z.string().max(512).optional(),
+    tavilyKey: z.string().max(4096).optional(),
+    tinyfishKey: z.string().max(4096).optional(),
+    searchProviders: z.array(searchProviderEntrySchema).max(4).optional(),
     adminIds: z.array(z.string().trim().min(1).max(32)).max(32).optional(),
     channelClearance: z.enum(['public', 'private']).optional(),
   }).strict().optional(),
@@ -46,6 +50,7 @@ export const importManifestSchema = z.object({
 
 export const saveModelsSchema = z.object({
   activeProfileId: z.string().trim().min(1).max(64),
+  fallbackProfileId: z.string().trim().min(1).max(64).optional(),
   dreamProfileId: z.string().trim().min(1).max(64).optional(),
   profiles: z.array(modelProfileInputSchema).min(1).max(16),
 }).strict();
@@ -64,8 +69,11 @@ export const saveOneBotSchema = z.object({
 
 export const saveAccessSchema = z.object({
   publicWebEnabled: z.boolean(),
-  tavilyKey: z.string().max(512).optional(),
+  tavilyKey: z.string().max(4096).optional(),
   clearTavilyKey: z.boolean().optional(),
+  tinyfishKey: z.string().max(4096).optional(),
+  clearTinyfishKey: z.boolean().optional(),
+  searchProviders: z.array(searchProviderEntrySchema).max(4).optional(),
   adminIds: z.array(z.string().trim().min(1).max(32)).max(32),
   channelClearance: z.enum(['public', 'private']),
 }).strict();
@@ -100,4 +108,10 @@ export const testModelSchema = z.object({
 export const testOneBotSchema = z.object({
   wsUrl: z.string().trim().max(1024).optional(),
   token: z.string().max(512).optional(),
+}).strict();
+
+export const testSearchSchema = z.object({
+  provider: searchProviderIdEnum,
+  apiKey: z.string().max(4096).optional(),
+  query: z.string().trim().min(1).max(200).optional(),
 }).strict();

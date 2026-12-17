@@ -76,12 +76,14 @@ function resolveTargetMerge(
   return mergeFields(entry);
 }
 
+const redactClamped = (text: string, max: number) => redactForDream(text).slice(0, max);
+
 function redactTriageOutput(output: GapTriageOutput): GapTriageOutput {
   const enrichTags = (output.enrichTags ?? [])
     .map(entry => ({
-      topic: redactForDream(entry.topic), summary: redactForDream(entry.summary),
-      sourceId: entry.sourceId, sourceTitle: redactForDream(entry.sourceTitle),
-      ...(entry.targetHeading ? { targetHeading: redactForDream(entry.targetHeading) } : {}),
+      topic: redactClamped(entry.topic, 160), summary: redactClamped(entry.summary, 1000),
+      sourceId: entry.sourceId, sourceTitle: redactClamped(entry.sourceTitle, 160),
+      ...(entry.targetHeading ? { targetHeading: redactClamped(entry.targetHeading, 160) } : {}),
       tags: entry.tags.map(redactForDream).filter(Boolean),
       ...(entry.faqQueries ? { faqQueries: entry.faqQueries.map(redactForDream).filter(Boolean) } : {}),
       gapIds: [...entry.gapIds],
@@ -89,16 +91,16 @@ function redactTriageOutput(output: GapTriageOutput): GapTriageOutput {
     .filter(entry => entry.tags.length > 0);
   return {
     fillKb: output.fillKb.map(entry => ({
-      topic: redactForDream(entry.topic), summary: redactForDream(entry.summary),
-      suggestedTitle: redactForDream(entry.suggestedTitle), draftMarkdown: redactForDream(entry.draftMarkdown),
+      topic: redactClamped(entry.topic, 160), summary: redactClamped(entry.summary, 1000),
+      suggestedTitle: redactClamped(entry.suggestedTitle, 160), draftMarkdown: redactClamped(entry.draftMarkdown, 24_000),
       gapIds: [...entry.gapIds], ...mergeFields(entry),
     })),
     promoteEval: output.promoteEval.map(entry => ({
-      ...entry, topic: redactForDream(entry.topic), question: redactForDream(entry.question),
-      context: redactForDream(entry.context),
-      ...(entry.observedAnswer ? { observedAnswer: redactForDream(entry.observedAnswer) } : {}),
-      expectedBehavior: redactForDream(entry.expectedBehavior),
-      rubric: entry.rubric.map(rule => ({ ...rule, criterion: redactForDream(rule.criterion) })),
+      ...entry, topic: redactClamped(entry.topic, 160), question: redactClamped(entry.question, 4000),
+      context: redactClamped(entry.context, 4000),
+      ...(entry.observedAnswer ? { observedAnswer: redactClamped(entry.observedAnswer, 4000) } : {}),
+      expectedBehavior: redactClamped(entry.expectedBehavior, 4000),
+      rubric: entry.rubric.map(rule => ({ ...rule, criterion: redactClamped(rule.criterion, 2000) })),
     })),
     enrichTags,
     ignoredGapIds: [...output.ignoredGapIds],
@@ -109,9 +111,9 @@ function redactTriageOutput(output: GapTriageOutput): GapTriageOutput {
 function redactDistillOutput(output: GroupDistillOutput): GroupDistillOutput {
   return {
     distillations: output.distillations.map(entry => ({
-      topic: redactForDream(entry.topic), title: redactForDream(entry.title), summary: redactForDream(entry.summary),
-      qaPairs: entry.qaPairs.map(pair => ({ question: redactForDream(pair.question), answer: redactForDream(pair.answer) })),
-      draftMarkdown: redactForDream(entry.draftMarkdown), messageRefs: [...entry.messageRefs], ...mergeFields(entry),
+      topic: redactClamped(entry.topic, 160), title: redactClamped(entry.title, 160), summary: redactClamped(entry.summary, 1000),
+      qaPairs: entry.qaPairs.map(pair => ({ question: redactClamped(pair.question, 1000), answer: redactClamped(pair.answer, 4000) })),
+      draftMarkdown: redactClamped(entry.draftMarkdown, 24_000), messageRefs: [...entry.messageRefs], ...mergeFields(entry),
     })),
     reportSummary: {
       hotTopics: output.reportSummary.hotTopics.map(redactForDream).filter(Boolean),
@@ -304,13 +306,19 @@ export async function runDream(options: RunDreamOptions): Promise<DreamRunReport
   let triage: GapTriageOutput | undefined;
   let distill: GroupDistillOutput | undefined;
 
-  if (redactedGaps.length > 0 && llmCalls < maxLlmCalls) {
+  const runTriage = () => options.model.triageGaps({ group: options.group, gaps: redactedGaps, existingSources }, options.signal).then(redactTriageOutput);
+  const runDistill = () => options.model.distillGroupChat({ group: options.group, date, messages: redactedMessages, existingSources }, options.signal).then(redactDistillOutput);
+
+  if (redactedGaps.length > 0 && redactedMessages.length > 0 && maxLlmCalls >= 2) {
+    llmCalls = 2;
+    distillExecuted = true;
+    [triage, distill] = await Promise.all([runTriage(), runDistill()]);
+  } else if (redactedGaps.length > 0 && llmCalls < maxLlmCalls) {
     llmCalls++;
-    triage = redactTriageOutput(await options.model.triageGaps({ group: options.group, gaps: redactedGaps, existingSources }, options.signal));
-  }
-  if (redactedMessages.length > 0 && llmCalls < maxLlmCalls) {
+    triage = await runTriage();
+  } else if (redactedMessages.length > 0 && llmCalls < maxLlmCalls) {
     llmCalls++;
-    distill = redactDistillOutput(await options.model.distillGroupChat({ group: options.group, date, messages: redactedMessages, existingSources }, options.signal));
+    distill = await runDistill();
     distillExecuted = true;
   }
 

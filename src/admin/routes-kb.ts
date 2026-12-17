@@ -269,6 +269,21 @@ function handleGetSource(state: MutableAdminState, rawId: string, url: URL, res:
   sendOk(res, { group: targetGroup, ...source });
 }
 
+async function handleDeleteSource(state: MutableAdminState, rawId: string, url: URL, res: ServerResponse): Promise<void> {
+  const config = requireReadyConfig(state);
+  if (config.readonly) throw new HttpError(403, 'READONLY', 'Admin server is running in readonly mode');
+  const sourceId = sourceIdSchema.parse(decodeRouteParam(rawId));
+  const targetGroup = resolveGroup(config, url.searchParams.get('group') ?? undefined);
+  const result = await withWritableKnowledgeStore(config.database, store => store.deleteSource(targetGroup, sourceId));
+  if (!result.deleted) {
+    if (result.reason === 'active-source') {
+      throw new HttpError(409, 'SOURCE_ACTIVE', '请先将已生效 (verified) 资料下线为 rejected，再执行永久删除');
+    }
+    throw new HttpError(404, 'NOT_FOUND', `Source not found: ${sourceId}`);
+  }
+  sendOk(res, { group: targetGroup, sourceId, deleted: true, title: result.title, deletedChunks: result.deletedChunks });
+}
+
 export function createKbRouter(
   state: MutableAdminState,
   deps: QqbotMcpDeps,
@@ -371,6 +386,10 @@ export function createKbRouter(
       }
       if (method === 'GET' && !rest.includes('/')) {
         handleGetSource(state, rest, url, res);
+        return true;
+      }
+      if (method === 'DELETE' && !rest.includes('/')) {
+        await handleDeleteSource(state, rest, url, res);
         return true;
       }
     }

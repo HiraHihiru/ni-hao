@@ -190,25 +190,36 @@ async function handleRun(
     modelProfileLabel = selection.profileLabel;
   }
 
-  const data = await withWritableDreamStores(config.database, async (store, dreamStore) => {
-    const report = await runDream({
-      store,
-      dreamStore,
-      model,
-      group: targetGroup,
-      mode: body.mode ?? 'all',
-      sinceMs: (body.sinceHours ?? 24) * 60 * 60 * 1000,
-      ...(body.maxMessages !== undefined ? { maxMessages: body.maxMessages } : {}),
-      ...(body.maxGaps !== undefined ? { maxGaps: body.maxGaps } : {}),
-      ...(body.maxLlmCalls !== undefined ? { maxLlmCalls: body.maxLlmCalls } : {}),
-      dryRun: body.dryRun ?? true,
-      useCursor: body.useCursor ?? true,
-      resetCursor: body.resetCursor ?? false,
-      includeReport: body.includeReport ?? true,
-      ...(deps.now ? { now: deps.now() } : {}),
+  const ac = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded) ac.abort(new DOMException('Client disconnected', 'AbortError'));
+  };
+  res.on('close', onClose);
+  let data;
+  try {
+    data = await withWritableDreamStores(config.database, async (store, dreamStore) => {
+      const report = await runDream({
+        store,
+        dreamStore,
+        model,
+        group: targetGroup,
+        mode: body.mode ?? 'all',
+        sinceMs: (body.sinceHours ?? 24) * 60 * 60 * 1000,
+        ...(body.maxMessages !== undefined ? { maxMessages: body.maxMessages } : {}),
+        ...(body.maxGaps !== undefined ? { maxGaps: body.maxGaps } : {}),
+        ...(body.maxLlmCalls !== undefined ? { maxLlmCalls: body.maxLlmCalls } : {}),
+        dryRun: body.dryRun ?? true,
+        useCursor: body.useCursor ?? true,
+        resetCursor: body.resetCursor ?? false,
+        includeReport: body.includeReport ?? true,
+        signal: ac.signal,
+        ...(deps.now ? { now: deps.now() } : {}),
+      });
+      return { ...report, modelMode: body.demo ? 'synthetic-offline-demo' : 'live-dream-model', modelSource, modelName, modelProfileLabel };
     });
-    return { ...report, modelMode: body.demo ? 'synthetic-offline-demo' : 'live-dream-model', modelSource, modelName, modelProfileLabel };
-  });
+  } finally {
+    res.off('close', onClose);
+  }
   sendOk(res, data);
 }
 

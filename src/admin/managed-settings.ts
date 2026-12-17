@@ -7,6 +7,7 @@ interface ManagedSettingsConfig {
   readonly directories: { readonly captureDir: string };
   readonly models: {
     readonly activeProfileId: string;
+    readonly fallbackProfileId?: string;
     readonly dreamProfileId?: string;
     readonly profiles: readonly {
       readonly id: string;
@@ -24,6 +25,7 @@ interface ManagedSettingsConfig {
     readonly publicWebEnabled: boolean;
     readonly adminIds: readonly string[];
     readonly channelClearance: string;
+    readonly searchProviders?: readonly { readonly id: 'tavily' | 'tinyfish'; readonly enabled: boolean }[];
   };
   readonly tracing?: { readonly enabled: boolean; readonly endpoint: string };
 }
@@ -35,9 +37,15 @@ function escPs(value: string): string {
 export function writeManagedSettingsPs1(config: ManagedSettingsConfig): void {
   const settingsPath = join(config.workspaceDir, 'managed-settings.ps1');
   const active = config.models.profiles.find(p => p.id === config.models.activeProfileId) ?? config.models.profiles[0];
+  const fallback = config.models.fallbackProfileId && config.models.fallbackProfileId !== active?.id
+    ? config.models.profiles.find(p => p.id === config.models.fallbackProfileId)
+    : undefined;
   const dream = config.models.dreamProfileId && config.models.dreamProfileId !== active?.id
     ? config.models.profiles.find(p => p.id === config.models.dreamProfileId)
     : undefined;
+  const enabledCsv = config.webAndAccess.searchProviders
+    ? config.webAndAccess.searchProviders.filter(p => p.enabled).map(p => p.id).join(',')
+    : 'tavily,tinyfish';
   const lines: string[] = [
     '# Managed by QQBot Admin Console (Windows DPAPI)',
     'Add-Type -AssemblyName System.Security',
@@ -61,6 +69,21 @@ export function writeManagedSettingsPs1(config: ManagedSettingsConfig): void {
       'if (-not [string]::IsNullOrWhiteSpace($qqModelKey)) { $env:OPENAI_API_KEY = $qqModelKey }',
     );
   }
+  if (fallback) {
+    lines.push(
+      `$env:QQBOT_FALLBACK_OPENAI_BASE_URL = '${escPs(fallback.baseUrl)}'`,
+      `$env:QQBOT_FALLBACK_OPENAI_MODEL = '${escPs(fallback.model)}'`,
+      `$env:QQBOT_FALLBACK_MODEL_TOOL_MODE = '${escPs(fallback.toolMode)}'`,
+      `$env:QQBOT_FALLBACK_MODEL_REASONING_EFFORT = '${escPs(fallback.reasoningEffort)}'`,
+      `$env:QQBOT_FALLBACK_MODEL_MAX_OUTPUT_TOKENS = '${fallback.maxOutputTokens}'`,
+      `$env:QQBOT_FALLBACK_MODEL_VISION = '${fallback.supportsVision ? 'on' : 'off'}'`,
+      `$env:QQBOT_FALLBACK_MODEL_TIMEOUT_MS = '${fallback.timeoutMs}'`,
+      `$qqFallbackKey = Read-QqbotDpapiSecret '${escPs(secretFilePath(config.workspaceDir, `model-${fallback.id}`))}'`,
+      'if (-not [string]::IsNullOrWhiteSpace($qqFallbackKey)) { $env:QQBOT_FALLBACK_OPENAI_API_KEY = $qqFallbackKey } else { Remove-Item Env:\\QQBOT_FALLBACK_OPENAI_API_KEY -ErrorAction SilentlyContinue }',
+    );
+  } else {
+    lines.push('Remove-Item Env:\\QQBOT_FALLBACK_OPENAI_API_KEY,Env:\\QQBOT_FALLBACK_OPENAI_BASE_URL,Env:\\QQBOT_FALLBACK_OPENAI_MODEL,Env:\\QQBOT_FALLBACK_MODEL_TOOL_MODE,Env:\\QQBOT_FALLBACK_MODEL_REASONING_EFFORT,Env:\\QQBOT_FALLBACK_MODEL_MAX_OUTPUT_TOKENS,Env:\\QQBOT_FALLBACK_MODEL_VISION,Env:\\QQBOT_FALLBACK_MODEL_TIMEOUT_MS -ErrorAction SilentlyContinue');
+  }
   if (dream) {
     lines.push(
       `$env:QQBOT_DREAM_BASE_URL = '${escPs(dream.baseUrl)}'`,
@@ -83,7 +106,10 @@ export function writeManagedSettingsPs1(config: ManagedSettingsConfig): void {
   lines.push(
     `$env:QQBOT_PUBLIC_WEB = '${config.webAndAccess.publicWebEnabled ? 'allowed' : 'forbidden'}'`,
     `$qqTavilyKey = Read-QqbotDpapiSecret '${escPs(secretFilePath(config.workspaceDir, 'tavily-api-key'))}'`,
-    'if (-not [string]::IsNullOrWhiteSpace($qqTavilyKey)) { $env:TAVILY_API_KEY = $qqTavilyKey }',
+    'if (-not [string]::IsNullOrWhiteSpace($qqTavilyKey)) { $env:TAVILY_API_KEY = $qqTavilyKey } else { Remove-Item Env:\\TAVILY_API_KEY -ErrorAction SilentlyContinue }',
+    `$qqTinyfishKey = Read-QqbotDpapiSecret '${escPs(secretFilePath(config.workspaceDir, 'tinyfish-api-key'))}'`,
+    'if (-not [string]::IsNullOrWhiteSpace($qqTinyfishKey)) { $env:TINYFISH_API_KEY = $qqTinyfishKey } else { Remove-Item Env:\\TINYFISH_API_KEY -ErrorAction SilentlyContinue }',
+    `$env:QQBOT_WEB_SEARCH_PROVIDERS = '${escPs(enabledCsv)}'`,
     `$env:QQBOT_ADMIN_IDS = '${escPs(config.webAndAccess.adminIds.join(','))}'`,
     `$env:QQBOT_CHANNEL_CLEARANCE = '${escPs(config.webAndAccess.channelClearance)}'`,
   );

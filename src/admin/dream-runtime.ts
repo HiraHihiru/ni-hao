@@ -92,7 +92,13 @@ export async function resolveDreamModelSelection(
     if (apiKey?.trim()) {
       return {
         ok: true, source: 'managed-dpapi', profileId: profile.id, profileLabel: profile.label,
-        modelConfig: { apiKey: apiKey.trim(), model: profile.model.trim(), baseUrl: profile.baseUrl },
+        modelConfig: {
+          apiKey: apiKey.trim(),
+          model: profile.model.trim(),
+          baseUrl: profile.baseUrl,
+          ...(profile.reasoningEffort ? { reasoningEffort: profile.reasoningEffort } : {}),
+          timeoutMs: Math.max(90_000, profile.timeoutMs ?? 90_000),
+        },
       };
     }
   }

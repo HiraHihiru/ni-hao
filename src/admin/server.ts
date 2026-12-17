@@ -11,6 +11,7 @@ import { HttpError, parseQueryUrl, sendError, sendOk } from './http-utils.ts';
 import type { ModelProber } from './model-probe.ts';
 import type { OpsLifecycleRunner } from './ops-runner.ts';
 import type { QqStatusProber } from './qq-status.ts';
+import type { SearchProber } from './search-probe.ts';
 import { createDreamRouter } from './routes-dream.ts';
 import { createGroupPreferencesRouter } from './routes-group-preferences.ts';
 import { createKbRouter } from './routes-kb.ts';
@@ -24,6 +25,7 @@ export interface QqbotAdminDeps extends QqbotMcpDeps {
   readonly probeQqStatus?: QqStatusProber;
   readonly cipher?: SecretCipher;
   readonly probeModel?: ModelProber;
+  readonly probeSearch?: SearchProber;
   readonly dreamPollIntervalMs?: number;
   readonly tagGenerator?: ImportTagGenerator;
 }

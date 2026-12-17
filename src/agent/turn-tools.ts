@@ -1,5 +1,5 @@
 import { capturePort, captureRetrieve } from '../ops/turn-capture.ts';
-import { SafePublicQuery } from '../knowledge/public-web.ts';
+import { sanitizeSearchMeta, SafePublicQuery } from '../knowledge/public-web.ts';
 import { isPrivateEvidence } from '../knowledge/source-policy.ts';
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
 import type { UrlReadEvidence } from '../knowledge/url-reader.ts';
@@ -13,6 +13,7 @@ import { renderCapabilities, renderPreferences, renderPublicInfo } from './task-
 import { runReadGroupFile, runReadUrl, seedSupplementPages } from './turn-doc-tools.ts';
 import { runRecentGroupContext } from './turn-group-context.ts';
 import { runReadLocalSource } from './turn-local-source.ts';
+import { runReadRecentImage } from './turn-media.ts';
 import { addEvidence, cancellable, createRepairHelper, describePublicQueryDenial, recordSuppressedFailure } from './turn-state.ts';
 import type { TurnState } from './turn-state.ts';
 
@@ -295,9 +296,10 @@ async function runPublicSearch(state: TurnState, action: Extract<AgentToolAction
   if (!state.toolsUsed.includes('public-search')) state.toolsUsed.push('public-search');
   state.lastToolResult = result.kind;
   const pageFailures = sanitizePageFailures(result.pageFailures);
+  const searchMeta = sanitizeSearchMeta(result.searchMeta);
   const detail = result.kind === 'failed' ? sanitizeFailure(result.failure) : undefined;
   if (pageFailures || (detail?.kind === 'supplement' && detail.phase === 'page')) state.publicPageIncomplete = true;
-  state.trace('supplement', result.kind === 'evidence' ? 'ok' : result.kind, toolStarted, result.kind === 'evidence' ? result.evidence.map(item => item.id) : [], result.kind === 'failed' ? 'supplement' : undefined, detail, undefined, pageFailures);
+  state.trace('supplement', result.kind === 'evidence' ? 'ok' : result.kind, toolStarted, result.kind === 'evidence' ? result.evidence.map(item => item.id) : [], result.kind === 'failed' ? 'supplement' : undefined, detail, undefined, pageFailures, searchMeta);
   if (result.kind === 'failed') {
     state.publicSearchFailed = true;
     state.feedback = { code: 'tool-result', message: JSON.stringify({ status: 'failed', failure: detail, next: '尚未取得可用资料，不得重复相同查询。可换合法查询、使用已有资料或说明限制。' }) };
@@ -336,11 +338,20 @@ async function runPublicSearch(state: TurnState, action: Extract<AgentToolAction
 }
 
 export async function executeToolAction(state: TurnState, action: AgentToolAction, focus?: string): Promise<{ page?: UrlReadEvidence }> {
+  if (action.kind !== 'self-info' && action.kind !== 'source-list' && state.toolReserveMs > 0 && state.turnDeadlineAt - Date.now() <= state.toolReserveMs) {
+    state.lastToolResult = 'budget-exhausted';
+    state.feedback = {
+      code: 'tool-result',
+      message: '本轮剩余时间不足以继续执行新的检索或读取工具，请立即依据目前已获取的证据直接作答；如证据仍不足请如实说明缺失项。',
+    };
+    return {};
+  }
   switch (action.kind) {
     case 'self-info': return runSelfInfo(state, action);
     case 'source-list': return runSourceList(state);
     case 'read-url': return runReadUrl(state, action, focus);
     case 'read-group-file': return runReadGroupFile(state, action);
+    case 'read-recent-image': return runReadRecentImage(state, action);
     case 'local-search': return runLocalSearch(state, action);
     case 'read-local-source': return runReadLocalSource(state, action);
     case 'history-read': return runHistoryRead(state, action);

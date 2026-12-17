@@ -5,6 +5,7 @@ import type { TurnCapture } from '../ops/turn-capture.ts';
 import { agentActionSchema } from '../model/model-schema.ts';
 import { boundedConversation, conversationKey, confirmedConversation } from '../memory/conversation.ts';
 import type { AgentAction, AnswerModel, GroupScope, MediaPort, Question, Supplement, TraceEvent, Transport, TurnResult } from './domain.ts';
+import type { SearchDiagnosticMeta } from '../knowledge/public-web.ts';
 import { KnowledgeStore } from '../knowledge/store.ts';
 import { resolveGroupAccess, resolveUserRole, type AccessConfig } from '../boundary/access.ts';
 import { parseGroupEvent, parseGroupMessageLog } from '../onebot/onebot.ts';
@@ -38,6 +39,7 @@ interface AssistantOptions {
   publicWeb?: 'allowed' | 'forbidden';
   supplement?: Supplement;
   turnTimeoutMs?: number;
+  toolReserveMs?: number;
   urlReader?: Pick<UrlReader, 'read'> & { seedPage?: UrlReader['seedPage'] };
   now?: () => number;
   timeZone?: string;
@@ -48,8 +50,8 @@ interface AssistantOptions {
 }
 
 function createTraceFn(store: KnowledgeStore, questionKey: string): TurnTraceFn {
-  return (stage: TraceEvent['stage'], result: TraceEvent['result'], started: number, evidenceIds: readonly string[] = [], errorCategory?: TraceEvent['errorCategory'], detail?: FailureDetail, sendDiagnostic?: SendDiagnostic, pageFailures?: ReturnType<typeof sanitizePageFailures>) => {
-    const payload = { stage, result, evidenceIds, ...(errorCategory ? { errorCategory } : {}), ...(detail ? { failure: detail } : {}), ...(sendDiagnostic ? { sendDiagnostic } : {}), ...(pageFailures ? { pageFailures } : {}) };
+  return (stage: TraceEvent['stage'], result: TraceEvent['result'], started: number, evidenceIds: readonly string[] = [], errorCategory?: TraceEvent['errorCategory'], detail?: FailureDetail, sendDiagnostic?: SendDiagnostic, pageFailures?: ReturnType<typeof sanitizePageFailures>, searchMeta?: SearchDiagnosticMeta) => {
+    const payload = { stage, result, evidenceIds, ...(errorCategory ? { errorCategory } : {}), ...(detail ? { failure: detail } : {}), ...(sendDiagnostic ? { sendDiagnostic } : {}), ...(pageFailures ? { pageFailures } : {}), ...(searchMeta ? { searchMeta } : {}) };
     observe({ type: 'stage', ...payload, durationMs: Math.max(0, Math.min(600000, Math.round(performance.now() - started))) });
     try { store.recordTrace(questionKey, { ...payload, durationMs: performance.now() - started }); }
     catch { console.error(JSON.stringify({ type: 'diagnostic-write', status: 'failed' })); }
@@ -188,7 +190,7 @@ async function deliverReply(state: TurnState, transport: Transport, clockNow: ()
     if (result.kind === 'confirmed') {
       state.trace('send', 'confirmed', sendStarted, [], undefined, undefined, result.diagnostic);
       const recentEvidence = state.semantic ? buildNextRecentEvidence({ previous: state.conversation.recentEvidence, evidence: state.evidence, usedEvidenceIds: state.usedEvidenceIds, urlSnapshots: state.urlCoverage.readSnapshots(), turnTainted: state.turnTainted, publicWebForbidden: state.publicWebForbidden, now: commitTime }) : state.conversation.recentEvidence;
-      const ephemeralGroupTurn = state.recentGroupContextFetched || state.groupFileReadCount > 0;
+      const ephemeralGroupTurn = state.recentGroupContextFetched || state.groupFileReadCount > 0 || state.recentImageReadCount > 0;
       const ephemeralHistoryTurn = ephemeralGroupTurn || ephemeralCommand;
       const nextConversation = historyReply
         ? boundedConversation({
@@ -331,7 +333,10 @@ export class Assistant {
     const { resolvedConversation, effectiveText, historyReply, webDirective } = ingress;
     const archiveHint = conversation.history.length === 0 && !conversation.compaction && scope ? store.memory.archiveHint(scope, memoryNow) : undefined;
     if (capture && archiveHint) capture.body.archiveHint = archiveHint;
-    const deadlineSignal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(this.options.turnTimeoutMs ?? SEARCH_BUDGET.turnMs)]);
+    const turnTimeoutMs = this.options.turnTimeoutMs ?? SEARCH_BUDGET.turnMs;
+    const deadlineSignal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(turnTimeoutMs)]);
+    const turnDeadlineAt = Date.now() + turnTimeoutMs;
+    const toolReserveMs = this.options.toolReserveMs ?? Math.min(SEARCH_BUDGET.toolReserveMs, Math.floor(turnTimeoutMs / 4));
     const supportsVision = model.supportsVision !== false;
     const mediaRes = !ingress.commandHandled
       ? await resolveTurnMedia({ question, media: this.options.media, supportsVision, signal: deadlineSignal })
@@ -350,7 +355,7 @@ export class Assistant {
       selfId: this.options.selfId, store, supplement, media: this.options.media, urlReader: this.options.urlReader, timeZone: this.options.timeZone,
       optionsPublicWeb: groupAccess.publicWeb ?? this.options.publicWeb, webDirectivePublicWeb: webDirective?.publicWeb, question, effectiveText,
       localQuestion: resolvedConversation.localQuestion, publicOrigin: resolvedConversation.publicOrigin, scope, conversation,
-      resolvedConversation, preferences: ingress.preferences, memoryRevision: ingress.memoryRevision, memoryNow, signal, deadlineSignal,
+      resolvedConversation, preferences: ingress.preferences, memoryRevision: ingress.memoryRevision, memoryNow, signal, deadlineSignal, turnDeadlineAt, toolReserveMs,
       initialText: mediaRes.fatal ? mediaRes.notice! : ingress.commandText ?? '现有证据不足以支持可靠答案，暂时不知道。',
       urls: requestedUrls(effectiveText), replies: conversationReplies(question.key, conversation),
       self: model.publicInfo ? { ...model.publicInfo, capabilities: publicCapabilities(Boolean(supplement), supportsVision) } : undefined,

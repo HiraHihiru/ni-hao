@@ -3,7 +3,7 @@ import { DEFAULT_RECENT_GROUP_MAX_MINUTES, type ChannelClearance, type RecentGro
 import { isPrivateEvidence } from '../knowledge/source-policy.ts';
 import type { KnowledgeStore } from '../knowledge/store.ts';
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
-import type { PublicQueryDenyReason } from '../knowledge/public-web.ts';
+import type { PublicQueryDenyReason, SearchDiagnosticMeta } from '../knowledge/public-web.ts';
 import { UrlCoverage } from '../knowledge/url-coverage.ts';
 import { UrlReader } from '../knowledge/url-reader.ts';
 import { hasPrivateCredential, hasPrivateSecret } from '../boundary/dlp.ts';
@@ -13,7 +13,7 @@ import type { MemoryScope, RecallHit, SessionSummary } from '../memory/memory.ts
 import { failureReply, ModelFailureError, sanitizePageFailures } from '../model/model-failure.ts';
 import type { FailureDetail } from '../model/model-failure.ts';
 import { extractUngroundedEmails, extractUrls } from './answer-evidence.ts';
-import type { AgentFeedback, AgentToolPolicy, Evidence, IncomingFileRef, MediaPort, PublicModelInfo, Question, ResolvedImage, ResolvedReplyContext, SourceCatalogSummary, Supplement, TraceEvent } from './domain.ts';
+import type { AgentFeedback, AgentToolPolicy, Evidence, IncomingFileRef, IncomingImageRef, MediaPort, PublicModelInfo, Question, ResolvedImage, ResolvedReplyContext, SourceCatalogSummary, Supplement, TraceEvent } from './domain.ts';
 import type { ParsedGroupDocument } from '../knowledge/file-parser.ts';
 import type { conversationReplies, publicCapabilities } from './task-context.ts';
 
@@ -26,6 +26,7 @@ export type TurnTraceFn = (
   detail?: FailureDetail,
   sendDiagnostic?: SendDiagnostic,
   pageFailures?: ReturnType<typeof sanitizePageFailures>,
+  searchMeta?: SearchDiagnosticMeta,
 ) => void;
 
 export type TurnTerminalOutcome = 'answered' | 'chat' | 'clarify' | 'unknown' | 'failed';
@@ -52,6 +53,8 @@ export interface TurnState {
   readonly memoryNow: number;
   readonly signal?: AbortSignal;
   readonly deadlineSignal: AbortSignal;
+  readonly turnDeadlineAt: number;
+  readonly toolReserveMs: number;
   readonly urls: string[];
   readonly contextualUrls: Set<string>;
   readonly replies: ReturnType<typeof conversationReplies>;
@@ -65,7 +68,7 @@ export interface TurnState {
   readonly privateCatalogTitles: readonly string[];
   readonly supportsVision: boolean;
   readonly replyContext?: ResolvedReplyContext;
-  readonly images: readonly ResolvedImage[];
+  images: ResolvedImage[];
   readonly previousTurnAt?: number;
   readonly trace: TurnTraceFn;
   readonly classifyFailure: (error: unknown) => FailureDetail;
@@ -84,6 +87,7 @@ export interface TurnState {
   localSourceReads: { count: number; keys: Set<string> };
   groupFiles: Map<string, IncomingFileRef>; groupFileReadKeys: Set<string>; groupFileReadCount: number;
   parsedGroupFiles: Map<string, Promise<CachedGroupFile>>; groupFileTexts: string[];
+  groupImages: Map<string, IncomingImageRef>; recentImageReadKeys: Set<string>; recentImageReadCount: number;
   step: number; bootstrapSteps: number; semanticRepairs: Set<AgentFeedback['code']>; toolFailure?: { error: unknown };
 }
 
@@ -108,6 +112,8 @@ export interface CreateTurnStateInput {
   memoryNow: number;
   signal?: AbortSignal;
   deadlineSignal: AbortSignal;
+  turnDeadlineAt?: number;
+  toolReserveMs?: number;
   initialText: string;
   urls: string[];
   replies: ReturnType<typeof conversationReplies>;
@@ -155,6 +161,8 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     memoryNow: input.memoryNow,
     signal: input.signal,
     deadlineSignal: input.deadlineSignal,
+    turnDeadlineAt: input.turnDeadlineAt ?? (Date.now() + SEARCH_BUDGET.turnMs),
+    toolReserveMs: input.toolReserveMs ?? SEARCH_BUDGET.toolReserveMs,
     urls: input.urls,
     contextualUrls: new Set(input.replyContext ? requestedUrls(input.replyContext.text) : []),
     replies: input.replies,
@@ -168,7 +176,7 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     privateCatalogTitles: input.privateCatalogTitles ?? [],
     supportsVision: input.supportsVision ?? true,
     replyContext: input.replyContext,
-    images: input.images ?? [],
+    images: [...(input.images ?? [])],
     previousTurnAt: input.previousTurnAt,
     trace: input.trace,
     classifyFailure,
@@ -217,6 +225,9 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     groupFileReadCount: 0,
     parsedGroupFiles: new Map<string, Promise<CachedGroupFile>>(),
     groupFileTexts: [],
+    groupImages: new Map<string, IncomingImageRef>(),
+    recentImageReadKeys: new Set<string>(),
+    recentImageReadCount: 0,
     step: 0,
     bootstrapSteps: 0,
     semanticRepairs: new Set<AgentFeedback['code']>(),

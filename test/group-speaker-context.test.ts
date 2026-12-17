@@ -475,3 +475,80 @@ test('self_info capabilities omits vision claim and reports unsupported notice w
   assert.match(parsed.summary, /当前配置的模型不支持图片\/截图读取/);
   assert.match(sent[0] ?? '', /不支持看图/);
 });
+
+test('standalone group image stays metadata-only until read_recent_image loads it on demand', async t => {
+  const { store } = fixture(t);
+  let now = baseNow;
+  const loadedCalls: Array<readonly { file?: string; url?: string; source: string }[]> = [];
+  const stepImagesCounts: number[] = [];
+  let recentPayloadText = '';
+  let loadResultText = '';
+  const sent: string[] = [];
+  let scenario = 'skip-image';
+
+  const app = new Assistant({
+    store,
+    groups: new Set([group]),
+    selfId: '42',
+    now: () => now,
+    publicWeb: 'allowed',
+    supplement: {
+      async retrieve(_q, query) {
+        return { kind: 'evidence', evidence: [{ id: 'w-1', kind: 'web', title: 'Result', locator: 'https://example.com', text: `Searched: ${query}` }] };
+      },
+    },
+    media: {
+      async loadImages(refs) {
+        loadedCalls.push(refs);
+        return {
+          images: refs.map(ref => ({
+            data: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+            mediaType: 'image/png' as const,
+            source: ref.source,
+            byteLength: 4,
+          })),
+          warnings: [],
+        };
+      },
+    },
+    transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: 'img-reply' }; } },
+    model: scriptedAgent(({ step, context }) => {
+      stepImagesCounts.push(context.images?.length ?? 0);
+      if (context.feedback?.message.includes('"messages":')) recentPayloadText = context.feedback.message;
+      if (context.feedback?.message.includes('"status":"loaded"')) loadResultText = context.feedback.message;
+      if (scenario === 'skip-image') {
+        return { kind: 'chat', text: '普通文本对话不需要读取群图。' };
+      }
+      if (step === 1) return { kind: 'recent-group-context' };
+      if (step === 2) return { kind: 'read-recent-image', imageRef: 'I1' };
+      return { kind: 'contextual', basis: 'user-text', text: '已加载你刚才发的报错截图，可以看到报错信息。' };
+    }),
+  });
+
+  // Step A: User posts a standalone image without @bot
+  await app.handle(chatEvent(901, [{ type: 'image', data: { file: 'err-901.png', url: 'https://multimedia.nt.qq.com.cn/err-901.png' } }], 7, { card: '小明' }));
+  now += 5_000;
+
+  // Step B: Plain question that does NOT call read_recent_image -> zero image downloads & zero image tokens
+  scenario = 'skip-image';
+  await app.handle(mentionEvent(902, '今天星期几', 7, { card: '小明' }));
+  assert.equal(loadedCalls.length, 0);
+  assert.deepEqual(stepImagesCounts, [0]);
+
+  // Step C: Unquoted @bot asking about the screenshot -> recentGroupActivity.hasRecentImage=true, then lazy read_recent_image
+  now += 5_000;
+  scenario = 'load-image';
+  stepImagesCounts.length = 0;
+  await app.handle(mentionEvent(903, '看看这个报错', 7, { card: '小明' }));
+
+  assert.ok(recentPayloadText);
+  const recentParsed = JSON.parse(recentPayloadText) as { messages: Array<{ images?: Array<{ ref: string }> }> };
+  const imageMsg = recentParsed.messages.find(m => m.images?.length);
+  assert.deepEqual(imageMsg?.images, [{ ref: 'I1' }]);
+  assert.ok(loadResultText.includes('"status":"loaded"') && loadResultText.includes('"imageRef":"I1"'));
+  assert.equal(loadedCalls.length, 1);
+  assert.equal(loadedCalls[0]![0]!.source, 'recent');
+  assert.equal(loadedCalls[0]![0]!.file, 'err-901.png');
+  assert.deepEqual(stepImagesCounts, [0, 0, 1]);
+  assert.match(sent.at(-1) ?? '', /已加载你刚才发的报错截图/);
+});

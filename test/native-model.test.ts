@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { OpenAIModel } from '../src/model/model.ts';
+import { FallbackAnswerModel, isFallbackRetryableError, parseFallbackOpenAIConfig } from '../src/model/fallback-model.ts';
+import { ModelFailureError } from '../src/model/model-failure.ts';
 import { forgetPreferenceInputSchema, rememberPreferenceInputSchema, replyChatInputSchema, replyClarifyInputSchema, updatePreferenceInputSchema } from '../src/model/model-schema.ts';
 import { modelRequestSettings } from '../src/model/model-settings.ts';
 import { Assistant } from '../src/agent/assistant.ts';
@@ -487,4 +489,205 @@ test('native mode delivers feedback only in tool output and avoids duplicating r
   const jsonContext = userBlocks(jsonRequests[0]!).find((b: any) => b.kind === 'context');
   assert.deepEqual(jsonContext?.feedback, jsonFeedback);
   assert.deepEqual(jsonContext?.replies, [{ id: 'r1', text: 'JSON_REPLY_CANARY' }]);
+});
+
+test('OpenAIModel drops relay msg_space_ keepalive events and preserves legitimate text deltas across chunked SSE', async () => {
+  const sseChunks = (payload: string, sliceSize: number) => {
+    const bytes = new TextEncoder().encode(payload);
+    let offset = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (offset >= bytes.byteLength) {
+          controller.close();
+          return;
+        }
+        controller.enqueue(bytes.subarray(offset, offset + sliceSize));
+        offset += sliceSize;
+      },
+    });
+    return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
+  };
+
+  const rawKeepaliveThenTool = [
+    `event: response.created\ndata: ${JSON.stringify({ type: 'response.created', response: { id: 'resp_relay_1', object: 'response', status: 'in_progress', model: 'gpt-6.1-sol', created_at: 1797360268 } })}\n\n`,
+    `event: response.in_progress\ndata: ${JSON.stringify({ type: 'response.in_progress', response: { id: 'resp_relay_1', object: 'response', status: 'in_progress', model: 'gpt-6.1-sol', created_at: 1797360268 } })}\n\n`,
+    `event: response.output_item.added\ndata: ${JSON.stringify({ type: 'response.output_item.added', output_index: 0, item: { id: 'msg_space_1f9dbd80865d7976', type: 'message', role: 'assistant', content: [] } })}\n\n`,
+    `event: response.output_text.delta\ndata: ${JSON.stringify({ type: 'response.output_text.delta', delta: ' ', sequence_number: 0, output_index: 0 })}\n\n`,
+    `event: response.output_item.done\ndata: ${JSON.stringify({ type: 'response.output_item.done', output_index: 0, item: { id: 'msg_space_1f9dbd80865d7976', type: 'message', role: 'assistant', content: [] } })}\n\n`,
+    `event: response.output_item.added\ndata: ${JSON.stringify({ type: 'response.output_item.added', sequence_number: 1, output_index: 0, item: { type: 'function_call', id: 'fc_1', call_id: 'call_relay_1', name: 'local_search', arguments: '', status: 'in_progress' } })}\n\n`,
+    `event: response.function_call_arguments.delta\ndata: ${JSON.stringify({ type: 'response.function_call_arguments.delta', sequence_number: 2, item_id: 'fc_1', output_index: 0, delta: '{"query":"keepalive"}' })}\n\n`,
+    `event: response.output_item.done\ndata: ${JSON.stringify({ type: 'response.output_item.done', sequence_number: 3, output_index: 0, item: { type: 'function_call', id: 'fc_1', call_id: 'call_relay_1', name: 'local_search', arguments: '{"query":"keepalive"}', status: 'completed' } })}\n\n`,
+    `event: response.completed\ndata: ${JSON.stringify({ type: 'response.completed', response: { id: 'resp_relay_1', status: 'completed', output: [{ type: 'function_call', id: 'fc_1', call_id: 'call_relay_1', name: 'local_search', arguments: '{"query":"keepalive"}', status: 'completed' }], usage: { input_tokens: 100, output_tokens: 12 } } })}\n\n`,
+  ].join('');
+
+  const { model, requests } = fixture([
+    sseChunks(rawKeepaliveThenTool, 29),
+    nativeResponse([{ id: 'call_relay_2', name: 'reply_chat', input: { text: '你好！有什么我可以帮你的吗？' } }]),
+  ]);
+  const turn = model.forTurn();
+  assert.deepEqual(await turn.act!('你好', [], 1, context), { kind: 'local-search', query: 'keepalive' });
+  assert.deepEqual(await turn.act!('你好', [], 2, { ...context, toolsUsed: ['local-search'], lastToolResult: 'empty' }), { kind: 'chat', text: '你好！有什么我可以帮你的吗？' });
+  assert.equal(JSON.stringify(requests[1]!.input).includes('msg_space_'), false);
+
+  const jsonPayload = JSON.stringify({ result: { kind: 'answered', text: '正常文本输出。', evidenceIds: ['local:1'] } });
+  const rawJsonTextDeltaSse = [
+    `event: response.created\ndata: ${JSON.stringify({ type: 'response.created', response: { id: 'resp_json_1', created_at: 1797360268, model: 'gpt-6-luna' } })}\n\n`,
+    `event: response.output_item.added\ndata: ${JSON.stringify({ type: 'response.output_item.added', output_index: 0, item: { id: 'msg_real_1', type: 'message', role: 'assistant', content: [] } })}\n\n`,
+    `event: response.output_text.delta\ndata: ${JSON.stringify({ type: 'response.output_text.delta', item_id: 'msg_real_1', output_index: 0, content_index: 0, delta: jsonPayload })}\n\n`,
+    `event: response.output_item.done\ndata: ${JSON.stringify({ type: 'response.output_item.done', output_index: 0, item: { id: 'msg_real_1', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: jsonPayload }] } })}\n\n`,
+    `event: response.completed\ndata: ${JSON.stringify({ type: 'response.completed', response: { id: 'resp_json_1', status: 'completed', output: [{ id: 'msg_real_1', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: jsonPayload }] }], usage: { input_tokens: 50, output_tokens: 20 } } })}\n\n`,
+  ].join('').replaceAll('\n', '\r\n');
+  const jsonModel = new OpenAIModel({ ...config, toolMode: 'json' }, async () => sseChunks(rawJsonTextDeltaSse, 23));
+  const jsonAnswer = await jsonModel.answer('问题', [{ id: 'local:1', kind: 'local', title: '手册', locator: '第1节', text: '正常文本输出。' }]);
+  assert.deepEqual(jsonAnswer, { kind: 'answered', text: '正常文本输出。', evidenceIds: ['local:1'] });
+});
+
+test('OpenAIModel attaches newly loaded mid-turn images once without duplicating existing images', async () => {
+  const { model, requests } = fixture([
+    nativeResponse([{ id: 'call_ctx', name: 'recent_group_context', input: {} }]),
+    nativeResponse([{ id: 'call_img', name: 'read_recent_image', input: { imageRef: 'I1' } }]),
+    nativeResponse([{ id: 'call_done', name: 'reply_contextual', input: { basis: 'user-text', text: '看到图了。' } }]),
+  ]);
+  const turn = model.forTurn();
+  await turn.act!('看下这张图', [], 1, context);
+  assert.equal(requests[0]!.input.some((m: any) => Array.isArray(m.content) && m.content.some((p: any) => p.type === 'input_image')), false);
+
+  const img = { mediaType: 'image/png' as const, data: new Uint8Array([0x89, 0x50, 0x4e, 0x47]), source: 'recent' as const, byteLength: 4 };
+  await turn.act!('看下这张图', [], 2, { ...context, images: [img], feedback: { code: 'tool-result', message: 'loaded' } });
+  const req1Images = requests[1]!.input.flatMap((m: any) => Array.isArray(m.content) ? m.content.filter((p: any) => p.type === 'input_image') : []);
+  assert.equal(req1Images.length, 1);
+
+  await turn.act!('看下这张图', [], 3, { ...context, images: [img], feedback: { code: 'tool-result', message: 'next' } });
+  const req2Images = requests[2]!.input.flatMap((m: any) => Array.isArray(m.content) ? m.content.filter((p: any) => p.type === 'input_image') : []);
+  assert.equal(req2Images.length, 1);
+});
+
+test('FallbackAnswerModel routes retryable request errors, honors vision & cooldown, and parses env config', async () => {
+  assert.equal(isFallbackRetryableError(new ModelFailureError({ kind: 'request', code: 'timeout' })), true);
+  assert.equal(isFallbackRetryableError(new ModelFailureError({ kind: 'request', code: 'http', httpStatus: 502 })), true);
+  assert.equal(isFallbackRetryableError(new ModelFailureError({ kind: 'request', code: 'http', httpStatus: 401 })), true);
+  assert.equal(isFallbackRetryableError(new ModelFailureError({ kind: 'cancelled', code: 'cancelled' })), false);
+  assert.equal(isFallbackRetryableError(new ModelFailureError({ kind: 'format', code: 'invalid-action' })), false);
+
+  assert.equal(parseFallbackOpenAIConfig({}), undefined);
+  const parsedCfg = parseFallbackOpenAIConfig({
+    QQBOT_FALLBACK_OPENAI_API_KEY: 'sk-fb',
+    QQBOT_FALLBACK_OPENAI_MODEL: 'deepseek-flash',
+    QQBOT_FALLBACK_OPENAI_BASE_URL: 'https://api.deepseek.com',
+    QQBOT_FALLBACK_MODEL_TIMEOUT_MS: '35000',
+    QQBOT_FALLBACK_MODEL_VISION: 'off',
+  });
+  assert.equal(parsedCfg?.model, 'deepseek-flash');
+  assert.equal(parsedCfg?.baseUrl, 'https://api.deepseek.com');
+  assert.equal(parsedCfg?.timeoutMs, 35_000);
+  assert.equal(parsedCfg?.supportsVision, false);
+
+  let now = 1_000_000;
+  let mode: 'ok' | 'timeout' | 'cancelled' | 'format' = 'timeout';
+  let primaryCalls = 0;
+  let fallbackCalls = 0;
+  const fallbackModel = new FallbackAnswerModel({
+    failureThreshold: 2,
+    cooldownMs: 30_000,
+    now: () => now,
+    primary: {
+      publicInfo: { provider: 'openai', configuredModel: 'primary-model' },
+      promptIdentity: 'p-id',
+      supportsVision: true,
+      async answer() { return { kind: 'unknown' }; },
+      async act() { return { kind: 'unknown' }; },
+      forTurn() {
+        return {
+          publicInfo: { provider: 'openai', configuredModel: 'primary-model' },
+          promptIdentity: 'p-id',
+          supportsVision: true,
+          async answer() { return { kind: 'unknown' }; },
+          async act() {
+            primaryCalls++;
+            if (mode === 'timeout') throw new ModelFailureError({ kind: 'request', code: 'timeout' });
+            if (mode === 'cancelled') throw new ModelFailureError({ kind: 'cancelled', code: 'cancelled' });
+            if (mode === 'format') throw new ModelFailureError({ kind: 'format', code: 'invalid-action' });
+            return { kind: 'chat', text: 'primary ok' };
+          },
+        };
+      },
+    },
+    fallback: {
+      publicInfo: { provider: 'deepseek', configuredModel: 'backup-model' },
+      promptIdentity: 'b-id',
+      supportsVision: false,
+      async answer() { return { kind: 'unknown' }; },
+      async act() { return { kind: 'unknown' }; },
+      forTurn() {
+        return {
+          publicInfo: { provider: 'deepseek', configuredModel: 'backup-model' },
+          promptIdentity: 'b-id',
+          supportsVision: false,
+          async answer() { return { kind: 'unknown' }; },
+          async act(_q, _e, step) {
+            fallbackCalls++;
+            return step === 1 ? { kind: 'local-search', query: 'x' } : { kind: 'chat', text: 'backup ok' };
+          },
+        };
+      },
+    },
+  });
+
+  // 1. Primary timeout falls back and pins rest of the turn to fallback
+  const turn1 = fallbackModel.forTurn();
+  assert.deepEqual(await turn1.act!('q', [], 1, context), { kind: 'local-search', query: 'x' });
+  assert.deepEqual(await turn1.act!('q', [], 2, context), { kind: 'chat', text: 'backup ok' });
+  assert.equal(primaryCalls, 1);
+  assert.equal(fallbackCalls, 2);
+
+  // 2. Vision guard: request carrying images refuses non-vision fallback and rethrows primary error
+  const img = { mediaType: 'image/png' as const, data: new Uint8Array([1]), source: 'current' as const, byteLength: 1 };
+  await assert.rejects(() => fallbackModel.forTurn().act!('q', [], 1, { ...context, images: [img] }), ModelFailureError);
+
+  // 3. Second failure triggers cooldown; next text turn routes directly to fallback without calling primary
+  await fallbackModel.forTurn().act!('q', [], 1, context);
+  const callsBeforeCooldown = primaryCalls;
+  await fallbackModel.forTurn().act!('q', [], 1, context);
+  assert.equal(primaryCalls, callsBeforeCooldown);
+
+  // 4. After cooldown expires and primary recovers, streak resets
+  now += 31_000;
+  mode = 'ok';
+  assert.deepEqual(await fallbackModel.forTurn().act!('q', [], 1, context), { kind: 'chat', text: 'primary ok' });
+  assert.equal(primaryCalls, callsBeforeCooldown + 1);
+
+  // 5. Non-retryable errors do NOT invoke fallback
+  const fbBefore = fallbackCalls;
+  mode = 'cancelled';
+  await assert.rejects(() => fallbackModel.forTurn().act!('q', [], 1, context), ModelFailureError);
+  mode = 'format';
+  await assert.rejects(() => fallbackModel.forTurn().act!('q', [], 1, context), ModelFailureError);
+  assert.equal(fallbackCalls, fbBefore);
+});
+
+test('OpenAIModel executes the first call of a read-only parallel batch while rejecting mixed/mutating batches', async () => {
+  const { model, requests } = fixture([
+    nativeResponse([
+      { id: 'call_ro_1', name: 'local_search', input: { query: '智能体测试' } },
+      { id: 'call_ro_2', name: 'local_search', input: { query: 'Agent 评测' } },
+    ]),
+    nativeResponse([
+      { id: 'call_done', name: 'reply_unknown', input: { text: '已查第一项' } },
+    ]),
+    nativeResponse([
+      { id: 'call_mix_1', name: 'local_search', input: { query: 'a' } },
+      { id: 'call_mix_2', name: 'reply_chat', input: { text: '直接回复' } },
+    ]),
+  ]);
+
+  const turn1 = model.forTurn();
+  assert.deepEqual(await turn1.act!('智能体测试怎么做', [], 1, context), { kind: 'local-search', query: '智能体测试' });
+  assert.deepEqual(await turn1.act!('智能体测试怎么做', [], 2, { ...context, toolsUsed: ['local-search'], feedback: { code: 'tool-result', message: 'matched=1' } }), { kind: 'unknown', text: '已查第一项' });
+  const call1Out = requests[1]!.input.find((i: any) => i.type === 'function_call_output' && i.call_id === 'call_ro_1');
+  const call2Out = requests[1]!.input.find((i: any) => i.type === 'function_call_output' && i.call_id === 'call_ro_2');
+  assert.ok(call1Out?.output.includes('matched=1'));
+  assert.ok(call2Out?.output.includes('Skipped extra parallel tool call'));
+
+  // Mixed read-only + terminal batch must still be rejected
+  assert.equal((await model.forTurn().act!('hello', [], 1, context)).kind, 'invalid');
 });

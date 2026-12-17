@@ -3,7 +3,7 @@ import type { SendResult } from '../ops/send-diagnostic.ts';
 import type { SendDiagnostic } from '../ops/send-diagnostic.ts';
 import type { FailureDetail, FormatFailureDetail, SupplementFailureDetail } from '../model/model-failure.ts';
 import type { SourceStatus, SourceType, SourceVisibility } from '../boundary/access.ts';
-import type { PageReadFailure } from '../knowledge/public-web.ts';
+import type { PageReadFailure, SearchDiagnosticMeta } from '../knowledge/public-web.ts';
 
 export type GroupScope = string & { readonly __group: unique symbol };
 
@@ -40,9 +40,10 @@ export interface Evidence {
 export const SEARCH_EXCERPT_LOCATOR = '公开搜索摘录（原网页未读取）';
 
 export type ImageMediaType = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
+export type ImageSource = 'current' | 'reply' | 'recent';
 export type IncomingImageRef = Readonly<{ file?: string; url?: string }>;
 export type IncomingFileRef = Readonly<{ fileId: string; name: string; size?: number; busid?: number; url?: string; file?: string }>;
-export type ResolvedImage = Readonly<{ mediaType: ImageMediaType; data: Uint8Array; source: 'current' | 'reply'; byteLength: number }>;
+export type ResolvedImage = Readonly<{ mediaType: ImageMediaType; data: Uint8Array; source: ImageSource; byteLength: number }>;
 export type ResolvedReplyContext = Readonly<{ messageId: string; senderAlias: string; text: string; imageCount: number; file?: Readonly<{ ref: string; name: string; size?: number }> }>;
 export type GroupFileLoadResult =
   | { readonly ok: true; readonly bytes: Uint8Array; readonly fileName: string }
@@ -50,7 +51,7 @@ export type GroupFileLoadResult =
 
 export interface MediaPort {
   resolveReply?(messageId: string, currentSenderId: string | undefined, signal?: AbortSignal): Promise<{ reply?: ResolvedReplyContext; images: readonly IncomingImageRef[]; files?: readonly IncomingFileRef[] }>;
-  loadImages?(refs: readonly (IncomingImageRef & { source: 'current' | 'reply' })[], signal?: AbortSignal): Promise<{ images: readonly ResolvedImage[]; warnings: readonly string[] }>;
+  loadImages?(refs: readonly (IncomingImageRef & { source: ImageSource })[], signal?: AbortSignal): Promise<{ images: readonly ResolvedImage[]; warnings: readonly string[] }>;
   loadGroupFile?(group: GroupScope, ref: IncomingFileRef, signal?: AbortSignal): Promise<GroupFileLoadResult>;
 }
 
@@ -102,6 +103,7 @@ export type AgentToolAction =
   | { kind: 'history-read'; id: string; offset?: number }
   | { kind: 'read-url'; url: string; offset?: number; focus?: string; find?: string }
   | { kind: 'read-group-file'; fileRef: string; offset?: number; focus?: string; find?: string }
+  | { kind: 'read-recent-image'; imageRef: string }
   | { kind: 'self-info'; topic: 'runtime' | 'preferences' | 'capabilities' }
   | { kind: 'source-list' }
   | { kind: 'recent-group-context'; minutes?: number; limit?: number; cursor?: string };
@@ -176,7 +178,7 @@ export type SupplementResult = (
   | { kind: 'denied' }
   | { kind: 'empty' }
   | { kind: 'failed'; failure?: SupplementFailureDetail }
-) & { pageFailures?: readonly PageReadFailure[] };
+) & { pageFailures?: readonly PageReadFailure[]; searchMeta?: SearchDiagnosticMeta };
 
 export interface Supplement {
   retrieve(question: string, proposedQuery?: string, signal?: AbortSignal, seenCandidates?: Set<string>, publicContext?: readonly string[], privateContext?: readonly string[]): Promise<SupplementResult>;
@@ -195,6 +197,7 @@ export interface TraceEvent {
   errorCategory?: TraceErrorCategory;
   failure?: FailureDetail;
   pageFailures?: readonly PageReadFailure[];
+  searchMeta?: SearchDiagnosticMeta;
   sendDiagnostic?: SendDiagnostic;
   recordedAt?: number;
 }

@@ -11,6 +11,7 @@ import type { ModelResult, Question, SendResult } from '../src/agent/domain.ts';
 import { DemoAgentModel } from '../src/model/model.ts';
 import { Assistant } from '../src/agent/assistant.ts';
 import { OneBotClient } from '../src/onebot/onebot-client.ts';
+import { splitQqReplyText } from '../src/onebot/reply-split.ts';
 import { startRuntime } from '../src/onebot/runtime.ts';
 
 const token = 'synthetic-onebot-token';
@@ -335,4 +336,95 @@ test('Assistant enforces per-sender rateLimit without touching store or model wh
     assert.equal((await app.handle(msgFrom(7, 5))).kind, 'replied');
     assert.equal(modelCalls, 4);
   } finally { store.close(); }
+});
+
+test('OneBotClient retries transient unavailable sends after reconnect and splits long replies without breaking code fences', async () => {
+  // 1. Transient unavailable retry across reconnect gap
+  const disconnected = deferred<void>();
+  let connCount = 0;
+  const f = await wsFixture(socket => {
+    connCount++;
+    socket.on('message', raw => {
+      const req = JSON.parse(raw.toString()) as { echo: string };
+      socket.send(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: 700 + connCount }, echo: req.echo }));
+    });
+  });
+  const client = new OneBotClient({
+    url: f.url,
+    token,
+    reconnectMs: 15,
+    unavailableRetryDelaysMs: [35, 70],
+    maxReplyChars: 80,
+    chunkDelayMs: 5,
+    onEvent: async () => undefined,
+    onStatus: status => {
+      if (status === 'disconnected') disconnected.resolve();
+    },
+  });
+  try {
+    await client.connect();
+    for (const s of f.server.clients) s.terminate();
+    await disconnected.promise;
+    const recovered = await client.send(sampleQ, 'recovered after reconnect');
+    assertDelivery(recovered, { kind: 'confirmed', messageId: '702' }, 'acknowledged');
+  } finally {
+    await client.close();
+    await f.close();
+  }
+
+  // 2. Long reply splitting preserves fenced code & URLs, sending reply quote only on first chunk
+  const longText = `概览：\n\`\`\`ts\nconst url = "https://example.com/a";\n\`\`\`\n` + '详细说明。'.repeat(25);
+  const splitParts = splitQqReplyText(longText, 80);
+  assert.ok(splitParts.length >= 2);
+  assert.equal(splitParts.join(''), longText);
+  assert.ok(splitParts.some(part => part.includes('```ts\nconst url = "https://example.com/a";\n```')));
+
+  const sentFrames: Array<{ message: Array<{ type: string; data: { id?: string; text?: string } }> }> = [];
+  const f2 = await wsFixture(socket => {
+    socket.on('message', raw => {
+      const req = JSON.parse(raw.toString()) as { echo: string; params: { message: Array<{ type: string; data: { id?: string; text?: string } }> } };
+      sentFrames.push(req.params);
+      socket.send(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: 800 + sentFrames.length }, echo: req.echo }));
+    });
+  });
+  const client2 = new OneBotClient({ url: f2.url, token, maxReplyChars: 80, chunkDelayMs: 1, onEvent: async () => undefined });
+  try {
+    await client2.connect();
+    const res = await client2.send(sampleQ, longText);
+    assertDelivery(res, { kind: 'confirmed', messageId: '801' }, 'acknowledged');
+    assert.equal(sentFrames.length, splitParts.length);
+    assert.equal(sentFrames[0]!.message[0]!.type, 'reply');
+    assert.equal(sentFrames[1]!.message[0]!.type, 'text');
+    assert.equal(sentFrames.map(fr => fr.message.find(m => m.type === 'text')?.data.text ?? '').join(''), longText);
+
+    // 3. When single send <= maxReplyChars (>1800) gets rejected, retries split at 1800 chars
+    const bigButUnderMax = '超长段落。'.repeat(500); // 2500 chars (>1800, <4000)
+    sentFrames.length = 0;
+    const f3 = await wsFixture(socket => {
+      socket.on('message', raw => {
+        const req = JSON.parse(raw.toString()) as { echo: string; params: { message: Array<{ type: string; data: { id?: string; text?: string } }> } };
+        const t = req.params.message.find(m => m.type === 'text')?.data.text ?? '';
+        if (t.length > 2000) {
+          socket.send(JSON.stringify({ status: 'failed', retcode: 1200, echo: req.echo }));
+          return;
+        }
+        sentFrames.push(req.params);
+        socket.send(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: 900 + sentFrames.length }, echo: req.echo }));
+      });
+    });
+    const client3 = new OneBotClient({ url: f3.url, token, chunkDelayMs: 1, onEvent: async () => undefined });
+    try {
+      await client3.connect();
+      const res3 = await client3.send(sampleQ, bigButUnderMax);
+      assertDelivery(res3, { kind: 'confirmed', messageId: '901' }, 'acknowledged');
+      assert.equal(sentFrames.length, 2);
+      assert.equal(sentFrames.map(fr => fr.message.find(m => m.type === 'text')?.data.text ?? '').join(''), bigButUnderMax);
+    } finally {
+      await client3.close();
+      await f3.close();
+    }
+  } finally {
+    await client2.close();
+    await f2.close();
+  }
 });

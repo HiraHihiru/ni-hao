@@ -1,5 +1,6 @@
 import WebSocket from 'ws';
 import type { Question, SendResult, Transport } from '../agent/domain.ts';
+import { DEFAULT_MAX_QQ_REPLY_CHARS, FALLBACK_SPLIT_QQ_REPLY_CHARS, partialChunkUnknownResult, splitQqReplyText, waitAbortableDelay } from './reply-split.ts';
 
 export interface OneBotClientConfig {
   url: string;
@@ -12,6 +13,9 @@ export interface OneBotClientConfig {
   maxQueuedEvents?: number;
   maxEventAgeMs?: number;
   maxConcurrentLanes?: number;
+  unavailableRetryDelaysMs?: readonly number[];
+  maxReplyChars?: number;
+  chunkDelayMs?: number;
 }
 
 export type OneBotActionFailureReason = 'unavailable' | 'timeout' | 'disconnected' | 'closed' | 'write-error' | 'rejected' | 'invalid-ack';
@@ -69,6 +73,9 @@ export class OneBotClient implements Transport {
   private readonly maxQueuedEvents: number;
   private readonly maxEventAgeMs: number;
   private readonly maxConcurrentLanes: number;
+  private readonly unavailableRetryDelaysMs: readonly number[];
+  private readonly maxReplyChars: number;
+  private readonly chunkDelayMs: number;
   private readonly pending = new Map<string, PendingAction>();
   private socket: WebSocket | null = null;
   private attempt: Promise<void> | null = null;
@@ -99,6 +106,9 @@ export class OneBotClient implements Transport {
     this.maxQueuedEvents = config.maxQueuedEvents ?? 64;
     this.maxEventAgeMs = config.maxEventAgeMs ?? 30_000;
     this.maxConcurrentLanes = config.maxConcurrentLanes ?? 4;
+    this.unavailableRetryDelaysMs = config.unavailableRetryDelaysMs ?? [1500, 4500];
+    this.maxReplyChars = config.maxReplyChars ?? DEFAULT_MAX_QQ_REPLY_CHARS;
+    this.chunkDelayMs = config.chunkDelayMs ?? 400;
   }
 
   connect(): Promise<void> {
@@ -158,27 +168,42 @@ export class OneBotClient implements Transport {
     }, 15_000);
   }
 
-  async send(question: Question, text: string): Promise<SendResult> {
-    const result = await this.callAction('send_group_msg', {
-      group_id: question.group,
-      message: [
-        { type: 'reply', data: { id: question.messageId } },
-        { type: 'text', data: { text } },
-      ],
-    });
+  private async sendGroupWithRetry(groupId: string, message: Record<string, unknown>[]): Promise<OneBotActionResult> {
+    let result = await this.callAction('send_group_msg', { group_id: groupId, message });
+    for (const delayMs of this.unavailableRetryDelaysMs) {
+      if (result.ok || result.reason !== 'unavailable' || !this.openedOnce || this.closed) break;
+      if (!(await waitAbortableDelay(delayMs, this.controller.signal))) break;
+      result = await this.callAction('send_group_msg', { group_id: groupId, message });
+    }
+    return result;
+  }
+
+  private toSendResult(result: OneBotActionResult): SendResult {
     if (!result.ok) {
-      const meta = {
-        ...(result.retcode !== undefined ? { retcode: result.retcode } : {}),
-        ...(result.echo ? { echo: result.echo } : {}),
-      };
-      if (result.reason === 'unavailable' || result.reason === 'rejected') {
-        return { kind: 'failed', diagnostic: { reason: result.reason, ...meta } };
-      }
+      const meta = { ...(result.retcode !== undefined ? { retcode: result.retcode } : {}), ...(result.echo ? { echo: result.echo } : {}) };
+      if (result.reason === 'unavailable' || result.reason === 'rejected') return { kind: 'failed', diagnostic: { reason: result.reason, ...meta } };
       return { kind: 'unknown', diagnostic: { reason: result.reason, ...meta } };
     }
     const id = isRecord(result.data) ? messageId(result.data.message_id) : null;
-    if (id) return { kind: 'confirmed', messageId: id, diagnostic: { reason: 'acknowledged', retcode: 0, echo: result.echo } };
-    return { kind: 'unknown', diagnostic: { reason: 'invalid-ack', echo: result.echo } };
+    return id ? { kind: 'confirmed', messageId: id, diagnostic: { reason: 'acknowledged', retcode: 0, echo: result.echo } } : { kind: 'unknown', diagnostic: { reason: 'invalid-ack', echo: result.echo } };
+  }
+
+  async send(question: Question, text: string): Promise<SendResult> {
+    let chunks = splitQqReplyText(text, this.maxReplyChars);
+    if (!chunks.length) chunks = [''];
+    const firstMsg = (chunk: string) => [{ type: 'reply', data: { id: question.messageId } }, { type: 'text', data: { text: chunk } }];
+    let firstRes = this.toSendResult(await this.sendGroupWithRetry(question.group, firstMsg(chunks[0]!)));
+    if (firstRes.kind === 'failed' && firstRes.diagnostic?.reason === 'rejected' && chunks.length === 1 && Array.from(text).length > FALLBACK_SPLIT_QQ_REPLY_CHARS) {
+      chunks = splitQqReplyText(text, FALLBACK_SPLIT_QQ_REPLY_CHARS);
+      firstRes = this.toSendResult(await this.sendGroupWithRetry(question.group, firstMsg(chunks[0]!)));
+    }
+    if (firstRes.kind !== 'confirmed' || chunks.length === 1) return firstRes;
+    for (let i = 1; i < chunks.length; i++) {
+      if (!(await waitAbortableDelay(this.chunkDelayMs, this.controller.signal))) return { kind: 'unknown', diagnostic: { reason: 'closed' } };
+      const chunkRes = this.toSendResult(await this.sendGroupWithRetry(question.group, [{ type: 'text', data: { text: chunks[i]! } }]));
+      if (chunkRes.kind !== 'confirmed') return partialChunkUnknownResult(chunkRes);
+    }
+    return firstRes;
   }
 
   async close(): Promise<void> {

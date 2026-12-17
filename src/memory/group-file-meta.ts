@@ -1,4 +1,4 @@
-import type { IncomingFileRef } from '../agent/domain.ts';
+import type { IncomingFileRef, IncomingImageRef } from '../agent/domain.ts';
 
 export const FILE_EXACT_DEDUP_MS = 60_000;
 export const FILE_CROSS_EVENT_DEDUP_MS = 10_000;
@@ -49,5 +49,38 @@ export function decodeGroupFileMeta(raw: unknown): IncomingFileRef | undefined {
     };
   } catch {
     return undefined;
+  }
+}
+
+export function encodeGroupImagesMeta(images: readonly IncomingImageRef[] | undefined): string | null {
+  if (!images?.length) return null;
+  const items: IncomingImageRef[] = [];
+  for (const img of images) {
+    if (items.length >= 2) break;
+    const file = typeof img.file === 'string' && img.file.trim() ? img.file.trim().slice(0, 512) : undefined;
+    const url = typeof img.url === 'string' && img.url.trim() ? img.url.trim().slice(0, 2048) : undefined;
+    if (file || url) items.push({ ...(file ? { file } : {}), ...(url ? { url } : {}) });
+  }
+  if (!items.length) return null;
+  const encoded = JSON.stringify(items);
+  return encoded.length <= 4096 ? encoded : null;
+}
+
+export function decodeGroupImagesMeta(raw: unknown): IncomingImageRef[] {
+  if (typeof raw !== 'string' || !raw || raw.length > 4096) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const items: IncomingImageRef[] = [];
+    for (const entry of parsed) {
+      if (items.length >= 2 || !entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const obj = entry as Record<string, unknown>;
+      const file = typeof obj.file === 'string' && obj.file.trim() && obj.file.trim().length <= 512 ? obj.file.trim() : undefined;
+      const url = typeof obj.url === 'string' && obj.url.trim() && obj.url.trim().length <= 2048 ? obj.url.trim() : undefined;
+      if (file || url) items.push({ ...(file ? { file } : {}), ...(url ? { url } : {}) });
+    }
+    return items;
+  } catch {
+    return [];
   }
 }

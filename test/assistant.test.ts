@@ -593,4 +593,39 @@ test('recovery after invalid citation succeeds and repeated bad citations stop s
     await creativeAfterWeb.app.handle(event('写一句春天的短诗', 5));
     assert.equal(creativeAfterWeb.sent[0], '春风拂面，代码如诗。');
   } finally { creativeAfterWeb.store.close(); }
+
+  // Remaining-time reserve blocks new retrieval tools and prompts model to finish with existing evidence
+  let reserveSearchCalls = 0;
+  let reserveFeedback = '';
+  const reserveStore = new KnowledgeStore(':memory:');
+  const reserveSent: string[] = [];
+  const reserveApp = new Assistant({
+    store: reserveStore,
+    groups: new Set([group]),
+    selfId: '42',
+    publicWeb: 'allowed',
+    turnTimeoutMs: 10_000,
+    toolReserveMs: 10_000,
+    supplement: {
+      async retrieve() {
+        reserveSearchCalls++;
+        return { kind: 'empty' };
+      },
+    },
+    model: {
+      async answer() { return { kind: 'unknown' }; },
+      async act(_q, _e, step, ctx) {
+        if (step === 1) return { kind: 'search', query: 'should skip' };
+        reserveFeedback = ctx.feedback?.message ?? '';
+        return { kind: 'unknown', text: '剩余时间不足，基于当前状态直接结束。' };
+      },
+    },
+    transport: { async send(_q, text) { reserveSent.push(text); return { kind: 'confirmed', messageId: 'res-1' }; } },
+  });
+  try {
+    await reserveApp.handle(event('查一个需要联网的问题', 6));
+    assert.equal(reserveSearchCalls, 0);
+    assert.match(reserveFeedback, /剩余时间不足/);
+    assert.equal(reserveSent[0], '剩余时间不足，基于当前状态直接结束。');
+  } finally { reserveStore.close(); }
 });

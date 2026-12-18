@@ -1870,9 +1870,10 @@ test('OneBot settings persist longReplyForwardEnabled and threshold to managed-s
     port: 0,
     uiDir,
     backupDir: join(dir, 'backups'),
+    stateFilePath: join(dir, 'admin-state.json'),
     manifestPath: join(workspaceDir, 'deployment.json'),
     workspaceDir,
-  });
+  }, { cipher: createTestCipher() });
 
   const initRes = await fetch(`${baseUrl}/api/setup/initialize`, {
     method: 'POST',

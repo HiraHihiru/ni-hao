@@ -149,6 +149,7 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
 
   const [qqStatus, setQqStatus] = React.useState<QqOnlineStatusData | null>(null);
   const [qqProbing, setQqProbing] = React.useState(false);
+  const healthSeqRef = React.useRef(0);
 
   const [localOnebotUrl, setLocalOnebotUrl] = React.useState<string | null>(() => {
     try {
@@ -167,16 +168,28 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
   const onebotEnabled =
     meta?.onebotEnabled ?? Boolean(meta?.capabilities?.lifecycle || meta?.capabilities?.qqStatus);
 
+  React.useEffect(() => {
+    healthSeqRef.current++;
+    setHealth(null);
+    setError(null);
+  }, [group]);
+
   const loadHealth = React.useCallback(async () => {
+    const reqId = ++healthSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const data = await api.ops.health(group);
+      if (healthSeqRef.current !== reqId) return;
       setHealth(data);
     } catch (err) {
+      if (healthSeqRef.current !== reqId) return;
+      setHealth(null);
       setError(err instanceof Error ? err.message : "加载运行状态失败");
     } finally {
-      setLoading(false);
+      if (healthSeqRef.current === reqId) {
+        setLoading(false);
+      }
     }
   }, [group]);
 

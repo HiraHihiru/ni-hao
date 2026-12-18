@@ -68,8 +68,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/toast";
 
 interface SettingsViewProps {
+  group: string;
   meta: MetaData | null;
   refreshTick: number;
+  onGroupChange?: (nextGroup: string) => void;
   onReloadBootstrap: () => Promise<void> | void;
 }
 
@@ -214,7 +216,7 @@ function toProfileInput(p: EditableModelProfile): ModelProfileInput {
   };
 }
 
-export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsViewProps) {
+export function SettingsView({ group, meta, refreshTick, onGroupChange, onReloadBootstrap }: SettingsViewProps) {
   const { pushToast } = useToast();
   const [loading, setLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState<string | null>(null);
@@ -243,6 +245,8 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
   const [tokenDraft, setTokenDraft] = React.useState("");
   const [clearToken, setClearToken] = React.useState(false);
   const [webuiUrl, setWebuiUrl] = React.useState("");
+  const [longReplyForwardEnabled, setLongReplyForwardEnabled] = React.useState(false);
+  const [longReplyForwardThreshold, setLongReplyForwardThreshold] = React.useState("1500");
   const [testingOnebot, setTestingOnebot] = React.useState(false);
   const [onebotProbe, setOnebotProbe] = React.useState<OneBotProbeResult | null>(null);
 
@@ -313,6 +317,8 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
     setTokenDraft("");
     setClearToken(false);
     setWebuiUrl(data.onebot.webuiUrl ?? "");
+    setLongReplyForwardEnabled(Boolean(data.onebot.longReplyForwardEnabled));
+    setLongReplyForwardThreshold(String(data.onebot.longReplyForwardThreshold ?? 1500));
 
     setWebSearchEnabled(data.webAndAccess.publicWebEnabled);
     setTavilyConfigured(data.webAndAccess.hasTavilyKey);
@@ -640,6 +646,11 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
       pushToast({ tone: "error", title: "启用 OneBot 时必须填写 WebSocket 地址" });
       return;
     }
+    const parsedThreshold = Number.parseInt(longReplyForwardThreshold.trim() || "1500", 10);
+    if (!Number.isFinite(parsedThreshold) || parsedThreshold < 400 || parsedThreshold > 4000) {
+      pushToast({ tone: "error", title: "超长回复合并转发阈值需在 400–4000 字之间" });
+      return;
+    }
     setSaving(true);
     try {
       const parsedGroups = parseCsvIds(groupsCsv);
@@ -654,6 +665,8 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
         ...(tokenDraft.trim() ? { token: tokenDraft.trim() } : {}),
         ...(clearToken ? { clearToken: true } : {}),
         webuiUrl: webuiUrl.trim(),
+        longReplyForwardEnabled,
+        longReplyForwardThreshold: parsedThreshold,
       });
       hydrateFromSettings(updated);
       await onReloadBootstrap();
@@ -1542,6 +1555,37 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
                         className="min-h-[88px] font-mono text-xs"
                       />
                     </div>
+                    <div className="rounded-md border border-default bg-inset/50 p-3 sm:col-span-2">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-primary">
+                          <input
+                            type="checkbox"
+                            checked={longReplyForwardEnabled}
+                            disabled={readonly}
+                            onChange={(e) => setLongReplyForwardEnabled(e.target.checked)}
+                            className="h-4 w-4 rounded border-default accent-emerald-500"
+                          />
+                          <span>超长回复自动合并转发（send_group_forward_msg）</span>
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <label className="text-xs text-secondary">触发字数阈值</label>
+                          <Input
+                            type="number"
+                            min={400}
+                            max={4000}
+                            step={50}
+                            value={longReplyForwardThreshold}
+                            disabled={readonly || !longReplyForwardEnabled}
+                            onChange={(e) => setLongReplyForwardThreshold(e.target.value)}
+                            className="w-24 font-mono text-xs tabular-nums"
+                          />
+                          <span className="text-[11px] text-muted">字（400–4000）</span>
+                        </div>
+                      </div>
+                      <p className="mt-1.5 text-[11px] text-muted">
+                        开启后，当助手单轮回复达到阈值字数（默认 1500 字）时，自动折成 QQ 合并转发卡片防刷屏（单节点上限 3500 字，超长时按整段切分）；若被协议端拒绝，自动降级为普通分片发送。
+                      </p>
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-default pt-4">
@@ -1856,6 +1900,8 @@ export function SettingsView({ meta, refreshTick, onReloadBootstrap }: SettingsV
             {/* 4. 群 Bot 偏好 */}
             {activeTab === "group-prefs" ? (
               <GroupPreferencesPanel
+                group={group}
+                onGroupChange={onGroupChange}
                 meta={meta}
                 readonly={readonly}
                 refreshTick={refreshTick}

@@ -52,3 +52,30 @@ export function arrayBufferToBase64(buffer: ArrayBuffer): string {
   }
   return btoa(chunks.join(""));
 }
+
+export function buildAliasByGroupId(
+  groupAliases?: Record<string, string>
+): Record<string, string> {
+  const map: Record<string, string> = {};
+  if (!groupAliases) return map;
+  for (const [aliasName, gid] of Object.entries(groupAliases)) {
+    const trimmedAlias = aliasName.trim();
+    if (gid && trimmedAlias && !map[gid]) {
+      map[gid] = trimmedAlias;
+    }
+  }
+  return map;
+}
+
+export function formatGroupDisplayName(
+  groupId: string,
+  groupAliases?: Record<string, string>
+): string {
+  if (!groupId) return "";
+  const aliasById = buildAliasByGroupId(groupAliases);
+  const alias = aliasById[groupId];
+  if (alias && alias !== groupId) {
+    return `${alias}（${groupId}）`;
+  }
+  return groupId;
+}

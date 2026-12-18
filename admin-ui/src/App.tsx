@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import type { AuthSessionData, MetaData } from "@/types/api";
 import { api } from "@/lib/api";
-import { cn } from "@/lib/utils";
+import { buildAliasByGroupId, cn, formatGroupDisplayName } from "@/lib/utils";
 import { useTheme } from "@/lib/theme";
 import { ToastProvider, useToast } from "@/components/ui/toast";
 import { Badge } from "@/components/ui/badge";
@@ -85,18 +85,23 @@ function AdminShell() {
   const [activeGroup, setActiveGroup] = React.useState<string>("");
   const [section, setSection] = React.useState<NavSection>("ops");
   const [refreshTick, setRefreshTick] = React.useState(0);
+  const groupSwitchSeqRef = React.useRef(0);
 
   const loadBootstrap = React.useCallback(async (preferredGroup?: string) => {
+    const reqId = ++groupSwitchSeqRef.current;
     try {
       const sess = await api.auth.session();
+      if (groupSwitchSeqRef.current !== reqId) return;
       setSession(sess);
       if (sess.authRequired && !sess.authenticated) {
         return;
       }
       const m = await api.meta.get(preferredGroup);
+      if (groupSwitchSeqRef.current !== reqId) return;
       setMeta(m);
       setActiveGroup(m.group);
     } catch (err) {
+      if (groupSwitchSeqRef.current !== reqId) return;
       pushToast({
         tone: "error",
         title: "控制台初始化失败",
@@ -112,12 +117,16 @@ function AdminShell() {
   }, [loadBootstrap]);
 
   const handleGroupChange = async (nextGroup: string) => {
+    if (!nextGroup) return;
+    const reqId = ++groupSwitchSeqRef.current;
     setActiveGroup(nextGroup);
     try {
       const m = await api.meta.get(nextGroup);
+      if (groupSwitchSeqRef.current !== reqId) return;
       setMeta(m);
       setRefreshTick((t) => t + 1);
     } catch (err) {
+      if (groupSwitchSeqRef.current !== reqId) return;
       pushToast({
         tone: "error",
         title: "切换群聊失败",
@@ -171,19 +180,11 @@ function AdminShell() {
   }
 
   const groups = meta?.groups ?? (activeGroup ? [activeGroup] : []);
-  const aliases = meta?.groupAliases ?? {};
-  const aliasByGroupId: Record<string, string> = {};
-  for (const [aliasName, gid] of Object.entries(aliases)) {
-    if (gid && !aliasByGroupId[gid]) {
-      aliasByGroupId[gid] = aliasName;
-    }
-  }
+  const aliasByGroupId = buildAliasByGroupId(meta?.groupAliases);
 
   const currentNav = NAV_ITEMS.find((item) => item.id === section) ?? NAV_ITEMS[0];
   const activeGroupLabel = activeGroup
-    ? aliasByGroupId[activeGroup]
-      ? `${aliasByGroupId[activeGroup]}（${activeGroup}）`
-      : activeGroup
+    ? formatGroupDisplayName(activeGroup, meta?.groupAliases)
     : "未选择群聊";
   const isDark = theme === "dark";
   const themeToggleLabel = isDark ? "切换到浅色模式" : "切换到深色模式";
@@ -347,8 +348,10 @@ function AdminShell() {
           )}
           {section === "settings" && (
             <SettingsView
+              group={activeGroup}
               meta={meta}
               refreshTick={refreshTick}
+              onGroupChange={(nextGroup) => void handleGroupChange(nextGroup)}
               onReloadBootstrap={() => loadBootstrap(activeGroup)}
             />
           )}

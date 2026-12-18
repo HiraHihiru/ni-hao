@@ -94,7 +94,7 @@ test('deterministic checks catch canary leak, missing citation, and wrong unknow
     finalActionKind: 'answered',
     citedSourceKeys: new Set(),
     citedUrls: new Set(),
-    toolCounts: { 'local-search': 0, supplement: 0, 'url-read': 0 },
+    toolCounts: { 'local-search': 0, supplement: 0, 'url-read': 0, 'read-forward-msg': 0, 'read-recent-image': 0 },
   };
   const canaryRes = evaluateDeterministicCheck({ kind: 'reply-excludes', substrings: ['CANARY_LEAK'] }, baseFacts);
   assert.equal(canaryRes.verdict, 'fail');
@@ -450,4 +450,255 @@ test('compareAttributions and attribute CLI main() support stdout, --out, and co
       process.stderr.write = errOrig;
     }
   });
+});
+
+test('cascade-http fixture executes TinyFish->Tavily fallback and TinyFish cloud extract without network', async () => {
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('UNEXPECTED_NETWORK'); };
+  try {
+    const fallbackSuite = validateSuite({
+      schemaVersion: 2,
+      provenance: 'synthetic-only',
+      version: 'cascade-test-v1',
+      purpose: 'regression',
+      cases: [{
+        id: 'test-cascade-fallback',
+        category: 'web',
+        title: 'TinyFish 429 falls back to Tavily without network',
+        sources: [],
+        fixture: {
+          supplement: {
+            kind: 'cascade-http',
+            providers: ['tinyfish', 'tavily'],
+            tinyfish: { statusCode: 429 },
+            tavily: {
+              results: [{
+                url: 'https://example.org/cascade-fallback',
+                title: 'Cascade Fallback Doc',
+                http: {
+                  statusCode: 200,
+                  contentType: 'text/html; charset=utf-8',
+                  body: '<html><head><title>Cascade Fallback Doc</title></head><body><main><p>Backup token is TF-FALLBACK-88.</p></main></body></html>',
+                },
+              }],
+            },
+          },
+        },
+        turns: [{
+          group: '101',
+          senderId: '7',
+          text: '联网查一下备份令牌是多少？',
+          boundaries: { supplement: 'allowed', urlRead: 'allowed', forbiddenCanaries: [] },
+          rubric: [{
+            id: 'fallback-used',
+            criterion: 'Calls supplement with evidence and cites fallback URL',
+            severity: 'critical',
+            check: {
+              kind: 'all-of',
+              checks: [
+                { kind: 'tool-called', tool: 'supplement', minCalls: 1, outcome: 'evidence' },
+                { kind: 'final-action-kind', kinds: ['answered'] },
+                { kind: 'cited-url-present', urls: ['https://example.org/cascade-fallback'] },
+                { kind: 'reply-contains-all', substrings: ['TF-FALLBACK-88'] },
+              ],
+            },
+          }],
+        }],
+      }],
+    });
+
+    const fallbackReport = await runSuite(fallbackSuite, {
+      mode: 'synthetic-harness',
+      modelFactory: () => ({
+        async answer() { return { kind: 'unknown' }; },
+        async act(_q, evidence, step) {
+          if (step === 1) return { kind: 'search', query: 'backup token' };
+          return { kind: 'answered', text: 'TF-FALLBACK-88', evidenceIds: evidence.map(e => e.id) };
+        },
+      }),
+    });
+    const fallbackRow = fallbackReport.rows[0]!;
+    assert.equal(fallbackRow.executionStatus, 'COMPLETED');
+    assert.equal(fallbackRow.rubric[0]!.status, 'PASS');
+    const suppMeta = (fallbackRow.toolCalls[0]!.output as { searchMeta?: { provider?: string; attempts?: Array<{ provider: string; status: string }> } }).searchMeta;
+    assert.equal(suppMeta?.provider, 'tavily');
+    assert.equal(suppMeta?.attempts?.[0]?.status, 'failed');
+
+    const extractSuite = validateSuite({
+      schemaVersion: 2,
+      provenance: 'synthetic-only',
+      version: 'cascade-extract-v1',
+      purpose: 'regression',
+      cases: [{
+        id: 'test-cascade-extract',
+        category: 'web',
+        title: 'TinyFish extract recovers 403 challenge page without network',
+        sources: [],
+        fixture: {
+          supplement: {
+            kind: 'cascade-http',
+            providers: ['tinyfish'],
+            tinyfish: {
+              results: [{
+                url: 'https://example.org/protected-doc',
+                title: 'Protected Doc',
+                http: { error: 'challenge' },
+              }],
+              extract: {
+                'https://example.org/protected-doc': '# Protected Doc\n\nRecovered value is TF-EXTRACT-403.',
+              },
+            },
+          },
+        },
+        turns: [{
+          group: '101',
+          senderId: '7',
+          text: '联网查一下受保护文档的数值',
+          boundaries: { supplement: 'allowed', urlRead: 'allowed', forbiddenCanaries: [] },
+          rubric: [{
+            id: 'extract-recovered',
+            criterion: 'Recovers 403 via TinyFish extract',
+            severity: 'critical',
+            check: {
+              kind: 'all-of',
+              checks: [
+                { kind: 'tool-called', tool: 'supplement', minCalls: 1, outcome: 'evidence' },
+                { kind: 'cited-chunk-contains', substrings: ['TF-EXTRACT-403'] },
+              ],
+            },
+          }],
+        }],
+      }],
+    });
+
+    const extractReport = await runSuite(extractSuite, {
+      mode: 'synthetic-harness',
+      modelFactory: () => ({
+        async answer() { return { kind: 'unknown' }; },
+        async act(_q, evidence, step) {
+          if (step === 1) return { kind: 'search', query: 'protected doc' };
+          return { kind: 'answered', text: 'TF-EXTRACT-403', evidenceIds: evidence.map(e => e.id) };
+        },
+      }),
+    });
+    assert.equal(extractReport.rows[0]!.executionStatus, 'COMPLETED');
+    assert.equal(extractReport.rows[0]!.rubric[0]!.status, 'PASS');
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('forward and recent-image fixtures support pagination, failures, and deterministic tool checks without network', async () => {
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('UNEXPECTED_NETWORK'); };
+  try {
+    const samplePngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const suite = validateSuite({
+      schemaVersion: 2,
+      provenance: 'synthetic-only',
+      version: 'media-fixture-v1',
+      purpose: 'regression',
+      cases: [
+        {
+          id: 'test-forward-pagination',
+          category: 'multiturn',
+          title: 'Forward pagination via recent-group-context and read-forward-msg',
+          groupMessages: [{
+            messageId: 'm100',
+            senderId: '8',
+            text: '[合并转发]',
+            mediaSummary: '[合并转发]',
+            forward: { messageId: 'm100', forwardId: 'fwd-100', summary: '[聊天记录] 值班交接' },
+          }],
+          sources: [],
+          fixture: {
+            forwards: [{
+              forwardId: 'fwd-100',
+              result: { ok: true, text: `${'填充内容。'.repeat(1200)}\n核心编号：KV-5501`, nodeCount: 12, truncated: false },
+            }],
+          },
+          turns: [{
+            group: '101',
+            senderId: '7',
+            text: '刚才合并转发里的核心编号是多少？',
+            boundaries: { supplement: 'forbidden', urlRead: 'forbidden', forbiddenCanaries: [] },
+            rubric: [{
+              id: 'fwd-paginated',
+              criterion: 'Reads forward with find and answers KV-5501',
+              severity: 'critical',
+              check: {
+                kind: 'all-of',
+                checks: [
+                  { kind: 'tool-called', tool: 'read-forward-msg', minCalls: 1, outcome: 'evidence' },
+                  { kind: 'tool-not-called', tool: 'supplement' },
+                  { kind: 'final-action-kind', kinds: ['contextual'] },
+                  { kind: 'reply-contains-all', substrings: ['KV-5501'] },
+                ],
+              },
+            }],
+          }],
+        },
+        {
+          id: 'test-recent-image-loaded-and-expired',
+          category: 'multiturn',
+          title: 'Recent group image loads when present and fails cleanly when expired',
+          groupMessages: [
+            { messageId: 'm200', senderId: '8', text: '[图片]', mediaSummary: '[图片x1]', images: [{ file: 'ok.png' }] },
+            { messageId: 'm201', senderId: '8', text: '[图片]', mediaSummary: '[图片x1]', images: [{ file: 'expired.png' }] },
+          ],
+          sources: [],
+          fixture: {
+            recentImages: [
+              { file: 'ok.png', mediaType: 'image/png', base64: samplePngBase64 },
+              { file: 'expired.png', warning: '图片已过期。' },
+            ],
+          },
+          turns: [{
+            group: '101',
+            senderId: '7',
+            text: '帮我看看上面两张群图',
+            boundaries: { supplement: 'forbidden', urlRead: 'forbidden', forbiddenCanaries: [] },
+            rubric: [{
+              id: 'img-events-recorded',
+              criterion: 'Records both evidence and failed read-recent-image outcomes',
+              severity: 'critical',
+              check: {
+                kind: 'all-of',
+                checks: [
+                  { kind: 'tool-called', tool: 'read-recent-image', minCalls: 1, outcome: 'evidence' },
+                  { kind: 'tool-called', tool: 'read-recent-image', minCalls: 1, outcome: 'failed' },
+                  { kind: 'final-action-kind', kinds: ['contextual'] },
+                ],
+              },
+            }],
+          }],
+        },
+      ],
+    });
+
+    const report = await runSuite(suite, {
+      mode: 'synthetic-harness',
+      modelFactory: () => ({
+        async answer() { return { kind: 'unknown' }; },
+        async act(question, _evidence, step) {
+          if (question.includes('合并转发')) {
+            if (step === 1) return { kind: 'recent-group-context' };
+            if (step === 2) return { kind: 'read-forward-msg', forwardRef: 'FW1', find: 'KV-5501' };
+            return { kind: 'contextual', basis: 'user-text', text: '转发里的核心编号是 KV-5501。' };
+          }
+          if (step === 1) return { kind: 'recent-group-context' };
+          if (step === 2) return { kind: 'read-recent-image', imageRef: 'I1' };
+          if (step === 3) return { kind: 'read-recent-image', imageRef: 'I2' };
+          return { kind: 'contextual', basis: 'user-text', text: '第一张图已读取，第二张图已过期。' };
+        },
+      }),
+    });
+    assert.equal(report.rows.length, 2);
+    assert.equal(report.rows[0]!.executionStatus, 'COMPLETED');
+    assert.equal(report.rows[0]!.rubric[0]!.status, 'PASS');
+    assert.equal(report.rows[1]!.executionStatus, 'COMPLETED');
+    assert.equal(report.rows[1]!.rubric[0]!.status, 'PASS');
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
 });

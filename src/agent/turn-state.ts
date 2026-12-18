@@ -77,7 +77,7 @@ export interface TurnState {
   feedback?: AgentFeedback; lastToolResult?: 'evidence' | 'empty' | 'denied' | 'failed' | 'budget-exhausted'; lastActionInvalid: boolean;
   failure?: FailureDetail; failureNotice?: string; failureReason: 'model-error' | 'retrieval-error' | 'supplement-error';
   publicSearchFailed: boolean; publicPageIncomplete: boolean; publicSearchDenied: boolean; supplementUnavailable: boolean;
-  consecutivePublicQueryDenials: number; consecutiveEmptyLocalSearches: number; urlReadFailure?: string; historySearchFailed: boolean;
+  consecutivePublicQueryDenials: number; consecutiveEmptyLocalSearches: number; publicSearchProviderFailures: number; urlReadFailure?: string; historySearchFailed: boolean;
   evidence: Evidence[]; recalled: RecallHit[]; recalledTopics: SessionSummary[]; trustedSelfFacts: string[];
   selfInfoFetched: boolean; capabilityHelpRepairSent: boolean; sourceListFetched: boolean;
   recentGroupContextFetched: boolean; recentGroupContextCalls: number; recentGroupHasMore: boolean; recentGroupNextCursor?: string;
@@ -199,6 +199,7 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     supplementUnavailable: false,
     consecutivePublicQueryDenials: 0,
     consecutiveEmptyLocalSearches: 0,
+    publicSearchProviderFailures: 0,
     historySearchFailed: false,
     evidence: [],
     recalled: [],

@@ -67,6 +67,11 @@ function runLocalSearch(state: TurnState, action: Extract<AgentToolAction, { kin
     state.feedback = { code: 'tool-result', message: '本地检索次数已达上限，请依据已有证据回答、澄清或输出 unknown。' };
     return {};
   }
+  if (!state.sourceCatalog && state.localQueries.size >= 1) {
+    state.lastToolResult = 'budget-exhausted';
+    state.feedback = { code: 'tool-result', message: '当前群本地知识库暂无任何资料，无需再调用 local_search；如问题属公开知识且允许联网请改用 public_search，否则直接说明未知。' };
+    return {};
+  }
   if (state.localQueries.has(localKey)) {
     state.lastToolResult = 'denied';
     state.feedback = { code: 'tool-result', message: '该本地查询已执行，不能重复同一查询。请直接依据已有证据回答、换用显著不同的关键词，或在无相关资料时输出 unknown。' };
@@ -90,10 +95,13 @@ function runLocalSearch(state: TurnState, action: Extract<AgentToolAction, { kin
   }
   const newlyAdded = state.evidence.filter(item => !beforeIds.has(item.id)).length;
   state.consecutiveEmptyLocalSearches = localEvidence.length > 0 ? 0 : state.consecutiveEmptyLocalSearches + 1;
-  const remainingLocalSearches = Math.max(0, SEARCH_BUDGET.localSearches - state.localQueries.size);
+  const remainingLocalSearches = state.sourceCatalog ? Math.max(0, SEARCH_BUDGET.localSearches - state.localQueries.size) : 0;
+  const emptyCatalogHint = localEvidence.length === 0 && !state.sourceCatalog
+    ? { totalLocalSources: 0, hint: '当前群本地知识库暂无任何资料，不要再调用 local_search；如问题属公开知识且允许联网请改用 public_search，否则直接说明未知。' }
+    : {};
   state.trace('retrieval', localEvidence.length ? 'ok' : 'empty', toolStarted, localEvidence.map(item => item.id));
   state.lastToolResult = localEvidence.length ? 'evidence' : 'empty';
-  state.feedback = { code: 'tool-result', message: JSON.stringify({ status: localEvidence.length ? 'ok' : 'empty', matched: localEvidence.length, newlyAdded, totalEvidence: state.evidence.length, remainingLocalSearches, consecutiveEmpty: state.consecutiveEmptyLocalSearches }) };
+  state.feedback = { code: 'tool-result', message: JSON.stringify({ status: localEvidence.length ? 'ok' : 'empty', matched: localEvidence.length, newlyAdded, totalEvidence: state.evidence.length, remainingLocalSearches, consecutiveEmpty: state.consecutiveEmptyLocalSearches, ...emptyCatalogHint }) };
   return {};
 }
 
@@ -218,22 +226,11 @@ function runHistorySearch(state: TurnState, action: Extract<AgentToolAction, { k
   return {};
 }
 
-async function runPublicSearch(state: TurnState, action: Extract<AgentToolAction, { kind: 'search' }>): Promise<{ page?: UrlReadEvidence }> {
-  const repair = createRepairHelper(state);
-  if (state.toolPolicy.publicWeb === 'forbidden') {
-    state.lastToolResult = 'denied';
-    state.publicSearchDenied = true;
-    if (!repair('tool-result', '用户禁止联网，未执行公开检索。请使用本地资料、说明已有能力或澄清。')) {
-      state.feedback = { code: 'tool-result', message: '用户禁止联网，未执行公开检索。请使用本地资料、说明已有能力或澄清。' };
-    }
-    return {};
-  }
-  if (!state.supplement) {
-    state.supplementUnavailable = true;
-    state.lastToolResult = 'failed';
-    state.feedback = { code: 'tool-result', message: '公开检索尚未配置，请使用本地资料或说明限制。' };
-    return {};
-  }
+function collectPublicSearchContexts(state: TurnState): {
+  publicContext: string[];
+  privateContext: string[];
+  sensitiveSources: string[];
+} {
   const publicContext = state.evidence.filter(item => !isPrivateEvidence(item)).flatMap(item => [item.title, item.text]);
   const taintedHistory = state.conversation.history.filter(turn => turn.taint === 'private').map(turn => turn.text);
   const privateContext: string[] = [
@@ -258,6 +255,31 @@ async function runPublicSearch(state: TurnState, action: Extract<AgentToolAction
     ...(state.replyContext?.text ? [state.replyContext.text] : []),
     ...(state.recentGroupTaintMode !== 'strict' ? state.recentGroupContext : []),
   ];
+  return { publicContext, privateContext, sensitiveSources };
+}
+
+async function runPublicSearch(state: TurnState, action: Extract<AgentToolAction, { kind: 'search' }>): Promise<{ page?: UrlReadEvidence }> {
+  const repair = createRepairHelper(state);
+  if (state.toolPolicy.publicWeb === 'forbidden') {
+    state.lastToolResult = 'denied';
+    state.publicSearchDenied = true;
+    if (!repair('tool-result', '用户禁止联网，未执行公开检索。请使用本地资料、说明已有能力或澄清。')) {
+      state.feedback = { code: 'tool-result', message: '用户禁止联网，未执行公开检索。请使用本地资料、说明已有能力或澄清。' };
+    }
+    return {};
+  }
+  if (!state.supplement) {
+    state.supplementUnavailable = true;
+    state.lastToolResult = 'failed';
+    state.feedback = { code: 'tool-result', message: '公开检索尚未配置，请使用本地资料或说明限制。' };
+    return {};
+  }
+  if (state.publicSearchProviderFailures >= 2) {
+    state.lastToolResult = 'budget-exhausted';
+    state.feedback = { code: 'tool-result', message: '本轮公网搜索引擎连续故障，换词重试无法恢复，不再继续调用 public_search。请直接依据已有本地资料作答，或用 reply_unknown 如实说明公网检索暂时不可用。' };
+    return {};
+  }
+  const { publicContext, privateContext, sensitiveSources } = collectPublicSearchContexts(state);
   const plannedQuery = SafePublicQuery.planProposal(state.publicOrigin, action.query, publicContext, privateContext, sensitiveSources.length ? sensitiveSources : undefined);
   if (!plannedQuery.ok) {
     state.lastToolResult = 'denied';
@@ -304,7 +326,12 @@ async function runPublicSearch(state: TurnState, action: Extract<AgentToolAction
   state.trace('supplement', result.kind === 'evidence' ? 'ok' : result.kind, toolStarted, result.kind === 'evidence' ? result.evidence.map(item => item.id) : [], result.kind === 'failed' ? 'supplement' : undefined, detail, undefined, pageFailures, searchMeta);
   if (result.kind === 'failed') {
     state.publicSearchFailed = true;
-    state.feedback = { code: 'tool-result', message: JSON.stringify({ status: 'failed', failure: detail, next: '尚未取得可用资料，不得重复相同查询。可换合法查询、使用已有资料或说明限制。' }) };
+    const searchPhaseFailed = detail?.kind === 'supplement' && detail.phase === 'search';
+    if (searchPhaseFailed) state.publicSearchProviderFailures++;
+    const next = searchPhaseFailed
+      ? '所有公网搜索引擎当前均发生服务故障（超时/不可用），更换查询词无法恢复。本轮不要再调用 public_search，请直接依据已有本地资料作答，或用 reply_unknown 如实说明检索失败。'
+      : '尚未取得可用资料，不得重复相同查询。可换合法查询、使用已有资料或说明限制。';
+    state.feedback = { code: 'tool-result', message: JSON.stringify({ status: 'failed', failure: detail, next }) };
     return {};
   }
   if (result.kind === 'denied') state.publicSearchDenied = true;
@@ -323,7 +350,7 @@ async function runPublicSearch(state: TurnState, action: Extract<AgentToolAction
   state.evidence = addEvidence(state, result.evidence);
   const newlyAdded = state.evidence.filter(item => !beforeIds.has(item.id)).length;
   const pages = seedSupplementPages(state, result.evidence);
-  const hasReadableWebUrl = result.evidence.some(item => item.url && item.locator !== SEARCH_EXCERPT_LOCATOR);
+  const shouldHintReadUrl = pages.length > 0 || result.evidence.some(item => item.url && item.locator !== SEARCH_EXCERPT_LOCATOR && item.text.length >= 1500);
   state.feedback = {
     code: 'tool-result',
     message: JSON.stringify({
@@ -333,7 +360,7 @@ async function runPublicSearch(state: TurnState, action: Extract<AgentToolAction
       totalEvidence: state.evidence.length,
       ...(pages.length ? { pages } : {}),
       ...(pageFailures ? { pageFailures } : {}),
-      ...(hasReadableWebUrl ? { hint: '公开检索已返回网页节选，可能不包含目标页面全部章节。若所需章节、参数或数值未出现在当前节选中，请对该结果中的 url 调用 read_url（可传 find 关键词在全文定位命中偏移、传 focus 直达小节，或传 offset 分页）读取完整正文后再作答。' } : {}),
+      ...(shouldHintReadUrl ? { hint: '公开检索已返回网页节选，可能不包含目标页面全部章节。若所需章节、参数或数值未出现在当前节选中，请对该结果中的 url 调用 read_url（可传 find 关键词在全文定位命中偏移、传 focus 直达小节，或传 offset 分页）读取完整正文后再作答。' } : {}),
     }),
   };
   return {};

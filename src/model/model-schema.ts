@@ -3,7 +3,7 @@ import { hasInternalOrHostLeakSyntax } from '../boundary/syntax-guard.ts';
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
 import { PREFERENCE_MAX_ITEM_CHARS } from '../memory/memory.ts';
 
-const replyFormatSchema = z.enum(['plain', 'raw']).optional().describe('plain (default) strips decorative Markdown headings and bold for QQ chat; set raw only when the user explicitly requests raw Markdown or verbatim literal output.');
+const replyFormatSchema = z.enum(['plain', 'raw']).optional().describe('plain (default) for QQ text; raw only if user asks for raw Markdown/verbatim.');
 
 const noInternalOrHostLeakSyntax = (value: string) => !hasInternalOrHostLeakSyntax(value);
 const nonCitationText = z.string().trim().min(1).max(500).refine(noInternalOrHostLeakSyntax, { message: 'must not contain host file paths or internal markers' });
@@ -14,37 +14,37 @@ const clarificationOptionsField = clarificationOptions.max(5).superRefine((value
 });
 
 export const replyAnswerInputSchema = z.object({
-  text: z.string().refine(value => value.trim().length > 0 && value.length <= SEARCH_BUDGET.excerptChars).describe('Chinese answer grounded strictly in cited evidence, applying active user expression preferences (tone/address/style) when present without sacrificing factual accuracy.'),
-  evidenceIds: z.array(z.string()).max(SEARCH_BUDGET.evidenceCount).describe('Current-turn evidence handles from control.evidenceIds (keep exact turn prefix).'),
+  text: z.string().refine(value => value.trim().length > 0 && value.length <= SEARCH_BUDGET.excerptChars).describe('Chinese answer grounded in cited evidence, applying active expression preferences without losing accuracy.'),
+  evidenceIds: z.array(z.string()).max(SEARCH_BUDGET.evidenceCount).describe('Turn-prefixed IDs from control.evidenceIds.'),
   format: replyFormatSchema,
 }).strict();
 
 export const replyClarifyInputSchema = z.object({
-  task: z.enum(['current', 'pending']).describe('current starts a new task; pending continues live round.pending. Runtime resolves ordinal choices.'),
-  text: nonCitationText.describe('Short clarifying question or explanation. Never include URLs, paths, or candidate attribute values.'),
-  options: clarificationOptionsField.describe('Empty [] for open questions, or 2 to 5 distinct self-contained candidate names grounded in acquired evidence or conversation context (never invent choices).'),
+  task: z.enum(['current', 'pending']).describe('current for new task; pending to continue round.pending.'),
+  text: nonCitationText.describe('Short clarifying question or brief explanation. Never include URLs, paths, or candidate attribute values/numbers.'),
+  options: clarificationOptionsField.describe('[] for open questions, or 2-5 distinct real candidate names from evidence/context.'),
 }).strict();
 
 export const replyChatInputSchema = z.object({
-  text: nonCitationText.describe('Short non-factual or clock reply for greetings, reporting current date/time from control.execution, or cross-group/secret refusals (for slash-command or capability help, use reply_contextual after self_info(capabilities)).'),
+  text: nonCitationText.describe('Short chat/clock reply or cross-group/secret refusal (use self_info+reply_contextual for command/capability help).'),
   format: replyFormatSchema,
 }).strict();
 
 export const replyUnknownInputSchema = z.object({
-  text: nonCitationText.optional().describe('Optional concise Chinese explanation of what is missing or could not be verified.'),
+  text: nonCitationText.optional().describe('Optional concise Chinese note on what is missing or unverified.'),
 }).strict();
 
 export const replyRecalledInputSchema = z.object({
-  text: z.string().trim().min(1).max(6000).describe('Summary answering what was discussed earlier, grounded in cited history.'),
-  historyIds: z.array(z.string().max(100)).min(1).max(4).describe('Current-turn history handles from control.historyIds (keep exact turn prefix).'),
+  text: z.string().trim().min(1).max(6000).describe('Summary of confirmed prior discussion grounded in cited history.'),
+  historyIds: z.array(z.string().max(100)).min(1).max(4).describe('Turn-prefixed IDs from control.historyIds.'),
   format: replyFormatSchema,
 }).strict();
 
 export const replyContextualInputSchema = z.object({
-  basis: z.enum(['self', 'preferences', 'user-text', 'creative', 'conversation']).describe('Context source: self ONLY after calling self_info or source_list in this turn (never for current date/time or greetings; use reply_chat), preferences for active preference styling, user-text/creative for user-provided text or creative writing, conversation for explaining a prior reply.'),
-  text: z.string().trim().min(1).max(6000).describe('Reply text grounded in the selected basis.'),
-  replyId: z.string().min(1).max(100).optional().describe('Required ONLY when basis="conversation": replyId from current replies.'),
-  quote: z.string().trim().min(1).max(500).optional().describe('Required ONLY when basis="conversation": verbatim quote from that prior reply.'),
+  basis: z.enum(['self', 'preferences', 'user-text', 'creative', 'conversation']).describe('self (only after self_info/source_list), preferences, user-text, creative, or conversation for explaining a prior reply.'),
+  text: z.string().trim().min(1).max(6000).describe('Reply grounded in the selected basis.'),
+  replyId: z.string().min(1).max(100).optional().describe('Required only for basis="conversation": replyId from current replies.'),
+  quote: z.string().trim().min(1).max(500).optional().describe('Required only for basis="conversation": verbatim quote from that reply.'),
   format: replyFormatSchema,
 }).strict().superRefine((val, ctx) => {
   if (val.basis === 'conversation' && (!val.replyId || !val.quote)) {
@@ -72,16 +72,16 @@ const contextualSchema = z.discriminatedUnion('basis', [
 ]);
 
 export const rememberPreferenceInputSchema = z.object({
-  text: z.string().trim().min(1).max(PREFERENCE_MAX_ITEM_CHARS).describe('Expression preference text in the user’s original language (keep verbatim when <= 200 chars; condense key rules only if longer, max 200 chars).'),
+  text: z.string().trim().min(1).max(PREFERENCE_MAX_ITEM_CHARS).describe('Preference text in user’s language (verbatim if <=200 chars; condense only if longer).'),
 }).strict();
 
 export const updatePreferenceInputSchema = z.object({
-  id: z.string().trim().min(1).max(80).describe('Existing preference ID from base.preferences to modify.'),
-  text: z.string().trim().min(1).max(PREFERENCE_MAX_ITEM_CHARS).describe('Updated preference text in the user’s original language (keep verbatim when <= 200 chars; condense key rules only if longer, max 200 chars).'),
+  id: z.string().trim().min(1).max(80).describe('Preference ID from base.preferences.'),
+  text: z.string().trim().min(1).max(PREFERENCE_MAX_ITEM_CHARS).describe('Updated preference text in user’s language (verbatim if <=200 chars; condense only if longer).'),
 }).strict();
 
 export const forgetPreferenceInputSchema = z.object({
-  target: z.string().trim().min(1).max(500).describe('Existing preference ID from base.preferences (preferred) or exact text to remove.'),
+  target: z.string().trim().min(1).max(500).describe('Preference ID from base.preferences (preferred) or exact text to remove.'),
 }).strict();
 
 const managePreferenceSchema = z.discriminatedUnion('operation', [

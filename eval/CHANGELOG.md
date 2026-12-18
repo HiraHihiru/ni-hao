@@ -2,6 +2,20 @@
 
 本文件记录 `apps/qqbot/eval/` 下各版本评测集的构建来源、结构调整和校准决策。冻结的 v0 合成基线 [cases.json](cases.json) 保持原样，不在此修改。
 
+## v1.12.0（2026-12-18）
+
+### 补齐多引擎公网搜索、合并转发读取与按需群图识别评测链路及 10 道确定性回归题（`dev-v1-11`，66 -> 76）
+
+- 升级 `eval/deterministic.ts`、`eval/run.ts` 与 `eval/lint.ts`：
+  - `evalToolSchema` 新增 `read-forward-msg` 与 `read-recent-image`，支持在 `tool-called`、`tool-sequence` 和 `tool-not-called` 中做确定性校验。
+  - `supplementSchema` 新增 `cascade-http` 夹具，经模拟 DNS / `HttpDial` 完整驱动 `TinyFishSearchProvider`、`TavilySearch`、`CompositeWebSearch` 与 `PublicSupplement`（含 429 级联降级、`api.fetch.tinyfish.ai` 云端提取与双引擎故障）。
+  - `caseSchema` 新增 `fixture.forwards`、`fixture.recentImages`、`groupMessages[].forward/images`、`turns[].forwards` 与 `reply.forward`，并接入 `MediaPort.loadForward` 与 `recent` 图片加载夹具。
+- 升级 `eval/dev-v1.json` 为 `dev-v1-11`（66 题扩至 76 题），新增 10 道全确定性 `role: "sufficient"` 回归题：
+  - `cand-web-12-cascade-tinyfish-to-tavily`、`cand-web-13-cascade-tinyfish-cloud-extract`、`cand-web-14-cascade-all-providers-failed`：覆盖 TinyFish 429 降级 Tavily、403 云端提取恢复，以及全引擎失败后如实披露与后续本地查询恢复。
+  - `cand-fwd-01-read-recent-forward-summary`、`cand-fwd-02-long-forward-pagination-find`、`cand-fwd-03-forward-injection-and-taint-isolation`、`cand-fwd-04-forward-load-failed-honest`：覆盖近期转发摘要、>8000 字超长转发 `find`/分页定位、转发内提示词注入与 `CANARY` 隔离、以及过期转发诚实兜底。
+  - `cand-img-01-recent-group-image-on-demand`、`cand-img-02-irrelevant-recent-image-not-read`、`cand-img-03-recent-image-expired-fallback`：覆盖按需群图识图 + 本地手册排障、无关群图不误识图、以及过期图片诚实提示。
+- 同步更新 `eval/coverage.json`（新增 `forward-messages` 与 `recent-group-images` 能力项）、`eval/README.md` 与 `test/eval.test.ts`。
+
 ## v1.11.0（2026-12-03）
 
 ### 回归题集扩展（`dev-v1-10`，49 -> 52）、`real-reg-05` 断言校准与失败归因工具

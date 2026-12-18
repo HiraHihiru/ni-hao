@@ -2,6 +2,7 @@ import type { AccessConfig } from '../boundary/access.ts';
 import { Assistant } from '../agent/assistant.ts';
 import { OneBotClient } from './onebot-client.ts';
 import { OneBotMediaResolver } from './media-resolver.ts';
+import { parseLongReplyForwardConfig, type LongReplyForwardConfig } from './reply-split.ts';
 import { databaseIdentity, KnowledgeStore } from '../knowledge/store.ts';
 import type { AnswerModel, GroupScope, RuntimeConnection, RuntimeDiagnosticSnapshot, RuntimeLifecycle, Supplement } from '../agent/domain.ts';
 import { randomUUID } from 'node:crypto';
@@ -33,6 +34,7 @@ interface RuntimeOptions {
   rateLimit?: { maxRequests: number; windowMs: number } | false;
   groupRateLimit?: { maxRequests: number; windowMs: number } | false;
   maxConcurrentLanes?: number;
+  longReplyForward?: LongReplyForwardConfig;
   onStatus?: (status: string) => void;
 }
 
@@ -65,7 +67,9 @@ export async function startRuntime(options: RuntimeOptions): Promise<{ close(): 
   const client = new OneBotClient({
     url: options.url,
     token: options.token,
+    selfId: options.selfId,
     maxConcurrentLanes: options.maxConcurrentLanes,
+    longReplyForward: options.longReplyForward ?? parseLongReplyForwardConfig(process.env),
     onStatus(status) {
       connection = status === 'connected' ? 'connected' : ['closed', 'disconnected', 'connection-error', 'reconnect-wait'].includes(status) ? 'disconnected' : 'connecting';
       updateSnapshot(); options.onStatus?.(status);

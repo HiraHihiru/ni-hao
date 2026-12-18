@@ -65,6 +65,8 @@ export const saveOneBotSchema = z.object({
   token: z.string().max(512).optional(),
   clearToken: z.boolean().optional(),
   webuiUrl: z.string().trim().max(1024).optional(),
+  longReplyForwardEnabled: z.boolean().optional(),
+  longReplyForwardThreshold: z.number().int().min(400).max(4000).optional(),
 }).strict();
 
 export const saveAccessSchema = z.object({

@@ -20,6 +20,7 @@ export const SEARCH_BUDGET = Object.freeze({
   documentMaxChars: 160_000,
   urlReads: 6,
   groupFileReads: 6,
+  forwardReads: 4,
   tocSectionsLimit: 30,
   evidenceCount: 12,
   evidenceChars: 64_000,

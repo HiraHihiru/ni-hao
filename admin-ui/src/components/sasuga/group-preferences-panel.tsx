@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import type { GroupPreferencesView, MetaData } from "@/types/api";
 import { api } from "@/lib/api";
-import { cn } from "@/lib/utils";
+import { cn, formatGroupDisplayName } from "@/lib/utils";
 import { TactileButton } from "@/components/sasuga/tactile-button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -25,6 +25,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/toast";
 
 interface GroupPreferencesPanelProps {
+  group?: string;
+  onGroupChange?: (nextGroup: string) => void;
   meta: MetaData | null;
   readonly: boolean;
   refreshTick: number;
@@ -96,14 +98,6 @@ const PRECEDENCE_TIERS = [
   },
 ] as const;
 
-function formatGroupLabel(group: string, aliases?: Record<string, string>): string {
-  const alias = aliases?.[group]?.trim();
-  if (alias && alias !== group) {
-    return `${alias} (${group})`;
-  }
-  return group;
-}
-
 function formatUpdatedAt(ts: number): string {
   if (!ts || !Number.isFinite(ts) || ts <= 0) {
     return "尚未保存";
@@ -116,6 +110,8 @@ function formatUpdatedAt(ts: number): string {
 }
 
 export function GroupPreferencesPanel({
+  group,
+  onGroupChange,
   meta,
   readonly,
   refreshTick,
@@ -124,14 +120,15 @@ export function GroupPreferencesPanel({
 
   const groupOptions = React.useMemo(() => {
     const list = [...(meta?.groups ?? [])];
-    if (meta?.group && !list.includes(meta.group)) {
-      list.unshift(meta.group);
+    const preferred = group || meta?.group;
+    if (preferred && !list.includes(preferred)) {
+      list.unshift(preferred);
     }
     return list;
-  }, [meta?.group, meta?.groups]);
+  }, [group, meta?.group, meta?.groups]);
 
   const [selectedGroup, setSelectedGroup] = React.useState<string>(
-    () => meta?.group ?? meta?.groups?.[0] ?? ""
+    () => group || meta?.group || meta?.groups?.[0] || ""
   );
   const [loading, setLoading] = React.useState<boolean>(true);
   const [saving, setSaving] = React.useState<boolean>(false);
@@ -139,33 +136,52 @@ export function GroupPreferencesPanel({
   const [prefView, setPrefView] = React.useState<GroupPreferencesView | null>(null);
   const [defaultPersona, setDefaultPersona] = React.useState<string>("");
   const [hardPolicy, setHardPolicy] = React.useState<string>("");
+  const activeGroupRef = React.useRef(selectedGroup);
+  activeGroupRef.current = selectedGroup;
+
+  React.useEffect(() => {
+    if (group && group !== selectedGroup) {
+      setSelectedGroup(group);
+    }
+  }, [group, selectedGroup]);
 
   React.useEffect(() => {
     if (groupOptions.length === 0) return;
+    if (group && groupOptions.includes(group)) {
+      setSelectedGroup(group);
+      return;
+    }
     setSelectedGroup((prev) => {
       if (prev && groupOptions.includes(prev)) return prev;
       return meta?.group && groupOptions.includes(meta.group)
         ? meta.group
         : groupOptions[0] ?? "";
     });
-  }, [groupOptions, meta?.group]);
+  }, [group, groupOptions, meta?.group]);
 
   React.useEffect(() => {
     let cancelled = false;
+    const targetGroup = selectedGroup;
+    setPrefView(null);
+    setDefaultPersona("");
+    setHardPolicy("");
     const load = async () => {
       setLoading(true);
       setLoadError(null);
       try {
-        const data = await api.settings.groupPreferences(selectedGroup || undefined);
+        const data = await api.settings.groupPreferences(targetGroup || undefined);
         if (cancelled) return;
         setPrefView(data);
         setDefaultPersona(data.defaultPersona ?? "");
         setHardPolicy(data.hardPolicy ?? "");
-        if (!selectedGroup && data.group) {
+        if (!targetGroup && data.group) {
           setSelectedGroup(data.group);
         }
       } catch (err) {
         if (cancelled) return;
+        setPrefView(null);
+        setDefaultPersona("");
+        setHardPolicy("");
         setLoadError(err instanceof Error ? err.message : "加载群 Bot 偏好失败");
       } finally {
         if (!cancelled) {
@@ -180,10 +196,17 @@ export function GroupPreferencesPanel({
     };
   }, [selectedGroup, refreshTick]);
 
+  const handleSelectGroup = (nextGroup: string) => {
+    setSelectedGroup(nextGroup);
+    onGroupChange?.(nextGroup);
+  };
+
   const limits = prefView?.limits ?? DEFAULT_LIMITS;
   const personaOverLimit = defaultPersona.length > limits.defaultPersonaMaxChars;
   const policyOverLimit = hardPolicy.length > limits.hardPolicyMaxChars;
   const overLimit = personaOverLimit || policyOverLimit;
+  const groupMismatched = Boolean(selectedGroup && prefView?.group && prefView.group !== selectedGroup);
+  const saveBlocked = readonly || saving || loading || Boolean(loadError) || !prefView || groupMismatched;
 
   const applyTemplate = (tpl: PreferenceTemplate) => {
     if (readonly || saving) return;
@@ -197,21 +220,24 @@ export function GroupPreferencesPanel({
   };
 
   const handleSave = async () => {
-    if (readonly || saving || overLimit) return;
+    if (saveBlocked || overLimit) return;
+    const targetGroup = selectedGroup;
     setSaving(true);
     try {
       const saved = await api.settings.saveGroupPreferences({
-        ...(selectedGroup ? { group: selectedGroup } : {}),
+        ...(targetGroup ? { group: targetGroup } : {}),
         defaultPersona,
         hardPolicy,
       });
-      setPrefView(saved);
-      setDefaultPersona(saved.defaultPersona ?? "");
-      setHardPolicy(saved.hardPolicy ?? "");
+      if (activeGroupRef.current === targetGroup) {
+        setPrefView(saved);
+        setDefaultPersona(saved.defaultPersona ?? "");
+        setHardPolicy(saved.hardPolicy ?? "");
+      }
       pushToast({
         tone: "success",
         title: "群 Bot 偏好已保存",
-        detail: `群 ${formatGroupLabel(saved.group, meta?.groupAliases)} · 修订 #${saved.revision} 已实时生效`,
+        detail: `群 ${formatGroupDisplayName(saved.group, meta?.groupAliases)} · 修订 #${saved.revision} 已实时生效`,
       });
     } catch (err) {
       pushToast({
@@ -225,21 +251,24 @@ export function GroupPreferencesPanel({
   };
 
   const handleClearAndSave = async () => {
-    if (readonly || saving) return;
+    if (saveBlocked) return;
+    const targetGroup = selectedGroup;
     setSaving(true);
     try {
       const saved = await api.settings.saveGroupPreferences({
-        ...(selectedGroup ? { group: selectedGroup } : {}),
+        ...(targetGroup ? { group: targetGroup } : {}),
         defaultPersona: "",
         hardPolicy: "",
       });
-      setPrefView(saved);
-      setDefaultPersona(saved.defaultPersona ?? "");
-      setHardPolicy(saved.hardPolicy ?? "");
+      if (activeGroupRef.current === targetGroup) {
+        setPrefView(saved);
+        setDefaultPersona(saved.defaultPersona ?? "");
+        setHardPolicy(saved.hardPolicy ?? "");
+      }
       pushToast({
         tone: "success",
         title: "已清空本群偏好并保存",
-        detail: `群 ${formatGroupLabel(saved.group, meta?.groupAliases)} 已恢复默认行为（修订 #${saved.revision}）`,
+        detail: `群 ${formatGroupDisplayName(saved.group, meta?.groupAliases)} 已恢复默认行为（修订 #${saved.revision}）`,
       });
     } catch (err) {
       pushToast({
@@ -253,9 +282,9 @@ export function GroupPreferencesPanel({
   };
 
   const activeGroupLabel = selectedGroup
-    ? formatGroupLabel(selectedGroup, meta?.groupAliases)
+    ? formatGroupDisplayName(selectedGroup, meta?.groupAliases)
     : prefView?.group
-      ? formatGroupLabel(prefView.group, meta?.groupAliases)
+      ? formatGroupDisplayName(prefView.group, meta?.groupAliases)
       : "默认群";
 
   return (
@@ -289,7 +318,7 @@ export function GroupPreferencesPanel({
             {groupOptions.length > 0 ? (
               <Select
                 value={selectedGroup}
-                onValueChange={setSelectedGroup}
+                onValueChange={handleSelectGroup}
                 disabled={loading && !prefView}
               >
                 <SelectTrigger className="h-9 w-full min-w-[220px] sm:w-64 text-xs">
@@ -298,7 +327,7 @@ export function GroupPreferencesPanel({
                 <SelectContent>
                   {groupOptions.map((g) => (
                     <SelectItem key={g} value={g}>
-                      {formatGroupLabel(g, meta?.groupAliases)}
+                      {formatGroupDisplayName(g, meta?.groupAliases)}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -473,7 +502,7 @@ export function GroupPreferencesPanel({
                 type="button"
                 size="sm"
                 variant="emerald"
-                disabled={readonly || saving || loading || overLimit}
+                disabled={saveBlocked || overLimit}
                 onClick={() => void handleSave()}
               >
                 {saving ? (
@@ -487,7 +516,7 @@ export function GroupPreferencesPanel({
                 type="button"
                 size="sm"
                 variant="destructive"
-                disabled={readonly || saving || loading}
+                disabled={saveBlocked}
                 onClick={() => void handleClearAndSave()}
               >
                 <Trash2 className="h-3.5 w-3.5" />

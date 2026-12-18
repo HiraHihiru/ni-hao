@@ -1,5 +1,5 @@
 import type { UrlReadEvidence } from '../knowledge/url-reader.ts';
-import type { AgentToolAction, IncomingFileRef, IncomingImageRef, MediaPort, Question, ResolvedImage, ResolvedReplyContext } from './domain.ts';
+import type { AgentToolAction, IncomingFileRef, IncomingForwardRef, IncomingImageRef, MediaPort, Question, ResolvedImage, ResolvedReplyContext } from './domain.ts';
 import { assertTurnCurrent, cancellable, type TurnState } from './turn-state.ts';
 
 const MAX_TURN_IMAGES = 2;
@@ -90,6 +90,7 @@ export interface TurnMediaResolution {
   readonly replyContext?: ResolvedReplyContext;
   readonly images: readonly ResolvedImage[];
   readonly replyFiles?: readonly IncomingFileRef[];
+  readonly replyForwards?: readonly IncomingForwardRef[];
   readonly warnings?: readonly string[];
   readonly notice?: string;
   readonly fatal?: boolean;
@@ -104,16 +105,19 @@ export async function resolveTurnMedia(input: {
   let replyContext: ResolvedReplyContext | undefined;
   let replyImages: readonly IncomingImageRef[] = [];
   let replyFiles: readonly IncomingFileRef[] = [];
+  let replyForwards: readonly IncomingForwardRef[] = [];
   if (input.question.replyToId && input.media?.resolveReply) {
     try {
-      const resolved = await input.media.resolveReply(input.question.replyToId, input.question.senderId, input.signal);
+      const resolved = await input.media.resolveReply(input.question.replyToId, input.question.senderId, input.signal, input.question.group);
       replyContext = resolved.reply;
       replyImages = resolved.images;
       replyFiles = resolved.files ?? [];
+      replyForwards = resolved.forwards ?? [];
     } catch {
       replyContext = undefined;
       replyImages = [];
       replyFiles = [];
+      replyForwards = [];
     }
   }
   const combined: Array<IncomingImageRef & { source: 'current' | 'reply' }> = [
@@ -153,12 +157,13 @@ export async function resolveTurnMedia(input: {
         replyContext,
         images: loaded.images,
         ...(replyFiles.length ? { replyFiles } : {}),
+        ...(replyForwards.length ? { replyForwards } : {}),
         ...(loaded.warnings.length ? { warnings: loaded.warnings } : {}),
       };
     } catch {
       if (missingUserText && !replyContext?.text) return imageOnlyFailure();
-      return { replyContext, images: [], ...(replyFiles.length ? { replyFiles } : {}), warnings: ['未能读取附带图片（仅支持 4 MiB 以内的 PNG/JPEG/WebP/GIF 图片）。'] };
+      return { replyContext, images: [], ...(replyFiles.length ? { replyFiles } : {}), ...(replyForwards.length ? { replyForwards } : {}), warnings: ['未能读取附带图片（仅支持 4 MiB 以内的 PNG/JPEG/WebP/GIF 图片）。'] };
     }
   }
-  return { replyContext, images: [], ...(replyFiles.length ? { replyFiles } : {}) };
+  return { replyContext, images: [], ...(replyFiles.length ? { replyFiles } : {}), ...(replyForwards.length ? { replyForwards } : {}) };
 }

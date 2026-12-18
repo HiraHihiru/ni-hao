@@ -88,6 +88,7 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
   const [diagnosing, setDiagnosing] = React.useState(false);
   const [diagnosis, setDiagnosis] = React.useState<OpsDiagnoseData | null>(null);
   const diagnoseSeqRef = React.useRef(0);
+  const messagesSeqRef = React.useRef(0);
   const inspectorRef = React.useRef<HTMLDivElement | null>(null);
 
   const [stateFilter, setStateFilter] = React.useState<"all" | MessageLedgerState>("all");
@@ -107,10 +108,24 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
   const tracesEnabled = meta?.capabilities?.traces ?? true;
 
   React.useEffect(() => {
+    diagnoseSeqRef.current++;
+    messagesSeqRef.current++;
     setOffset(0);
-  }, [group, stateFilter]);
+    setMessageId("");
+    setSelectedMessageId(null);
+    setDiagnosis(null);
+    setDiagnosing(false);
+    setRecentMessages([]);
+    setTotalMessages(0);
+    setHasMoreMessages(false);
+  }, [group]);
+
+  React.useEffect(() => {
+    setOffset(0);
+  }, [stateFilter]);
 
   const loadRecentMessages = React.useCallback(async () => {
+    const reqId = ++messagesSeqRef.current;
     setLoadingMessages(true);
     try {
       const res = await api.ops.messages({
@@ -119,17 +134,24 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
         offset,
         limit: PAGE_LIMIT,
       });
+      if (messagesSeqRef.current !== reqId) return;
       setRecentMessages(res.items);
       setTotalMessages(res.total);
       setHasMoreMessages(res.hasMore);
     } catch (err) {
+      if (messagesSeqRef.current !== reqId) return;
+      setRecentMessages([]);
+      setTotalMessages(0);
+      setHasMoreMessages(false);
       pushToast({
         tone: "error",
         title: "加载最近消息失败",
         detail: err instanceof Error ? err.message : "未知错误",
       });
     } finally {
-      setLoadingMessages(false);
+      if (messagesSeqRef.current === reqId) {
+        setLoadingMessages(false);
+      }
     }
   }, [group, stateFilter, offset, pushToast]);
 

@@ -177,12 +177,15 @@ async function handleSaveOneBot(state: MutableAdminState, deps: SettingsRouterDe
     tokenHint = maskSecretHint(tok);
   }
   const webuiUrl = body.webuiUrl === '' ? undefined : body.webuiUrl ? assertUrl(body.webuiUrl, 'webuiUrl', ['http:', 'https:']) : current.onebot.webuiUrl;
+  const longReplyForwardEnabled = body.longReplyForwardEnabled ?? current.onebot.longReplyForwardEnabled ?? false;
+  const longReplyForwardThreshold = body.longReplyForwardThreshold ?? current.onebot.longReplyForwardThreshold ?? 1500;
   const result = await persistManagedConfig({
     ...current,
     onebot: {
       enabled: body.enabled, selfId, groups: groupInfo.groups, primaryGroup: groupInfo.primaryGroup,
       ...(groupInfo.groupAliases ? { groupAliases: groupInfo.groupAliases } : {}),
       wsUrl, hasToken, tokenHint, ...(webuiUrl ? { webuiUrl } : {}),
+      longReplyForwardEnabled, longReplyForwardThreshold,
     },
   }, adminAppRoot, cipher, true);
   applyPatch(state, result.runtimeConfigPatch);

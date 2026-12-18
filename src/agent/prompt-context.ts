@@ -85,7 +85,7 @@ export class PromptTurn {
   private rounds: number;
   private markers: number;
   readonly turn: string;
-  private input: { format: string; revision: number; groupRevision?: number; key: string; question: string; preferences: readonly Preference[]; groupPreferences?: Readonly<{ defaultPersona?: string; hardPolicy?: string }>; conversation: ConversationState; archiveHint?: ArchiveHint; replyContext?: ResolvedReplyContext; files?: readonly { ref: string; name: string; size?: number }[]; imageCount?: number; mediaWarnings?: readonly string[] };
+  private input: { format: string; revision: number; groupRevision?: number; key: string; question: string; preferences: readonly Preference[]; groupPreferences?: Readonly<{ defaultPersona?: string; hardPolicy?: string }>; conversation: ConversationState; archiveHint?: ArchiveHint; replyContext?: ResolvedReplyContext; files?: readonly { ref: string; name: string; size?: number }[]; forwards?: readonly { ref: string; summary?: string }[]; imageCount?: number; mediaWarnings?: readonly string[] };
 
   constructor(input: PromptTurn['input']) {
     this.input = input;
@@ -106,7 +106,7 @@ export class PromptTurn {
       ...(input.archiveHint ? { archiveHint: input.archiveHint } : {}),
       conversation: { history: input.conversation.history },
     }, false);
-    this.append({ kind: 'round', turn: this.turn, question: input.question, pending: input.conversation.pending ?? null, ...(input.replyContext ? { reply: input.replyContext } : {}), ...(input.files?.length ? { files: input.files } : {}), ...(input.imageCount ? { imageCount: input.imageCount } : {}), ...(input.mediaWarnings?.length ? { mediaWarnings: input.mediaWarnings } : {}) }, true);
+    this.append({ kind: 'round', turn: this.turn, question: input.question, pending: input.conversation.pending ?? null, ...(input.replyContext ? { reply: input.replyContext } : {}), ...(input.files?.length ? { files: input.files } : {}), ...(input.forwards?.length ? { forwards: input.forwards } : {}), ...(input.imageCount ? { imageCount: input.imageCount } : {}), ...(input.mediaWarnings?.length ? { mediaWarnings: input.mediaWarnings } : {}) }, true);
   }
 
   private append(value: unknown, reusable: boolean): void {

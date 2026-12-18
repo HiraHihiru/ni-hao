@@ -379,6 +379,8 @@ export interface ManagedOneBotSettingsView {
   hasToken: boolean;
   tokenHint?: string;
   webuiUrl?: string;
+  longReplyForwardEnabled?: boolean;
+  longReplyForwardThreshold?: number;
 }
 
 export type SearchProviderId = "tavily" | "tinyfish";
@@ -501,6 +503,8 @@ export interface UpdateOneBotInput {
   token?: string;
   clearToken?: boolean;
   webuiUrl?: string;
+  longReplyForwardEnabled?: boolean;
+  longReplyForwardThreshold?: number;
 }
 
 export interface UpdateAccessInput {

@@ -3,6 +3,7 @@ import { requestedUrls } from '../boundary/urls.ts';
 import type { UrlReadEvidence } from '../knowledge/url-reader.ts';
 import type { AgentAction, AgentToolAction } from './domain.ts';
 import { registerGroupFile } from './turn-doc-tools.ts';
+import { registerGroupForward } from './turn-forward-tools.ts';
 import { registerGroupImage } from './turn-media.ts';
 import type { TurnState } from './turn-state.ts';
 
@@ -13,6 +14,7 @@ export function isAgentToolAction(action: AgentAction): action is AgentToolActio
     || action.kind === 'source-list'
     || action.kind === 'read-url'
     || action.kind === 'read-group-file'
+    || action.kind === 'read-forward-msg'
     || action.kind === 'read-recent-image'
     || action.kind === 'local-search'
     || action.kind === 'read-local-source'
@@ -70,6 +72,7 @@ export function runRecentGroupContext(
         aliases: state.recentGroupAliases,
         registerFile: ref => registerGroupFile(state.groupFiles, ref),
         registerImage: ref => registerGroupImage(state.groupImages, ref),
+        registerForward: ref => registerGroupForward(state.groupForwards, ref),
       },
     ),
   );

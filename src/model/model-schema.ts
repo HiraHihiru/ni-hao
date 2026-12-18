@@ -102,6 +102,7 @@ export const agentActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('history-read'), id: z.string().min(1).max(100), offset: z.number().int().min(0).max(20000).optional() }).strict(),
   z.object({ kind: z.literal('read-url'), url: z.string().min(1).max(2048), offset: z.number().int().min(0).max(SEARCH_BUDGET.documentMaxChars).optional(), focus: z.string().trim().min(1).max(200).optional(), find: z.string().trim().min(1).max(200).optional() }).strict(),
   z.object({ kind: z.literal('read-group-file'), fileRef: z.string().trim().min(1).max(16), offset: z.number().int().min(0).max(SEARCH_BUDGET.documentMaxChars).optional(), focus: z.string().trim().min(1).max(200).optional(), find: z.string().trim().min(1).max(200).optional() }).strict(),
+  z.object({ kind: z.literal('read-forward-msg'), forwardRef: z.string().trim().min(1).max(16), offset: z.number().int().min(0).max(SEARCH_BUDGET.documentMaxChars).optional(), find: z.string().trim().min(1).max(200).optional() }).strict(),
   z.object({ kind: z.literal('read-recent-image'), imageRef: z.string().trim().min(1).max(16) }).strict(),
   z.object({ kind: z.literal('self-info'), topic: z.enum(['runtime', 'preferences', 'capabilities']) }).strict(),
   z.object({ kind: z.literal('source-list') }).strict(),

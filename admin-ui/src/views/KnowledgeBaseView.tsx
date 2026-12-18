@@ -177,6 +177,9 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
   const [searchClearance, setSearchClearance] = React.useState("private");
   const [searchResults, setSearchResults] = React.useState<KbSearchResultItem[]>([]);
   const [searching, setSearching] = React.useState(false);
+  const sourcesSeqRef = React.useRef(0);
+  const detailSeqRef = React.useRef(0);
+  const searchSeqRef = React.useRef(0);
 
   // Import state
   const [importBusy, setImportBusy] = React.useState(false);
@@ -201,7 +204,24 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
     { question: "", answer: "" },
   ]);
 
+  React.useEffect(() => {
+    sourcesSeqRef.current++;
+    detailSeqRef.current++;
+    searchSeqRef.current++;
+    setOffset(0);
+    setSelectedSource(null);
+    setDetailText("");
+    setDetailLoading(false);
+    setConfirmDeleteId(null);
+    setSearchResults([]);
+    setSearching(false);
+    setSources([]);
+    setTotalSources(0);
+    setHasMoreSources(false);
+  }, [group]);
+
   const loadSources = React.useCallback(async () => {
+    const reqId = ++sourcesSeqRef.current;
     setLoadingSources(true);
     try {
       const res = await api.kb.sources({
@@ -212,17 +232,24 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
         offset,
         limit,
       });
+      if (sourcesSeqRef.current !== reqId) return;
       setSources(res.items);
       setTotalSources(res.total);
       setHasMoreSources(res.hasMore);
     } catch (err) {
+      if (sourcesSeqRef.current !== reqId) return;
+      setSources([]);
+      setTotalSources(0);
+      setHasMoreSources(false);
       pushToast({
         tone: "error",
         title: "加载知识源失败",
         detail: err instanceof Error ? err.message : "未知错误",
       });
     } finally {
-      setLoadingSources(false);
+      if (sourcesSeqRef.current === reqId) {
+        setLoadingSources(false);
+      }
     }
   }, [group, statusFilter, visibilityFilter, sourceTypeFilter, offset, pushToast]);
 
@@ -231,27 +258,33 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
   }, [loadSources, refreshTick]);
 
   const openSourceDetail = async (sourceId: string) => {
+    const reqId = ++detailSeqRef.current;
     setConfirmDeleteId(null);
     setDetailLoading(true);
     try {
       const detail = await api.kb.sourceDetail(sourceId, { group, offset: 0, maxChars: 8000 });
+      if (detailSeqRef.current !== reqId) return;
       setSelectedSource(detail);
       setDetailText(detail.text);
       setPatchStatus(detail.status || "verified");
       setPatchVisibility(detail.visibility || "private");
     } catch (err) {
+      if (detailSeqRef.current !== reqId) return;
       pushToast({
         tone: "error",
         title: "打开资料详情失败",
         detail: err instanceof Error ? err.message : "未知错误",
       });
     } finally {
-      setDetailLoading(false);
+      if (detailSeqRef.current === reqId) {
+        setDetailLoading(false);
+      }
     }
   };
 
   const loadMoreDetailText = async () => {
     if (!selectedSource || !selectedSource.hasMore || selectedSource.nextOffset === null) return;
+    const reqId = ++detailSeqRef.current;
     setDetailLoading(true);
     try {
       const next = await api.kb.sourceDetail(selectedSource.sourceId, {
@@ -259,16 +292,20 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
         offset: selectedSource.nextOffset,
         maxChars: 8000,
       });
+      if (detailSeqRef.current !== reqId) return;
       setSelectedSource(next);
       setDetailText((prev) => prev + next.text);
     } catch (err) {
+      if (detailSeqRef.current !== reqId) return;
       pushToast({
         tone: "error",
         title: "加载更多正文失败",
         detail: err instanceof Error ? err.message : "未知错误",
       });
     } finally {
-      setDetailLoading(false);
+      if (detailSeqRef.current === reqId) {
+        setDetailLoading(false);
+      }
     }
   };
 
@@ -359,6 +396,7 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!searchQuery.trim()) return;
+    const reqId = ++searchSeqRef.current;
     setSearching(true);
     try {
       const res = await api.kb.search({
@@ -367,15 +405,19 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
         limit: 8,
         clearance: searchClearance,
       });
+      if (searchSeqRef.current !== reqId) return;
       setSearchResults(res.results);
     } catch (err) {
+      if (searchSeqRef.current !== reqId) return;
       pushToast({
         tone: "error",
         title: "知识检索失败",
         detail: err instanceof Error ? err.message : "未知错误",
       });
     } finally {
-      setSearching(false);
+      if (searchSeqRef.current === reqId) {
+        setSearching(false);
+      }
     }
   };
 

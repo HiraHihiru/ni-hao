@@ -1,12 +1,14 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { GroupScope, IncomingFileRef, IncomingImageRef } from '../agent/domain.ts';
+import type { GroupScope, IncomingFileRef, IncomingForwardRef, IncomingImageRef } from '../agent/domain.ts';
 import { DEFAULT_RECENT_GROUP_MAX_MINUTES } from '../boundary/access.ts';
 import { sanitizeGroupDisplayName } from '../boundary/display-name.ts';
 import { requestedUrls } from '../boundary/urls.ts';
 import {
   decodeGroupFileMeta,
+  decodeGroupForwardMeta,
   decodeGroupImagesMeta,
   encodeGroupFileMeta,
+  encodeGroupForwardMeta,
   encodeGroupImagesMeta,
   FILE_CROSS_EVENT_DEDUP_MS,
   FILE_EXACT_DEDUP_MS,
@@ -16,6 +18,7 @@ import {
 } from './group-file-meta.ts';
 import {
   countGroupMessagesAfter,
+  ensureGroupMessagesSchema,
   listGroupMessageWindow,
   type GroupMessageCountOptions,
   type GroupMessageWindowOptions,
@@ -42,6 +45,7 @@ export interface GroupMessageEntry {
   readonly mediaSummary?: string;
   readonly file?: IncomingFileRef;
   readonly images?: readonly IncomingImageRef[];
+  readonly forward?: IncomingForwardRef;
 }
 
 export interface RecentGroupMessage {
@@ -52,6 +56,7 @@ export interface RecentGroupMessage {
   readonly media?: string;
   readonly file?: Readonly<{ ref: string; name: string; size?: number }>;
   readonly images?: readonly Readonly<{ ref: string }>[];
+  readonly forward?: Readonly<{ ref: string; summary?: string }>;
   readonly minutesAgo: number;
 }
 
@@ -62,6 +67,7 @@ export interface RecentGroupActivity {
   readonly hasPublicLink: boolean;
   readonly hasRecentFile?: boolean;
   readonly hasRecentImage?: boolean;
+  readonly hasRecentForward?: boolean;
 }
 
 
@@ -162,28 +168,7 @@ export class GroupMessageStore {
   constructor(db: DatabaseSync, options: { readonly?: boolean } = {}) {
     this.db = db;
     this.readonlyMode = options.readonly ?? false;
-    if (!this.readonlyMode) {
-      this.db.exec(`
-        CREATE TABLE IF NOT EXISTS group_messages(
-          scope TEXT NOT NULL,
-          message_id TEXT NOT NULL,
-          sender_id TEXT NOT NULL,
-          sender_name TEXT,
-          is_bot INTEGER NOT NULL DEFAULT 0,
-          reply_to_id TEXT,
-          text TEXT NOT NULL,
-          media_summary TEXT,
-          received_at INTEGER NOT NULL,
-          PRIMARY KEY(scope, message_id)
-        );
-        CREATE INDEX IF NOT EXISTS group_messages_scope_time ON group_messages(scope, received_at DESC);
-      `);
-      const cols = this.columns();
-      if (!cols.has('sender_name')) this.db.exec('ALTER TABLE group_messages ADD COLUMN sender_name TEXT');
-      if (!cols.has('is_bot')) this.db.exec('ALTER TABLE group_messages ADD COLUMN is_bot INTEGER NOT NULL DEFAULT 0');
-      if (!cols.has('file_meta_json')) this.db.exec('ALTER TABLE group_messages ADD COLUMN file_meta_json TEXT');
-      if (!cols.has('image_meta_json')) this.db.exec('ALTER TABLE group_messages ADD COLUMN image_meta_json TEXT');
-    }
+    if (!this.readonlyMode) ensureGroupMessagesSchema(this.db);
   }
 
   private hasTable(): boolean {
@@ -205,6 +190,7 @@ export class GroupMessageStore {
     const senderName = isBot ? '助手' : (sanitizeGroupDisplayName(entry.senderName) ?? null);
     let fileMetaJson = encodeGroupFileMeta(entry.file);
     const imageMetaJson = encodeGroupImagesMeta(entry.images);
+    const forwardMetaJson = encodeGroupForwardMeta(entry.forward);
     const run = () => {
       if (entry.file) {
         const candidates = this.db.prepare(
@@ -237,8 +223,8 @@ export class GroupMessageStore {
         }
       }
       this.db.prepare(
-        'INSERT OR IGNORE INTO group_messages(scope,message_id,sender_id,sender_name,is_bot,reply_to_id,text,media_summary,file_meta_json,image_meta_json,received_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-      ).run(entry.group, entry.messageId, entry.senderId, senderName, isBot, entry.replyToId ?? null, text, mediaSummary, fileMetaJson, imageMetaJson, now);
+        'INSERT OR IGNORE INTO group_messages(scope,message_id,sender_id,sender_name,is_bot,reply_to_id,text,media_summary,file_meta_json,image_meta_json,forward_meta_json,received_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+      ).run(entry.group, entry.messageId, entry.senderId, senderName, isBot, entry.replyToId ?? null, text, mediaSummary, fileMetaJson, imageMetaJson, forwardMetaJson, now);
       this.db.prepare('DELETE FROM group_messages WHERE received_at<=?').run(now - GROUP_MESSAGE_TTL_MS);
       this.db.prepare(
         'DELETE FROM group_messages WHERE rowid NOT IN (SELECT rowid FROM group_messages ORDER BY received_at DESC, rowid DESC LIMIT ?)',
@@ -255,7 +241,16 @@ export class GroupMessageStore {
     currentMessageId: string,
     currentSenderId: string | undefined,
     now = Date.now(),
-    options?: { minutes?: number; maxMinutes?: number; limit?: number; cursor?: string; aliases?: Map<string, string>; registerFile?: (ref: IncomingFileRef) => string; registerImage?: (ref: IncomingImageRef) => string },
+    options?: {
+      minutes?: number;
+      maxMinutes?: number;
+      limit?: number;
+      cursor?: string;
+      aliases?: Map<string, string>;
+      registerFile?: (ref: IncomingFileRef) => string;
+      registerImage?: (ref: IncomingImageRef) => string;
+      registerForward?: (ref: IncomingForwardRef) => string;
+    },
   ): RecentGroupPage {
     const maxMinutes = clampInt(options?.maxMinutes, DEFAULT_RECENT_GROUP_MAX_MINUTES, 1, RECENT_GROUP_MAX_MINUTES_CAP);
     const minutes = clampInt(options?.minutes, maxMinutes, 1, maxMinutes);
@@ -281,8 +276,9 @@ export class GroupMessageStore {
     const isBotExpr = hasIsBot ? 'g.is_bot' : '0 AS is_bot';
     const fileMetaExpr = cols.has('file_meta_json') ? 'g.file_meta_json' : 'NULL AS file_meta_json';
     const imageMetaExpr = cols.has('image_meta_json') ? 'g.image_meta_json' : 'NULL AS image_meta_json';
+    const forwardMetaExpr = cols.has('forward_meta_json') ? 'g.forward_meta_json' : 'NULL AS forward_meta_json';
     const fetched = this.db.prepare(
-      `SELECT g.rowid AS rowid,g.sender_id,${senderNameExpr},${isBotExpr},g.text,g.media_summary,${fileMetaExpr},${imageMetaExpr},g.received_at,p.rowid AS reply_rowid
+      `SELECT g.rowid AS rowid,g.sender_id,${senderNameExpr},${isBotExpr},g.text,g.media_summary,${fileMetaExpr},${imageMetaExpr},${forwardMetaExpr},g.received_at,p.rowid AS reply_rowid
        FROM group_messages g
        LEFT JOIN group_messages p ON p.scope=g.scope AND p.message_id=g.reply_to_id
        WHERE ${clauses.join(' AND ')}
@@ -318,6 +314,8 @@ export class GroupMessageStore {
       const fileRef = decodedFile && options?.registerFile ? options.registerFile(decodedFile) : undefined;
       const decodedImages = options?.registerImage ? decodeGroupImagesMeta(row.image_meta_json) : [];
       const imageRefs = decodedImages.map(img => ({ ref: options!.registerImage!(img) }));
+      const decodedForward = decodeGroupForwardMeta(row.forward_meta_json);
+      const forwardRef = decodedForward && options?.registerForward ? options.registerForward(decodedForward) : undefined;
       return {
         ref: `m${Number(row.rowid)}`,
         ...(replyRowId ? { replyTo: `m${replyRowId}` } : {}),
@@ -326,6 +324,7 @@ export class GroupMessageStore {
         ...(media ? { media } : {}),
         ...(decodedFile && fileRef ? { file: { ref: fileRef, name: decodedFile.name, ...(decodedFile.size !== undefined ? { size: decodedFile.size } : {}) } } : {}),
         ...(imageRefs.length ? { images: imageRefs } : {}),
+        ...(decodedForward && forwardRef ? { forward: { ref: forwardRef, ...(decodedForward.summary ? { summary: decodedForward.summary } : {}) } } : {}),
         minutesAgo,
       };
     });
@@ -370,12 +369,14 @@ export class GroupMessageStore {
     if (cols.has('is_bot')) clauses.push('is_bot=0');
     const fileCol = cols.has('file_meta_json') ? 'file_meta_json' : 'NULL AS file_meta_json';
     const imageCol = cols.has('image_meta_json') ? 'image_meta_json' : 'NULL AS image_meta_json';
+    const forwardCol = cols.has('forward_meta_json') ? 'forward_meta_json' : 'NULL AS forward_meta_json';
     const rows = this.db.prepare(
-      `SELECT sender_id,text,${fileCol},${imageCol},received_at FROM group_messages WHERE ${clauses.join(' AND ')} ORDER BY received_at DESC, rowid DESC LIMIT 40`,
+      `SELECT sender_id,text,${fileCol},${imageCol},${forwardCol},received_at FROM group_messages WHERE ${clauses.join(' AND ')} ORDER BY received_at DESC, rowid DESC LIMIT 40`,
     ).all(...params);
     if (!rows.length) return undefined;
     const hasRecentFile = rows.some(row => typeof row.file_meta_json === 'string' && row.file_meta_json.length > 0);
     const hasRecentImage = rows.some(row => typeof row.image_meta_json === 'string' && row.image_meta_json.length > 0);
+    const hasRecentForward = rows.some(row => typeof row.forward_meta_json === 'string' && row.forward_meta_json.length > 0);
     return {
       newMessagesSinceLastReply: rows.length,
       latestSecondsAgo: Math.max(0, Math.round((now - Number(rows[0]!.received_at)) / 1000)),
@@ -383,6 +384,7 @@ export class GroupMessageStore {
       hasPublicLink: rows.some(row => requestedUrls(String(row.text)).length > 0),
       ...(hasRecentFile ? { hasRecentFile: true } : {}),
       ...(hasRecentImage ? { hasRecentImage: true } : {}),
+      ...(hasRecentForward ? { hasRecentForward: true } : {}),
     };
   }
 }

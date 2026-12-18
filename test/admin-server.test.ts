@@ -1858,3 +1858,53 @@ test('P1 Entry B & Dream source-tag-enrich: /api/kb/import aiTagging applies ali
   })).json() as { ok: boolean; data: { count: number } };
   assert.equal(hitEnriched.data.count, 1);
 });
+
+test('OneBot settings persist longReplyForwardEnabled and threshold to managed-settings.ps1', async t => {
+  const { dir, dbPath, uiDir } = makeTempFixture(t);
+  const workspaceDir = join(dir, 'ws');
+  const { baseUrl } = await startTestServer(t, {
+    database: dbPath,
+    group,
+    readonly: false,
+    host: '127.0.0.1',
+    port: 0,
+    uiDir,
+    backupDir: join(dir, 'backups'),
+    stateFilePath: join(dir, 'admin-state.json'),
+    manifestPath: join(workspaceDir, 'deployment.json'),
+    workspaceDir,
+  }, { cipher: createTestCipher() });
+
+  const initRes = await fetch(`${baseUrl}/api/setup/initialize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      workspaceDir,
+      model: { id: 'm1', label: 'Primary', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-test-key' },
+      onebot: { enabled: true, selfId: '42', groups: ['101'], wsUrl: 'ws://127.0.0.1:3001/' },
+    }),
+  });
+  assert.equal(initRes.status, 200);
+
+  const putRes = await (await fetch(`${baseUrl}/api/settings/onebot`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      enabled: true,
+      selfId: '42',
+      groups: ['101'],
+      primaryGroup: '101',
+      wsUrl: 'ws://127.0.0.1:3001/',
+      longReplyForwardEnabled: true,
+      longReplyForwardThreshold: 1200,
+    }),
+  })).json() as { ok: boolean; data: { settings: { onebot: { longReplyForwardEnabled?: boolean; longReplyForwardThreshold?: number } } } };
+
+  assert.equal(putRes.ok, true);
+  assert.equal(putRes.data.settings.onebot.longReplyForwardEnabled, true);
+  assert.equal(putRes.data.settings.onebot.longReplyForwardThreshold, 1200);
+
+  const ps1 = readFileSync(join(workspaceDir, 'managed-settings.ps1'), 'utf8');
+  assert.match(ps1, /\$env:QQBOT_LONG_REPLY_FORWARD = 'on'/);
+  assert.match(ps1, /\$env:QQBOT_LONG_REPLY_FORWARD_THRESHOLD = '1200'/);
+});

@@ -20,7 +20,7 @@ interface ManagedSettingsConfig {
       readonly timeoutMs: number;
     }[];
   };
-  readonly onebot: { readonly enabled: boolean; readonly wsUrl: string };
+  readonly onebot: { readonly enabled: boolean; readonly wsUrl: string; readonly longReplyForwardEnabled?: boolean; readonly longReplyForwardThreshold?: number };
   readonly webAndAccess: {
     readonly publicWebEnabled: boolean;
     readonly adminIds: readonly string[];
@@ -103,6 +103,10 @@ export function writeManagedSettingsPs1(config: ManagedSettingsConfig): void {
   } else {
     lines.push('Remove-Item Env:\\ONEBOT_WS_URL,Env:\\ONEBOT_TOKEN -ErrorAction SilentlyContinue');
   }
+  lines.push(
+    `$env:QQBOT_LONG_REPLY_FORWARD = '${config.onebot.longReplyForwardEnabled ? 'on' : 'off'}'`,
+    `$env:QQBOT_LONG_REPLY_FORWARD_THRESHOLD = '${config.onebot.longReplyForwardThreshold ?? 1500}'`,
+  );
   lines.push(
     `$env:QQBOT_PUBLIC_WEB = '${config.webAndAccess.publicWebEnabled ? 'allowed' : 'forbidden'}'`,
     `$qqTavilyKey = Read-QqbotDpapiSecret '${escPs(secretFilePath(config.workspaceDir, 'tavily-api-key'))}'`,

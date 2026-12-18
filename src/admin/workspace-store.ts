@@ -38,6 +38,7 @@ export interface ManagedOneBotConfig {
   readonly enabled: boolean; readonly selfId: string; readonly groups: readonly GroupScope[];
   readonly primaryGroup: GroupScope; readonly groupAliases?: Readonly<Record<string, GroupScope>>;
   readonly wsUrl: string; readonly hasToken: boolean; readonly tokenHint: string; readonly webuiUrl?: string;
+  readonly longReplyForwardEnabled?: boolean; readonly longReplyForwardThreshold?: number;
 }
 export type ManagedSearchProviderConfig = Readonly<{ id: PublicSearchProviderId; enabled: boolean }>;
 export interface ManagedWebAndAccessConfig {
@@ -187,6 +188,11 @@ export function readAdminConfig(workspaceDir: string): ManagedAdminConfigFile | 
   const raw = JSON.parse(readFileSync(target, 'utf8')) as ManagedAdminConfigFile;
   return {
     ...raw,
+    onebot: {
+      ...raw.onebot,
+      longReplyForwardEnabled: raw.onebot.longReplyForwardEnabled ?? false,
+      longReplyForwardThreshold: raw.onebot.longReplyForwardThreshold ?? 1500,
+    },
     tracing: raw.tracing ?? defaultTracingConfig(),
     dreamSchedule: raw.dreamSchedule ?? defaultDreamSchedule(),
     webAndAccess: hydrateWebAndAccess(raw.webAndAccess),

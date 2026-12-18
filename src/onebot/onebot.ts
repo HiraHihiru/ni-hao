@@ -1,7 +1,8 @@
 import { basename } from 'node:path';
 import { extractSenderDisplayName, sanitizeGroupDisplayName } from '../boundary/display-name.ts';
 import { groupScope } from '../agent/domain.ts';
-import type { GroupScope, IncomingFileRef, IncomingImageRef, Question } from '../agent/domain.ts';
+import type { GroupScope, IncomingFileRef, IncomingForwardRef, IncomingImageRef, Question } from '../agent/domain.ts';
+import { parseForwardSegment } from './forward-resolver.ts';
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -53,11 +54,15 @@ function parseFileRef(data: Record<string, unknown>): IncomingFileRef | undefine
   };
 }
 
-export function parseMessageSegments(segments: unknown): { text: string; images: IncomingImageRef[]; files: IncomingFileRef[] } {
-  if (!Array.isArray(segments)) return { text: '', images: [], files: [] };
+export function parseMessageSegments(
+  segments: unknown,
+  messageId?: string,
+): { text: string; images: IncomingImageRef[]; files: IncomingFileRef[]; forwards: IncomingForwardRef[] } {
+  if (!Array.isArray(segments)) return { text: '', images: [], files: [], forwards: [] };
   const parts: string[] = [];
   const images: IncomingImageRef[] = [];
   const files: IncomingFileRef[] = [];
+  const forwards: IncomingForwardRef[] = [];
   for (const segment of segments) {
     if (!record(segment) || !record(segment.data)) continue;
     if (segment.type === 'text' && typeof segment.data.text === 'string') parts.push(segment.data.text);
@@ -67,9 +72,12 @@ export function parseMessageSegments(segments: unknown): { text: string; images:
     } else if (segment.type === 'file' && files.length < 2) {
       const ref = parseFileRef(segment.data);
       if (ref) files.push(ref);
+    } else if (forwards.length < 2) {
+      const ref = parseForwardSegment(segment, messageId);
+      if (ref) forwards.push(ref);
     }
   }
-  return { text: parts.join('').trim(), images, files };
+  return { text: parts.join('').trim(), images, files, forwards };
 }
 
 export interface GroupMessageRecord {
@@ -82,6 +90,7 @@ export interface GroupMessageRecord {
   readonly mediaSummary?: string;
   readonly file?: IncomingFileRef;
   readonly images?: readonly IncomingImageRef[];
+  readonly forward?: IncomingForwardRef;
 }
 
 export function parseGroupMessageLog(raw: unknown, allowed: ReadonlySet<GroupScope>, selfId: string): GroupMessageRecord | null {
@@ -116,6 +125,7 @@ export function parseGroupMessageLog(raw: unknown, allowed: ReadonlySet<GroupSco
   let imageCount = 0;
   const images: IncomingImageRef[] = [];
   let firstFile: IncomingFileRef | undefined;
+  let firstForward: IncomingForwardRef | undefined;
   for (const segment of raw.message) {
     if (!record(segment) || !record(segment.data)) continue;
     if (segment.type === 'text' && typeof segment.data.text === 'string') {
@@ -143,12 +153,15 @@ export function parseGroupMessageLog(raw: unknown, allowed: ReadonlySet<GroupSco
       }
     } else if (segment.type === 'file' && !firstFile) {
       firstFile = parseFileRef(segment.data);
+    } else if (!firstForward) {
+      firstForward = parseForwardSegment(segment, messageId);
     }
   }
   const text = parts.join('').replace(/[ \t]+/gu, ' ').trim().slice(0, 2000);
   const mediaParts: string[] = [];
   if (imageCount > 0) mediaParts.push(`[图片x${imageCount}]`);
   if (firstFile) mediaParts.push(`[文件: ${firstFile.name}]`);
+  if (firstForward) mediaParts.push('[合并转发]');
   const mediaSummary = mediaParts.length ? mediaParts.join(' ').slice(0, 80) : undefined;
   if (!text && !mediaSummary) return null;
   return {
@@ -161,6 +174,7 @@ export function parseGroupMessageLog(raw: unknown, allowed: ReadonlySet<GroupSco
     ...(mediaSummary ? { mediaSummary } : {}),
     ...(firstFile ? { file: firstFile } : {}),
     ...(images.length ? { images } : {}),
+    ...(firstForward ? { forward: firstForward } : {}),
   };
 }
 
@@ -177,6 +191,7 @@ export function parseGroupEvent(raw: unknown, allowed: ReadonlySet<GroupScope>, 
   const parts: string[] = [];
   const images: IncomingImageRef[] = [];
   const files: IncomingFileRef[] = [];
+  const forwards: IncomingForwardRef[] = [];
   for (const segment of raw.message) {
     if (!record(segment) || !record(segment.data)) continue;
     if (segment.type === 'at' && identity(segment.data.qq) === selfId) addressed = true;
@@ -188,12 +203,15 @@ export function parseGroupEvent(raw: unknown, allowed: ReadonlySet<GroupScope>, 
     } else if (segment.type === 'file' && files.length < 2) {
       const ref = parseFileRef(segment.data);
       if (ref) files.push(ref);
+    } else if (forwards.length < 2) {
+      const ref = parseForwardSegment(segment, messageId);
+      if (ref) forwards.push(ref);
     }
   }
   const rawText = parts.join('').trim();
   if (!addressed || rawText.length > 4000) return null;
-  if (!rawText && images.length === 0 && files.length === 0 && !replyToId) return null;
-  const text = rawText || (files.length > 0 ? '[文件]' : images.length > 0 ? '[图片]' : '[引用消息]');
+  if (!rawText && images.length === 0 && files.length === 0 && forwards.length === 0 && !replyToId) return null;
+  const text = rawText || (files.length > 0 ? '[文件]' : images.length > 0 ? '[图片]' : forwards.length > 0 ? '[合并转发]' : '[引用消息]');
   return {
     key: `${selfId}:${groupId}:${messageId}`,
     group,
@@ -204,5 +222,6 @@ export function parseGroupEvent(raw: unknown, allowed: ReadonlySet<GroupScope>, 
     ...(replyToId ? { replyToId } : {}),
     ...(images.length ? { images } : {}),
     ...(files.length ? { files } : {}),
+    ...(forwards.length ? { forwards } : {}),
   };
 }

@@ -60,6 +60,10 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
   const [reports, setReports] = React.useState<DreamReportItem[]>([]);
   const [loadingReports, setLoadingReports] = React.useState(false);
   const [livePreview, setLivePreview] = React.useState<DreamReportLivePreview | null>(null);
+  const activeGroupRef = React.useRef(group);
+  activeGroupRef.current = group;
+  const queueSeqRef = React.useRef(0);
+  const reportsSeqRef = React.useRef(0);
 
   // Auto schedule controls
   const [scheduleData, setScheduleData] = React.useState<DreamScheduleResponse | null>(null);
@@ -74,6 +78,7 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
   const [savingSchedule, setSavingSchedule] = React.useState(false);
 
   const loadQueue = React.useCallback(async () => {
+    const reqId = ++queueSeqRef.current;
     setLoading(true);
     try {
       const res = await api.dream.queue({
@@ -83,6 +88,7 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
         limit: 40,
         gapSinceHours: Number(gapSinceHours) || 72,
       });
+      if (queueSeqRef.current !== reqId) return;
       setItems(res.items);
       setCursor(res.cursor ?? null);
       setModelInfo(res.modelInfo ?? null);
@@ -92,13 +98,19 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
           : (res.openGaps?.totalOpen ?? 0);
       setOpenGaps(count);
     } catch (err) {
+      if (queueSeqRef.current !== reqId) return;
+      setItems([]);
+      setCursor(null);
+      setOpenGaps(0);
       pushToast({
         tone: "error",
         title: "加载 Dream 队列失败",
         detail: err instanceof Error ? err.message : "Unknown error",
       });
     } finally {
-      setLoading(false);
+      if (queueSeqRef.current === reqId) {
+        setLoading(false);
+      }
     }
   }, [group, statusFilter, kindFilter, gapSinceHours, pushToast]);
 
@@ -124,19 +136,33 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
   }, [hydrateSchedule]);
 
   const loadReports = React.useCallback(async () => {
+    const reqId = ++reportsSeqRef.current;
     setLoadingReports(true);
     try {
       const res = await api.dream.reports({ group, limit: 15 });
+      if (reportsSeqRef.current !== reqId) return;
       setReports(res.items);
     } catch {
-      // keep quiet on initial load if unsupported
+      if (reportsSeqRef.current === reqId) {
+        setReports([]);
+      }
     } finally {
-      setLoadingReports(false);
+      if (reportsSeqRef.current === reqId) {
+        setLoadingReports(false);
+      }
     }
   }, [group]);
 
   React.useEffect(() => {
+    queueSeqRef.current++;
+    reportsSeqRef.current++;
     setLivePreview(null);
+    setRunOutput(null);
+    setRunError(null);
+    setItems([]);
+    setCursor(null);
+    setOpenGaps(0);
+    setReports([]);
   }, [group]);
 
   React.useEffect(() => {
@@ -197,6 +223,7 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
 
   const handleDreamRun = async (e: React.FormEvent) => {
     e.preventDefault();
+    const runGroup = group;
     setRunError(null);
     setRunningDream(true);
     const clampedSinceHours = Math.max(1, Math.min(720, Math.trunc(Number(sinceHours) || 24)));
@@ -205,7 +232,7 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
     try {
       const res = await api.dream.run(
         {
-          group,
+          group: runGroup,
           mode: runMode,
           sinceHours: clampedSinceHours,
           dryRun,
@@ -215,32 +242,34 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
         },
         { signal: controller.signal }
       );
-      setRunOutput(res);
-      if (typeof res.reportMarkdown === "string" && res.reportMarkdown.trim().length > 0) {
-        setLivePreview({
-          id: typeof res.runId === "string" ? res.runId : String(Date.now()),
-          markdown: res.reportMarkdown,
-          timestamp: Date.now(),
-          date: typeof res.date === "string" ? res.date : new Date().toISOString().slice(0, 10),
-          mode: typeof res.mode === "string" ? res.mode : runMode,
-          messagesProcessed: typeof res.messagesRead === "number" ? res.messagesRead : undefined,
-          gapsProcessed:
-            typeof res.gapsTriaged === "number"
-              ? res.gapsTriaged
-              : typeof res.gapsRead === "number"
-                ? res.gapsRead
-                : undefined,
-          dryRun,
-        });
-      } else {
-        setLivePreview(null);
+      if (activeGroupRef.current === runGroup) {
+        setRunOutput(res);
+        if (typeof res.reportMarkdown === "string" && res.reportMarkdown.trim().length > 0) {
+          setLivePreview({
+            id: typeof res.runId === "string" ? res.runId : String(Date.now()),
+            markdown: res.reportMarkdown,
+            timestamp: Date.now(),
+            date: typeof res.date === "string" ? res.date : new Date().toISOString().slice(0, 10),
+            mode: typeof res.mode === "string" ? res.mode : runMode,
+            messagesProcessed: typeof res.messagesRead === "number" ? res.messagesRead : undefined,
+            gapsProcessed:
+              typeof res.gapsTriaged === "number"
+                ? res.gapsTriaged
+                : typeof res.gapsRead === "number"
+                  ? res.gapsRead
+                  : undefined,
+            dryRun,
+          });
+        } else {
+          setLivePreview(null);
+        }
+        await Promise.all([loadQueue(), loadReports()]);
       }
       pushToast({
         tone: "success",
         title: dryRun ? "Dream 试运行完成" : "Dream 周期执行完成",
         detail: `模式: ${runMode}`,
       });
-      await Promise.all([loadQueue(), loadReports()]);
     } catch (err) {
       if (
         (err instanceof DOMException && err.name === "AbortError") ||
@@ -252,7 +281,9 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
         });
       } else {
         const msg = err instanceof Error ? err.message : "Unknown error";
-        setRunError(msg);
+        if (activeGroupRef.current === runGroup) {
+          setRunError(msg);
+        }
         pushToast({
           tone: "error",
           title: "Dream 运行失败",

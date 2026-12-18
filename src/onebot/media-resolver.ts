@@ -1,9 +1,10 @@
 import { lstatSync, readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { extractSenderDisplayName } from '../boundary/display-name.ts';
-import type { GroupFileLoadResult, GroupScope, ImageMediaType, ImageSource, IncomingFileRef, IncomingImageRef, MediaPort, ResolvedImage, ResolvedReplyContext } from '../agent/domain.ts';
+import type { ForwardLoadResult, GroupFileLoadResult, GroupScope, ImageMediaType, ImageSource, IncomingFileRef, IncomingForwardRef, IncomingImageRef, MediaPort, ResolvedImage, ResolvedReplyContext } from '../agent/domain.ts';
 import { PublicHttpFetcher, PublicWebError } from '../knowledge/http-fetcher.ts';
 import { loadOneBotGroupFile } from './file-resolver.ts';
+import { FORWARD_MAX_CHARS, FORWARD_REPLY_PREVIEW_CHARS, resolveForwardMessage } from './forward-resolver.ts';
 import type { OneBotClient } from './onebot-client.ts';
 import { parseMessageSegments } from './onebot.ts';
 
@@ -96,7 +97,7 @@ function formatImageWarning(reason?: ImageFailureReason): string {
   }
 }
 
-type MediaResolverClient = Pick<OneBotClient, 'getMsg' | 'getImage'> & Partial<Pick<OneBotClient, 'getFile' | 'getGroupFileUrl'>>;
+type MediaResolverClient = Pick<OneBotClient, 'getMsg' | 'getImage'> & Partial<Pick<OneBotClient, 'getFile' | 'getGroupFileUrl' | 'getForwardMsg'>>;
 
 export class OneBotMediaResolver implements MediaPort {
   private readonly client: MediaResolverClient;
@@ -120,12 +121,17 @@ export class OneBotMediaResolver implements MediaPort {
     messageId: string,
     currentSenderId: string | undefined,
     signal?: AbortSignal,
-  ): Promise<{ reply?: ResolvedReplyContext; images: readonly IncomingImageRef[]; files?: readonly IncomingFileRef[] }> {
+    expectedGroup?: GroupScope,
+  ): Promise<{ reply?: ResolvedReplyContext; images: readonly IncomingImageRef[]; files?: readonly IncomingFileRef[]; forwards?: readonly IncomingForwardRef[] }> {
     if (signal?.aborted) return { images: [] };
     try {
       const res = await this.client.getMsg(messageId);
       if (!res.ok || !isRecord(res.data)) return { images: [] };
-      const parsed = parseMessageSegments(res.data.message);
+      if (expectedGroup && (res.data.message_type !== undefined || res.data.group_id !== undefined)) {
+        const rawGroup = res.data.group_id === undefined ? undefined : String(res.data.group_id);
+        if (res.data.message_type !== 'group' || rawGroup !== expectedGroup) return { images: [] };
+      }
+      const parsed = parseMessageSegments(res.data.message, messageId);
       const rawSender = isRecord(res.data.sender) ? senderIdOf(res.data.sender.user_id) : senderIdOf(res.data.user_id);
       const safeName = extractSenderDisplayName(res.data.sender);
       const senderAlias = this.selfId && rawSender === this.selfId
@@ -133,19 +139,43 @@ export class OneBotMediaResolver implements MediaPort {
         : currentSenderId && rawSender === currentSenderId
           ? (safeName ? `${safeName}(当前提问者)` : '当前提问者')
           : (safeName ?? '被引用群友');
-      const text = parsed.text.slice(0, 2000);
+      let text = parsed.text.slice(0, 2000);
       const images = parsed.images.slice(0, MAX_TURN_IMAGES);
       const files = parsed.files.slice(0, 1);
-      if (!text && !images.length && !files.length) return { images: [] };
-      const fallbackText = files.length ? `[文件: ${files[0]!.name}]` : `[图片x${images.length}]`;
+      const forwards = parsed.forwards.slice(0, 1);
+      if (forwards.length && !text) {
+        const loaded = await this.loadForward(forwards[0]!, signal);
+        if (loaded.ok) {
+          const preview = loaded.text.slice(0, FORWARD_REPLY_PREVIEW_CHARS);
+          const clipped = loaded.truncated || loaded.text.length > FORWARD_REPLY_PREVIEW_CHARS;
+          text = clipped ? `${preview}\n[合并转发预览已截断，完整内容请用 read_forward_msg 读取]` : preview;
+        } else {
+          text = `[${loaded.message}]`;
+        }
+      }
+      if (!text && !images.length && !files.length && !forwards.length) return { images: [] };
+      const fallbackText = files.length ? `[文件: ${files[0]!.name}]` : forwards.length ? '[合并转发]' : `[图片x${images.length}]`;
       return {
         reply: { messageId, senderAlias, text: text || fallbackText, imageCount: images.length },
         images,
         ...(files.length ? { files } : {}),
+        ...(forwards.length ? { forwards } : {}),
       };
     } catch {
       return { images: [] };
     }
+  }
+
+  async loadForward(ref: IncomingForwardRef, signal?: AbortSignal): Promise<ForwardLoadResult> {
+    if (!this.client.getForwardMsg) {
+      return { ok: false, code: 'unavailable', message: '当前 OneBot 连接未启用合并转发读取接口。' };
+    }
+    return resolveForwardMessage({
+      client: { getForwardMsg: this.client.getForwardMsg.bind(this.client) },
+      ref,
+      signal,
+      maxChars: FORWARD_MAX_CHARS,
+    });
   }
 
   async loadGroupFile(group: GroupScope, ref: IncomingFileRef, signal?: AbortSignal): Promise<GroupFileLoadResult> {

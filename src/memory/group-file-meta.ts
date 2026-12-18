@@ -1,4 +1,4 @@
-import type { IncomingFileRef, IncomingImageRef } from '../agent/domain.ts';
+import type { IncomingFileRef, IncomingForwardRef, IncomingImageRef } from '../agent/domain.ts';
 
 export const FILE_EXACT_DEDUP_MS = 60_000;
 export const FILE_CROSS_EVENT_DEDUP_MS = 10_000;
@@ -82,5 +82,47 @@ export function decodeGroupImagesMeta(raw: unknown): IncomingImageRef[] {
     return items;
   } catch {
     return [];
+  }
+}
+
+function forwardField(value: unknown, maxLen: number): string | undefined {
+  return typeof value === 'string' && value.trim() && value.trim().length <= maxLen ? value.trim() : undefined;
+}
+
+export function encodeGroupForwardMeta(forward: IncomingForwardRef | undefined): string | null {
+  if (!forward) return null;
+  const messageId = forwardField(forward.messageId, 128);
+  const forwardId = forwardField(forward.forwardId, 512);
+  const resid = forwardField(forward.resid, 512);
+  const summary = forwardField(forward.summary, 80);
+  if (!messageId && !forwardId && !resid) return null;
+  const encoded = JSON.stringify({
+    ...(messageId ? { messageId } : {}),
+    ...(forwardId ? { forwardId } : {}),
+    ...(resid ? { resid } : {}),
+    ...(summary ? { summary } : {}),
+  });
+  return encoded.length <= 1024 ? encoded : null;
+}
+
+export function decodeGroupForwardMeta(raw: unknown): IncomingForwardRef | undefined {
+  if (typeof raw !== 'string' || !raw || raw.length > 1024) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+    const obj = parsed as Record<string, unknown>;
+    const messageId = forwardField(obj.messageId, 128);
+    const forwardId = forwardField(obj.forwardId, 512);
+    const resid = forwardField(obj.resid, 512);
+    const summary = forwardField(obj.summary, 80);
+    if (!messageId && !forwardId && !resid) return undefined;
+    return {
+      ...(messageId ? { messageId } : {}),
+      ...(forwardId ? { forwardId } : {}),
+      ...(resid ? { resid } : {}),
+      ...(summary ? { summary } : {}),
+    };
+  } catch {
+    return undefined;
   }
 }

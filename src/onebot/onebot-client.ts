@@ -1,10 +1,20 @@
 import WebSocket from 'ws';
 import type { Question, SendResult, Transport } from '../agent/domain.ts';
-import { DEFAULT_MAX_QQ_REPLY_CHARS, FALLBACK_SPLIT_QQ_REPLY_CHARS, partialChunkUnknownResult, splitQqReplyText, waitAbortableDelay } from './reply-split.ts';
+import {
+  buildForwardNodes,
+  checkedOneBotUrl,
+  DEFAULT_MAX_QQ_REPLY_CHARS,
+  FALLBACK_SPLIT_QQ_REPLY_CHARS,
+  type LongReplyForwardConfig,
+  partialChunkUnknownResult,
+  splitQqReplyText,
+  waitAbortableDelay,
+} from './reply-split.ts';
 
 export interface OneBotClientConfig {
   url: string;
   token: string;
+  selfId?: string;
   onEvent: (raw: unknown, signal: AbortSignal) => Promise<void>;
   onStatus?: (status: string) => void;
   now?: () => number;
@@ -16,6 +26,7 @@ export interface OneBotClientConfig {
   unavailableRetryDelaysMs?: readonly number[];
   maxReplyChars?: number;
   chunkDelayMs?: number;
+  longReplyForward?: LongReplyForwardConfig;
 }
 
 export type OneBotActionFailureReason = 'unavailable' | 'timeout' | 'disconnected' | 'closed' | 'write-error' | 'rejected' | 'invalid-ack';
@@ -47,24 +58,10 @@ function eventLaneKey(raw: unknown): string {
   return 'global';
 }
 
-function checkedUrl(value: string): string {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new Error('Invalid OneBot WebSocket URL');
-  }
-  if (url.username || url.password || url.hash || url.search) throw new Error('OneBot URL must not contain user information, a fragment or query credentials');
-  if (url.protocol !== 'ws:' && url.protocol !== 'wss:') throw new Error('OneBot URL must use ws or wss');
-  const hostname = url.hostname.toLowerCase();
-  const loopback = hostname === 'localhost' || hostname === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(hostname);
-  if (url.protocol === 'ws:' && !loopback) throw new Error('Insecure OneBot WebSocket is allowed only on loopback');
-  return url.toString();
-}
-
 export class OneBotClient implements Transport {
   private readonly url: string;
   private readonly token: string;
+  private readonly selfId?: string;
   private readonly onEvent: (raw: unknown, signal: AbortSignal) => Promise<void>;
   private readonly onStatus?: (status: string) => void;
   private readonly now: () => number;
@@ -76,6 +73,7 @@ export class OneBotClient implements Transport {
   private readonly unavailableRetryDelaysMs: readonly number[];
   private readonly maxReplyChars: number;
   private readonly chunkDelayMs: number;
+  private readonly longReplyForward?: LongReplyForwardConfig;
   private readonly pending = new Map<string, PendingAction>();
   private socket: WebSocket | null = null;
   private attempt: Promise<void> | null = null;
@@ -96,8 +94,9 @@ export class OneBotClient implements Transport {
     if (config.maxQueuedEvents !== undefined && (!Number.isInteger(config.maxQueuedEvents) || config.maxQueuedEvents < 1 || config.maxQueuedEvents > 1000)) throw new Error('maxQueuedEvents must be an integer between 1 and 1000');
     if (config.maxEventAgeMs !== undefined && (!Number.isFinite(config.maxEventAgeMs) || config.maxEventAgeMs < 1000 || config.maxEventAgeMs > 300000)) throw new Error('maxEventAgeMs must be between 1000 and 300000');
     if (config.maxConcurrentLanes !== undefined && (!Number.isInteger(config.maxConcurrentLanes) || config.maxConcurrentLanes < 1 || config.maxConcurrentLanes > 32)) throw new Error('maxConcurrentLanes must be an integer between 1 and 32');
-    this.url = checkedUrl(config.url);
+    this.url = checkedOneBotUrl(config.url);
     this.token = config.token;
+    this.selfId = config.selfId?.trim() || undefined;
     this.onEvent = config.onEvent;
     this.onStatus = config.onStatus;
     this.now = config.now ?? Date.now;
@@ -109,6 +108,7 @@ export class OneBotClient implements Transport {
     this.unavailableRetryDelaysMs = config.unavailableRetryDelaysMs ?? [1500, 4500];
     this.maxReplyChars = config.maxReplyChars ?? DEFAULT_MAX_QQ_REPLY_CHARS;
     this.chunkDelayMs = config.chunkDelayMs ?? 400;
+    this.longReplyForward = config.longReplyForward;
   }
 
   connect(): Promise<void> {
@@ -168,12 +168,16 @@ export class OneBotClient implements Transport {
     }, 15_000);
   }
 
-  private async sendGroupWithRetry(groupId: string, message: Record<string, unknown>[]): Promise<OneBotActionResult> {
-    let result = await this.callAction('send_group_msg', { group_id: groupId, message });
+  getForwardMsg(id: string, timeoutMs = 5_000): Promise<OneBotActionResult> {
+    return this.callAction('get_forward_msg', { message_id: id, id }, timeoutMs);
+  }
+
+  private async sendGroupActionWithRetry(action: string, params: Record<string, unknown>, timeoutMs?: number): Promise<OneBotActionResult> {
+    let result = await this.callAction(action, params, timeoutMs);
     for (const delayMs of this.unavailableRetryDelaysMs) {
       if (result.ok || result.reason !== 'unavailable' || !this.openedOnce || this.closed) break;
       if (!(await waitAbortableDelay(delayMs, this.controller.signal))) break;
-      result = await this.callAction('send_group_msg', { group_id: groupId, message });
+      result = await this.callAction(action, params, timeoutMs);
     }
     return result;
   }
@@ -184,23 +188,29 @@ export class OneBotClient implements Transport {
       if (result.reason === 'unavailable' || result.reason === 'rejected') return { kind: 'failed', diagnostic: { reason: result.reason, ...meta } };
       return { kind: 'unknown', diagnostic: { reason: result.reason, ...meta } };
     }
-    const id = isRecord(result.data) ? messageId(result.data.message_id) : null;
+    const id = isRecord(result.data) ? messageId(result.data.message_id) : messageId(result.data);
     return id ? { kind: 'confirmed', messageId: id, diagnostic: { reason: 'acknowledged', retcode: 0, echo: result.echo } } : { kind: 'unknown', diagnostic: { reason: 'invalid-ack', echo: result.echo } };
   }
 
   async send(question: Question, text: string): Promise<SendResult> {
+    if (this.longReplyForward?.enabled && this.selfId && Array.from(text).length >= this.longReplyForward.thresholdChars) {
+      const nodes = buildForwardNodes(text, this.selfId, this.longReplyForward.nickname, this.longReplyForward.nodeMaxChars);
+      const fwdTimeoutMs = Math.min(20_000, Math.round(this.actionTimeoutMs * 1.5));
+      const fwdRes = this.toSendResult(await this.sendGroupActionWithRetry('send_group_forward_msg', { group_id: question.group, messages: nodes }, fwdTimeoutMs));
+      if (fwdRes.kind === 'confirmed' || fwdRes.kind === 'unknown') return fwdRes;
+    }
     let chunks = splitQqReplyText(text, this.maxReplyChars);
     if (!chunks.length) chunks = [''];
     const firstMsg = (chunk: string) => [{ type: 'reply', data: { id: question.messageId } }, { type: 'text', data: { text: chunk } }];
-    let firstRes = this.toSendResult(await this.sendGroupWithRetry(question.group, firstMsg(chunks[0]!)));
+    let firstRes = this.toSendResult(await this.sendGroupActionWithRetry('send_group_msg', { group_id: question.group, message: firstMsg(chunks[0]!) }));
     if (firstRes.kind === 'failed' && firstRes.diagnostic?.reason === 'rejected' && chunks.length === 1 && Array.from(text).length > FALLBACK_SPLIT_QQ_REPLY_CHARS) {
       chunks = splitQqReplyText(text, FALLBACK_SPLIT_QQ_REPLY_CHARS);
-      firstRes = this.toSendResult(await this.sendGroupWithRetry(question.group, firstMsg(chunks[0]!)));
+      firstRes = this.toSendResult(await this.sendGroupActionWithRetry('send_group_msg', { group_id: question.group, message: firstMsg(chunks[0]!) }));
     }
     if (firstRes.kind !== 'confirmed' || chunks.length === 1) return firstRes;
     for (let i = 1; i < chunks.length; i++) {
       if (!(await waitAbortableDelay(this.chunkDelayMs, this.controller.signal))) return { kind: 'unknown', diagnostic: { reason: 'closed' } };
-      const chunkRes = this.toSendResult(await this.sendGroupWithRetry(question.group, [{ type: 'text', data: { text: chunks[i]! } }]));
+      const chunkRes = this.toSendResult(await this.sendGroupActionWithRetry('send_group_msg', { group_id: question.group, message: [{ type: 'text', data: { text: chunks[i]! } }] }));
       if (chunkRes.kind !== 'confirmed') return partialChunkUnknownResult(chunkRes);
     }
     return firstRes;

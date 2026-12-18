@@ -43,16 +43,33 @@ export type ImageMediaType = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/
 export type ImageSource = 'current' | 'reply' | 'recent';
 export type IncomingImageRef = Readonly<{ file?: string; url?: string }>;
 export type IncomingFileRef = Readonly<{ fileId: string; name: string; size?: number; busid?: number; url?: string; file?: string }>;
+export type IncomingForwardRef = Readonly<{ messageId?: string; forwardId?: string; resid?: string; summary?: string }>;
 export type ResolvedImage = Readonly<{ mediaType: ImageMediaType; data: Uint8Array; source: ImageSource; byteLength: number }>;
-export type ResolvedReplyContext = Readonly<{ messageId: string; senderAlias: string; text: string; imageCount: number; file?: Readonly<{ ref: string; name: string; size?: number }> }>;
+export type ResolvedReplyContext = Readonly<{
+  messageId: string;
+  senderAlias: string;
+  text: string;
+  imageCount: number;
+  file?: Readonly<{ ref: string; name: string; size?: number }>;
+  forward?: Readonly<{ ref: string; summary?: string; truncated?: boolean; nodeCount?: number }>;
+}>;
 export type GroupFileLoadResult =
   | { readonly ok: true; readonly bytes: Uint8Array; readonly fileName: string }
   | { readonly ok: false; readonly code: 'too-large' | 'unsupported-format' | 'timeout' | 'expired' | 'host-denied' | 'download-failed' | 'unavailable'; readonly message: string };
+export type ForwardLoadResult =
+  | { readonly ok: true; readonly text: string; readonly nodeCount: number; readonly truncated: boolean; readonly warnings?: readonly string[] }
+  | { readonly ok: false; readonly code: 'timeout' | 'unavailable' | 'empty' | 'failed'; readonly message: string };
 
 export interface MediaPort {
-  resolveReply?(messageId: string, currentSenderId: string | undefined, signal?: AbortSignal): Promise<{ reply?: ResolvedReplyContext; images: readonly IncomingImageRef[]; files?: readonly IncomingFileRef[] }>;
+  resolveReply?(messageId: string, currentSenderId: string | undefined, signal?: AbortSignal, expectedGroup?: GroupScope): Promise<{
+    reply?: ResolvedReplyContext;
+    images: readonly IncomingImageRef[];
+    files?: readonly IncomingFileRef[];
+    forwards?: readonly IncomingForwardRef[];
+  }>;
   loadImages?(refs: readonly (IncomingImageRef & { source: ImageSource })[], signal?: AbortSignal): Promise<{ images: readonly ResolvedImage[]; warnings: readonly string[] }>;
   loadGroupFile?(group: GroupScope, ref: IncomingFileRef, signal?: AbortSignal): Promise<GroupFileLoadResult>;
+  loadForward?(ref: IncomingForwardRef, signal?: AbortSignal): Promise<ForwardLoadResult>;
 }
 
 export interface Question {
@@ -65,6 +82,7 @@ export interface Question {
   replyToId?: string;
   images?: readonly IncomingImageRef[];
   files?: readonly IncomingFileRef[];
+  forwards?: readonly IncomingForwardRef[];
 }
 
 export interface SourceInput {
@@ -103,6 +121,7 @@ export type AgentToolAction =
   | { kind: 'history-read'; id: string; offset?: number }
   | { kind: 'read-url'; url: string; offset?: number; focus?: string; find?: string }
   | { kind: 'read-group-file'; fileRef: string; offset?: number; focus?: string; find?: string }
+  | { kind: 'read-forward-msg'; forwardRef: string; offset?: number; find?: string }
   | { kind: 'read-recent-image'; imageRef: string }
   | { kind: 'self-info'; topic: 'runtime' | 'preferences' | 'capabilities' }
   | { kind: 'source-list' }

@@ -2,6 +2,63 @@ import type { SendResult } from '../agent/domain.ts';
 
 export const DEFAULT_MAX_QQ_REPLY_CHARS = 4000;
 export const FALLBACK_SPLIT_QQ_REPLY_CHARS = 1800;
+const DEFAULT_LONG_REPLY_FORWARD_THRESHOLD = 1500;
+const MIN_LONG_REPLY_FORWARD_THRESHOLD = 400;
+const MAX_LONG_REPLY_FORWARD_THRESHOLD = 4000;
+const FORWARD_NODE_MAX_CHARS = 3500;
+const DEFAULT_FORWARD_NICKNAME = 'QQ 群知识助手';
+
+export function checkedOneBotUrl(value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error('Invalid OneBot WebSocket URL');
+  }
+  if (url.username || url.password || url.hash || url.search) throw new Error('OneBot URL must not contain user information, a fragment or query credentials');
+  if (url.protocol !== 'ws:' && url.protocol !== 'wss:') throw new Error('OneBot URL must use ws or wss');
+  const hostname = url.hostname.toLowerCase();
+  const loopback = hostname === 'localhost' || hostname === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(hostname);
+  if (url.protocol === 'ws:' && !loopback) throw new Error('Insecure OneBot WebSocket is allowed only on loopback');
+  return url.toString();
+}
+
+export type LongReplyForwardConfig = Readonly<{
+  enabled: boolean;
+  thresholdChars: number;
+  nickname?: string;
+  nodeMaxChars?: number;
+}>;
+
+export function parseLongReplyForwardConfig(env: NodeJS.ProcessEnv = process.env): LongReplyForwardConfig {
+  const rawEnabled = env.QQBOT_LONG_REPLY_FORWARD?.trim().toLowerCase();
+  const enabled = rawEnabled === '1' || rawEnabled === 'true' || rawEnabled === 'on' || rawEnabled === 'yes';
+  const rawThreshold = Number(env.QQBOT_LONG_REPLY_FORWARD_THRESHOLD);
+  const thresholdChars = Number.isFinite(rawThreshold)
+    ? Math.max(MIN_LONG_REPLY_FORWARD_THRESHOLD, Math.min(MAX_LONG_REPLY_FORWARD_THRESHOLD, Math.trunc(rawThreshold)))
+    : DEFAULT_LONG_REPLY_FORWARD_THRESHOLD;
+  return { enabled, thresholdChars };
+}
+
+export function buildForwardNodes(
+  text: string,
+  selfId: string,
+  nickname = DEFAULT_FORWARD_NICKNAME,
+  nodeMaxChars = FORWARD_NODE_MAX_CHARS,
+): Record<string, unknown>[] {
+  const chunks = splitQqReplyText(text, nodeMaxChars)
+    .map(chunk => chunk.trim())
+    .filter(Boolean);
+  const list = chunks.length ? chunks : [text];
+  return list.map(chunk => ({
+    type: 'node',
+    data: {
+      user_id: selfId,
+      nickname,
+      content: [{ type: 'text', data: { text: chunk } }],
+    },
+  }));
+}
 
 export function waitAbortableDelay(ms: number, signal: AbortSignal): Promise<boolean> {
   if (signal.aborted) return Promise.resolve(false);
@@ -96,11 +153,40 @@ function splitAtomicInlineTokens(line: string): Array<{ text: string; atomic: bo
   return tokens;
 }
 
+type SplitUnit = { text: string; atomic: boolean };
+
+function groupUnitsIntoParagraphs(units: readonly SplitUnit[]): Array<{ text: string; units: SplitUnit[] }> {
+  const paragraphs: Array<{ text: string; units: SplitUnit[] }> = [];
+  let cur: SplitUnit[] = [];
+  let hasContent = false;
+  let seenBlank = false;
+  const flushCur = () => {
+    if (!cur.length) return;
+    paragraphs.push({ text: cur.map(u => u.text).join(''), units: cur });
+    cur = [];
+    hasContent = false;
+    seenBlank = false;
+  };
+  for (const unit of units) {
+    const isBlank = !unit.atomic && unit.text.trim().length === 0;
+    if (isBlank) {
+      cur.push(unit);
+      if (hasContent) seenBlank = true;
+      continue;
+    }
+    if (hasContent && seenBlank) flushCur();
+    cur.push(unit);
+    hasContent = true;
+  }
+  flushCur();
+  return paragraphs;
+}
+
 export function splitQqReplyText(text: string, budget = DEFAULT_MAX_QQ_REPLY_CHARS): string[] {
   if (!Number.isSafeInteger(budget) || budget < 1) throw new Error('Invalid reply budget');
   if (sizeOf(text) <= budget) return text ? [text] : [];
 
-  const units: Array<{ text: string; atomic: boolean }> = [];
+  const units: SplitUnit[] = [];
   let fence: { char: '`' | '~'; len: number } | undefined;
   let code = '';
   for (const line of splitLinesPreservingNewlines(text)) {
@@ -130,11 +216,14 @@ export function splitQqReplyText(text: string, budget = DEFAULT_MAX_QQ_REPLY_CHA
     chunk += part;
     chunkLen += partLen;
   };
-  for (const unit of units) {
-    if (unit.atomic || sizeOf(unit.text) <= budget) { add(unit.text); continue; }
-    for (const token of splitAtomicInlineTokens(unit.text)) {
-      if (token.atomic || sizeOf(token.text) <= budget) { add(token.text); continue; }
-      for (const { segment } of segmenter.segment(token.text)) add(segment);
+  for (const para of groupUnitsIntoParagraphs(units)) {
+    if (sizeOf(para.text) <= budget) { add(para.text); continue; }
+    for (const unit of para.units) {
+      if (unit.atomic || sizeOf(unit.text) <= budget) { add(unit.text); continue; }
+      for (const token of splitAtomicInlineTokens(unit.text)) {
+        if (token.atomic || sizeOf(token.text) <= budget) { add(token.text); continue; }
+        for (const { segment } of segmenter.segment(token.text)) add(segment);
+      }
     }
   }
   flush();

@@ -100,3 +100,27 @@ export function countGroupMessagesAfter(
   const row = db.prepare(`SELECT COUNT(*) AS cnt FROM group_messages WHERE ${whereSql}`).get(...params);
   return row ? Number(row.cnt) : 0;
 }
+
+export function ensureGroupMessagesSchema(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS group_messages(
+      scope TEXT NOT NULL,
+      message_id TEXT NOT NULL,
+      sender_id TEXT NOT NULL,
+      sender_name TEXT,
+      is_bot INTEGER NOT NULL DEFAULT 0,
+      reply_to_id TEXT,
+      text TEXT NOT NULL,
+      media_summary TEXT,
+      received_at INTEGER NOT NULL,
+      PRIMARY KEY(scope, message_id)
+    );
+    CREATE INDEX IF NOT EXISTS group_messages_scope_time ON group_messages(scope, received_at DESC);
+  `);
+  const cols = new Set(db.prepare('PRAGMA table_info(group_messages)').all().map(row => String(row.name)));
+  if (!cols.has('sender_name')) db.exec('ALTER TABLE group_messages ADD COLUMN sender_name TEXT');
+  if (!cols.has('is_bot')) db.exec('ALTER TABLE group_messages ADD COLUMN is_bot INTEGER NOT NULL DEFAULT 0');
+  if (!cols.has('file_meta_json')) db.exec('ALTER TABLE group_messages ADD COLUMN file_meta_json TEXT');
+  if (!cols.has('image_meta_json')) db.exec('ALTER TABLE group_messages ADD COLUMN image_meta_json TEXT');
+  if (!cols.has('forward_meta_json')) db.exec('ALTER TABLE group_messages ADD COLUMN forward_meta_json TEXT');
+}

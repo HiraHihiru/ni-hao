@@ -691,3 +691,13 @@ test('OpenAIModel executes the first call of a read-only parallel batch while re
   // Mixed read-only + terminal batch must still be rejected
   assert.equal((await model.forTurn().act!('hello', [], 1, context)).kind, 'invalid');
 });
+
+test('OpenAIModel normalizes read_forward_msg tool call and treats it as read-only', async () => {
+  const { model } = fixture([
+    nativeResponse([
+      { id: 'call_fw_1', name: 'read_forward_msg', input: { forwardRef: 'FW1', offset: 0, find: '重点' } },
+    ]),
+  ]);
+  const action = await model.forTurn().act!('总结刚发的转发消息', [], 1, context);
+  assert.deepEqual(action, { kind: 'read-forward-msg', forwardRef: 'FW1', offset: 0, find: '重点' });
+});

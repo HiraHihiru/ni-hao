@@ -13,7 +13,7 @@ import type { MemoryScope, RecallHit, SessionSummary } from '../memory/memory.ts
 import { failureReply, ModelFailureError, sanitizePageFailures } from '../model/model-failure.ts';
 import type { FailureDetail } from '../model/model-failure.ts';
 import { extractUngroundedEmails, extractUrls } from './answer-evidence.ts';
-import type { AgentFeedback, AgentToolPolicy, Evidence, IncomingFileRef, IncomingImageRef, MediaPort, PublicModelInfo, Question, ResolvedImage, ResolvedReplyContext, SourceCatalogSummary, Supplement, TraceEvent } from './domain.ts';
+import type { AgentFeedback, AgentToolPolicy, Evidence, ForwardLoadResult, IncomingFileRef, IncomingForwardRef, IncomingImageRef, MediaPort, PublicModelInfo, Question, ResolvedImage, ResolvedReplyContext, SourceCatalogSummary, Supplement, TraceEvent } from './domain.ts';
 import type { ParsedGroupDocument } from '../knowledge/file-parser.ts';
 import type { conversationReplies, publicCapabilities } from './task-context.ts';
 
@@ -87,6 +87,8 @@ export interface TurnState {
   localSourceReads: { count: number; keys: Set<string> };
   groupFiles: Map<string, IncomingFileRef>; groupFileReadKeys: Set<string>; groupFileReadCount: number;
   parsedGroupFiles: Map<string, Promise<CachedGroupFile>>; groupFileTexts: string[];
+  groupForwards: Map<string, IncomingForwardRef>; forwardReadKeys: Set<string>; forwardReadCount: number;
+  parsedForwards: Map<string, Promise<ForwardLoadResult>>; forwardTexts: string[];
   groupImages: Map<string, IncomingImageRef>; recentImageReadKeys: Set<string>; recentImageReadCount: number;
   step: number; bootstrapSteps: number; semanticRepairs: Set<AgentFeedback['code']>; toolFailure?: { error: unknown };
 }
@@ -129,6 +131,7 @@ export interface CreateTurnStateInput {
   replyContext?: ResolvedReplyContext;
   images?: readonly ResolvedImage[];
   groupFiles?: Map<string, IncomingFileRef>;
+  groupForwards?: Map<string, IncomingForwardRef>;
   previousTurnAt?: number;
   trace: TurnTraceFn;
 }
@@ -225,6 +228,11 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     groupFileReadCount: 0,
     parsedGroupFiles: new Map<string, Promise<CachedGroupFile>>(),
     groupFileTexts: [],
+    groupForwards: input.groupForwards ?? new Map<string, IncomingForwardRef>(),
+    forwardReadKeys: new Set<string>(),
+    forwardReadCount: 0,
+    parsedForwards: new Map<string, Promise<ForwardLoadResult>>(),
+    forwardTexts: [],
     groupImages: new Map<string, IncomingImageRef>(),
     recentImageReadKeys: new Set<string>(),
     recentImageReadCount: 0,

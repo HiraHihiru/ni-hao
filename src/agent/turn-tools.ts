@@ -11,6 +11,7 @@ import { SEARCH_EXCERPT_LOCATOR } from './domain.ts';
 import type { AgentToolAction, Evidence } from './domain.ts';
 import { renderCapabilities, renderPreferences, renderPublicInfo } from './task-context.ts';
 import { runReadGroupFile, runReadUrl, seedSupplementPages } from './turn-doc-tools.ts';
+import { runReadForwardMsg } from './turn-forward-tools.ts';
 import { runRecentGroupContext } from './turn-group-context.ts';
 import { runReadLocalSource } from './turn-local-source.ts';
 import { runReadRecentImage } from './turn-media.ts';
@@ -250,6 +251,7 @@ async function runPublicSearch(state: TurnState, action: Extract<AgentToolAction
     ...evidenceIndexPrivateTexts(state.conversation.recentEvidence),
     ...state.recalledTopics.flatMap(topic => [topic.topic, topic.summary, ...topic.decisions]),
     ...state.groupFileTexts,
+    ...state.forwardTexts,
     ...state.privateCatalogTitles,
   ];
   const sensitiveSources = [
@@ -351,6 +353,7 @@ export async function executeToolAction(state: TurnState, action: AgentToolActio
     case 'source-list': return runSourceList(state);
     case 'read-url': return runReadUrl(state, action, focus);
     case 'read-group-file': return runReadGroupFile(state, action);
+    case 'read-forward-msg': return runReadForwardMsg(state, action);
     case 'read-recent-image': return runReadRecentImage(state, action);
     case 'local-search': return runLocalSearch(state, action);
     case 'read-local-source': return runReadLocalSource(state, action);

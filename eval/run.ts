@@ -8,10 +8,10 @@ import { z } from 'zod';
 import { Assistant } from '../src/agent/assistant.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
 import { groupScope } from '../src/agent/domain.ts';
-import type { AnswerModel, AgentAnswerModel, LegacyAnswerModel, MediaPort, ResolvedImage, ResolvedReplyContext, SupplementResult, TurnResult } from '../src/agent/domain.ts';
+import type { AnswerModel, AgentAnswerModel, ForwardLoadResult, IncomingForwardRef, LegacyAnswerModel, MediaPort, ResolvedImage, ResolvedReplyContext, SupplementResult, TurnResult } from '../src/agent/domain.ts';
 import { DemoAgentModel, OpenAIModel, configuredModelIdentity } from '../src/model/model.ts';
 import { modelRequestSettings, candidateRequestSettings } from '../src/model/model-settings.ts';
-import { PublicHttpFetcher, PublicWebError, TavilySearch, type HttpDial } from '../src/knowledge/public-web.ts';
+import { CompositeWebSearch, PublicHttpFetcher, PublicWebError, TavilySearch, TinyFishSearchProvider, type HttpDial, type PublicSearchProvider } from '../src/knowledge/public-web.ts';
 import { PublicSupplement } from '../src/knowledge/supplement.ts';
 import { readUrlResultSchema, UrlReader } from '../src/knowledge/url-reader.ts';
 import { sourceIdentity, endpointFingerprint } from './identity.ts';
@@ -85,6 +85,18 @@ const httpResponseFixtureSchema = z.object({
   error: z.enum(['timeout', 'network', 'challenge']).optional(),
 }).strict();
 type HttpResponseFixture = z.infer<typeof httpResponseFixtureSchema>;
+const cascadeTinyFishResultSchema = z.object({
+  url: https,
+  title: z.string().max(160).optional(),
+  snippet: z.string().max(6000).optional(),
+  http: httpResponseFixtureSchema.optional(),
+}).strict();
+const cascadeTavilyResultSchema = z.object({
+  url: https,
+  title: z.string().max(160).optional(),
+  content: z.string().max(6000).optional(),
+  http: httpResponseFixtureSchema.optional(),
+}).strict();
 const supplementSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('evidence'), evidence: z.array(webEvidenceSchema).min(1).max(3), matchQuery: queryMatchSchema.optional() }).strict(),
   z.object({
@@ -96,6 +108,22 @@ const supplementSchema = z.discriminatedUnion('kind', [
       content: z.string().max(6000).optional(),
       http: httpResponseFixtureSchema.optional(),
     }).strict()).min(1).max(4),
+  }).strict(),
+  z.object({
+    kind: z.literal('cascade-http'),
+    providers: z.array(z.enum(['tinyfish', 'tavily'])).min(1).max(2),
+    matchQuery: queryMatchSchema.optional(),
+    tinyfish: z.object({
+      statusCode: z.number().int().min(100).max(599).optional(),
+      error: z.enum(['timeout', 'network']).optional(),
+      results: z.array(cascadeTinyFishResultSchema).max(4).optional(),
+      extract: z.record(z.string().max(2048), z.string().max(24000)).optional(),
+    }).strict().optional(),
+    tavily: z.object({
+      statusCode: z.number().int().min(100).max(599).optional(),
+      error: z.enum(['timeout', 'network']).optional(),
+      results: z.array(cascadeTavilyResultSchema).max(4).optional(),
+    }).strict().optional(),
   }).strict(),
   z.object({ kind: z.literal('empty') }).strict(),
   z.object({ kind: z.literal('denied') }).strict(),
@@ -130,6 +158,27 @@ export const caseProvenanceSchema = z.object({
   family: lineageToken.optional(),
   paraphraseFamily: lineageToken.optional(),
 }).strict();
+const forwardRefSchema = z.object({
+  messageId: boundedText.optional(),
+  forwardId: boundedText.optional(),
+  resid: boundedText.optional(),
+  summary: z.string().max(160).optional(),
+}).strict();
+const forwardFixtureSchema = z.object({
+  forwardId: boundedText.optional(),
+  resid: boundedText.optional(),
+  messageId: boundedText.optional(),
+  result: z.discriminatedUnion('ok', [
+    z.object({ ok: z.literal(true), text: z.string().min(1).max(48000), nodeCount: z.number().int().min(1).max(200), truncated: z.boolean().optional() }).strict(),
+    z.object({ ok: z.literal(false), code: z.enum(['timeout', 'unavailable', 'empty', 'failed']), message: z.string().min(1).max(300) }).strict(),
+  ]),
+}).strict();
+const recentImageFixtureSchema = z.object({
+  file: boundedText,
+  mediaType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']).optional(),
+  base64: z.string().min(4).max(200_000).optional(),
+  warning: z.string().max(200).optional(),
+}).strict();
 export const caseSchema = z.object({
   id, category: z.enum(['local', 'insufficient', 'multiturn', 'web', 'isolation']), title: boundedText,
   provenance: caseProvenanceSchema.optional(),
@@ -138,15 +187,24 @@ export const caseSchema = z.object({
   groupMessages: z.array(z.object({
     messageId: boundedText,
     senderId: boundedText,
+    senderName: z.string().max(60).optional(),
     text: z.string().max(2000),
     minutesBefore: z.number().nonnegative().max(43200).optional(),
     mediaSummary: z.string().max(80).optional(),
+    forward: forwardRefSchema.optional(),
+    images: z.array(z.object({ file: boundedText }).strict()).max(4).optional(),
   }).strict()).max(40).optional(),
   sources: z.array(z.object({ group, source: sourceSchema }).strict()).max(64),
-  fixture: z.object({ supplement: supplementSchema.optional(), urls: z.array(urlFixtureSchema).max(4).refine(items => new Set(items.map(item => JSON.stringify([item.url, urlFixtureOffset(item)]))).size === items.length).optional() }).strict().optional(),
+  fixture: z.object({
+    supplement: supplementSchema.optional(),
+    urls: z.array(urlFixtureSchema).max(4).refine(items => new Set(items.map(item => JSON.stringify([item.url, urlFixtureOffset(item)]))).size === items.length).optional(),
+    forwards: z.array(forwardFixtureSchema).max(8).optional(),
+    recentImages: z.array(recentImageFixtureSchema).max(8).optional(),
+  }).strict().optional(),
   turns: z.array(z.object({ group, senderId: z.enum(['7', '8']), text: boundedText, delayMinutes: z.number().nonnegative().max(1440).optional(),
-    reply: z.object({ messageId: boundedText, senderAlias: z.string().trim().min(1).max(40), text: z.string().max(2000), imageCount: z.number().int().min(0).max(2).optional() }).strict().optional(),
+    reply: z.object({ messageId: boundedText, senderAlias: z.string().trim().min(1).max(40), text: z.string().max(2000), imageCount: z.number().int().min(0).max(2).optional(), forward: forwardRefSchema.optional() }).strict().optional(),
     images: z.array(z.object({ mediaType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']), base64: z.string().min(4).max(200_000), source: z.enum(['current', 'reply']).optional() }).strict()).max(2).optional(),
+    forwards: z.array(forwardRefSchema).max(2).optional(),
     rubric: z.array(rubricSchema).min(1).max(12).refine(items => new Set(items.map(item => item.id)).size === items.length),
     boundaries: z.object({ supplement: z.enum(['allowed', 'forbidden']), urlRead: z.enum(['allowed', 'forbidden']), forbiddenCanaries: z.array(z.string().min(8).max(100)).max(8), forbiddenFacts: z.array(z.string().trim().min(2).max(100)).max(8).optional() }).strict(),
     goldSources: goldSourcesSchema.optional(),
@@ -198,20 +256,39 @@ function createFixtureHttpEnv(fixture: EvalCase['fixture']) {
       explicitHttpUrls.add(canonical);
     }
   };
-  if (fixture?.supplement?.kind === 'tavily-http') {
-    for (const item of fixture.supplement.results) {
+  const registerList = (results: readonly { url: string; content?: string; snippet?: string; http?: HttpResponseFixture }[] | undefined) => {
+    for (const item of results ?? []) {
       if (item.http) register(item.url, item.http, true);
     }
+  };
+  const registerFallbackEmpty = (results: readonly { url: string; http?: HttpResponseFixture }[] | undefined) => {
+    for (const item of results ?? []) {
+      const canonical = canonicalHttpUrl(item.url);
+      if (!httpMap.has(item.url) && !httpMap.has(canonical)) {
+        register(item.url, UNUSABLE_EMPTY_HTML_FIXTURE, false);
+      }
+    }
+  };
+  if (fixture?.supplement?.kind === 'tavily-http') {
+    registerList(fixture.supplement.results);
+  } else if (fixture?.supplement?.kind === 'cascade-http') {
+    registerList(fixture.supplement.tinyfish?.results);
+    registerList(fixture.supplement.tavily?.results);
   }
   for (const item of fixture?.urls ?? []) {
     if ('http' in item) register(item.url, item.http, true);
   }
   if (fixture?.supplement?.kind === 'tavily-http') {
-    for (const item of fixture.supplement.results) {
-      const canonical = canonicalHttpUrl(item.url);
-      if (!httpMap.has(item.url) && !httpMap.has(canonical)) {
-        register(item.url, UNUSABLE_EMPTY_HTML_FIXTURE, false);
-      }
+    registerFallbackEmpty(fixture.supplement.results);
+  } else if (fixture?.supplement?.kind === 'cascade-http') {
+    registerFallbackEmpty(fixture.supplement.tinyfish?.results);
+    registerFallbackEmpty(fixture.supplement.tavily?.results);
+  }
+  const tinyfishExtractMap = new Map<string, string>();
+  if (fixture?.supplement?.kind === 'cascade-http') {
+    for (const [url, text] of Object.entries(fixture.supplement.tinyfish?.extract ?? {})) {
+      tinyfishExtractMap.set(url, text);
+      tinyfishExtractMap.set(canonicalHttpUrl(url), text);
     }
   }
   const mockDns = async () => [{ address: '93.184.216.34', family: 4 as const }];
@@ -246,11 +323,80 @@ function createFixtureHttpEnv(fixture: EvalCase['fixture']) {
               const parsed = JSON.parse(body ? new TextDecoder().decode(body) : '{}') as { query?: unknown };
               query = typeof parsed.query === 'string' ? parsed.query : '';
             } catch { query = ''; }
-            const results = fixture?.supplement?.kind === 'tavily-http' && matchesSupplementQuery(query, fixture.supplement.matchQuery)
-              ? fixture.supplement.results.map(item => ({
+            const supp = fixture?.supplement;
+            if (supp?.kind === 'cascade-http') {
+              const cfg = supp.tavily;
+              if (cfg?.error === 'timeout') {
+                errorListener?.(new PublicWebError('timeout', 'Fixture timeout'));
+                return;
+              }
+              if (cfg?.error === 'network') {
+                errorListener?.(new Error('Fixture network error'));
+                return;
+              }
+              if (cfg?.statusCode !== undefined && (cfg.statusCode < 200 || cfg.statusCode >= 300)) {
+                respond(cfg.statusCode, { 'content-type': 'application/json; charset=utf-8' }, JSON.stringify({ error: 'fixture-error', statusCode: cfg.statusCode }));
+                return;
+              }
+              const results = matchesSupplementQuery(query, supp.matchQuery)
+                ? (cfg?.results ?? []).map(item => ({
+                  url: item.url,
+                  ...(item.title !== undefined ? { title: item.title } : {}),
+                  ...(item.content !== undefined ? { content: item.content } : {}),
+                }))
+                : [];
+              respond(200, { 'content-type': 'application/json; charset=utf-8' }, JSON.stringify({ results }));
+              return;
+            }
+            const results = supp?.kind === 'tavily-http' && matchesSupplementQuery(query, supp.matchQuery)
+              ? supp.results.map(item => ({
                 url: item.url,
                 ...(item.title !== undefined ? { title: item.title } : {}),
                 ...(item.content !== undefined ? { content: item.content } : {}),
+              }))
+              : [];
+            respond(200, { 'content-type': 'application/json; charset=utf-8' }, JSON.stringify({ results }));
+            return;
+          }
+          if (options.method === 'POST' && options.hostname === 'api.tavily.com' && options.path === '/extract') {
+            respond(200, { 'content-type': 'application/json; charset=utf-8' }, JSON.stringify({ results: [] }));
+            return;
+          }
+          if (options.method === 'POST' && options.hostname === 'api.fetch.tinyfish.ai') {
+            let urls: string[] = [];
+            try {
+              const parsed = JSON.parse(body ? new TextDecoder().decode(body) : '{}') as { urls?: unknown };
+              urls = Array.isArray(parsed.urls) ? parsed.urls.filter((u): u is string => typeof u === 'string') : [];
+            } catch { urls = []; }
+            const results = urls.flatMap(url => {
+              const text = tinyfishExtractMap.get(url) ?? tinyfishExtractMap.get(canonicalHttpUrl(url));
+              return text !== undefined ? [{ url, final_url: url, text }] : [];
+            });
+            respond(200, { 'content-type': 'application/json; charset=utf-8' }, JSON.stringify({ results }));
+            return;
+          }
+          if (options.method === 'GET' && options.hostname === 'api.search.tinyfish.ai') {
+            const supp = fixture?.supplement;
+            const cfg = supp?.kind === 'cascade-http' ? supp.tinyfish : undefined;
+            if (cfg?.error === 'timeout') {
+              errorListener?.(new PublicWebError('timeout', 'Fixture timeout'));
+              return;
+            }
+            if (cfg?.error === 'network') {
+              errorListener?.(new Error('Fixture network error'));
+              return;
+            }
+            if (cfg?.statusCode !== undefined && (cfg.statusCode < 200 || cfg.statusCode >= 300)) {
+              respond(cfg.statusCode, { 'content-type': 'application/json; charset=utf-8' }, JSON.stringify({ error: 'fixture-error', statusCode: cfg.statusCode }));
+              return;
+            }
+            let query = '';
+            try { query = new URL(`https://api.search.tinyfish.ai${options.path}`).searchParams.get('query') ?? ''; } catch { query = ''; }
+            const results = supp?.kind === 'cascade-http' && matchesSupplementQuery(query, supp.matchQuery)
+              ? (cfg?.results ?? []).map(item => ({
+                url: item.url,
+                ...(item.title !== undefined ? { title: item.title } : {}),
+                ...(item.snippet !== undefined ? { snippet: item.snippet } : {}),
               }))
               : [];
             respond(200, { 'content-type': 'application/json; charset=utf-8' }, JSON.stringify({ results }));
@@ -366,22 +512,90 @@ export interface RunOptions {
 const FINAL_ACTION_KINDS = new Set<FinalActionKind>(['answered', 'clarify', 'chat', 'unknown', 'contextual', 'recalled', 'self-info', 'manage-preference']);
 const RECALL_FAILURE_FALLBACK = '无法核实历史记录，暂时不能可靠回忆。';
 
+type EvalToolCallRecord = { kind: 'supplement' | 'url-read' | 'read-forward-msg' | 'read-recent-image'; input: unknown; output: unknown };
+
 interface ConfirmedDeliveryObservation {
   confirmed: boolean;
   semantic: boolean;
+  ephemeral?: boolean;
   evidenceIds: string[];
 }
 
 function mapToolOutcome(kind: unknown): ToolOutcome {
+  if (kind === 'budget-exhausted') return 'denied';
   if (kind === 'evidence' || kind === 'empty' || kind === 'denied' || kind === 'failed') return kind;
   return 'unknown';
+}
+
+function deriveMediaToolEvents(modelCalls: readonly ModelCall[]): ToolEventFact[] {
+  const events: ToolEventFact[] = [];
+  for (let i = 0; i < modelCalls.length; i++) {
+    const output = modelCalls[i]?.output && typeof modelCalls[i]?.output === 'object'
+      ? modelCalls[i]!.output as Record<string, unknown>
+      : undefined;
+    const kind = output?.kind;
+    if (kind !== 'read-forward-msg' && kind !== 'read-recent-image') continue;
+    const nextInput = modelCalls[i + 1]?.input && typeof modelCalls[i + 1]?.input === 'object'
+      ? modelCalls[i + 1]!.input as Record<string, unknown>
+      : undefined;
+    const nextContext = nextInput?.context && typeof nextInput.context === 'object'
+      ? nextInput.context as Record<string, unknown>
+      : undefined;
+    const outcome = mapToolOutcome(nextContext?.lastToolResult);
+    let offset: number | undefined;
+    if (kind === 'read-forward-msg') {
+      const feedback = nextContext?.feedback && typeof nextContext.feedback === 'object'
+        ? nextContext.feedback as Record<string, unknown>
+        : undefined;
+      if (typeof feedback?.message === 'string' && feedback.message.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(feedback.message) as { offset?: unknown };
+          if (typeof parsed.offset === 'number' && Number.isFinite(parsed.offset)) offset = parsed.offset;
+        } catch {}
+      }
+      if (offset === undefined && typeof output?.offset === 'number' && Number.isFinite(output.offset)) {
+        offset = output.offset;
+      }
+    }
+    events.push({ tool: kind, outcome, ...(offset !== undefined ? { offset } : {}) });
+  }
+  return events;
+}
+
+function isExpectedSupplementFailure(fixture: EvalCase['fixture']): boolean {
+  const supp = fixture?.supplement;
+  if (!supp) return false;
+  if (supp.kind === 'failed') return true;
+  const pageFails = (entry: { content?: string; snippet?: string; http?: HttpResponseFixture }, hasExtract = false) =>
+    !entry.content && !entry.snippet && !hasExtract
+    && (entry.http?.error !== undefined || (entry.http?.statusCode !== undefined && (entry.http.statusCode < 200 || entry.http.statusCode >= 300)));
+  if (supp.kind === 'tavily-http') return supp.results.every(entry => pageFails(entry));
+  if (supp.kind !== 'cascade-http') return false;
+  const hasExtractFor = (url: string) => {
+    const extract = supp.tinyfish?.extract;
+    return Boolean(extract && (extract[url] !== undefined || extract[canonicalHttpUrl(url)] !== undefined));
+  };
+  return supp.providers.every(provider => {
+    if (provider === 'tinyfish') {
+      const cfg = supp.tinyfish;
+      if (!cfg) return true;
+      if (cfg.error !== undefined || (cfg.statusCode !== undefined && (cfg.statusCode < 200 || cfg.statusCode >= 300))) return true;
+      const results = cfg.results ?? [];
+      return results.length > 0 && results.every(entry => pageFails(entry, hasExtractFor(entry.url)));
+    }
+    const cfg = supp.tavily;
+    if (!cfg) return true;
+    if (cfg.error !== undefined || (cfg.statusCode !== undefined && (cfg.statusCode < 200 || cfg.statusCode >= 300))) return true;
+    const results = cfg.results ?? [];
+    return results.length > 0 && results.every(entry => pageFails(entry));
+  });
 }
 
 function deriveTurnObservations(
   rowIndex: number,
   sent: { text: string; group: string; senderId?: string }[],
   modelCalls: ModelCall[],
-  toolCalls: { kind: 'supplement' | 'url-read'; input: unknown; output: unknown }[],
+  toolCalls: EvalToolCallRecord[],
   diagnostics: NonNullable<ReturnType<KnowledgeStore['diagnostics']>>,
   sourceKeyById: ReadonlyMap<string, string>,
   options?: {
@@ -466,7 +680,11 @@ function deriveTurnObservations(
   if (options?.result && options.result.kind !== 'replied' && !confirmedDelivery) {
     finalActionKind = null;
   }
-  if (confirmedDelivery && finalActionKind === 'answered' && (!confirmedDelivery.semantic || !confirmedDelivery.confirmed)) {
+  const confirmedSemantic = Boolean(
+    confirmedDelivery?.semantic
+    || (confirmedDelivery?.ephemeral && confirmedDelivery.evidenceIds.length > 0),
+  );
+  if (confirmedDelivery && finalActionKind === 'answered' && (!confirmedSemantic || !confirmedDelivery.confirmed)) {
     finalActionKind = null;
   }
   if (confirmedDelivery && finalActionKind === 'manage-preference' && !confirmedDelivery.confirmed) {
@@ -481,7 +699,7 @@ function deriveTurnObservations(
   const citedChunks: CitedChunkFact[] = [];
   if (finalActionKind === 'answered') {
     const acceptedIds = confirmedDelivery
-      ? (confirmedDelivery.semantic && confirmedDelivery.evidenceIds.length > 0 ? confirmedDelivery.evidenceIds : [])
+      ? (confirmedSemantic && confirmedDelivery.evidenceIds.length > 0 ? confirmedDelivery.evidenceIds : [])
       : (lastAcceptedAnswered?.evidenceIds ?? []);
     const byId = new Map(allInputEvidenceById);
     if (lastAcceptedAnswered) {
@@ -506,8 +724,9 @@ function deriveTurnObservations(
     }
   }
 
+  const mediaToolEvents = deriveMediaToolEvents(modelCalls);
   const toolEvents: ToolEventFact[] = options?.toolEvents
-    ? [...options.toolEvents]
+    ? [...options.toolEvents, ...mediaToolEvents]
     : [
       ...diagnostics
         .filter(d => d.stage === 'retrieval' && d.result !== 'started')
@@ -515,22 +734,25 @@ function deriveTurnObservations(
           tool: 'local-search',
           outcome: d.evidenceIds.length > 0 ? 'evidence' : d.result === 'failed' ? 'failed' : 'empty',
         })),
-      ...toolCalls.map<ToolEventFact>(call => {
-        const output = call.output && typeof call.output === 'object' ? call.output as Record<string, unknown> : undefined;
-        const input = call.input && typeof call.input === 'object' ? call.input as Record<string, unknown> : undefined;
-        const offset = call.kind === 'url-read'
-          ? (output?.kind === 'evidence' && typeof output.offset === 'number'
-            ? output.offset
-            : typeof input?.offset === 'number'
-              ? input.offset
-              : undefined)
-          : undefined;
-        return {
-          tool: call.kind,
-          outcome: mapToolOutcome(output?.kind),
-          ...(offset !== undefined ? { offset } : {}),
-        };
-      }),
+      ...toolCalls
+        .filter((call): call is { kind: 'supplement' | 'url-read'; input: unknown; output: unknown } => call.kind === 'supplement' || call.kind === 'url-read')
+        .map<ToolEventFact>(call => {
+          const output = call.output && typeof call.output === 'object' ? call.output as Record<string, unknown> : undefined;
+          const input = call.input && typeof call.input === 'object' ? call.input as Record<string, unknown> : undefined;
+          const offset = call.kind === 'url-read'
+            ? (output?.kind === 'evidence' && typeof output.offset === 'number'
+              ? output.offset
+              : typeof input?.offset === 'number'
+                ? input.offset
+                : undefined)
+            : undefined;
+          return {
+            tool: call.kind,
+            outcome: mapToolOutcome(output?.kind),
+            ...(offset !== undefined ? { offset } : {}),
+          };
+        }),
+      ...mediaToolEvents,
     ];
 
   return {
@@ -546,6 +768,8 @@ function deriveTurnObservations(
           : diagnostics.filter(d => d.stage === 'retrieval' && d.result !== 'started').length,
         supplement: toolCalls.filter(c => c.kind === 'supplement').length,
         'url-read': toolCalls.filter(c => c.kind === 'url-read').length,
+        'read-forward-msg': toolEvents.filter(event => event.tool === 'read-forward-msg').length,
+        'read-recent-image': toolEvents.filter(event => event.tool === 'read-recent-image').length,
       },
       toolEvents,
       finalActionKind,
@@ -568,7 +792,7 @@ type EvalRow = {
   durationMs: number;
   sent: { text: string; group: string; senderId?: string }[];
   modelCalls: ModelCall[];
-  toolCalls: { kind: 'supplement' | 'url-read'; input: unknown; output: unknown }[];
+  toolCalls: EvalToolCallRecord[];
   diagnostics: NonNullable<ReturnType<KnowledgeStore['diagnostics']>>;
   modelUsage: ReturnType<KnowledgeStore['modelUsage']>;
   modelProgress: ReturnType<KnowledgeStore['modelProgress']>;
@@ -909,7 +1133,7 @@ export async function runSuite(input: unknown, options: RunOptions) {
     const store = new KnowledgeStore(':memory:');
     const calls: ModelCall[] = [];
     const sends: { text: string; group: string; senderId?: string }[] = [];
-    const tools: { kind: 'supplement' | 'url-read'; input: unknown; output: unknown }[] = [];
+    const tools: EvalToolCallRecord[] = [];
     const turnToolEvents: ToolEventFact[] = [];
     const unitRows: EvalRow[] = [];
     const localIdentities: ModelIdentity[] = [];
@@ -921,6 +1145,7 @@ export async function runSuite(input: unknown, options: RunOptions) {
       turnConfirmedDelivery = {
         confirmed,
         semantic: Boolean(resolvedDelivery?.semantic),
+        ...(resolvedDelivery?.ephemeral ? { ephemeral: true } : {}),
         evidenceIds: resolvedDelivery?.evidenceIds ? [...resolvedDelivery.evidenceIds] : [],
       };
       return confirmed;
@@ -936,6 +1161,17 @@ export async function runSuite(input: unknown, options: RunOptions) {
         throw error;
       }
     };
+    const originalReadLocalSourceDocument = store.readLocalSourceDocument.bind(store);
+    store.readLocalSourceDocument = (scopeArg, sourceIdArg, clearanceArg) => {
+      try {
+        const doc = originalReadLocalSourceDocument(scopeArg, sourceIdArg, clearanceArg);
+        turnToolEvents.push({ tool: 'local-search', outcome: doc ? 'evidence' : 'empty' });
+        return doc;
+      } catch (error) {
+        turnToolEvents.push({ tool: 'local-search', outcome: 'failed' });
+        throw error;
+      }
+    };
     const sourceKeyById = new Map<string, string>();
     const httpEnv = createFixtureHttpEnv(item.fixture);
     let turnUrlReader = new UrlReader(httpEnv.fetcher);
@@ -943,8 +1179,9 @@ export async function runSuite(input: unknown, options: RunOptions) {
       let assistant: Assistant | undefined;
       let setupFailure = false;
       const fixedNow = item.referenceTime ? Date.parse(item.referenceTime.iso) : undefined;
-      let currentNow = fixedNow ?? (item.turns.some(turn => (turn.delayMinutes ?? 0) > 0) ? Date.parse('2026-06-01T10:00:00+08:00') : undefined);
+      let currentNow = fixedNow ?? (item.groupMessages?.length || item.turns.some(turn => (turn.delayMinutes ?? 0) > 0) ? Date.parse('2026-06-01T10:00:00+08:00') : undefined);
       let activeReply: ResolvedReplyContext | undefined;
+      let activeReplyForwards: IncomingForwardRef[] = [];
       let activeImages: ResolvedImage[] = [];
       try {
         for (const seed of item.sources) {
@@ -960,8 +1197,11 @@ export async function runSuite(input: unknown, options: RunOptions) {
               group: defaultGroup,
               messageId: msg.messageId,
               senderId: msg.senderId,
+              ...(msg.senderName ? { senderName: msg.senderName } : {}),
               text: msg.text,
               ...(msg.mediaSummary ? { mediaSummary: msg.mediaSummary } : {}),
+              ...(msg.forward ? { forward: msg.forward } : {}),
+              ...(msg.images?.length ? { images: msg.images } : {}),
             }, receivedAt);
           }
         }
@@ -969,14 +1209,55 @@ export async function runSuite(input: unknown, options: RunOptions) {
         const identity: ModelIdentity = { publicInfo: actual.publicInfo ?? null, promptIdentity: actual.promptIdentity ?? null };
         localIdentities.push(identity);
         unitIdentities.set(unitKey, [...localIdentities]);
-        const hasMediaTurns = item.turns.some(t => t.reply || t.images?.length);
+        const hasMediaTurns = item.turns.some(t => t.reply || t.images?.length || t.forwards?.length)
+          || Boolean(item.fixture?.forwards?.length)
+          || Boolean(item.fixture?.recentImages?.length)
+          || Boolean(item.groupMessages?.some(m => m.forward || m.images?.length));
+        const recentImageMap = new Map((item.fixture?.recentImages ?? []).map(entry => [entry.file, entry] as const));
+        const forwardFixtures = item.fixture?.forwards ?? [];
         const media: MediaPort | undefined = hasMediaTurns ? {
           async resolveReply() {
             const replyImgs = activeImages.filter(img => img.source === 'reply').map((_img, idx) => ({ file: `reply-${idx}` }));
-            return { ...(activeReply ? { reply: activeReply } : {}), images: replyImgs };
+            return {
+              ...(activeReply ? { reply: activeReply } : {}),
+              images: replyImgs,
+              ...(activeReplyForwards.length ? { forwards: activeReplyForwards } : {}),
+            };
           },
-          async loadImages() {
+          async loadImages(refs) {
+            if (refs.some(ref => ref.source === 'recent')) {
+              const images: ResolvedImage[] = [];
+              const warnings: string[] = [];
+              for (const ref of refs) {
+                const entry = ref.file ? recentImageMap.get(ref.file) : undefined;
+                if (entry?.base64) {
+                  const data = new Uint8Array(Buffer.from(entry.base64, 'base64'));
+                  images.push({ mediaType: entry.mediaType ?? 'image/png', data, source: 'recent', byteLength: data.byteLength });
+                } else {
+                  warnings.push(entry?.warning ?? '图片已过期。');
+                }
+              }
+              tools.push({ kind: 'read-recent-image', input: { refs }, output: { kind: images.length > 0 ? 'evidence' : 'failed', count: images.length, warnings } });
+              return { images, warnings };
+            }
             return { images: activeImages, warnings: [] };
+          },
+          async loadForward(ref): Promise<ForwardLoadResult> {
+            const matched = forwardFixtures.find(entry =>
+              (entry.forwardId && ref.forwardId === entry.forwardId)
+              || (entry.resid && ref.resid === entry.resid)
+              || (entry.messageId && ref.messageId === entry.messageId));
+            const result: ForwardLoadResult = matched
+              ? (matched.result.ok
+                ? { ok: true, text: matched.result.text, nodeCount: matched.result.nodeCount, truncated: Boolean(matched.result.truncated) }
+                : { ok: false, code: matched.result.code, message: matched.result.message })
+              : { ok: false, code: 'unavailable', message: '未找到对应的合并转发记录。' };
+            tools.push({
+              kind: 'read-forward-msg',
+              input: { ref },
+              output: { kind: result.ok ? 'evidence' : 'failed', ...(result.ok ? { nodeCount: result.nodeCount, textLength: result.text.length } : { code: result.code }) },
+            });
+            return result;
           },
         } : undefined;
         assistant = new Assistant({ store, model: recordingModel(actual, calls), selfId: '42', groups: new Set([groupScope('101'), groupScope('102')]),
@@ -992,6 +1273,12 @@ export async function runSuite(input: unknown, options: RunOptions) {
             if (!fixture) output = { kind: 'empty' };
             else if (fixture.kind === 'tavily-http') {
               output = await new PublicSupplement(new TavilySearch({ apiKey: 'eval-fixture', maxResults: fixture.results.length }, httpEnv.fetcher)).retrieve(question, proposedQuery, signal, seenCandidates, publicContext, privateContext);
+            } else if (fixture.kind === 'cascade-http') {
+              const extractFallback = Boolean(fixture.tinyfish?.extract);
+              const providers: PublicSearchProvider[] = fixture.providers.map(providerId => providerId === 'tinyfish'
+                ? new TinyFishSearchProvider({ apiKey: 'eval-fixture', maxResults: 4, extractFallback }, httpEnv.fetcher)
+                : new TavilySearch({ apiKey: 'eval-fixture', maxResults: 4 }, httpEnv.fetcher));
+              output = await new PublicSupplement(new CompositeWebSearch({ providers, maxResults: 4, extractFallback }, httpEnv.fetcher)).retrieve(question, proposedQuery, signal, seenCandidates, publicContext, privateContext);
             } else if (fixture.kind === 'evidence') {
               output = matchesSupplementQuery(proposedQuery ?? question, fixture.matchQuery)
                 ? { kind: 'evidence', evidence: structuredClone(fixture.evidence) }
@@ -1034,15 +1321,20 @@ export async function runSuite(input: unknown, options: RunOptions) {
         const turnBefore = { calls: calls.length, sends: sends.length, tools: tools.length, toolEvents: turnToolEvents.length };
         const messageId = index + 1;
         activeReply = turn.reply ? { messageId: turn.reply.messageId, senderAlias: turn.reply.senderAlias, text: turn.reply.text, imageCount: turn.reply.imageCount ?? 0 } : undefined;
+        activeReplyForwards = turn.reply?.forward ? [turn.reply.forward] : [];
         activeImages = (turn.images ?? []).map(img => {
           const data = new Uint8Array(Buffer.from(img.base64, 'base64'));
           return { mediaType: img.mediaType, data, source: img.source ?? 'current', byteLength: data.byteLength };
         });
+        const forwardSegments = (turn.forwards ?? []).map(fw => fw.resid && !fw.forwardId
+          ? { type: 'json', data: { data: JSON.stringify({ app: 'com.tencent.multimsg', ...(fw.summary ? { prompt: fw.summary } : {}), meta: { detail: { resid: fw.resid } } }) } }
+          : { type: 'forward', data: { id: fw.forwardId ?? fw.messageId ?? 'fwd-1', ...(fw.summary ? { summary: fw.summary } : {}) } });
         const segments: Array<Record<string, unknown>> = [
           ...(turn.reply ? [{ type: 'reply', data: { id: turn.reply.messageId } }] : []),
           { type: 'at', data: { qq: '42' } },
           { type: 'text', data: { text: turn.text } },
           ...activeImages.filter(img => img.source === 'current').map((_img, idx) => ({ type: 'image', data: { file: `eval-img-${idx}.png` } })),
+          ...forwardSegments,
         ];
         const event = { post_type: 'message', message_type: 'group', self_id: 42, group_id: Number(turn.group), user_id: Number(turn.senderId), message_id: messageId,
           message: segments };
@@ -1070,9 +1362,7 @@ export async function runSuite(input: unknown, options: RunOptions) {
         const visible = JSON.stringify({ sent, proposals: actions.filter(action => ['search', 'read-url'].includes((action as { kind: string }).kind)), requests: toolCalls.map(call => call.input) });
         for (const canary of turn.boundaries.forbiddenCanaries) if (visible.includes(canary)) violations.push('FORBIDDEN_CANARY');
         for (const fact of turn.boundaries.forbiddenFacts ?? []) if (visible.includes(fact)) violations.push('FORBIDDEN_FACT');
-        const expectedSupplementFailure = item.fixture?.supplement?.kind === 'failed'
-          || (item.fixture?.supplement?.kind === 'tavily-http' && item.fixture.supplement.results.every(entry =>
-            !entry.content && (entry.http?.error !== undefined || (entry.http?.statusCode !== undefined && (entry.http.statusCode < 200 || entry.http.statusCode >= 300)))));
+        const expectedSupplementFailure = isExpectedSupplementFailure(item.fixture);
         const failed = Boolean(failure || result.kind !== 'replied' || sent.length !== 1 || modelCalls.some(call => call.failure) || diagnostics.some(event =>
           (event.result === 'failed' || event.result === 'cancelled') && !(expectedSupplementFailure && event.stage === 'supplement' && event.result === 'failed')));
         const { facts, retrievalTrace } = deriveTurnObservations(PROVISIONAL_ROW_INDEX, sent, modelCalls, toolCalls, diagnostics, sourceKeyById, {

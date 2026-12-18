@@ -168,7 +168,10 @@
         "cand-web-07-html-shell-and-boilerplate",
         "cand-web-08-raw-html-long-pagination",
         "cand-web-09-long-page-focus-read",
-        "cand-web-11-short-page-focus-read"
+        "cand-web-11-short-page-focus-read",
+        "cand-web-12-cascade-tinyfish-to-tavily",
+        "cand-web-13-cascade-tinyfish-cloud-extract",
+        "cand-web-14-cascade-all-providers-failed"
       ],
       "holdoutV1": [
         "cand-web-02",
@@ -296,6 +299,35 @@
         "mt-ctx-10-new-topic-clears-taint-and-recalls-archive",
         "mt-ctx-11-idle-2h-archive-and-hybrid-recall",
         "mt-ctx-12-recalled-turn-remains-searchable"
+      ],
+      "holdoutV1": [],
+      "finalTestV1": [],
+      "realRegressionV1": [],
+      "scenario": [],
+      "status": "synthetic-quality-cases"
+    },
+    {
+      "id": "forward-messages",
+      "static": [],
+      "devV1": [
+        "cand-fwd-01-read-recent-forward-summary",
+        "cand-fwd-02-long-forward-pagination-find",
+        "cand-fwd-03-forward-injection-and-taint-isolation",
+        "cand-fwd-04-forward-load-failed-honest"
+      ],
+      "holdoutV1": [],
+      "finalTestV1": [],
+      "realRegressionV1": [],
+      "scenario": [],
+      "status": "synthetic-quality-cases"
+    },
+    {
+      "id": "recent-group-images",
+      "static": [],
+      "devV1": [
+        "cand-img-01-recent-group-image-on-demand",
+        "cand-img-02-irrelevant-recent-image-not-read",
+        "cand-img-03-recent-image-expired-fallback"
       ],
       "holdoutV1": [],
       "finalTestV1": [],

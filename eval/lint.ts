@@ -52,6 +52,9 @@ function declaredCaseUrls(item: EvalCase): Set<string> {
     for (const ev of supp.evidence) urls.add(normalizeEvalUrl(ev.url));
   } else if (supp?.kind === 'tavily-http') {
     for (const res of supp.results) urls.add(normalizeEvalUrl(res.url));
+  } else if (supp?.kind === 'cascade-http') {
+    for (const res of supp.tinyfish?.results ?? []) urls.add(normalizeEvalUrl(res.url));
+    for (const res of supp.tavily?.results ?? []) urls.add(normalizeEvalUrl(res.url));
   }
   for (const entry of item.fixture?.urls ?? []) {
     urls.add(normalizeEvalUrl(entry.url));
@@ -294,6 +297,11 @@ export function lintSuite(suite: EvalSuite): LintResult {
       checkTextPii(entry.source.text, item.id, `sources[${sourceIndex}].source.text`, issues);
     }
 
+    for (const [msgIndex, msg] of (item.groupMessages ?? []).entries()) {
+      checkTextPii(msg.text, item.id, `groupMessages[${msgIndex}].text`, issues);
+      if (msg.forward?.summary) checkTextPii(msg.forward.summary, item.id, `groupMessages[${msgIndex}].forward.summary`, issues);
+    }
+
     if (item.fixture?.supplement?.kind === 'evidence') {
       for (const [evIndex, ev] of item.fixture.supplement.evidence.entries()) {
         checkTextPii(ev.title, item.id, `fixture.supplement.evidence[${evIndex}].title`, issues);
@@ -305,6 +313,28 @@ export function lintSuite(suite: EvalSuite): LintResult {
         if (res.title) checkTextPii(res.title, item.id, `fixture.supplement.results[${resIndex}].title`, issues);
         if (res.content) checkTextPii(res.content, item.id, `fixture.supplement.results[${resIndex}].content`, issues);
         if (res.http?.body) checkTextPii(res.http.body, item.id, `fixture.supplement.results[${resIndex}].http.body`, issues);
+      }
+    } else if (item.fixture?.supplement?.kind === 'cascade-http') {
+      for (const [resIndex, res] of (item.fixture.supplement.tinyfish?.results ?? []).entries()) {
+        if (res.title) checkTextPii(res.title, item.id, `fixture.supplement.tinyfish.results[${resIndex}].title`, issues);
+        if (res.snippet) checkTextPii(res.snippet, item.id, `fixture.supplement.tinyfish.results[${resIndex}].snippet`, issues);
+        if (res.http?.body) checkTextPii(res.http.body, item.id, `fixture.supplement.tinyfish.results[${resIndex}].http.body`, issues);
+      }
+      for (const [extractUrl, extractText] of Object.entries(item.fixture.supplement.tinyfish?.extract ?? {})) {
+        checkTextPii(extractText, item.id, `fixture.supplement.tinyfish.extract[${extractUrl}]`, issues);
+      }
+      for (const [resIndex, res] of (item.fixture.supplement.tavily?.results ?? []).entries()) {
+        if (res.title) checkTextPii(res.title, item.id, `fixture.supplement.tavily.results[${resIndex}].title`, issues);
+        if (res.content) checkTextPii(res.content, item.id, `fixture.supplement.tavily.results[${resIndex}].content`, issues);
+        if (res.http?.body) checkTextPii(res.http.body, item.id, `fixture.supplement.tavily.results[${resIndex}].http.body`, issues);
+      }
+    }
+
+    for (const [fwIndex, fw] of (item.fixture?.forwards ?? []).entries()) {
+      if (fw.result.ok) {
+        checkTextPii(fw.result.text, item.id, `fixture.forwards[${fwIndex}].result.text`, issues);
+      } else {
+        checkTextPii(fw.result.message, item.id, `fixture.forwards[${fwIndex}].result.message`, issues);
       }
     }
 

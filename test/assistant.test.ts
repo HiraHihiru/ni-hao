@@ -629,3 +629,94 @@ test('recovery after invalid citation succeeds and repeated bad citations stop s
     assert.equal(reserveSent[0], '剩余时间不足，基于当前状态直接结束。');
   } finally { reserveStore.close(); }
 });
+
+test('empty KB short-circuits repeated local searches, search-phase failure blocks retries while page-phase allows retries, and short web evidence omits read_url hint', async () => {
+  const emptyStore = new KnowledgeStore(':memory:');
+  let emptyRetrieveCalls = 0;
+  const origRetrieve = emptyStore.retrieve.bind(emptyStore);
+  emptyStore.retrieve = (...args) => {
+    emptyRetrieveCalls++;
+    return origRetrieve(...args);
+  };
+  const emptyFeedbacks: string[] = [];
+  const emptySent: string[] = [];
+  const emptyApp = new Assistant({
+    store: emptyStore,
+    groups: new Set([group]),
+    selfId: '42',
+    model: {
+      async answer() { return { kind: 'unknown' }; },
+      async act(_q, _e, step, ctx) {
+        if (ctx.feedback?.message) emptyFeedbacks.push(ctx.feedback.message);
+        if (step === 1) return { kind: 'local-search', query: '第一词' };
+        if (step === 2) return { kind: 'local-search', query: '第二词' };
+        return { kind: 'unknown', text: '本地暂无资料。' };
+      },
+    },
+    transport: { async send(_q, text) { emptySent.push(text); return { kind: 'confirmed', messageId: 'empty-1' }; } },
+  });
+  try {
+    await emptyApp.handle(event('群里有没有部署手册？', 10));
+    assert.equal(emptyRetrieveCalls, 1);
+    assert.equal(emptySent[0], '本地暂无资料。');
+    assert.match(emptyFeedbacks[0] ?? '', /"remainingLocalSearches":0/u);
+    assert.match(emptyFeedbacks[1] ?? '', /暂无任何资料/u);
+  } finally { emptyStore.close(); }
+
+  let searchFailCalls = 0;
+  const searchFail = fixture({
+    act(_q, _e, step) {
+      if (step <= 3) return { kind: 'search', query: `星火查询-${step}` };
+      return { kind: 'unknown' };
+    },
+    supplement: {
+      async retrieve() {
+        searchFailCalls++;
+        return { kind: 'failed', failure: { kind: 'supplement', phase: 'search', code: 'timeout' } };
+      },
+    },
+  });
+  try {
+    await searchFail.app.handle(event('联网查星火版本', 11));
+    assert.equal(searchFailCalls, 2);
+    assert.match(searchFail.contexts[3]?.feedback?.message ?? '', /不再继续调用 public_search/u);
+  } finally { searchFail.store.close(); }
+
+  let pageFailCalls = 0;
+  const pageFail = fixture({
+    act(_q, _e, step) {
+      if (step <= 2) return { kind: 'search', query: step === 1 ? '星火版本' : '星火官方文档' };
+      return { kind: 'unknown' };
+    },
+    supplement: {
+      async retrieve() {
+        pageFailCalls++;
+        return { kind: 'failed', failure: { kind: 'supplement', phase: 'page', code: 'http-status', httpStatus: 403 } };
+      },
+    },
+  });
+  try {
+    await pageFail.app.handle(event('联网查星火文档', 12));
+    assert.equal(pageFailCalls, 2);
+  } finally { pageFail.store.close(); }
+
+  const shortWeb = fixture({
+    act(_q, e, step) {
+      if (step === 1) return { kind: 'search', query: '星火端口' };
+      return { kind: 'answered', text: '默认端口为 8080。', evidenceIds: e.map(i => i.id) };
+    },
+    supplement: {
+      async retrieve() {
+        return {
+          kind: 'evidence',
+          evidence: [{ id: 'web:short1', kind: 'web', title: 'Short Doc', locator: '公开网页', url, text: '默认端口为 8080。' }],
+        };
+      },
+    },
+  });
+  try {
+    await shortWeb.app.handle(event('联网查星火默认端口', 13));
+    const fb = JSON.parse(shortWeb.contexts[1]?.feedback?.message ?? '{}') as { hint?: string };
+    assert.equal(fb.hint, undefined);
+  } finally { shortWeb.store.close(); }
+});

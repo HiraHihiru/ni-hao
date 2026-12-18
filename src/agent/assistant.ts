@@ -76,7 +76,7 @@ async function requestAgentAction(state: TurnState, model: AnswerModel, promptTu
     const context = {
       toolPolicy: state.toolPolicy, toolsUsed: [...state.toolsUsed],
       maxSteps: Math.max(1, SEARCH_BUDGET.steps - state.bootstrapSteps),
-      remainingLocalSearches: Math.max(0, SEARCH_BUDGET.localSearches - state.localQueries.size),
+      remainingLocalSearches: state.sourceCatalog ? Math.max(0, SEARCH_BUDGET.localSearches - state.localQueries.size) : 0,
       remainingHistorySearches: Math.max(0, SEARCH_BUDGET.historySearches - state.historyQueries.size),
       remainingHistoryReads: Math.max(0, SEARCH_BUDGET.historyReads - state.historyReads.size),
       conversation: structuredClone(state.conversation),

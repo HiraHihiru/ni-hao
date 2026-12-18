@@ -483,3 +483,38 @@ test('buildForwardNodes keeps up to 3500 chars in one node without extra whitesp
   const node2Text = ((forwardMulti[1] as { data: { content: Array<{ data: { text: string } }> } }).data.content[0]!).data.text;
   assert.equal(node2Text, para2);
 });
+
+test('read-forward-msg failure feedback guides reply_contextual(basis="user-text")', async t => {
+  const { store } = fixture(t);
+  const sent: string[] = [];
+  let failureFeedback = '';
+  const app = new Assistant({
+    store,
+    selfId: '42',
+    groups: new Set([group]),
+    media: {
+      async loadForward() {
+        return { ok: false, code: 'unavailable', message: '该合并转发已过期。' };
+      },
+    },
+    model: scriptedAgent(({ step, context }) => {
+      if (step === 1) return { kind: 'read-forward-msg', forwardRef: 'FW1' };
+      failureFeedback = context.feedback?.message ?? '';
+      return { kind: 'contextual', basis: 'user-text', text: '该合并转发已过期，请重发。' };
+    }),
+    transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: 'fwd-fail-1' }; } },
+  });
+  const res = await app.handle({
+    post_type: 'message',
+    message_type: 'group',
+    self_id: 42,
+    group_id: 101,
+    user_id: 7,
+    message_id: 901,
+    message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '看下这条转发' } }, { type: 'forward', data: { id: 'fwd-expired' } }],
+  });
+  assert.equal(res.kind, 'replied');
+  const parsedFeedback = JSON.parse(failureFeedback) as { note?: string };
+  assert.match(parsedFeedback.note ?? '', /reply_contextual\(basis="user-text"\)/u);
+  assert.equal(sent[0], '该合并转发已过期，请重发。');
+});

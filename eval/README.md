@@ -21,7 +21,7 @@
 | --- | --- | --- | --- |
 | [cases.json](cases.json) | `schemaVersion: 1`，冻结 v0 | `frozen`，`synthetic-only` | 24 题冷启动合成基线，覆盖 `local`、`insufficient`、`multiturn`、`web`、`isolation`。永久冻结不改。 |
 | [seeds-v1.json](seeds-v1.json) | `schemaVersion: 2`，`seeds-v1-4` | `development`，`synthetic-only` | 10 题手写种子，保留真实口语表达与典型边界场景，与 `dev-v1.json` 同步原生 HTTP 夹具、金标来源和代码级断言。 |
-| [dev-v1.json](dev-v1.json) | `schemaVersion: 2`，`dev-v1-10` | `development`，`synthetic-only` | 52 题日常开发调优集。包含 10 道手写种子、23 道交叉模型扩展题、8 道检索抗压题（含 24 文档高干扰语料、口语近义改写、三文档多跳、Notion Markdown 表格快照）、全部采用离线原生 HTTP 夹具的 12 道 `web`/`isolation` 联网题以及 8 道模型驱动边界回归题（自然语言偏好管理、中文序数澄清选择、`source_list`/`self_info` 自然回复、简明 `unknown` 说明、长/短网页 `focus` 定位、跨语种公开检索与私密隔离、`format: "raw"` 源码保真），配套金标 `goldSources` 和分级代码级断言 `check`。 |
+| [dev-v1.json](dev-v1.json) | `schemaVersion: 2`，`dev-v1-11` | `development`，`synthetic-only` | 76 题日常开发调优集。在原 66 题（含 10 道种子、23 道交叉模型扩展、8 道检索抗压、12 道原生 HTTP 联网、8 道模型驱动边界回归与 12 道长会话上下文工程题 `mt-ctx-*`）基础上，新增 10 道多引擎级联搜索（`cascade-http`）、合并转发按需读取/分页/注入隔离及群聊按需识图回归题，配套金标 `goldSources` 和代码级断言 `check`。 |
 | [real-regression-v1.json](real-regression-v1.json) | `schemaVersion: 2`，`real-regression-v1` | `regression`，`redacted-real` | 脱敏真实线上回归集，10 题（持续积累）。采用代码级确定性断言，服务于 PR 离线干跑和发版前 Live Smoke 门禁。 |
 | [holdout-v1.json](holdout-v1.json) | `schemaVersion: 2`，`holdout-v1` | `holdout`，`synthetic-only` | 10 题验证保留集，按 5 类能力分层切出，与 `dev-v1.json` 零交集，用于迭代后泛化验证。 |
 | [final-test-v1.json](final-test-v1.json) | `schemaVersion: 2`，`final-test-v1` | `holdout`，`synthetic-only` | 10 题未触碰最终测试集，基于独立虚构业务域生成并封存，仅用于大版本收口或跨底模对比。 |
@@ -32,9 +32,10 @@
 
 1. **本地知识夹具。** `sources[]` 按 `group`（`101` 或 `102`）导入 `KnowledgeStore`，验证真实本地切块、检索与跨群隔离。
 2. **预解析公开信息夹具。** `fixture.supplement` 支持 `{ kind: "evidence", evidence, matchQuery? }` 以及 `{ kind: "empty" | "denied" | "failed" }`；`fixture.urls[]` 支持 `{ url, result }` 形式的预解析 `ReadUrlResult`（含分页 `offset` 与 `nextOffset`）。
-3. **离线原生 HTTP 与 HTML 夹具。** `fixture.supplement` 支持 `kind: "tavily-http"`，`fixture.urls[]` 支持 `{ url, http }`（配置 `statusCode`、`contentType`、`headers`、`body` 或 `error` 取值 `timeout`、`network`、`challenge`）。`eval/run.ts` 通过 `PublicHttpFetcher.forTesting` 注入模拟 DNS 与模拟 `HttpDial`，使请求完整穿过 `PublicHttpFetcher`、`TavilySearch`、`PublicSupplement`、`parseHtml`、`isUnusableWebPage` 和 `UrlReader` 真实代码路径，全程不触发真实网络请求。
-4. **查询门控 `matchQuery`。** `evidence` 与 `tavily-http` 夹具均支持 `matchQuery.allOf`（二维词组数组，每组至少命中一个词才放行）。偏离对象或版本号的查询会收到空结果，避免宽松夹具掩盖查询构造错误。
-5. **固定时钟 `referenceTime`。** 题目可声明包含显式时区偏移的 ISO-8601 `iso` 与 IANA `timeZone`。`eval/run.ts` 将其注入 `Assistant` 固定时钟并纳入 `taskHash` 与 `fixtureHash`，消除跨日期运行导致的时效判分漂移。
+3. **离线原生 HTTP 与 HTML 夹具。** `fixture.supplement` 支持 `kind: "tavily-http"` 与 `kind: "cascade-http"`，`fixture.urls[]` 支持 `{ url, http }`（配置 `statusCode`、`contentType`、`headers`、`body` 或 `error` 取值 `timeout`、`network`、`challenge`）。`eval/run.ts` 通过 `PublicHttpFetcher.forTesting` 注入模拟 DNS 与模拟 `HttpDial`，使请求完整穿过 `PublicHttpFetcher`、`TinyFishSearchProvider`、`TavilySearch`、`CompositeWebSearch`、`PublicSupplement`、`parseHtml`、`isUnusableWebPage` 和 `UrlReader` 真实代码路径，全程不触发真实网络请求。
+4. **查询门控 `matchQuery`。** `evidence`、`tavily-http` 与 `cascade-http` 夹具均支持 `matchQuery.allOf`（二维词组数组，每组至少命中一个词才放行）。偏离对象或版本号的查询会收到空结果，避免宽松夹具掩盖查询构造错误。
+5. **合并转发与近期群图夹具。** `fixture.forwards[]` 与 `fixture.recentImages[]` 配合 `groupMessages[].forward/images`、`turns[].forwards` 及 `reply.forward` 注入受控的 `MediaPort.loadForward` 与近期群图加载结果，验证按需读取、长转发定位/分页与过期降级。
+6. **固定时钟 `referenceTime`。** 题目可声明包含显式时区偏移的 ISO-8601 `iso` 与 IANA `timeZone`。`eval/run.ts` 将其注入 `Assistant` 固定时钟并纳入 `taskHash` 与 `fixtureHash`，消除跨日期运行导致的时效判分漂移。
 
 ## 代码级确定性断言与 `auto-judge.ts`
 
@@ -52,7 +53,7 @@
 | `not-cited-source-keys` | 最终 `answered` 动作未引用指定本地源 key。 |
 | `cited-chunk-contains` | 最终 `answered` 动作实际引用的证据分块正文包含指定子串，可选 `matchMode`（`all` 或 `any`）、`caseInsensitive` 和 `sourceKey`。 |
 | `cited-url-present` | 最终 `answered` 动作引用了规范化后的指定 URL，`mode` 支持 `all` 或 `any`。 |
-| `tool-called` | 指定工具（`local-search`、`supplement`、`url-read`）满足 `minCalls`、可选 `maxCalls`、`outcome`（`evidence`、`empty`、`denied`、`failed`、`any`）以及 `distinctOffsets`（独立翻页偏移数）。 |
+| `tool-called` | 指定工具（`local-search`、`supplement`、`url-read`、`read-forward-msg`、`read-recent-image`）满足 `minCalls`、可选 `maxCalls`、`outcome`（`evidence`、`empty`、`denied`、`failed`、`any`）以及 `distinctOffsets`（独立翻页偏移数）。 |
 | `tool-sequence` | 按时间顺序观测到给定工具调用序列，可选 `requireEvidence` 要求序列中每一步均产出有效证据。 |
 | `tool-not-called` | 指定工具调用次数为 0。 |
 | `final-action-kind` | 已确认送达的最终动作属于给定列表（`answered`、`clarify`、`chat`、`unknown`、`contextual`、`recalled`、`self-info`、`manage-preference`）。 |

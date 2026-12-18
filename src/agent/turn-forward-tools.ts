@@ -102,7 +102,16 @@ export async function runReadForwardMsg(
   assertTurnCurrent(state);
   if (!loaded.ok) {
     state.lastToolResult = 'failed';
-    state.feedback = { code: 'tool-result', message: JSON.stringify({ status: 'failed', forwardRef: action.forwardRef, code: loaded.code, error: loaded.message }) };
+    state.feedback = {
+      code: 'tool-result',
+      message: JSON.stringify({
+        status: 'failed',
+        forwardRef: action.forwardRef,
+        code: loaded.code,
+        error: loaded.message,
+        note: '未能读取该合并转发记录，请使用 reply_contextual(basis="user-text") 如实告知用户并请其重新发送，绝不编造未读到的内容。',
+      }),
+    };
     return {};
   }
 

@@ -12,7 +12,7 @@ export type CheckRole = z.infer<typeof checkRoleSchema>;
 export const finalActionKindSchema = z.enum(['answered', 'clarify', 'chat', 'unknown', 'contextual', 'recalled', 'self-info', 'manage-preference']);
 export type FinalActionKind = z.infer<typeof finalActionKindSchema>;
 
-export const evalToolSchema = z.enum(['local-search', 'supplement', 'url-read']);
+export const evalToolSchema = z.enum(['local-search', 'supplement', 'url-read', 'read-forward-msg', 'read-recent-image']);
 export type EvalToolKind = z.infer<typeof evalToolSchema>;
 
 export const toolOutcomeSchema = z.enum(['evidence', 'empty', 'denied', 'failed', 'unknown']);

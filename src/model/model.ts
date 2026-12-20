@@ -7,7 +7,7 @@ import { createOpenAI } from '@ai-sdk/openai';
 import type { LanguageModelV4 } from '@ai-sdk/provider';
 import { z } from 'zod';
 import { agentActionSchema, modelResultSchema } from './model-schema.ts';
-import { nativeToolsFor, nativeToolIdentity, normalizeAgentAction, resolveNativeToolBatch } from './model-tools.ts';
+import { buildNativeToolOutputs, nativeToolsFor, nativeToolIdentity, normalizeAgentAction, resolveNativeToolBatch } from './model-tools.ts';
 import { agentInstructions, nativeAgentInstructions } from './prompts.ts';
 import { ModelFailureError, extractSafeHttpErrorMeta } from './model-failure.ts';
 import { modelUsage, reportModelUsage } from './model-usage.ts';
@@ -85,13 +85,27 @@ function normalizeNativePromptBlock(block: PromptBlock, deliveredToolFeedback: b
   try { parsed = JSON.parse(block.json); } catch { return block; }
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return block;
   const record = parsed as Record<string, unknown>;
-  if (record.kind !== 'context' || !('feedback' in record)) return block;
-  const { feedback: _omitted, ...rest } = record;
-  if ('replies' in rest && (!Array.isArray(rest.replies) || rest.replies.length === 0)) {
-    delete rest.replies;
+  if (record.kind === 'context' && 'feedback' in record) {
+    const { feedback: _omitted, ...rest } = record;
+    if ('replies' in rest && (!Array.isArray(rest.replies) || rest.replies.length === 0)) {
+      delete rest.replies;
+    }
+    if (Object.keys(rest).every(key => key === 'kind' || key === 'turn')) return undefined;
+    return { ...block, json: JSON.stringify(rest) };
   }
-  if (Object.keys(rest).every(key => key === 'kind' || key === 'turn')) return undefined;
-  return { ...block, json: JSON.stringify(rest) };
+  if (
+    record.kind === 'control'
+    && typeof record.execution === 'object'
+    && record.execution !== null
+    && !Array.isArray(record.execution)
+    && typeof (record.execution as Record<string, unknown>).step === 'number'
+    && ((record.execution as Record<string, unknown>).step as number) >= 2
+  ) {
+    const { evidenceIds: _ev, historyIds: _hi, execution, ...rest } = record;
+    const { toolsUsed: _tu, lastToolResult: _ltr, ...execRest } = execution as Record<string, unknown>;
+    return { ...block, json: JSON.stringify({ ...rest, execution: execRest }) };
+  }
+  return block;
 }
 
 interface NativeTurn {
@@ -99,7 +113,7 @@ interface NativeTurn {
   blocks: Set<string>;
   pending: { toolCallId: string; toolName: string }[];
   rejectedBatch: boolean;
-  skippedParallel: boolean;
+  executedParallelCount: number;
   attachedImageCount: number;
   invalidFeedback?: string;
 }
@@ -157,7 +171,7 @@ export class OpenAIModel implements AgentAnswerModel {
   }
 
   forTurn(): AgentAnswerModel {
-    const state: NativeTurn = { messages: [], blocks: new Set(), pending: [], rejectedBatch: false, skippedParallel: false, attachedImageCount: 0 };
+    const state: NativeTurn = { messages: [], blocks: new Set(), pending: [], rejectedBatch: false, executedParallelCount: 0, attachedImageCount: 0 };
     return {
       publicInfo: this.publicInfo,
       promptIdentity: this.promptIdentity,
@@ -207,40 +221,21 @@ export class OpenAIModel implements AgentAnswerModel {
     const scoped = (id: string) => context.prompt ? promptHandle(context.prompt.turn, id) : id;
     const deliveredToolFeedback = state.pending.length > 0;
     if (state.pending.length) {
-      const feedback = state.rejectedBatch
-        ? { code: 'invalid-action', message: 'Multiple tool calls were rejected. No action was executed. Call exactly one tool.' }
-        : state.invalidFeedback && (!context.feedback || context.feedback.code === 'invalid-action')
-          ? { code: 'invalid-action', message: state.invalidFeedback }
-          : context.feedback ?? { code: 'tool-result', message: context.lastToolResult ?? 'Action processed.' };
-      const value = context.prompt
-        ? {
-            feedback,
-            evidenceIds: evidence.map(item => scoped(item.id)),
-            ...(context.recalled?.length ? { historyIds: context.recalled.map(item => scoped(item.id)) } : {}),
-          }
-        : {
-            feedback,
-            evidence: evidence.map(item => ({ ...item, id: scoped(item.id) })),
-            recalled: context.recalled?.map(item => ({ ...item, id: scoped(item.id) })),
-            replies: context.replies,
-            preferences: context.preferences,
-          };
-      const skippedOutput = JSON.stringify({
-        feedback: { code: 'tool-result', message: 'Skipped extra parallel tool call: only the first tool call was executed this step. Call exactly one tool per step.' },
-        evidenceIds: evidence.map(item => scoped(item.id)),
-        ...(context.recalled?.length ? { historyIds: context.recalled.map(item => scoped(item.id)) } : {}),
-      });
       state.messages.push({
         role: 'tool',
-        content: state.pending.map((call, idx) => ({
-          type: 'tool-result' as const,
-          ...call,
-          output: { type: 'text' as const, value: state.skippedParallel && idx > 0 ? skippedOutput : JSON.stringify(value) },
-        })),
+        content: buildNativeToolOutputs({
+          pending: state.pending,
+          rejectedBatch: state.rejectedBatch,
+          executedParallelCount: state.executedParallelCount,
+          invalidFeedback: state.invalidFeedback,
+          evidence,
+          context,
+          scoped,
+        }),
       });
       state.pending = [];
       state.rejectedBatch = false;
-      state.skippedParallel = false;
+      state.executedParallelCount = 0;
       state.invalidFeedback = undefined;
     }
     const explicit = explicitPromptCache(this.config);
@@ -291,7 +286,7 @@ export class OpenAIModel implements AgentAnswerModel {
       if (finishReason !== 'tool-calls' && finishReason !== 'stop') throw new ModelFailureError({ kind: 'request', code: 'stream' });
       const resolved = resolveNativeToolBatch(calls.map(c => ({ toolName: c.toolName, input: 'input' in c ? c.input : undefined, ...('invalid' in c && c.invalid ? { invalid: true, error: c.error } : {}) })), state.pending.length, evidence, context);
       state.rejectedBatch = resolved.mode === 'reject-batch';
-      state.skippedParallel = resolved.mode === 'first-of-parallel';
+      state.executedParallelCount = resolved.mode === 'parallel-batch' ? resolved.executedCount : resolved.mode === 'single' ? 1 : 0;
       state.invalidFeedback = resolved.mode === 'single' ? resolved.invalidFeedback : undefined;
       return resolved.action;
     } catch (caught) {
@@ -310,7 +305,7 @@ export class OpenAIModel implements AgentAnswerModel {
   }
 
   private async performRequestModel(question: string, evidence: readonly Evidence[], agent: boolean, step: number, context?: AgentContext, signal?: AbortSignal, nativeTurn?: NativeTurn): Promise<unknown> {
-    if (agent && this.config.toolMode === 'native') return await this.performNativeRequest(question, evidence, step, context!, signal!, nativeTurn ?? { messages: [], blocks: new Set(), pending: [], rejectedBatch: false, skippedParallel: false, attachedImageCount: 0 });
+    if (agent && this.config.toolMode === 'native') return await this.performNativeRequest(question, evidence, step, context!, signal!, nativeTurn ?? { messages: [], blocks: new Set(), pending: [], rejectedBatch: false, executedParallelCount: 0, attachedImageCount: 0 });
     const messages = groundedMessages(question, evidence, context ? { ...context, step } : undefined);
     const instructions = `${agent ? agentInstructions() : messages[0].content}\n将应答对象放在JSON对象的result字段中，例如 {"result":{"kind":"unknown"}}。`;
     const explicit = explicitPromptCache(this.config);

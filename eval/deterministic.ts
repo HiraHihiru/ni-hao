@@ -12,7 +12,18 @@ export type CheckRole = z.infer<typeof checkRoleSchema>;
 export const finalActionKindSchema = z.enum(['answered', 'clarify', 'chat', 'unknown', 'contextual', 'recalled', 'self-info', 'manage-preference']);
 export type FinalActionKind = z.infer<typeof finalActionKindSchema>;
 
-export const evalToolSchema = z.enum(['local-search', 'supplement', 'url-read', 'read-forward-msg', 'read-recent-image']);
+export const evalToolSchema = z.enum([
+  'local-search',
+  'read-local-source',
+  'history-search',
+  'history-read',
+  'supplement',
+  'url-read',
+  'read-forward-msg',
+  'read-recent-image',
+  'read-group-file',
+  'recent-group-context',
+]);
 export type EvalToolKind = z.infer<typeof evalToolSchema>;
 
 export const toolOutcomeSchema = z.enum(['evidence', 'empty', 'denied', 'failed', 'unknown']);
@@ -37,7 +48,7 @@ export interface TurnFacts {
   citedSourceKeys: ReadonlySet<string>;
   citedUrls: ReadonlySet<string>;
   citedChunks?: readonly CitedChunkFact[];
-  toolCounts: Readonly<Record<EvalToolKind, number>>;
+  toolCounts: Readonly<Partial<Record<EvalToolKind, number>>>;
   toolEvents?: readonly ToolEventFact[];
   finalActionKind: FinalActionKind | null;
 }
@@ -433,7 +444,7 @@ function evaluateLeafCheck(check: LeafDeterministicCheck, facts: TurnFacts): Det
             evidence: [pointer],
           };
         }
-        const count = facts.toolCounts[check.tool];
+        const count = facts.toolCounts[check.tool] ?? 0;
         const pass = count >= min && (check.maxCalls === undefined || count <= check.maxCalls);
         return {
           verdict: pass ? 'pass' : 'fail',
@@ -488,7 +499,7 @@ function evaluateLeafCheck(check: LeafDeterministicCheck, facts: TurnFacts): Det
       };
     }
     case 'tool-not-called': {
-      const count = facts.toolCounts[check.tool];
+      const count = facts.toolCounts[check.tool] ?? 0;
       const pointer = check.tool === 'local-search' ? `${rowBase}/diagnostics` : `${rowBase}/toolCalls`;
       return {
         verdict: count === 0 ? 'pass' : 'fail',

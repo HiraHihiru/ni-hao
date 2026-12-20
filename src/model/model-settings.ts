@@ -35,7 +35,7 @@ export const COMPACTION_REQUEST_LIMITS = { maxOutputTokens: 900, maxRetries: 0 }
 export const COMPACTION_ASYNC_TIMEOUT_MS = 15_000;
 export const COMPACTION_SYNC_TIMEOUT_MS = 8_000;
 export const STREAM_REQUEST_LIMITS = { streamRetries: 0 } as const;
-export const NATIVE_REQUEST_OPTIONS = { parallelToolCalls: false } as const;
+export const NATIVE_REQUEST_OPTIONS = { parallelToolCalls: true } as const;
 
 /** Split first-event wait and streaming progress deadlines for OpenAI unless explicit phase overrides exist. */
 export function resolveOpenAIDeadlines(

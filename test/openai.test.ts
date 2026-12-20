@@ -426,9 +426,12 @@ test('PromptTurn emits tail control.activePreferences across evidence steps with
   const baseBlock = JSON.parse(req2.blocks[0]!.json) as { kind: string; preferences?: unknown[] };
   assert.equal(baseBlock.kind, 'base');
   assert.deepEqual(baseBlock.preferences, prefs);
+  const firstControl = JSON.parse(req1.blocks.at(-1)!.json) as { kind: string; activePreferences?: string[] };
+  assert.equal(firstControl.kind, 'control');
+  assert.deepEqual(firstControl.activePreferences, [prefs[0]!.text]);
   const lastControl = JSON.parse(req2.blocks.at(-1)!.json) as { kind: string; activePreferences?: string[] };
   assert.equal(lastControl.kind, 'control');
-  assert.deepEqual(lastControl.activePreferences, [prefs[0]!.text]);
+  assert.equal(lastControl.activePreferences, undefined);
   assert.equal(req1.blocks.at(-1)!.checkpoint, false);
   assert.equal(req2.blocks.at(-1)!.checkpoint, false);
 
@@ -455,18 +458,27 @@ test('PromptTurn separates groupPreferences (hardPolicy/defaultPersona), emits t
     groupPreferences,
     conversation: { history: [] },
   });
+  const req1 = turn.request([], [], { toolPolicy: { publicWeb: 'allowed' }, step: 1, toolsUsed: [], lastActionInvalid: false });
   const req2 = turn.request(evidence, [], { toolPolicy: { publicWeb: 'allowed' }, step: 2, toolsUsed: ['local-search'], lastActionInvalid: false });
   const baseBlock = JSON.parse(req2.blocks[0]!.json) as { kind: string; preferences?: unknown[]; groupPreferences?: { hardPolicy?: string; defaultPersona?: string } };
   assert.deepEqual(baseBlock.preferences, prefs);
   assert.deepEqual(baseBlock.groupPreferences, groupPreferences);
+  const control1 = JSON.parse(req1.blocks.at(-1)!.json) as {
+    activeGroupPolicy?: string;
+    activeGroupPersona?: string;
+    activePreferences?: string[];
+  };
+  assert.equal(control1.activeGroupPolicy, groupPreferences.hardPolicy);
+  assert.equal(control1.activeGroupPersona, groupPreferences.defaultPersona);
+  assert.deepEqual(control1.activePreferences, [prefs[0]!.text]);
   const controlBlock = JSON.parse(req2.blocks.at(-1)!.json) as {
     activeGroupPolicy?: string;
     activeGroupPersona?: string;
     activePreferences?: string[];
   };
-  assert.equal(controlBlock.activeGroupPolicy, groupPreferences.hardPolicy);
-  assert.equal(controlBlock.activeGroupPersona, groupPreferences.defaultPersona);
-  assert.deepEqual(controlBlock.activePreferences, [prefs[0]!.text]);
+  assert.equal(controlBlock.activeGroupPolicy, undefined);
+  assert.equal(controlBlock.activeGroupPersona, undefined);
+  assert.equal(controlBlock.activePreferences, undefined);
 
   const conv = { history: [{ role: 'user' as const, text: '网关为什么 502？' }, { role: 'assistant' as const, text: '先检查上游进程。' }] };
   const epoch = turn.confirmed('先检查上游进程。', conv);
@@ -633,5 +645,5 @@ test('PromptTurn emits trailing control.currentQuestion and keeps cross-turn Pro
   assert.deepEqual(req2Step2.blocks.slice(0, epoch1!.blocks.length), epoch1!.blocks);
   const ctrl2Step2 = JSON.parse(req2Step2.blocks.at(-1)!.json) as { kind: string; turn: string; currentQuestion?: string };
   assert.equal(ctrl2Step2.turn, req2Step2.turn);
-  assert.equal(ctrl2Step2.currentQuestion, '推荐点 galgame 玩');
+  assert.equal(ctrl2Step2.currentQuestion, undefined);
 });

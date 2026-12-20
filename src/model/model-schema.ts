@@ -3,7 +3,7 @@ import { hasInternalOrHostLeakSyntax } from '../boundary/syntax-guard.ts';
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
 import { PREFERENCE_MAX_ITEM_CHARS } from '../memory/memory.ts';
 
-const replyFormatSchema = z.enum(['plain', 'raw']).optional().describe('plain (default) for QQ text; raw only if user asks for raw Markdown/verbatim.');
+const replyFormatSchema = z.enum(['plain', 'raw']).optional().describe('plain (default); raw only if user asks for raw Markdown/verbatim.');
 
 const noInternalOrHostLeakSyntax = (value: string) => !hasInternalOrHostLeakSyntax(value);
 const nonCitationText = z.string().trim().min(1).max(500).refine(noInternalOrHostLeakSyntax, { message: 'must not contain host file paths or internal markers' });
@@ -90,11 +90,7 @@ const managePreferenceSchema = z.discriminatedUnion('operation', [
   z.object({ kind: z.literal('manage-preference'), operation: z.literal('forget'), target: z.string().trim().min(1).max(500) }).strict(),
 ]);
 
-export const agentActionSchema = z.discriminatedUnion('kind', [
-  answeredSchema,
-  z.object({ kind: z.literal('need-more') }),
-  z.object({ kind: z.literal('unknown'), text: nonCitationText.optional() }),
-  chatSchema, clarifySchema, recalledSchema, contextualSchema,
+const agentToolActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('search'), query: z.string().max(160) }),
   z.object({ kind: z.literal('local-search'), query: z.string().trim().min(1).max(500).optional() }).strict(),
   z.object({ kind: z.literal('read-local-source'), source: z.string().trim().min(1).max(200), offset: z.number().int().min(0).max(SEARCH_BUDGET.documentMaxChars).optional(), focus: z.string().trim().min(1).max(200).optional(), find: z.string().trim().min(1).max(200).optional() }).strict(),
@@ -107,6 +103,15 @@ export const agentActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('self-info'), topic: z.enum(['runtime', 'preferences', 'capabilities']) }).strict(),
   z.object({ kind: z.literal('source-list') }).strict(),
   z.object({ kind: z.literal('recent-group-context'), minutes: z.number().int().min(1).max(1440).optional(), limit: z.number().int().min(1).max(20).optional(), cursor: z.string().regex(/^\d{1,16}:\d{1,16}$/u).optional() }).strict(),
+]);
+
+export const agentActionSchema = z.discriminatedUnion('kind', [
+  answeredSchema,
+  z.object({ kind: z.literal('need-more') }),
+  z.object({ kind: z.literal('unknown'), text: nonCitationText.optional() }),
+  chatSchema, clarifySchema, recalledSchema, contextualSchema,
+  ...agentToolActionSchema.options,
+  z.object({ kind: z.literal('tool-batch'), actions: z.array(agentToolActionSchema).min(2).max(4) }).strict(),
   managePreferenceSchema,
   z.object({ kind: z.literal('invalid') }),
 ]);

@@ -299,6 +299,7 @@ export function lintSuite(suite: EvalSuite): LintResult {
 
     for (const [msgIndex, msg] of (item.groupMessages ?? []).entries()) {
       checkTextPii(msg.text, item.id, `groupMessages[${msgIndex}].text`, issues);
+      if (msg.file?.name) checkTextPii(msg.file.name, item.id, `groupMessages[${msgIndex}].file.name`, issues);
       if (msg.forward?.summary) checkTextPii(msg.forward.summary, item.id, `groupMessages[${msgIndex}].forward.summary`, issues);
     }
 
@@ -336,6 +337,12 @@ export function lintSuite(suite: EvalSuite): LintResult {
       } else {
         checkTextPii(fw.result.message, item.id, `fixture.forwards[${fwIndex}].result.message`, issues);
       }
+    }
+
+    for (const [fileIndex, gf] of (item.fixture?.groupFiles ?? []).entries()) {
+      checkTextPii(gf.name, item.id, `fixture.groupFiles[${fileIndex}].name`, issues);
+      if (gf.text !== undefined) checkTextPii(gf.text, item.id, `fixture.groupFiles[${fileIndex}].text`, issues);
+      if (gf.errorMessage !== undefined) checkTextPii(gf.errorMessage, item.id, `fixture.groupFiles[${fileIndex}].errorMessage`, issues);
     }
 
     for (const [urlIndex, urlEntry] of (item.fixture?.urls ?? []).entries()) {

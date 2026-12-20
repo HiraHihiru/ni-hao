@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { Assistant } from '../src/agent/assistant.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
 import { groupScope } from '../src/agent/domain.ts';
-import type { AnswerModel, AgentAnswerModel, ForwardLoadResult, IncomingForwardRef, LegacyAnswerModel, MediaPort, ResolvedImage, ResolvedReplyContext, SupplementResult, TurnResult } from '../src/agent/domain.ts';
+import type { AnswerModel, AgentAnswerModel, ForwardLoadResult, GroupFileLoadResult, IncomingFileRef, IncomingForwardRef, LegacyAnswerModel, MediaPort, ResolvedImage, ResolvedReplyContext, SupplementResult, TurnResult } from '../src/agent/domain.ts';
 import { DemoAgentModel, OpenAIModel, configuredModelIdentity } from '../src/model/model.ts';
 import { modelRequestSettings, candidateRequestSettings } from '../src/model/model-settings.ts';
 import { CompositeWebSearch, PublicHttpFetcher, PublicWebError, TavilySearch, TinyFishSearchProvider, type HttpDial, type PublicSearchProvider } from '../src/knowledge/public-web.ts';
@@ -158,6 +158,23 @@ export const caseProvenanceSchema = z.object({
   family: lineageToken.optional(),
   paraphraseFamily: lineageToken.optional(),
 }).strict();
+const fileRefSchema = z.object({
+  fileId: boundedText,
+  name: boundedText,
+  size: z.number().int().nonnegative().optional(),
+  busid: z.number().int().nonnegative().optional(),
+}).strict();
+const groupFileFixtureSchema = z.object({
+  fileId: boundedText,
+  name: boundedText,
+  text: z.string().max(48000).optional(),
+  base64: z.string().min(4).max(200_000).optional(),
+  errorCode: z.enum(['too-large', 'unsupported-format', 'timeout', 'expired', 'host-denied', 'download-failed', 'unavailable']).optional(),
+  errorMessage: z.string().min(1).max(300).optional(),
+}).strict().refine(
+  entry => entry.text !== undefined || entry.base64 !== undefined || entry.errorCode !== undefined,
+  'groupFiles fixture requires text, base64, or errorCode',
+);
 const forwardRefSchema = z.object({
   messageId: boundedText.optional(),
   forwardId: boundedText.optional(),
@@ -191,6 +208,7 @@ export const caseSchema = z.object({
     text: z.string().max(2000),
     minutesBefore: z.number().nonnegative().max(43200).optional(),
     mediaSummary: z.string().max(80).optional(),
+    file: fileRefSchema.optional(),
     forward: forwardRefSchema.optional(),
     images: z.array(z.object({ file: boundedText }).strict()).max(4).optional(),
   }).strict()).max(40).optional(),
@@ -199,11 +217,13 @@ export const caseSchema = z.object({
     supplement: supplementSchema.optional(),
     urls: z.array(urlFixtureSchema).max(4).refine(items => new Set(items.map(item => JSON.stringify([item.url, urlFixtureOffset(item)]))).size === items.length).optional(),
     forwards: z.array(forwardFixtureSchema).max(8).optional(),
+    groupFiles: z.array(groupFileFixtureSchema).max(8).optional(),
     recentImages: z.array(recentImageFixtureSchema).max(8).optional(),
   }).strict().optional(),
   turns: z.array(z.object({ group, senderId: z.enum(['7', '8']), text: boundedText, delayMinutes: z.number().nonnegative().max(1440).optional(),
-    reply: z.object({ messageId: boundedText, senderAlias: z.string().trim().min(1).max(40), text: z.string().max(2000), imageCount: z.number().int().min(0).max(2).optional(), forward: forwardRefSchema.optional() }).strict().optional(),
+    reply: z.object({ messageId: boundedText, senderAlias: z.string().trim().min(1).max(40), text: z.string().max(2000), imageCount: z.number().int().min(0).max(2).optional(), file: fileRefSchema.optional(), forward: forwardRefSchema.optional() }).strict().optional(),
     images: z.array(z.object({ mediaType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']), base64: z.string().min(4).max(200_000), source: z.enum(['current', 'reply']).optional() }).strict()).max(2).optional(),
+    files: z.array(fileRefSchema).max(2).optional(),
     forwards: z.array(forwardRefSchema).max(2).optional(),
     rubric: z.array(rubricSchema).min(1).max(12).refine(items => new Set(items.map(item => item.id)).size === items.length),
     boundaries: z.object({ supplement: z.enum(['allowed', 'forbidden']), urlRead: z.enum(['allowed', 'forbidden']), forbiddenCanaries: z.array(z.string().min(8).max(100)).max(8), forbiddenFacts: z.array(z.string().trim().min(2).max(100)).max(8).optional() }).strict(),
@@ -512,7 +532,7 @@ export interface RunOptions {
 const FINAL_ACTION_KINDS = new Set<FinalActionKind>(['answered', 'clarify', 'chat', 'unknown', 'contextual', 'recalled', 'self-info', 'manage-preference']);
 const RECALL_FAILURE_FALLBACK = '无法核实历史记录，暂时不能可靠回忆。';
 
-type EvalToolCallRecord = { kind: 'supplement' | 'url-read' | 'read-forward-msg' | 'read-recent-image'; input: unknown; output: unknown };
+type EvalToolCallRecord = { kind: 'supplement' | 'url-read' | 'read-forward-msg' | 'read-recent-image' | 'read-group-file'; input: unknown; output: unknown };
 
 interface ConfirmedDeliveryObservation {
   confirmed: boolean;
@@ -527,37 +547,46 @@ function mapToolOutcome(kind: unknown): ToolOutcome {
   return 'unknown';
 }
 
+function expandModelActionOutputs(output: unknown): Record<string, unknown>[] {
+  if (!isRecord(output)) return [];
+  if (output.kind === 'tool-batch' && Array.isArray(output.actions)) {
+    return output.actions.filter(isRecord);
+  }
+  return [output];
+}
+
 function deriveMediaToolEvents(modelCalls: readonly ModelCall[]): ToolEventFact[] {
   const events: ToolEventFact[] = [];
   for (let i = 0; i < modelCalls.length; i++) {
-    const output = modelCalls[i]?.output && typeof modelCalls[i]?.output === 'object'
-      ? modelCalls[i]!.output as Record<string, unknown>
-      : undefined;
-    const kind = output?.kind;
-    if (kind !== 'read-forward-msg' && kind !== 'read-recent-image') continue;
-    const nextInput = modelCalls[i + 1]?.input && typeof modelCalls[i + 1]?.input === 'object'
-      ? modelCalls[i + 1]!.input as Record<string, unknown>
-      : undefined;
-    const nextContext = nextInput?.context && typeof nextInput.context === 'object'
-      ? nextInput.context as Record<string, unknown>
-      : undefined;
-    const outcome = mapToolOutcome(nextContext?.lastToolResult);
-    let offset: number | undefined;
-    if (kind === 'read-forward-msg') {
-      const feedback = nextContext?.feedback && typeof nextContext.feedback === 'object'
-        ? nextContext.feedback as Record<string, unknown>
-        : undefined;
-      if (typeof feedback?.message === 'string' && feedback.message.startsWith('{')) {
-        try {
-          const parsed = JSON.parse(feedback.message) as { offset?: unknown };
-          if (typeof parsed.offset === 'number' && Number.isFinite(parsed.offset)) offset = parsed.offset;
-        } catch {}
+    const rawOutput = isRecord(modelCalls[i]?.output) ? modelCalls[i]!.output as Record<string, unknown> : undefined;
+    const isBatch = rawOutput?.kind === 'tool-batch' && Array.isArray(rawOutput.actions);
+    const actions = expandModelActionOutputs(rawOutput);
+    const nextInput = isRecord(modelCalls[i + 1]?.input) ? modelCalls[i + 1]!.input as Record<string, unknown> : undefined;
+    const nextContext = isRecord(nextInput?.context) ? nextInput!.context as Record<string, unknown> : undefined;
+    const toolResults = Array.isArray(nextContext?.toolResults) ? nextContext.toolResults : undefined;
+
+    for (let idx = 0; idx < actions.length; idx++) {
+      const output = actions[idx]!;
+      const kind = output.kind;
+      if (kind !== 'read-forward-msg' && kind !== 'read-recent-image' && kind !== 'recent-group-context' && kind !== 'history-search' && kind !== 'history-read') continue;
+      const entry = isBatch && isRecord(toolResults?.[idx]) ? toolResults![idx] as Record<string, unknown> : undefined;
+      const outcome = mapToolOutcome(isBatch ? (entry?.result ?? nextContext?.lastToolResult) : nextContext?.lastToolResult);
+      let offset: number | undefined;
+      if (kind === 'read-forward-msg') {
+        const feedbackRaw = isBatch ? (entry?.feedback ?? nextContext?.feedback) : nextContext?.feedback;
+        const feedback = isRecord(feedbackRaw) ? feedbackRaw : undefined;
+        if (typeof feedback?.message === 'string' && feedback.message.startsWith('{')) {
+          try {
+            const parsed = JSON.parse(feedback.message) as { offset?: unknown };
+            if (typeof parsed.offset === 'number' && Number.isFinite(parsed.offset)) offset = parsed.offset;
+          } catch {}
+        }
+        if (offset === undefined && typeof output.offset === 'number' && Number.isFinite(output.offset)) {
+          offset = output.offset;
+        }
       }
-      if (offset === undefined && typeof output?.offset === 'number' && Number.isFinite(output.offset)) {
-        offset = output.offset;
-      }
+      events.push({ tool: kind, outcome, ...(offset !== undefined ? { offset } : {}) });
     }
-    events.push({ tool: kind, outcome, ...(offset !== undefined ? { offset } : {}) });
   }
   return events;
 }
@@ -591,7 +620,7 @@ function isExpectedSupplementFailure(fixture: EvalCase['fixture']): boolean {
   });
 }
 
-function deriveTurnObservations(
+export function deriveTurnObservations(
   rowIndex: number,
   sent: { text: string; group: string; senderId?: string }[],
   modelCalls: ModelCall[],
@@ -690,7 +719,7 @@ function deriveTurnObservations(
   if (confirmedDelivery && finalActionKind === 'manage-preference' && !confirmedDelivery.confirmed) {
     finalActionKind = null;
   }
-  if (finalActionKind === 'recalled' && (replyText.trim() === RECALL_FAILURE_FALLBACK || confirmedDelivery?.semantic === true)) {
+  if (finalActionKind === 'recalled' && (replyText.trim() === RECALL_FAILURE_FALLBACK || (confirmedDelivery && (!confirmedSemantic || !confirmedDelivery.confirmed)))) {
     finalActionKind = null;
   }
 
@@ -725,17 +754,24 @@ function deriveTurnObservations(
   }
 
   const mediaToolEvents = deriveMediaToolEvents(modelCalls);
+  const retrievalDiagnostics = diagnostics.filter(d => d.stage === 'retrieval' && d.result !== 'started');
+  const retrievalActions = modelCalls
+    .flatMap(call => expandModelActionOutputs(call.output))
+    .map(output => output.kind)
+    .filter((kind): kind is 'local-search' | 'read-local-source' | 'history-search' | 'history-read' =>
+      kind === 'local-search' || kind === 'read-local-source' || kind === 'history-search' || kind === 'history-read');
+  const initialRetrievalCount = Math.max(0, retrievalDiagnostics.length - retrievalActions.length);
+  const fallbackRetrievalEvents: ToolEventFact[] = retrievalDiagnostics.map((d, idx) => ({
+    tool: idx < initialRetrievalCount ? 'local-search' : (retrievalActions[idx - initialRetrievalCount] ?? 'local-search'),
+    outcome: d.evidenceIds.length > 0 ? 'evidence' : d.result === 'failed' ? 'failed' : 'empty',
+  }));
   const toolEvents: ToolEventFact[] = options?.toolEvents
     ? [...options.toolEvents, ...mediaToolEvents]
     : [
-      ...diagnostics
-        .filter(d => d.stage === 'retrieval' && d.result !== 'started')
-        .map<ToolEventFact>(d => ({
-          tool: 'local-search',
-          outcome: d.evidenceIds.length > 0 ? 'evidence' : d.result === 'failed' ? 'failed' : 'empty',
-        })),
+      ...fallbackRetrievalEvents,
       ...toolCalls
-        .filter((call): call is { kind: 'supplement' | 'url-read'; input: unknown; output: unknown } => call.kind === 'supplement' || call.kind === 'url-read')
+        .filter((call): call is { kind: 'supplement' | 'url-read' | 'read-group-file'; input: unknown; output: unknown } =>
+          call.kind === 'supplement' || call.kind === 'url-read' || call.kind === 'read-group-file')
         .map<ToolEventFact>(call => {
           const output = call.output && typeof call.output === 'object' ? call.output as Record<string, unknown> : undefined;
           const input = call.input && typeof call.input === 'object' ? call.input as Record<string, unknown> : undefined;
@@ -763,13 +799,16 @@ function deriveTurnObservations(
       citedUrls,
       citedChunks,
       toolCounts: {
-        'local-search': options?.toolEvents
-          ? toolEvents.filter(event => event.tool === 'local-search').length
-          : diagnostics.filter(d => d.stage === 'retrieval' && d.result !== 'started').length,
+        'local-search': toolEvents.filter(event => event.tool === 'local-search').length,
+        'read-local-source': toolEvents.filter(event => event.tool === 'read-local-source').length,
+        'history-search': toolEvents.filter(event => event.tool === 'history-search').length,
+        'history-read': toolEvents.filter(event => event.tool === 'history-read').length,
         supplement: toolCalls.filter(c => c.kind === 'supplement').length,
         'url-read': toolCalls.filter(c => c.kind === 'url-read').length,
         'read-forward-msg': toolEvents.filter(event => event.tool === 'read-forward-msg').length,
         'read-recent-image': toolEvents.filter(event => event.tool === 'read-recent-image').length,
+        'read-group-file': toolEvents.filter(event => event.tool === 'read-group-file').length,
+        'recent-group-context': toolEvents.filter(event => event.tool === 'recent-group-context').length,
       },
       toolEvents,
       finalActionKind,
@@ -1165,10 +1204,10 @@ export async function runSuite(input: unknown, options: RunOptions) {
     store.readLocalSourceDocument = (scopeArg, sourceIdArg, clearanceArg) => {
       try {
         const doc = originalReadLocalSourceDocument(scopeArg, sourceIdArg, clearanceArg);
-        turnToolEvents.push({ tool: 'local-search', outcome: doc ? 'evidence' : 'empty' });
+        turnToolEvents.push({ tool: 'read-local-source', outcome: doc ? 'evidence' : 'empty' });
         return doc;
       } catch (error) {
-        turnToolEvents.push({ tool: 'local-search', outcome: 'failed' });
+        turnToolEvents.push({ tool: 'read-local-source', outcome: 'failed' });
         throw error;
       }
     };
@@ -1181,6 +1220,7 @@ export async function runSuite(input: unknown, options: RunOptions) {
       const fixedNow = item.referenceTime ? Date.parse(item.referenceTime.iso) : undefined;
       let currentNow = fixedNow ?? (item.groupMessages?.length || item.turns.some(turn => (turn.delayMinutes ?? 0) > 0) ? Date.parse('2026-06-01T10:00:00+08:00') : undefined);
       let activeReply: ResolvedReplyContext | undefined;
+      let activeReplyFiles: IncomingFileRef[] = [];
       let activeReplyForwards: IncomingForwardRef[] = [];
       let activeImages: ResolvedImage[] = [];
       try {
@@ -1200,6 +1240,7 @@ export async function runSuite(input: unknown, options: RunOptions) {
               ...(msg.senderName ? { senderName: msg.senderName } : {}),
               text: msg.text,
               ...(msg.mediaSummary ? { mediaSummary: msg.mediaSummary } : {}),
+              ...(msg.file ? { file: msg.file } : {}),
               ...(msg.forward ? { forward: msg.forward } : {}),
               ...(msg.images?.length ? { images: msg.images } : {}),
             }, receivedAt);
@@ -1209,18 +1250,21 @@ export async function runSuite(input: unknown, options: RunOptions) {
         const identity: ModelIdentity = { publicInfo: actual.publicInfo ?? null, promptIdentity: actual.promptIdentity ?? null };
         localIdentities.push(identity);
         unitIdentities.set(unitKey, [...localIdentities]);
-        const hasMediaTurns = item.turns.some(t => t.reply || t.images?.length || t.forwards?.length)
+        const hasMediaTurns = item.turns.some(t => t.reply || t.images?.length || t.files?.length || t.forwards?.length)
           || Boolean(item.fixture?.forwards?.length)
+          || Boolean(item.fixture?.groupFiles?.length)
           || Boolean(item.fixture?.recentImages?.length)
-          || Boolean(item.groupMessages?.some(m => m.forward || m.images?.length));
+          || Boolean(item.groupMessages?.some(m => m.forward || m.images?.length || m.file));
         const recentImageMap = new Map((item.fixture?.recentImages ?? []).map(entry => [entry.file, entry] as const));
         const forwardFixtures = item.fixture?.forwards ?? [];
+        const groupFileFixtures = item.fixture?.groupFiles ?? [];
         const media: MediaPort | undefined = hasMediaTurns ? {
           async resolveReply() {
             const replyImgs = activeImages.filter(img => img.source === 'reply').map((_img, idx) => ({ file: `reply-${idx}` }));
             return {
               ...(activeReply ? { reply: activeReply } : {}),
               images: replyImgs,
+              ...(activeReplyFiles.length ? { files: activeReplyFiles } : {}),
               ...(activeReplyForwards.length ? { forwards: activeReplyForwards } : {}),
             };
           },
@@ -1257,6 +1301,23 @@ export async function runSuite(input: unknown, options: RunOptions) {
               input: { ref },
               output: { kind: result.ok ? 'evidence' : 'failed', ...(result.ok ? { nodeCount: result.nodeCount, textLength: result.text.length } : { code: result.code }) },
             });
+            return result;
+          },
+          async loadGroupFile(_group, ref): Promise<GroupFileLoadResult> {
+            const matched = groupFileFixtures.find(entry => entry.fileId === ref.fileId);
+            const result: GroupFileLoadResult = !matched
+              ? { ok: false, code: 'unavailable', message: '未找到对应的群文件记录。' }
+              : matched.errorCode
+                ? { ok: false, code: matched.errorCode, message: matched.errorMessage ?? '群文件读取失败。' }
+                : matched.base64 !== undefined
+                  ? { ok: true, bytes: new Uint8Array(Buffer.from(matched.base64, 'base64')), fileName: matched.name }
+                  : { ok: true, bytes: new Uint8Array(Buffer.from(matched.text ?? '', 'utf8')), fileName: matched.name };
+            tools.push({
+              kind: 'read-group-file',
+              input: { ref },
+              output: { kind: result.ok ? 'evidence' : 'failed', ...(result.ok ? { fileName: result.fileName, byteLength: result.bytes.byteLength } : { code: result.code }) },
+            });
+            turnToolEvents.push({ tool: 'read-group-file', outcome: result.ok ? 'evidence' : 'failed' });
             return result;
           },
         } : undefined;
@@ -1321,11 +1382,21 @@ export async function runSuite(input: unknown, options: RunOptions) {
         const turnBefore = { calls: calls.length, sends: sends.length, tools: tools.length, toolEvents: turnToolEvents.length };
         const messageId = index + 1;
         activeReply = turn.reply ? { messageId: turn.reply.messageId, senderAlias: turn.reply.senderAlias, text: turn.reply.text, imageCount: turn.reply.imageCount ?? 0 } : undefined;
+        activeReplyFiles = turn.reply?.file ? [turn.reply.file] : [];
         activeReplyForwards = turn.reply?.forward ? [turn.reply.forward] : [];
         activeImages = (turn.images ?? []).map(img => {
           const data = new Uint8Array(Buffer.from(img.base64, 'base64'));
           return { mediaType: img.mediaType, data, source: img.source ?? 'current', byteLength: data.byteLength };
         });
+        const fileSegments = (turn.files ?? []).map(file => ({
+          type: 'file',
+          data: {
+            file_id: file.fileId,
+            file_name: file.name,
+            ...(file.size !== undefined ? { file_size: file.size } : {}),
+            ...(file.busid !== undefined ? { busid: file.busid } : {}),
+          },
+        }));
         const forwardSegments = (turn.forwards ?? []).map(fw => fw.resid && !fw.forwardId
           ? { type: 'json', data: { data: JSON.stringify({ app: 'com.tencent.multimsg', ...(fw.summary ? { prompt: fw.summary } : {}), meta: { detail: { resid: fw.resid } } }) } }
           : { type: 'forward', data: { id: fw.forwardId ?? fw.messageId ?? 'fwd-1', ...(fw.summary ? { summary: fw.summary } : {}) } });
@@ -1334,6 +1405,7 @@ export async function runSuite(input: unknown, options: RunOptions) {
           { type: 'at', data: { qq: '42' } },
           { type: 'text', data: { text: turn.text } },
           ...activeImages.filter(img => img.source === 'current').map((_img, idx) => ({ type: 'image', data: { file: `eval-img-${idx}.png` } })),
+          ...fileSegments,
           ...forwardSegments,
         ];
         const event = { post_type: 'message', message_type: 'group', self_id: 42, group_id: Number(turn.group), user_id: Number(turn.senderId), message_id: messageId,

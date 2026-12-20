@@ -25,7 +25,7 @@ import {
 } from './turn-state.ts';
 import type { TurnState } from './turn-state.ts';
 
-export type AgentTerminalAction = Exclude<AgentAction, AgentToolAction | { kind: 'invalid' }>;
+export type AgentTerminalAction = Exclude<AgentAction, AgentToolAction | { kind: 'tool-batch' } | { kind: 'invalid' }>;
 
 function handleChatOrClarify(
   state: TurnState,
@@ -87,9 +87,9 @@ function handleChatOrClarify(
       return { done: true };
     }
     state.text = renderClarify(body, current.options);
-    state.turnTainted = clarifyTainted;
+    state.turnTainted = state.turnTainted || clarifyTainted;
   } else {
-    state.turnTainted = state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || loadedPrivateContext(state) || state.conversation.compaction?.taint === 'private';
+    state.turnTainted = state.turnTainted || state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || loadedPrivateContext(state) || state.conversation.compaction?.taint === 'private';
   }
   state.semantic = true;
   state.finished = true;
@@ -111,9 +111,15 @@ function handleAnswered(
   state.semantic = valid;
   if (valid) {
     state.usedEvidenceIds = [...action.evidenceIds];
-    state.turnTainted = state.publicWebForbidden
+    state.turnTainted = state.turnTainted
+      || state.publicWebForbidden
       || (state.resolvedConversation.selected && state.carriedPendingTaint)
+      || state.conversation.compaction?.taint === 'private'
+      || state.recalled.length > 0
+      || state.recalledTopics.some(topic => topic.taint === 'private')
       || state.recentGroupContext.length > 0
+      || state.groupFileTexts.length > 0
+      || state.forwardTexts.length > 0
       || state.usedEvidenceIds.some(id => {
         const found = state.evidence.find(item => item.id === id);
         return found ? isPrivateEvidence(found) : false;
@@ -176,7 +182,7 @@ function handleUnknownOrNeedMore(
           : unknownNotice(state.effectiveText, state.toolsUsed.includes('local-search'));
   }
   state.semantic = !state.publicSearchFailed && !state.historySearchFailed && !state.publicSearchDenied;
-  state.turnTainted = state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || loadedPrivateContext(state) || state.conversation.compaction?.taint === 'private';
+  state.turnTainted = state.turnTainted || state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || loadedPrivateContext(state) || state.conversation.compaction?.taint === 'private';
   state.terminalOutcome = state.semantic ? 'unknown' : 'failed';
   outcome({
     semantic: state.semantic ? 'unknown' : 'failed',
@@ -220,13 +226,14 @@ function handleContextual(
     state.text = formatReplyText(action.text, action.format);
     state.semantic = true;
     const compactionTainted = state.conversation.compaction?.taint === 'private';
-    state.turnTainted = action.basis === 'preferences'
-      ? true
-      : action.basis === 'self'
-        ? state.sourceListFetched || state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || loadedPrivateContext(state) || compactionTainted
-        : action.basis === 'conversation'
-          ? state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || discussedReply?.taint === 'private' || compactionTainted
-          : state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || loadedPrivateContext(state) || compactionTainted;
+    state.turnTainted = state.turnTainted
+      || (action.basis === 'preferences'
+        ? true
+        : action.basis === 'self'
+          ? state.sourceListFetched || state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || loadedPrivateContext(state) || compactionTainted
+          : action.basis === 'conversation'
+            ? state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || discussedReply?.taint === 'private' || compactionTainted
+            : state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || loadedPrivateContext(state) || compactionTainted);
     state.terminalOutcome = 'chat';
     outcome({ semantic: 'chat', delivery: 'not-attempted', reason: 'complete' });
   }
@@ -322,7 +329,7 @@ export async function runSinglePassTurn(state: TurnState, model: AnswerModel): P
     state.semantic = hasValidAnswerEvidence(answer.text, answer.evidenceIds, state.evidence);
     if (state.semantic) {
       state.usedEvidenceIds = [...answer.evidenceIds];
-      state.turnTainted = state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || state.usedEvidenceIds.some(id => state.evidence.find(item => item.id === id)?.kind === 'local');
+      state.turnTainted = state.turnTainted || state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || state.usedEvidenceIds.some(id => state.evidence.find(item => item.id === id)?.kind === 'local');
     }
     state.terminalOutcome = state.semantic ? 'answered' : 'failed';
     outcome({ semantic: state.semantic ? 'answered' : 'failed', delivery: 'not-attempted', reason: state.semantic ? 'complete' : 'citation' });
@@ -331,7 +338,7 @@ export async function runSinglePassTurn(state: TurnState, model: AnswerModel): P
   if (state.publicWebForbidden) { state.terminalOutcome = 'failed'; outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'public-policy' }); state.text = '按照你的要求未联网，现有知识不足以回答。'; state.semantic = false; return; }
   state.terminalOutcome = 'unknown';
   outcome({ semantic: 'unknown', delivery: 'not-attempted', reason: state.supplement ? 'complete' : 'missing-service' });
-  if (!state.supplement) { state.text = `${unknownNotice(state.effectiveText)}联网补充尚未配置。`; state.semantic = true; state.turnTainted = state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || state.evidence.some(isPrivateEvidence); return; }
+  if (!state.supplement) { state.text = `${unknownNotice(state.effectiveText)}联网补充尚未配置。`; state.semantic = true; state.turnTainted = state.turnTainted || state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || loadedPrivateContext(state); return; }
   const supStarted = performance.now();
   state.trace('supplement', 'started', supStarted);
   const supplement = state.supplement;
@@ -350,7 +357,7 @@ export async function runSinglePassTurn(state: TurnState, model: AnswerModel): P
   if (result.kind === 'failed') { state.failureReason = 'supplement-error'; state.failureNotice = detail ? failureReply(detail) : '公开检索服务暂时不可用，请稍后重试。'; throw new Error('Web supplement returned a failure'); }
   const insufficientNotice = pageFailures ? '公开搜索找到了结果，但有原网页未能读取。现有证据不足以回答。' : unknownNotice(state.effectiveText);
   if (result.kind === 'denied') { state.terminalOutcome = 'failed'; outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'public-policy' }); state.text = '现有知识不足，而且无法形成符合数据边界的联网查询。暂时不知道。'; state.semantic = false; }
-  else if (result.kind === 'empty') { state.text = insufficientNotice; state.semantic = true; state.terminalOutcome = 'unknown'; state.turnTainted = state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || state.evidence.some(isPrivateEvidence); }
+  else if (result.kind === 'empty') { state.text = insufficientNotice; state.semantic = true; state.terminalOutcome = 'unknown'; state.turnTainted = state.turnTainted || state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || loadedPrivateContext(state); }
   else {
     state.evidence = mergeEvidence(state.evidence, result.evidence);
     answer = await askSinglePassModel(state, model);
@@ -358,11 +365,11 @@ export async function runSinglePassTurn(state: TurnState, model: AnswerModel): P
     state.semantic = answer.kind !== 'answered' || hasValidAnswerEvidence(answer.text, answer.evidenceIds, state.evidence);
     if (answer.kind === 'answered' && state.semantic) {
       state.usedEvidenceIds = [...answer.evidenceIds];
-      state.turnTainted = state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || state.usedEvidenceIds.some(id => {
+      state.turnTainted = state.turnTainted || state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || state.usedEvidenceIds.some(id => {
         const found = state.evidence.find(item => item.id === id);
         return found ? isPrivateEvidence(found) : false;
       });
-    } else if (state.semantic) state.turnTainted = state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || state.evidence.some(isPrivateEvidence);
+    } else if (state.semantic) state.turnTainted = state.turnTainted || state.publicWebForbidden || (state.resolvedConversation.selected && state.carriedPendingTaint) || loadedPrivateContext(state);
     state.terminalOutcome = answer.kind === 'answered' ? state.semantic ? 'answered' : 'failed' : 'unknown';
     outcome({ semantic: answer.kind === 'answered' ? state.semantic ? 'answered' : 'failed' : 'unknown', delivery: 'not-attempted', reason: state.semantic ? 'complete' : 'citation' });
   }

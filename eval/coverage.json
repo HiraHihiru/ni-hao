@@ -25,7 +25,8 @@
         "cand-rag-05-large-corpus-24-docs",
         "cand-rag-06-synonym-paraphrase-gap",
         "cand-rag-07-three-doc-multihop",
-        "cand-fmt-01-raw-markdown-verbatim"
+        "cand-fmt-01-raw-markdown-verbatim",
+        "cand-local-08-read-local-source-long-doc"
       ],
       "holdoutV1": [
         "cand-local-02",
@@ -298,7 +299,8 @@
         "mt-ctx-09-recent-local-title-no-public-leak",
         "mt-ctx-10-new-topic-clears-taint-and-recalls-archive",
         "mt-ctx-11-idle-2h-archive-and-hybrid-recall",
-        "mt-ctx-12-recalled-turn-remains-searchable"
+        "mt-ctx-12-recalled-turn-remains-searchable",
+        "cand-hist-01-history-search-and-read-recall"
       ],
       "holdoutV1": [],
       "finalTestV1": [],
@@ -328,6 +330,32 @@
         "cand-img-01-recent-group-image-on-demand",
         "cand-img-02-irrelevant-recent-image-not-read",
         "cand-img-03-recent-image-expired-fallback"
+      ],
+      "holdoutV1": [],
+      "finalTestV1": [],
+      "realRegressionV1": [],
+      "scenario": [],
+      "status": "synthetic-quality-cases"
+    },
+    {
+      "id": "group-files",
+      "static": [],
+      "devV1": [
+        "cand-file-01-read-group-file-reply-summary",
+        "cand-file-02-group-file-injection-and-taint",
+        "cand-file-03-group-file-load-failed-honest"
+      ],
+      "holdoutV1": [],
+      "finalTestV1": [],
+      "realRegressionV1": [],
+      "scenario": [],
+      "status": "synthetic-quality-cases"
+    },
+    {
+      "id": "recent-group-context",
+      "static": [],
+      "devV1": [
+        "cand-ctx-01-recent-group-context-reference"
       ],
       "holdoutV1": [],
       "finalTestV1": [],

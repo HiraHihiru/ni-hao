@@ -40,22 +40,22 @@ async function executeKbImport(config: QqbotMcpConfig, deps: QqbotMcpDeps, input
   const targetGroup = resolveMcpGroup(config, input.group);
   if (input.format === 'urls') {
     if (!input.urls?.length) throw new Error('urls is required when format is urls');
-    return withWritableKnowledgeStore(config.database, store => importLinkUrls(store, targetGroup, input.urls!, deps.fetcher));
+    return withWritableKnowledgeStore(config.database, store => importLinkUrls(store, targetGroup, input.urls!, deps.fetcher), deps.readonlyPool);
   }
   if (input.format === 'markdown') {
     if (!input.key || !input.title || !input.markdown) throw new Error('key, title, and markdown are required when format is markdown');
     return withWritableKnowledgeStore(config.database, store =>
-      importMarkdownContent(store, targetGroup, { key: input.key!, title: input.title!, markdown: input.markdown!, visibility: input.visibility, origin: input.origin }));
+      importMarkdownContent(store, targetGroup, { key: input.key!, title: input.title!, markdown: input.markdown!, visibility: input.visibility, origin: input.origin }), deps.readonlyPool);
   }
   if (input.format === 'qa') {
     if (!input.key || !input.title || !input.records?.length) throw new Error('key, title, and records are required when format is qa');
     return withWritableKnowledgeStore(config.database, store =>
-      importQaRecords(store, targetGroup, { key: input.key!, title: input.title!, records: input.records, visibility: input.visibility }));
+      importQaRecords(store, targetGroup, { key: input.key!, title: input.title!, records: input.records, visibility: input.visibility }), deps.readonlyPool);
   }
   if (!input.pages?.length) throw new Error('pages is required when format is notion_pages');
   const fetchedAt = input.fetchedAt ?? new Date((deps.now ?? Date.now)()).toISOString();
   return withWritableKnowledgeStore(config.database, store =>
-    importNotionSnapshotObject(store, targetGroup, { version: 1, fetchedAt, pages: input.pages }, { visibility: input.visibility }));
+    importNotionSnapshotObject(store, targetGroup, { version: 1, fetchedAt, pages: input.pages }, { visibility: input.visibility }), deps.readonlyPool);
 }
 
 export function registerKnowledgeTools(server: McpServer, config: QqbotMcpConfig, deps: QqbotMcpDeps): void {
@@ -89,7 +89,7 @@ export function registerKnowledgeTools(server: McpServer, config: QqbotMcpConfig
         ...(hit.origin ? { origin: hit.origin } : {}),
       })),
     };
-  })));
+  }, deps.readonlyPool)));
 
   server.registerTool('kb_list_sources', {
     title: 'List Group Knowledge Sources',
@@ -110,7 +110,7 @@ export function registerKnowledgeTools(server: McpServer, config: QqbotMcpConfig
       group: targetGroup,
       ...store.listSources(targetGroup, filters),
     };
-  })));
+  }, deps.readonlyPool)));
 
   server.registerTool('kb_get_source', {
     title: 'Read Knowledge Source Content',
@@ -127,7 +127,7 @@ export function registerKnowledgeTools(server: McpServer, config: QqbotMcpConfig
     const source = store.readSource(targetGroup, input.sourceId, { offset: input.offset, maxChars: input.maxChars });
     if (!source) throw new Error(`Source not found: ${input.sourceId}`);
     return { group: targetGroup, ...source };
-  })));
+  }, deps.readonlyPool)));
 
   if (config.readonly) return;
 
@@ -153,5 +153,5 @@ export function registerKnowledgeTools(server: McpServer, config: QqbotMcpConfig
     const result = store.updateSourceStatus(targetGroup, input.sourceId, input.status, input.visibility);
     if (!result.updated) throw new Error(`Source not found: ${input.sourceId}`);
     return { group: targetGroup, sourceId: input.sourceId, ...result };
-  })));
+  }, deps.readonlyPool)));
 }

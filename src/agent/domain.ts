@@ -130,6 +130,7 @@ export type AgentToolAction =
 export type AgentAction =
   | AgentTerminal
   | AgentToolAction
+  | { kind: 'tool-batch'; actions: AgentToolAction[] }
   | { kind: 'manage-preference'; operation: 'remember'; text: string }
   | { kind: 'manage-preference'; operation: 'update'; id: string; text: string }
   | { kind: 'manage-preference'; operation: 'forget'; target: string }
@@ -137,6 +138,7 @@ export type AgentAction =
 export interface PublicModelInfo { provider: string; configuredModel: string }
 export interface ConversationReply { id: string; text: string; taint?: 'private' }
 export interface AgentFeedback { code: 'invalid-action' | 'invalid-citation' | 'acquisition-required' | 'tool-result'; message: string }
+export type ToolCallResult = Readonly<{ feedback: AgentFeedback; result?: AgentContext['lastToolResult'] }>;
 export interface AgentToolPolicy { publicWeb: 'allowed' | 'forbidden' }
 export interface AgentContext {
   toolPolicy: AgentToolPolicy;
@@ -156,6 +158,7 @@ export interface AgentContext {
   timeZone?: string;
   prompt?: import('./prompt-context.ts').PromptRequest;
   feedback?: AgentFeedback;
+  toolResults?: readonly ToolCallResult[];
   replies?: readonly ConversationReply[];
   recentGroupActivity?: import('../memory/group-messages.ts').RecentGroupActivity;
   replyContext?: ResolvedReplyContext;

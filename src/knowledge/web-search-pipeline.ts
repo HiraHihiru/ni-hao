@@ -37,6 +37,31 @@ export type WebSupplementPagesResult =
   | Readonly<{ status: "no-evidence"; pageFailures?: readonly PageReadFailure[] }>
   | Readonly<{ status: "temporary-failure"; phase: "page"; reason: PublicWebErrorCode; httpStatus?: number; pageFailures?: readonly PageReadFailure[] }>;
 
+function recordExtractedPage(
+  index: number,
+  candidate: AttemptedCandidate,
+  extracted: PageData,
+  slots: Array<SearchPage | undefined>,
+  failures: Map<number, PageReadFailure>,
+): void {
+  slots[index] = {
+    ...extracted,
+    ...(extracted.url !== candidate.url ? { requestedUrl: candidate.url } : {}),
+  };
+  failures.delete(index);
+}
+
+function indexBatchExtractResults(batchResult: ReadonlyMap<string, PageData>): Map<string, PageData> {
+  const byNormalizedUrl = new Map<string, PageData>();
+  for (const [key, page] of batchResult.entries()) {
+    const normKey = normalizePublicHttpsUrl(key);
+    if (normKey && !byNormalizedUrl.has(normKey)) byNormalizedUrl.set(normKey, page);
+    const normPageUrl = normalizePublicHttpsUrl(page.url);
+    if (normPageUrl && !byNormalizedUrl.has(normPageUrl)) byNormalizedUrl.set(normPageUrl, page);
+  }
+  return byNormalizedUrl;
+}
+
 async function applyExtractFallback(
   extractUrls: ExtractUrls | undefined,
   attempted: readonly AttemptedCandidate[],
@@ -53,22 +78,49 @@ async function applyExtractFallback(
   }
   if (eligibleIndices.length === 0) return;
   const extractDeadline = Math.min(deadline, Date.now() + 12_000);
+  let remainingIndices: number[] = eligibleIndices;
+  if (eligibleIndices.length > 1) {
+    const batchDeadline = Date.now() + Math.min(6_000, Math.max(500, Math.floor((extractDeadline - Date.now()) * 0.5)));
+    let batchResult: Map<string, PageData> | undefined;
+    try {
+      batchResult = await extractUrls(
+        eligibleIndices.map(index => attempted[index]!.url),
+        batchDeadline,
+        signal,
+      );
+    } catch {
+      batchResult = undefined;
+    }
+    if (batchResult && batchResult.size > 0) {
+      const byNormalizedUrl = indexBatchExtractResults(batchResult);
+      remainingIndices = [];
+      for (const index of eligibleIndices) {
+        const candidate = attempted[index]!;
+        const normalized = normalizePublicHttpsUrl(candidate.url);
+        const extracted =
+          (normalized ? (batchResult.get(normalized) ?? byNormalizedUrl.get(normalized)) : undefined) ??
+          batchResult.get(candidate.url);
+        if (extracted) {
+          recordExtractedPage(index, candidate, extracted, slots, failures);
+        } else {
+          remainingIndices.push(index);
+        }
+      }
+    }
+  }
+  if (remainingIndices.length === 0 || signal?.aborted || extractDeadline - Date.now() <= 300) return;
   const settled = await Promise.allSettled(
-    eligibleIndices.map(index => extractUrls([attempted[index]!.url], extractDeadline, signal)),
+    remainingIndices.map(index => extractUrls([attempted[index]!.url], extractDeadline, signal)),
   );
   for (const [pos, result] of settled.entries()) {
     if (result.status !== "fulfilled" || result.value.size === 0) continue;
-    const index = eligibleIndices[pos]!;
+    const index = remainingIndices[pos]!;
     const candidate = attempted[index]!;
     const normalized = normalizePublicHttpsUrl(candidate.url);
     if (!normalized) continue;
     const extracted = result.value.get(normalized) ?? result.value.values().next().value;
     if (!extracted) continue;
-    slots[index] = {
-      ...extracted,
-      ...(extracted.url !== candidate.url ? { requestedUrl: candidate.url } : {}),
-    };
-    failures.delete(index);
+    recordExtractedPage(index, candidate, extracted, slots, failures);
   }
 }
 

@@ -116,6 +116,7 @@ export function ensureGroupMessagesSchema(db: DatabaseSync): void {
       PRIMARY KEY(scope, message_id)
     );
     CREATE INDEX IF NOT EXISTS group_messages_scope_time ON group_messages(scope, received_at DESC);
+    CREATE INDEX IF NOT EXISTS group_messages_received_at ON group_messages(received_at DESC);
   `);
   const cols = new Set(db.prepare('PRAGMA table_info(group_messages)').all().map(row => String(row.name)));
   if (!cols.has('sender_name')) db.exec('ALTER TABLE group_messages ADD COLUMN sender_name TEXT');

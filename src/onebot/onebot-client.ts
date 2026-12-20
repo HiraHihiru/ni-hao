@@ -10,6 +10,11 @@ import {
   splitQqReplyText,
   waitAbortableDelay,
 } from './reply-split.ts';
+import {
+  computeReconnectDelayMs,
+  openOneBotSocket,
+  resolveOneBotConnectionConfig,
+} from './onebot-connection.ts';
 
 export interface OneBotClientConfig {
   url: string;
@@ -20,6 +25,10 @@ export interface OneBotClientConfig {
   now?: () => number;
   actionTimeoutMs?: number;
   reconnectMs?: number;
+  maxReconnectMs?: number;
+  reconnectJitterRatio?: number;
+  heartbeatIntervalMs?: number;
+  heartbeatTimeoutMs?: number;
   maxQueuedEvents?: number;
   maxEventAgeMs?: number;
   maxConcurrentLanes?: number;
@@ -53,7 +62,10 @@ function messageId(value: unknown): string | null {
 function eventLaneKey(raw: unknown): string {
   if (isRecord(raw)) {
     const groupId = messageId(raw.group_id);
-    if (groupId) return `group:${groupId}`;
+    if (groupId) {
+      const userId = messageId(raw.user_id);
+      return userId ? `group:${groupId}:user:${userId}` : `group:${groupId}`;
+    }
   }
   return 'global';
 }
@@ -67,6 +79,10 @@ export class OneBotClient implements Transport {
   private readonly now: () => number;
   private readonly actionTimeoutMs: number;
   private readonly reconnectMs: number;
+  private readonly maxReconnectMs: number;
+  private readonly reconnectJitterRatio: number;
+  private readonly heartbeatIntervalMs: number;
+  private readonly heartbeatTimeoutMs: number;
   private readonly maxQueuedEvents: number;
   private readonly maxEventAgeMs: number;
   private readonly maxConcurrentLanes: number;
@@ -78,6 +94,7 @@ export class OneBotClient implements Transport {
   private socket: WebSocket | null = null;
   private attempt: Promise<void> | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
+  private reconnectAttempt = 0;
   private laneQueues = new Map<string, Promise<void>>();
   private activeLanes = 0;
   private laneWaiters: Array<() => void> = [];
@@ -89,22 +106,22 @@ export class OneBotClient implements Transport {
 
   constructor(config: OneBotClientConfig) {
     if (!config.token.trim()) throw new Error('OneBot authentication token is required');
-    if (config.actionTimeoutMs !== undefined && (!Number.isFinite(config.actionTimeoutMs) || config.actionTimeoutMs <= 0 || config.actionTimeoutMs > 30000)) throw new Error('actionTimeoutMs must be between 1 and 30000');
-    if (config.reconnectMs !== undefined && (!Number.isFinite(config.reconnectMs) || config.reconnectMs <= 0 || config.reconnectMs > 60000)) throw new Error('reconnectMs must be between 1 and 60000');
-    if (config.maxQueuedEvents !== undefined && (!Number.isInteger(config.maxQueuedEvents) || config.maxQueuedEvents < 1 || config.maxQueuedEvents > 1000)) throw new Error('maxQueuedEvents must be an integer between 1 and 1000');
-    if (config.maxEventAgeMs !== undefined && (!Number.isFinite(config.maxEventAgeMs) || config.maxEventAgeMs < 1000 || config.maxEventAgeMs > 300000)) throw new Error('maxEventAgeMs must be between 1000 and 300000');
-    if (config.maxConcurrentLanes !== undefined && (!Number.isInteger(config.maxConcurrentLanes) || config.maxConcurrentLanes < 1 || config.maxConcurrentLanes > 32)) throw new Error('maxConcurrentLanes must be an integer between 1 and 32');
+    const resolved = resolveOneBotConnectionConfig(config);
     this.url = checkedOneBotUrl(config.url);
     this.token = config.token;
     this.selfId = config.selfId?.trim() || undefined;
     this.onEvent = config.onEvent;
     this.onStatus = config.onStatus;
     this.now = config.now ?? Date.now;
-    this.actionTimeoutMs = config.actionTimeoutMs ?? 10_000;
-    this.reconnectMs = config.reconnectMs ?? 1_000;
-    this.maxQueuedEvents = config.maxQueuedEvents ?? 64;
-    this.maxEventAgeMs = config.maxEventAgeMs ?? 30_000;
-    this.maxConcurrentLanes = config.maxConcurrentLanes ?? 4;
+    this.actionTimeoutMs = resolved.actionTimeoutMs;
+    this.reconnectMs = resolved.reconnectMs;
+    this.maxReconnectMs = resolved.maxReconnectMs;
+    this.reconnectJitterRatio = resolved.reconnectJitterRatio;
+    this.heartbeatIntervalMs = resolved.heartbeatIntervalMs;
+    this.heartbeatTimeoutMs = resolved.heartbeatTimeoutMs;
+    this.maxQueuedEvents = resolved.maxQueuedEvents;
+    this.maxEventAgeMs = resolved.maxEventAgeMs;
+    this.maxConcurrentLanes = resolved.maxConcurrentLanes;
     this.unavailableRetryDelaysMs = config.unavailableRetryDelaysMs ?? [1500, 4500];
     this.maxReplyChars = config.maxReplyChars ?? DEFAULT_MAX_QQ_REPLY_CHARS;
     this.chunkDelayMs = config.chunkDelayMs ?? 400;
@@ -258,61 +275,33 @@ export class OneBotClient implements Transport {
   }
 
   private openSocket(reconnecting: boolean): Promise<void> {
-    this.report(reconnecting ? 'reconnecting' : 'connecting');
-    return new Promise<void>((resolve, reject) => {
-      const handshakeTimeout = Math.max(1000, Math.min(this.actionTimeoutMs, 10000));
-      const socket = new WebSocket(this.url, {
-        headers: { Authorization: `Bearer ${this.token}` },
-        maxPayload: 512 * 1024,
-        handshakeTimeout,
-      });
-      this.socket = socket;
-      let opened = false;
-      let settled = false;
-      const handshakeTimer = setTimeout(() => {
-        if (opened) return;
-        if (!settled) {
-          settled = true;
-          reject(new Error('OneBot connection timed out'));
-        }
-        socket.terminate();
-      }, handshakeTimeout);
-      const rejectHandshake = (): void => {
-        if (opened || settled) return;
-        settled = true;
-        clearTimeout(handshakeTimer);
-        reject(new Error('OneBot connection failed'));
-      };
-      socket.on('open', () => {
-        if (this.closed) {
-          socket.close();
-          rejectHandshake();
-          return;
-        }
-        opened = true;
+    return openOneBotSocket(reconnecting, {
+      url: this.url,
+      token: this.token,
+      actionTimeoutMs: this.actionTimeoutMs,
+      heartbeatIntervalMs: this.heartbeatIntervalMs,
+      heartbeatTimeoutMs: this.heartbeatTimeoutMs,
+      now: () => Date.now(),
+      isClosed: () => this.closed,
+      onStatus: status => this.report(status),
+      onSocketCreated: socket => {
+        this.socket = socket;
+      },
+      onOpen: () => {
         this.openedOnce = true;
-        clearTimeout(handshakeTimer);
-        this.report('connected');
-        if (!settled) {
-          settled = true;
-          resolve();
-        }
-      });
-      socket.on('message', data => this.receive(data));
-      socket.on('error', () => {
-        this.report('connection-error');
-        rejectHandshake();
-      });
-      socket.on('close', () => {
-        clearTimeout(handshakeTimer);
+        this.reconnectAttempt = 0;
+      },
+      onMessage: data => this.receive(data),
+      onClose: (socket, opened) => {
         if (this.socket === socket) this.socket = null;
-        if (!opened) rejectHandshake();
         if (opened) {
-          for (const [echo, action] of this.pending) if (action.socket === socket) this.finish(echo, { ok: false, reason: 'disconnected' });
+          for (const [echo, action] of this.pending) {
+            if (action.socket === socket) this.finish(echo, { ok: false, reason: 'disconnected' });
+          }
           if (!this.closed) this.report('disconnected');
         }
         if (!this.closed && this.openedOnce) this.scheduleReconnect();
-      });
+      },
     });
   }
 
@@ -378,6 +367,13 @@ export class OneBotClient implements Transport {
 
   private scheduleReconnect(): void {
     if (this.closed || this.reconnectTimer) return;
+    const delayMs = computeReconnectDelayMs({
+      reconnectMs: this.reconnectMs,
+      maxReconnectMs: this.maxReconnectMs,
+      attempt: this.reconnectAttempt,
+      jitterRatio: this.reconnectJitterRatio,
+    });
+    this.reconnectAttempt++;
     this.report('reconnect-wait');
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
@@ -385,7 +381,7 @@ export class OneBotClient implements Transport {
       void this.connect().catch(() => {
         if (!this.closed) this.scheduleReconnect();
       });
-    }, this.reconnectMs);
+    }, delayMs);
   }
 
   private report(status: string): void {

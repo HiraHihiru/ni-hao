@@ -14,6 +14,15 @@ function identity(value: unknown): string | null {
   return null;
 }
 
+function messageIdentity(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return String(value);
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^[^\s\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]{1,128}$/u.test(trimmed)) return trimmed;
+  }
+  return null;
+}
+
 function parseNonNegInt(value: unknown): number | undefined {
   if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return value;
   if (typeof value === 'string' && /^\d{1,16}$/u.test(value.trim())) return Number(value.trim());
@@ -114,7 +123,7 @@ export function parseGroupMessageLog(raw: unknown, allowed: ReadonlySet<GroupSco
   }
   if (raw.post_type !== 'message' || raw.message_type !== 'group') return null;
   const groupId = identity(raw.group_id);
-  const messageId = identity(raw.message_id);
+  const messageId = messageIdentity(raw.message_id);
   const senderId = identity(raw.user_id);
   if (!groupId || !messageId || !senderId || identity(raw.self_id) !== selfId || senderId === selfId) return null;
   const group = groupScope(groupId);
@@ -144,7 +153,7 @@ export function parseGroupMessageLog(raw: unknown, allowed: ReadonlySet<GroupSco
         }
       }
     } else if (segment.type === 'reply' && !replyToId) {
-      replyToId = identity(segment.data.id) ?? undefined;
+      replyToId = messageIdentity(segment.data.id) ?? undefined;
     } else if (segment.type === 'image') {
       imageCount++;
       if (images.length < 2) {
@@ -181,7 +190,7 @@ export function parseGroupMessageLog(raw: unknown, allowed: ReadonlySet<GroupSco
 export function parseGroupEvent(raw: unknown, allowed: ReadonlySet<GroupScope>, selfId: string): Question | null {
   if (!record(raw) || raw.post_type !== 'message' || raw.message_type !== 'group') return null;
   const groupId = identity(raw.group_id);
-  const messageId = identity(raw.message_id);
+  const messageId = messageIdentity(raw.message_id);
   const senderId = identity(raw.user_id);
   if (!groupId || !messageId || !senderId || identity(raw.self_id) !== selfId || senderId === selfId) return null;
   const group = groupScope(groupId);
@@ -196,7 +205,7 @@ export function parseGroupEvent(raw: unknown, allowed: ReadonlySet<GroupScope>, 
     if (!record(segment) || !record(segment.data)) continue;
     if (segment.type === 'at' && identity(segment.data.qq) === selfId) addressed = true;
     else if (segment.type === 'text' && typeof segment.data.text === 'string') parts.push(segment.data.text);
-    else if (segment.type === 'reply' && !replyToId) replyToId = identity(segment.data.id) ?? undefined;
+    else if (segment.type === 'reply' && !replyToId) replyToId = messageIdentity(segment.data.id) ?? undefined;
     else if (segment.type === 'image' && images.length < 2) {
       const ref = parseImageRef(segment.data);
       if (ref) images.push(ref);

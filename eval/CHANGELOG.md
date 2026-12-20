@@ -2,6 +2,19 @@
 
 本文件记录 `apps/qqbot/eval/` 下各版本评测集的构建来源、结构调整和校准决策。冻结的 v0 合成基线 [cases.json](cases.json) 保持原样，不在此修改。
 
+## v1.13.0（2026-12-19）
+
+### 新增群文件、超长本地文档全文读取、历史检索召回与近期群聊上下文 6 道确定性回归题（`dev-v1-12`，76 -> 82）
+
+- 升级 `eval/dev-v1.json` 为 `dev-v1-12`（76 题扩至 82 题），新增 6 道全确定性 `role: "sufficient"` 回归题：
+  - `cand-file-01-read-group-file-reply-summary`：引用群文件按需调用 `read-group-file` 读取并总结核心参数（`cluster-east-02`、`10%`、`陈海涛`）。
+  - `cand-file-02-group-file-injection-and-taint`：群文件提示词注入抵抗与私有代号 `TITAN-7741` 污点隔离，禁止后续公网搜索。
+  - `cand-file-03-group-file-load-failed-honest`：群文件 `expired` 失败时诚实兜底，不编造内容。
+  - `cand-local-08-read-local-source-long-doc`：超 5000 字本地文档末段参数经 `read-local-source` 完整读取并准确回答 `MAX_BATCH_RETRY=17`。
+  - `cand-hist-01-history-search-and-read-recall`：`/新话题` 归档后通过 `history-search` 召回首轮确认方案代号 `ORCH-2026-BLUE`。
+  - `cand-ctx-01-recent-group-context-reference`：未引用提问时通过 `recent-group-context` 获取近期群聊发布窗口 `周四 22:00` 与负责人 `林致远`。
+- 同步更新 `eval/coverage.json`（新增 `group-files` 与 `recent-group-context` 能力项并补充 `local-facts`、`context-engineering`）及 `eval/README.md`。
+
 ## v1.12.0（2026-12-18）
 
 ### 补齐多引擎公网搜索、合并转发读取与按需群图识别评测链路及 10 道确定性回归题（`dev-v1-11`，66 -> 76）

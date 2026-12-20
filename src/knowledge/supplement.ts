@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { PageData } from './html-extract.ts';
+import { NegativeUrlCache, type CachedNegativeResult, type NegativeFailureCode } from './http-transport.ts';
 import { selectPublicExcerpt, type SearchDiagnosticMeta, type SupplementResult as PublicSupplementResult } from './public-web.ts';
 import { SEARCH_EXCERPT_LOCATOR } from '../agent/domain.ts';
 import type { Supplement, SupplementResult } from '../agent/domain.ts';
@@ -22,9 +23,11 @@ export type PublicSearchRunner = Readonly<{
 export class PublicSupplement implements Supplement {
   private search: PublicSearchRunner;
   private fetchedPages = new Map<string, PageData>();
+  private negativeCache = new NegativeUrlCache();
   constructor(search: PublicSearchRunner) { this.search = search; }
 
   #putFetchedPage(key: string, page: PageData): void {
+    this.negativeCache.delete(key);
     if (this.fetchedPages.size >= 10 && !this.fetchedPages.has(key)) {
       const oldest = this.fetchedPages.keys().next().value;
       if (oldest !== undefined) this.fetchedPages.delete(oldest);
@@ -34,6 +37,14 @@ export class PublicSupplement implements Supplement {
 
   cachedPage(url: string): PageData | undefined {
     return this.fetchedPages.get(normalizeWebUrl(url));
+  }
+
+  cachedFailure(url: string): CachedNegativeResult | undefined {
+    return this.negativeCache.get(normalizeWebUrl(url));
+  }
+
+  seedFailure(url: string, code: NegativeFailureCode, httpStatus?: number): void {
+    this.negativeCache.set(normalizeWebUrl(url), code, httpStatus === undefined ? undefined : { httpStatus });
   }
 
   async extractPage(url: string, signal?: AbortSignal): Promise<PageData | undefined> {

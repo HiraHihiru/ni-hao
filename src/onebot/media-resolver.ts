@@ -196,66 +196,81 @@ export class OneBotMediaResolver implements MediaPort {
     refs: readonly (IncomingImageRef & { source: ImageSource })[],
     signal?: AbortSignal,
   ): Promise<{ images: readonly ResolvedImage[]; warnings: readonly string[] }> {
+    const deadline = Date.now() + this.timeoutMs;
+    const outcomes = await Promise.all(
+      refs.slice(0, MAX_TURN_IMAGES).map(ref => this.resolveSingleImage(ref, deadline, signal)),
+    );
     const images: ResolvedImage[] = [];
     const warnings: string[] = [];
-    const deadline = Date.now() + this.timeoutMs;
-    for (const ref of refs.slice(0, MAX_TURN_IMAGES)) {
-      if (signal?.aborted || Date.now() >= deadline) break;
-      let candidateUrl = ref.url;
-      let resolved: { data: Uint8Array; mediaType: ImageMediaType } | undefined;
-      let failureReason: ImageFailureReason | undefined;
-      if (ref.file) {
-        try {
-          const info = await this.client.getImage(ref.file);
-          if (info.ok && isRecord(info.data)) {
-            if (typeof info.data.file === 'string') {
-              const localAttempt = readSafeLocalImage(info.data.file);
-              if (localAttempt?.ok) resolved = localAttempt;
-              else if (localAttempt) failureReason = localAttempt.reason;
-            }
-            if (!resolved && typeof info.data.base64 === 'string') {
-              const b64Attempt = decodeSafeBase64Image(info.data.base64);
-              if (b64Attempt?.ok) resolved = b64Attempt;
-              else if (b64Attempt && !failureReason) failureReason = b64Attempt.reason;
-            }
-            if (!resolved && typeof info.data.url === 'string' && info.data.url.trim()) {
-              candidateUrl = info.data.url.trim();
-            }
+    for (const outcome of outcomes) {
+      if (outcome.image) images.push(outcome.image);
+      if (outcome.warning) warnings.push(outcome.warning);
+    }
+    return { images, warnings };
+  }
+
+  private async resolveSingleImage(
+    ref: IncomingImageRef & { source: ImageSource },
+    deadline: number,
+    signal?: AbortSignal,
+  ): Promise<{ image?: ResolvedImage; warning?: string }> {
+    if (signal?.aborted || Date.now() >= deadline) return {};
+    let candidateUrl = ref.url;
+    let resolved: { data: Uint8Array; mediaType: ImageMediaType } | undefined;
+    let failureReason: ImageFailureReason | undefined;
+    if (ref.file) {
+      try {
+        const info = await this.client.getImage(ref.file);
+        if (info.ok && isRecord(info.data)) {
+          if (typeof info.data.file === 'string') {
+            const localAttempt = readSafeLocalImage(info.data.file);
+            if (localAttempt?.ok) resolved = localAttempt;
+            else if (localAttempt) failureReason = localAttempt.reason;
           }
-        } catch {
-          // Fall back to candidate URL below
-        }
-      }
-      if (!resolved && !failureReason && candidateUrl) {
-        try {
-          const downloaded = await this.fetcher.fetchBinaryByDeadline(
-            candidateUrl,
-            deadline,
-            { maxBytes: MAX_IMAGE_BYTES, allowedHosts: TENCENT_IMAGE_HOSTS },
-            signal,
-          );
-          if (downloaded.bytes.byteLength > 0 && downloaded.bytes.byteLength <= MAX_IMAGE_BYTES) {
-            const mediaType = detectImageMediaType(downloaded.bytes);
-            if (mediaType) resolved = { data: downloaded.bytes, mediaType };
-            else failureReason = 'unsupported-format';
+          if (!resolved && typeof info.data.base64 === 'string') {
+            const b64Attempt = decodeSafeBase64Image(info.data.base64);
+            if (b64Attempt?.ok) resolved = b64Attempt;
+            else if (b64Attempt && !failureReason) failureReason = b64Attempt.reason;
           }
-        } catch (error) {
-          if (error instanceof PublicWebError && error.code === 'too-large') failureReason = 'too-large';
-          else if (error instanceof PublicWebError && error.code === 'denied') failureReason = 'host-denied';
-          else failureReason = 'download-failed';
+          if (!resolved && typeof info.data.url === 'string' && info.data.url.trim()) {
+            candidateUrl = info.data.url.trim();
+          }
         }
+      } catch {
+        // Fall back to candidate URL below
       }
-      if (resolved) {
-        images.push({
+    }
+    if (!resolved && !failureReason && candidateUrl) {
+      if (signal?.aborted || Date.now() >= deadline) return {};
+      try {
+        const downloaded = await this.fetcher.fetchBinaryByDeadline(
+          candidateUrl,
+          deadline,
+          { maxBytes: MAX_IMAGE_BYTES, allowedHosts: TENCENT_IMAGE_HOSTS },
+          signal,
+        );
+        if (downloaded.bytes.byteLength > 0 && downloaded.bytes.byteLength <= MAX_IMAGE_BYTES) {
+          const mediaType = detectImageMediaType(downloaded.bytes);
+          if (mediaType) resolved = { data: downloaded.bytes, mediaType };
+          else failureReason = 'unsupported-format';
+        }
+      } catch (error) {
+        if (error instanceof PublicWebError && error.code === 'too-large') failureReason = 'too-large';
+        else if (error instanceof PublicWebError && error.code === 'denied') failureReason = 'host-denied';
+        else failureReason = 'download-failed';
+      }
+    }
+    if (resolved) {
+      return {
+        image: {
           mediaType: resolved.mediaType,
           data: resolved.data,
           source: ref.source,
           byteLength: resolved.data.byteLength,
-        });
-      } else {
-        warnings.push(formatImageWarning(failureReason));
-      }
+        },
+      };
     }
-    return { images, warnings };
+    if (signal?.aborted) return {};
+    return { warning: formatImageWarning(failureReason) };
   }
 }

@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { ChannelClearance, SourceStatus, SourceType, SourceVisibility } from '../boundary/access.ts';
 import { hasPrivateCredential, hasPublicSearchSensitiveNumber } from '../boundary/dlp.ts';
 import type { Evidence, GroupScope, SourceInput } from '../agent/domain.ts';
+import { getSourceColumns } from './db-meta-cache.ts';
 
 export interface NormalizedSourceMeta {
   readonly visibility: SourceVisibility;
@@ -48,7 +49,7 @@ export function sanitizeCatalogTitle(raw: string): string {
 }
 
 export function sourceVisibilityFilter(db: DatabaseSync, clearance: ChannelClearance, alias?: string): { hasVisibility: boolean; hasOrigin: boolean; clause: string } {
-  const cols = new Set(db.prepare('PRAGMA table_info(sources)').all().map(row => String(row.name)));
+  const cols = getSourceColumns(db);
   const prefix = alias ? `${alias}.` : '';
   const clauses: string[] = [];
   if (cols.has('status')) clauses.push(`${prefix}status='verified'`);

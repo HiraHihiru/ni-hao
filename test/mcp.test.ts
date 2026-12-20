@@ -21,10 +21,26 @@ const appRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const group = groupScope('101');
 const baseNow = 1_800_000_000_000;
 
+const cleanupStacks = new WeakMap<TestContext, Array<() => void | Promise<void>>>();
+
+function deferCleanup(t: TestContext, fn: () => void | Promise<void>): void {
+  let stack = cleanupStacks.get(t);
+  if (!stack) {
+    stack = [];
+    cleanupStacks.set(t, stack);
+    t.after(async () => {
+      for (const cleanup of stack!.reverse()) {
+        await cleanup();
+      }
+    });
+  }
+  stack.push(fn);
+}
+
 function makeTempFixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'qqbot-mcp-'));
   const dbPath = join(dir, 'knowledge.sqlite');
-  t.after(() => {
+  deferCleanup(t, () => {
     rmSync(dir, { recursive: true, force: true });
   });
   return { dir, dbPath };
@@ -39,7 +55,7 @@ async function connectInMemory(
   const client = new Client({ name: 'qqbot-mcp-test', version: '1.0.0' });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-  t.after(async () => {
+  deferCleanup(t, async () => {
     await client.close();
     await server.close();
   });
@@ -588,7 +604,7 @@ test('stdio CLI entrypoint serves tools and resources cleanly over stdin/stdout'
   });
   const client = new Client({ name: 'qqbot-stdio-smoke', version: '1.0.0' });
   await client.connect(transport);
-  t.after(async () => {
+  deferCleanup(t, async () => {
     await client.close();
   });
 

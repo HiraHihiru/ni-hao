@@ -37,7 +37,7 @@ export function registerDreamTools(server: McpServer, config: QqbotMcpConfig, de
       openGaps,
       items,
     };
-  })));
+  }, deps.readonlyPool)));
 
   if (config.readonly) return;
 
@@ -76,7 +76,7 @@ export function registerDreamTools(server: McpServer, config: QqbotMcpConfig, de
       ...(deps.now ? { now: deps.now() } : {}),
     });
     return { ...report, modelMode: input.demo ? 'synthetic-offline-demo' : 'live-dream-model' };
-  })));
+  }, deps.readonlyPool)));
 
   server.registerTool('dream_review', {
     title: 'Approve or Reject Dream Item',
@@ -119,5 +119,5 @@ export function registerDreamTools(server: McpServer, config: QqbotMcpConfig, de
       ...(config.evalDraftsDir ? { outPath: config.evalDraftsDir } : {}),
       ...(deps.now ? { now: deps.now() } : {}),
     });
-  })));
+  }, deps.readonlyPool)));
 }

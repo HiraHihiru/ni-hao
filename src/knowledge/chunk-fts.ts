@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Evidence, GroupScope } from '../agent/domain.ts';
 import type { ChannelClearance } from '../boundary/access.ts';
 import { assertPublicSourceSafe, sourceVisibilityFilter } from './source-policy.ts';
+import { hasFtsColumnCached, hasTableCached, isChunkFtsSyncedCached } from './db-meta-cache.ts';
 import { localPassageCharLimit, terms, tokenizeTerms } from './store-helpers.ts';
 
 const LOCATOR_SEP = ' · ';
@@ -29,20 +30,15 @@ export function extractHeading(locator: string): string {
 }
 
 function hasTable(db: DatabaseSync, name: string): boolean {
-  return db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name) !== undefined;
+  return hasTableCached(db, name);
 }
 
 function hasFtsColumn(db: DatabaseSync, column: string): boolean {
-  return db.prepare('PRAGMA table_info(chunks_fts)').all().some(row => String(row.name) === column);
+  return hasFtsColumnCached(db, column);
 }
 
 function isChunkFtsSynced(db: DatabaseSync): boolean {
-  if (!hasTable(db, 'chunks') || !hasTable(db, 'chunks_fts')) return false;
-  const chunksStats = db.prepare('SELECT COUNT(*) AS cnt, COALESCE(SUM(rowid), 0) AS sum_id, COALESCE(MAX(rowid), 0) AS max_id FROM chunks').get();
-  const ftsStats = db.prepare('SELECT COUNT(*) AS cnt, COALESCE(SUM(rowid), 0) AS sum_id, COALESCE(MAX(rowid), 0) AS max_id FROM chunks_fts').get();
-  return Number(chunksStats?.cnt ?? 0) === Number(ftsStats?.cnt ?? -1)
-    && Number(chunksStats?.sum_id ?? 0) === Number(ftsStats?.sum_id ?? -1)
-    && Number(chunksStats?.max_id ?? 0) === Number(ftsStats?.max_id ?? -1);
+  return isChunkFtsSyncedCached(db);
 }
 
 export function ensureChunkFtsSchema(db: DatabaseSync): void {
@@ -354,6 +350,27 @@ function retrieveLegacyFallback(
     if (selected.length === limit) break;
   }
   return selected;
+}
+
+export function areLocalEvidenceDocsComplete(db: DatabaseSync, group: GroupScope, evidence: readonly Evidence[]): boolean {
+  const localItems = evidence.filter(item => item.kind === 'local');
+  if (localItems.length === 0) return false;
+  const findSource = db.prepare("SELECT c.source_id FROM chunks c JOIN sources s ON s.id = c.source_id WHERE c.id = ? AND s.scope = ? AND s.kind = 'local'");
+  const bySource = new Map<string, Evidence[]>();
+  for (const item of localItems) {
+    const row = findSource.get(item.id, group);
+    if (!row) return false;
+    const sourceId = String(row.source_id);
+    const list = bySource.get(sourceId);
+    if (list) list.push(item);
+    else bySource.set(sourceId, [item]);
+  }
+  const sourceChunks = db.prepare('SELECT text FROM chunks WHERE source_id = ? ORDER BY rowid');
+  for (const [sourceId, items] of bySource) {
+    const rows = sourceChunks.all(sourceId);
+    if (rows.length === 0 || !rows.every(r => items.some(item => item.text.includes(String(r.text))))) return false;
+  }
+  return true;
 }
 
 export function retrieveEvidence(

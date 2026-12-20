@@ -123,6 +123,9 @@ export function runReadLocalSource(
   state.evidence = addEvidence(state, [evidence]);
   state.trace('retrieval', 'ok', started, [evidence.id]);
   state.lastToolResult = 'evidence';
+  const isFullyReadOnFirstPass = !doc.truncated && offset === 0 && end >= doc.text.length;
+  const emitSections = !isFullyReadOnFirstPass && !state.localSourceReads.seenTocs.has(doc.sourceId);
+  state.localSourceReads.seenTocs.add(doc.sourceId);
   state.feedback = {
     code: 'tool-result',
     message: JSON.stringify({
@@ -134,7 +137,7 @@ export function runReadLocalSource(
       textLength: doc.text.length,
       truncated: doc.truncated,
       ...(passage.matched !== undefined ? { focusMatched: passage.matched } : {}),
-      sections: compactToc(doc.sections, SEARCH_BUDGET.tocSectionsLimit),
+      ...(emitSections ? { sections: compactToc(doc.sections, SEARCH_BUDGET.tocSectionsLimit) } : {}),
       ...(matches ? { matches } : {}),
     }),
   };

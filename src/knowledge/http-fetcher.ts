@@ -1,41 +1,23 @@
 import { lookup as dnsLookup } from "node:dns";
 import { isIP } from "node:net";
-import { request as httpsRequest } from "node:https";
-import type { RequestOptions } from "node:https";
 import { isDnsPollutionIp, isPublicIp } from "../boundary/urls.ts";
 import { extractReadablePage, type PageData } from "./html-extract.ts";
 import { decodeTextBytes, decompressBounded, parseRetryAfterMs, PublicWebError, type PublicWebErrorCode } from "./http-decode.ts";
+import {
+  createCachedDnsResolver,
+  createKeepAliveDial,
+  type DnsResolver,
+  type HttpDial,
+  type ResolvedAddress,
+  type WireRequest,
+  type WireResponse,
+} from "./http-transport.ts";
 import { SEARCH_BUDGET } from "./search-budget.ts";
 
 export { PublicWebError, type PublicWebErrorCode };
+export type { DnsResolver, HttpDial, ResolvedAddress };
 
 const DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-
-export type ResolvedAddress = Readonly<{ address: string; family: 4 | 6 }>;
-export type DnsResolver = (hostname: string) => Promise<readonly ResolvedAddress[]>;
-
-type WireResponse = Readonly<{
-  statusCode: number;
-  headers: Readonly<Record<string, string | readonly string[] | undefined>>;
-  body: AsyncIterable<Uint8Array>;
-  destroy(): void;
-}>;
-type WireRequest = {
-  once(event: "error", listener: (error: Error) => void): void;
-  end(body?: Uint8Array): void;
-  destroy(error?: Error): void;
-};
-type DialOptions = Readonly<{
-  protocol: "https:";
-  hostname: string;
-  port: 443;
-  path: string;
-  method: "GET" | "POST";
-  servername: string;
-  headers: Readonly<Record<string, string>>;
-  lookup: (hostname: string, options: unknown, callback: (error: Error | null, address?: string, family?: number) => void) => void;
-}>;
-export type HttpDial = (options: DialOptions, response: (value: WireResponse) => void) => WireRequest;
 
 type FetcherOptions = Readonly<{ timeoutMs?: number; maxBytes?: number; maxRedirects?: number }>;
 
@@ -136,37 +118,14 @@ async function readBounded(response: WireResponse, limit: number, deadline: numb
 
 const testHookToken = Symbol("PublicHttpFetcher.testHook");
 
-const systemResolver: DnsResolver = (hostname) => new Promise((resolve, reject) => {
+const systemResolver: DnsResolver = createCachedDnsResolver((hostname) => new Promise((resolve, reject) => {
   dnsLookup(hostname, { all: true, verbatim: true }, (error, values) => {
     if (error) reject(error);
     else resolve(values.flatMap((value) => value.family === 4 || value.family === 6 ? [{ address: value.address, family: value.family }] : []));
   });
-});
+}));
 
-const systemDial: HttpDial = (options, onResponse) => {
-  const requestOptions: RequestOptions & { autoSelectFamily: boolean } = {
-    autoSelectFamily: false,
-    agent: false,
-    protocol: options.protocol,
-    hostname: options.hostname,
-    port: options.port,
-    path: options.path,
-    method: options.method,
-    servername: options.servername,
-    headers: options.headers,
-    lookup: (_hostname, _options, callback) => options.lookup(options.hostname, {}, (error, address, family) => {
-      if (error || !address || !family) callback(error ?? new Error("Pinned address missing"), "", 0);
-      else callback(null, address, family);
-    }),
-  };
-  const request = httpsRequest(requestOptions, (response) => onResponse({
-    statusCode: response.statusCode ?? 0,
-    headers: response.headers,
-    body: response,
-    destroy: () => response.destroy(),
-  }));
-  return request;
-};
+const systemDial: HttpDial = createKeepAliveDial();
 
 export class PublicHttpFetcher {
   readonly #resolver: DnsResolver;

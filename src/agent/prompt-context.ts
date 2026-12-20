@@ -84,6 +84,7 @@ export class PromptTurn {
   private seen = new Set<string>();
   private rounds: number;
   private markers: number;
+  private lastArchivedTopicsJson?: string;
   readonly turn: string;
   private input: { format: string; revision: number; groupRevision?: number; key: string; question: string; preferences: readonly Preference[]; groupPreferences?: Readonly<{ defaultPersona?: string; hardPolicy?: string }>; conversation: ConversationState; archiveHint?: ArchiveHint; replyContext?: ResolvedReplyContext; files?: readonly { ref: string; name: string; size?: number }[]; forwards?: readonly { ref: string; summary?: string }[]; imageCount?: number; mediaWarnings?: readonly string[] };
 
@@ -129,7 +130,7 @@ export class PromptTurn {
         },
       });
       fresh.appendCurrent(evidence, recalled, execution);
-      this.blocks = fresh.blocks; this.seen = fresh.seen; this.markers = fresh.markers; this.rounds = 1;
+      this.blocks = fresh.blocks; this.seen = fresh.seen; this.markers = fresh.markers; this.rounds = 1; this.lastArchivedTopicsJson = fresh.lastArchivedTopicsJson;
       serialized = JSON.stringify(this.blocks);
     }
     if (serialized.length > PROMPT_REQUEST_CHARS || Buffer.byteLength(serialized) > PROMPT_REQUEST_BYTES) {
@@ -152,13 +153,19 @@ export class PromptTurn {
       if (added.length) this.append({ kind, turn: this.turn, items: added.map(item => ({ ...item, id: promptHandle(this.turn, item.id) })) }, true);
     }
     if (execution.feedback || execution.replies?.length) this.append({ kind: 'context', turn: this.turn, feedback: execution.feedback, replies: execution.replies }, false);
-    const timing = typeof execution.now === 'number' && Number.isFinite(execution.now)
-      ? { now: execution.now, ...formatExecutionTime(execution.now, execution.timeZone) }
-      : { ...(execution.timeZone ? { timeZone: execution.timeZone } : {}) };
+    const includeTurnStatic = (execution.step ?? 1) < 2;
+    const timing = includeTurnStatic
+      ? (typeof execution.now === 'number' && Number.isFinite(execution.now)
+          ? (() => {
+              const formatted = formatExecutionTime(execution.now, execution.timeZone);
+              return { ...(formatted.currentTime ? {} : { now: execution.now }), ...formatted };
+            })()
+          : { ...(execution.timeZone ? { timeZone: execution.timeZone } : {}) })
+      : {};
     const status = {
-      toolPolicy: execution.toolPolicy,
+      ...(includeTurnStatic ? { toolPolicy: execution.toolPolicy } : {}),
       step: execution.step,
-      ...(execution.maxSteps !== undefined ? { maxSteps: execution.maxSteps } : {}),
+      ...(includeTurnStatic && execution.maxSteps !== undefined ? { maxSteps: execution.maxSteps } : {}),
       ...(execution.remainingLocalSearches !== undefined ? { remainingLocalSearches: execution.remainingLocalSearches } : {}),
       ...(execution.remainingHistorySearches !== undefined ? { remainingHistorySearches: execution.remainingHistorySearches } : {}),
       ...(execution.remainingHistoryReads !== undefined ? { remainingHistoryReads: execution.remainingHistoryReads } : {}),
@@ -168,11 +175,15 @@ export class PromptTurn {
       lastActionInvalid: execution.lastActionInvalid,
     };
     const recalledIds = new Set(recalled.map(item => item.id));
-    const compactionHistoryIds = (this.input.conversation.compaction?.referencedHistoryIds ?? [])
-      .filter(id => !recalledIds.has(id))
-      .map(id => promptHandle(this.turn, id));
-    const recentSources = recentSourcesForControl(this.input.conversation.recentEvidence);
-    const archivedTopics = execution.recalledTopics?.length
+    const compactionHistoryIds = includeTurnStatic
+      ? (this.input.conversation.compaction?.referencedHistoryIds ?? [])
+          .filter(id => !recalledIds.has(id))
+          .map(id => promptHandle(this.turn, id))
+      : [];
+    const recentSources = includeTurnStatic
+      ? recentSourcesForControl(this.input.conversation.recentEvidence)
+      : [];
+    const rawArchivedTopics = execution.recalledTopics?.length
       ? execution.recalledTopics.map(item => ({
           id: item.id,
           topic: item.topic,
@@ -183,23 +194,28 @@ export class PromptTurn {
           ...(item.taint === 'private' ? { taint: 'private' as const } : {}),
         }))
       : undefined;
-    const activePreferences = this.input.preferences.length
+    const rawArchivedTopicsJson = rawArchivedTopics ? JSON.stringify(rawArchivedTopics) : undefined;
+    const archivedTopics = rawArchivedTopics && rawArchivedTopicsJson !== this.lastArchivedTopicsJson
+      ? rawArchivedTopics
+      : undefined;
+    if (archivedTopics && rawArchivedTopicsJson) this.lastArchivedTopicsJson = rawArchivedTopicsJson;
+    const activePreferences = includeTurnStatic && this.input.preferences.length
       ? this.input.preferences.map(item => item.text)
       : undefined;
     this.append({
       kind: 'control',
       turn: this.turn,
-      currentQuestion: this.input.question,
+      ...(includeTurnStatic ? { currentQuestion: this.input.question } : {}),
       execution: status,
       evidenceIds: evidence.map(item => promptHandle(this.turn, item.id)),
       historyIds: recalled.map(item => promptHandle(this.turn, item.id)),
       ...(compactionHistoryIds.length ? { compactionHistoryIds } : {}),
       ...(recentSources.length ? { recentSources } : {}),
       ...(archivedTopics?.length ? { archivedTopics } : {}),
-      ...(execution.recentGroupActivity ? { recentGroupActivity: execution.recentGroupActivity } : {}),
-      ...(execution.sourceCatalog && execution.sourceCatalog.total > 0 ? { sourceCatalog: execution.sourceCatalog } : {}),
-      ...(this.input.groupPreferences?.hardPolicy ? { activeGroupPolicy: this.input.groupPreferences.hardPolicy } : {}),
-      ...(this.input.groupPreferences?.defaultPersona ? { activeGroupPersona: this.input.groupPreferences.defaultPersona } : {}),
+      ...(includeTurnStatic && execution.recentGroupActivity ? { recentGroupActivity: execution.recentGroupActivity } : {}),
+      ...(includeTurnStatic && execution.sourceCatalog ? { sourceCatalog: execution.sourceCatalog.total > 0 ? execution.sourceCatalog : { total: 0 } } : {}),
+      ...(includeTurnStatic && this.input.groupPreferences?.hardPolicy ? { activeGroupPolicy: this.input.groupPreferences.hardPolicy } : {}),
+      ...(includeTurnStatic && this.input.groupPreferences?.defaultPersona ? { activeGroupPersona: this.input.groupPreferences.defaultPersona } : {}),
       ...(activePreferences ? { activePreferences } : {}),
     }, false);
   }

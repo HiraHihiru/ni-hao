@@ -111,8 +111,8 @@ export const api = {
         method: "POST",
         body: JSON.stringify({ action, ...(timeoutSeconds ? { timeoutSeconds } : {}) }),
       }),
-    backup: (group?: string) =>
-      request<OpsBackupData>(`/api/ops/backup${buildQuery({ group })}`, {
+    backup: () =>
+      request<OpsBackupData>("/api/ops/backup", {
         method: "POST",
       }),
     diagnose: (group: string | undefined, messageId: string) =>
@@ -123,7 +123,8 @@ export const api = {
       offset?: number;
       limit?: number;
     }) => request<OpsMessagesData>(`/api/ops/messages${buildQuery(params)}`),
-    traces: () => request<OpsTracesData>("/api/ops/traces"),
+    traces: (group?: string) =>
+      request<OpsTracesData>(`/api/ops/traces${buildQuery({ group })}`),
     traceDetail: (file: string) =>
       request<Record<string, unknown>>(`/api/ops/traces/${encodeURIComponent(file)}`),
   },
@@ -249,9 +250,10 @@ export const api = {
         ...(options?.signal ? { signal: options.signal } : {}),
       }),
 
-    schedule: () => request<DreamScheduleResponse>("/api/dream/schedule"),
+    schedule: (group?: string) =>
+      request<DreamScheduleResponse>(`/api/dream/schedule${buildQuery({ group })}`),
 
-    updateSchedule: (body: Partial<ManagedDreamScheduleView>) =>
+    updateSchedule: (body: Partial<ManagedDreamScheduleView> & { group?: string }) =>
       request<DreamScheduleResponse>("/api/dream/schedule", {
         method: "PUT",
         body: JSON.stringify(body),

@@ -81,10 +81,17 @@ export interface OpsHealthData {
   database: {
     exists: boolean;
     integrity: string;
+    scope?: string;
     sources?: number;
     chunks?: number;
     messages?: number;
     states?: Record<string, number>;
+    total?: {
+      sources: number;
+      chunks: number;
+      messages: number;
+      states: Record<string, number>;
+    };
     reason?: string;
   };
   runtime: {
@@ -138,6 +145,8 @@ export interface TraceFileItem {
   name: string;
   bytes: number;
   updatedAt: string;
+  group?: string;
+  messageId?: string;
 }
 
 export type MessageLedgerState = "processing" | "sending" | "sent" | "uncertain" | "failed";
@@ -163,7 +172,9 @@ export interface OpsMessagesData {
 }
 
 export interface OpsTracesData {
+  group?: string;
   total: number;
+  totalAll?: number;
   files: TraceFileItem[];
 }
 
@@ -276,6 +287,7 @@ export interface ManagedDreamScheduleView {
   maxGaps: number;
   maxLlmCalls: number;
   demo: boolean;
+  includeReport?: boolean;
   armedAt?: string;
   lastRunAt?: string;
   lastStatus?: "ok" | "error" | "skipped";
@@ -297,6 +309,8 @@ export interface DreamModelInfoView {
 }
 
 export interface DreamScheduleResponse {
+  group?: string;
+  scope?: "group" | "global-fallback" | "default";
   config: ManagedDreamScheduleView;
   runtime: {
     running: boolean;
@@ -420,6 +434,13 @@ export interface SearchMetaView {
   attempts?: SearchProviderAttemptView[];
 }
 
+export interface GroupAccessOverrideView {
+  publicWeb?: "allowed" | "forbidden";
+  channelClearance?: "public" | "private";
+  recentGroupMaxMinutes?: number;
+  recentGroupTaintMode?: "balanced" | "strict";
+}
+
 export interface ManagedWebAndAccessView {
   publicWebEnabled: boolean;
   hasTavilyKey: boolean;
@@ -431,6 +452,7 @@ export interface ManagedWebAndAccessView {
   searchProviders?: ManagedSearchProviderItem[];
   adminIds: string[];
   channelClearance: "private" | "public";
+  groupPolicies?: Record<string, GroupAccessOverrideView>;
 }
 
 export interface ManagedDirectoriesView {
@@ -516,6 +538,7 @@ export interface UpdateAccessInput {
   searchProviders?: ManagedSearchProviderItem[];
   adminIds: string[];
   channelClearance: "private" | "public";
+  groupPolicies?: Record<string, GroupAccessOverrideView>;
 }
 
 export interface UpdateDirectoriesInput {

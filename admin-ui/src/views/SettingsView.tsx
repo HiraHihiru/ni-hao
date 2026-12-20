@@ -24,6 +24,7 @@ import {
   XCircle,
 } from "lucide-react";
 import type {
+  GroupAccessOverrideView,
   ManagedSearchProviderItem,
   ManagedSettingsView,
   MetaData,
@@ -38,7 +39,7 @@ import type {
   TestSearchResult,
 } from "@/types/api";
 import { api } from "@/lib/api";
-import { cn } from "@/lib/utils";
+import { cn, formatGroupDisplayName } from "@/lib/utils";
 import {
   applyVendorPresetFields,
   type CustomModelSnapshot,
@@ -272,6 +273,12 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
   >({});
   const [adminQqCsv, setAdminQqCsv] = React.useState("");
   const [defaultVisibility, setDefaultVisibility] = React.useState<"private" | "public">("private");
+  const [groupPolicies, setGroupPolicies] = React.useState<Record<string, GroupAccessOverrideView>>(
+    {}
+  );
+  const [policyGroup, setPolicyGroup] = React.useState<string>(
+    () => group || meta?.group || meta?.groups?.[0] || ""
+  );
 
   // Tab 4: Directories, Tracing & Import
   const [backupDir, setBackupDir] = React.useState("");
@@ -338,6 +345,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
     setClearTinyfish(false);
     setAdminQqCsv((data.webAndAccess.adminIds ?? []).join(", "));
     setDefaultVisibility(data.webAndAccess.channelClearance ?? "private");
+    setGroupPolicies(data.webAndAccess.groupPolicies ?? {});
 
     setBackupDir(data.directories.backupDir ?? "");
     setCaptureDir(data.directories.captureDir ?? "");
@@ -362,6 +370,14 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
   React.useEffect(() => {
     void loadSettings();
   }, [loadSettings, refreshTick]);
+
+  React.useEffect(() => {
+    if (group) {
+      setPolicyGroup(group);
+    } else if (!policyGroup && (meta?.group || meta?.groups?.[0])) {
+      setPolicyGroup(meta.group || meta.groups?.[0] || "");
+    }
+  }, [group, meta, policyGroup]);
 
   const readonly = Boolean(meta?.readonly);
   const canLifecycle = Boolean(meta?.capabilities?.lifecycle) && !readonly;
@@ -688,6 +704,38 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
   };
 
   const handleSaveAccess = async () => {
+    const cleanedGroupPolicies: Record<string, GroupAccessOverrideView> = {};
+    for (const [gid, policy] of Object.entries(groupPolicies)) {
+      if (!gid.trim() || !policy) continue;
+      const entry: GroupAccessOverrideView = {};
+      if (policy.publicWeb === "allowed" || policy.publicWeb === "forbidden") {
+        entry.publicWeb = policy.publicWeb;
+      }
+      if (policy.channelClearance === "public" || policy.channelClearance === "private") {
+        entry.channelClearance = policy.channelClearance;
+      }
+      if (policy.recentGroupMaxMinutes !== undefined) {
+        if (
+          !Number.isInteger(policy.recentGroupMaxMinutes) ||
+          policy.recentGroupMaxMinutes < 1 ||
+          policy.recentGroupMaxMinutes > 1440
+        ) {
+          pushToast({
+            tone: "error",
+            title: `群 ${formatGroupDisplayName(gid, meta?.groupAliases)} 的近期群聊窗口需为 1–1440 之间的整数分钟`,
+          });
+          return;
+        }
+        entry.recentGroupMaxMinutes = policy.recentGroupMaxMinutes;
+      }
+      if (policy.recentGroupTaintMode === "balanced" || policy.recentGroupTaintMode === "strict") {
+        entry.recentGroupTaintMode = policy.recentGroupTaintMode;
+      }
+      if (Object.keys(entry).length > 0) {
+        cleanedGroupPolicies[gid] = entry;
+      }
+    }
+
     setSaving(true);
     try {
       const updated = await api.settings.updateAccess({
@@ -699,6 +747,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
         searchProviders,
         adminIds: parseCsvIds(adminQqCsv),
         channelClearance: defaultVisibility,
+        groupPolicies: cleanedGroupPolicies,
       });
       hydrateFromSettings(updated);
       pushToast({ tone: "success", title: "联网与权限设置已保存" });
@@ -712,6 +761,53 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
       setSaving(false);
     }
   };
+
+  const updateGroupPolicyField = <K extends keyof GroupAccessOverrideView>(
+    gid: string,
+    field: K,
+    value: GroupAccessOverrideView[K] | "inherit" | undefined
+  ) => {
+    if (!gid) return;
+    setGroupPolicies((prev) => {
+      const current = { ...(prev[gid] ?? {}) };
+      if (value === undefined || value === "inherit") {
+        delete current[field];
+      } else {
+        current[field] = value;
+      }
+      const next = { ...prev };
+      if (Object.keys(current).length === 0) {
+        delete next[gid];
+      } else {
+        next[gid] = current;
+      }
+      return next;
+    });
+  };
+
+  const clearGroupPolicy = (gid: string) => {
+    if (!gid) return;
+    setGroupPolicies((prev) => {
+      if (!(gid in prev)) return prev;
+      const next = { ...prev };
+      delete next[gid];
+      return next;
+    });
+  };
+
+  const policyGroupOptions = React.useMemo(() => {
+    const list = [...(meta?.groups ?? [])];
+    if (policyGroup && !list.includes(policyGroup)) {
+      list.unshift(policyGroup);
+    }
+    return list;
+  }, [meta?.groups, policyGroup]);
+
+  const activeGroupPolicy = policyGroup ? (groupPolicies[policyGroup] ?? {}) : {};
+  const hasActiveGroupOverrides = Object.keys(activeGroupPolicy).length > 0;
+  const overrideGroupIds = Object.keys(groupPolicies).filter(
+    (gid) => Object.keys(groupPolicies[gid] ?? {}).length > 0
+  );
 
   const handleSaveDirectories = async () => {
     if (
@@ -916,11 +1012,14 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
             {activeTab === "models" ? (
               <div className="space-y-4">
                 <section className="rounded-xl border border-default bg-surface shadow-[var(--shadow-card)]">
-                  <header className="border-b border-default px-5 py-4">
-                    <h3 className="text-[15px] font-semibold text-primary">多模型方案与路由</h3>
-                    <p className="text-xs text-muted">
-                      配置多个模型方案，并指定群聊主力模型、备用容灾模型与离线 Dream 模型
-                    </p>
+                  <header className="flex flex-wrap items-center justify-between gap-2 border-b border-default px-5 py-4">
+                    <div>
+                      <h3 className="text-[15px] font-semibold text-primary">多模型方案与路由</h3>
+                      <p className="text-xs text-muted">
+                        配置多个模型方案，并指定群聊主力模型、备用容灾模型与离线 Dream 模型
+                      </p>
+                    </div>
+                    <Badge variant="neutral">全局生效</Badge>
                   </header>
 
                   <div className="space-y-5 p-5">
@@ -1423,13 +1522,16 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
             {/* 2. OneBot 与群聊 */}
             {activeTab === "onebot" ? (
               <section className="rounded-xl border border-default bg-surface shadow-[var(--shadow-card)]">
-                <header className="border-b border-default px-5 py-4">
-                  <h3 className="text-[15px] font-semibold text-primary">
-                    OneBot v11 协议端与群聊配置
-                  </h3>
-                  <p className="text-xs text-muted">
-                    协议中立连接标准 OneBot v11 正向 WebSocket 协议端
-                  </p>
+                <header className="flex flex-wrap items-center justify-between gap-2 border-b border-default px-5 py-4">
+                  <div>
+                    <h3 className="text-[15px] font-semibold text-primary">
+                      OneBot v11 协议端与群聊配置
+                    </h3>
+                    <p className="text-xs text-muted">
+                      协议中立连接标准 OneBot v11 正向 WebSocket 协议端
+                    </p>
+                  </div>
+                  <Badge variant="neutral">全局生效</Badge>
                 </header>
 
                 <div className="space-y-4 p-5">
@@ -1664,13 +1766,16 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
             {/* 3. 联网与权限 */}
             {activeTab === "access" ? (
               <section className="rounded-xl border border-default bg-surface shadow-[var(--shadow-card)]">
-                <header className="border-b border-default px-5 py-4">
-                  <h3 className="text-[15px] font-semibold text-primary">
-                    联网补充搜索与权限策略
-                  </h3>
-                  <p className="text-xs text-muted">
-                    配置公网搜索源优先级与回退、API Key、管理员 QQ 白名单与默认资料密级
-                  </p>
+                <header className="flex flex-wrap items-center justify-between gap-2 border-b border-default px-5 py-4">
+                  <div>
+                    <h3 className="text-[15px] font-semibold text-primary">
+                      联网补充搜索与权限策略
+                    </h3>
+                    <p className="text-xs text-muted">
+                      配置公网搜索源优先级与回退、API Key、管理员 QQ 白名单与默认资料密级
+                    </p>
+                  </div>
+                  <Badge variant="neutral">全局生效</Badge>
                 </header>
 
                 <div className="space-y-5 p-5">
@@ -1882,6 +1987,180 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                     </div>
                   </div>
 
+                  {/* 按群策略覆盖 */}
+                  <div className="space-y-4 rounded-xl border border-default bg-subtle/40 p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h4 className="text-xs font-semibold text-primary">
+                          按群策略覆盖（QQBOT_GROUP_POLICIES）
+                        </h4>
+                        <Badge variant="cyan">按群生效</Badge>
+                      </div>
+                      <TactileButton
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={readonly || !policyGroup || !hasActiveGroupOverrides}
+                        onClick={() => clearGroupPolicy(policyGroup)}
+                      >
+                        恢复继承全局
+                      </TactileButton>
+                    </div>
+
+                    <div className="grid gap-3.5 sm:grid-cols-2">
+                      <div className="space-y-1.5 sm:col-span-2">
+                        <label className="block text-xs font-medium text-secondary">
+                          目标群聊
+                        </label>
+                        <Select
+                          value={policyGroup}
+                          disabled={policyGroupOptions.length === 0}
+                          onValueChange={(v) => setPolicyGroup(v)}
+                        >
+                          <SelectTrigger className="h-9 bg-surface text-xs">
+                            <SelectValue placeholder="暂无可选群聊" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {policyGroupOptions.map((gid) => (
+                              <SelectItem key={gid} value={gid}>
+                                {formatGroupDisplayName(gid, meta?.groupAliases)}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="block text-xs font-medium text-secondary">
+                          联网搜索
+                        </label>
+                        <Select
+                          value={activeGroupPolicy.publicWeb ?? "inherit"}
+                          disabled={readonly || !policyGroup}
+                          onValueChange={(v) =>
+                            updateGroupPolicyField(
+                              policyGroup,
+                              "publicWeb",
+                              v as "inherit" | "allowed" | "forbidden"
+                            )
+                          }
+                        >
+                          <SelectTrigger className="h-9 bg-surface text-xs">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="inherit">继承全局</SelectItem>
+                            <SelectItem value="allowed">允许（allowed）</SelectItem>
+                            <SelectItem value="forbidden">禁止（forbidden）</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="block text-xs font-medium text-secondary">
+                          群资料密级
+                        </label>
+                        <Select
+                          value={activeGroupPolicy.channelClearance ?? "inherit"}
+                          disabled={readonly || !policyGroup}
+                          onValueChange={(v) =>
+                            updateGroupPolicyField(
+                              policyGroup,
+                              "channelClearance",
+                              v as "inherit" | "private" | "public"
+                            )
+                          }
+                        >
+                          <SelectTrigger className="h-9 bg-surface text-xs">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="inherit">继承全局</SelectItem>
+                            <SelectItem value="private">群内私有（private）</SelectItem>
+                            <SelectItem value="public">公开（public）</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="block text-xs font-medium text-secondary">
+                          近期群聊窗口（分钟）
+                        </label>
+                        <Input
+                          type="number"
+                          min={1}
+                          max={1440}
+                          value={
+                            activeGroupPolicy.recentGroupMaxMinutes !== undefined
+                              ? String(activeGroupPolicy.recentGroupMaxMinutes)
+                              : ""
+                          }
+                          disabled={readonly || !policyGroup}
+                          onChange={(e) => {
+                            const raw = e.target.value.trim();
+                            updateGroupPolicyField(
+                              policyGroup,
+                              "recentGroupMaxMinutes",
+                              raw === "" ? undefined : Number(raw)
+                            );
+                          }}
+                          placeholder="留空继承全局（120）"
+                          className="bg-surface font-mono text-xs tabular-nums"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="block text-xs font-medium text-secondary">
+                          近期群聊污染控制
+                        </label>
+                        <Select
+                          value={activeGroupPolicy.recentGroupTaintMode ?? "inherit"}
+                          disabled={readonly || !policyGroup}
+                          onValueChange={(v) =>
+                            updateGroupPolicyField(
+                              policyGroup,
+                              "recentGroupTaintMode",
+                              v as "inherit" | "balanced" | "strict"
+                            )
+                          }
+                        >
+                          <SelectTrigger className="h-9 bg-surface text-xs">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="inherit">继承全局</SelectItem>
+                            <SelectItem value="balanced">均衡（balanced）</SelectItem>
+                            <SelectItem value="strict">严格（strict）</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+
+                    {overrideGroupIds.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-1.5 border-t border-default pt-3">
+                        <span className="text-[11px] text-muted">已配置独立策略的群：</span>
+                        {overrideGroupIds.map((gid) => {
+                          const isCurrent = gid === policyGroup;
+                          return (
+                            <button
+                              key={gid}
+                              type="button"
+                              onClick={() => setPolicyGroup(gid)}
+                              className={cn(
+                                "cursor-pointer rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors",
+                                isCurrent
+                                  ? "border-accent-border bg-accent-soft text-accent-fg"
+                                  : "border-default bg-surface text-secondary hover:bg-hover hover:text-primary"
+                              )}
+                            >
+                              {formatGroupDisplayName(gid, meta?.groupAliases)}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+                  </div>
+
                   <div className="flex justify-end border-t border-default pt-4">
                     <TactileButton
                       type="button"
@@ -1912,11 +2191,14 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
             {activeTab === "directories" ? (
               <div className="space-y-4">
                 <section className="rounded-xl border border-default bg-surface shadow-[var(--shadow-card)]">
-                  <header className="border-b border-default px-5 py-4">
-                    <h3 className="text-[15px] font-semibold text-primary">工作区与目录路径</h3>
-                    <p className="text-xs text-muted">
-                      核心工作区路径由受管清单锁定；备份、抓包与服务清单路径可按需调整
-                    </p>
+                  <header className="flex flex-wrap items-center justify-between gap-2 border-b border-default px-5 py-4">
+                    <div>
+                      <h3 className="text-[15px] font-semibold text-primary">工作区与目录路径</h3>
+                      <p className="text-xs text-muted">
+                        核心工作区路径由受管清单锁定；备份、抓包与服务清单路径可按需调整
+                      </p>
+                    </div>
+                    <Badge variant="neutral">全局生效</Badge>
                   </header>
 
                   <div className="space-y-4 p-5">

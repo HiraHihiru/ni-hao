@@ -18,7 +18,13 @@ import type {
   TraceFileItem,
 } from "@/types/api";
 import { api } from "@/lib/api";
-import { cn, formatBytes, formatDurationMs, formatRelativeTime } from "@/lib/utils";
+import {
+  cn,
+  formatBytes,
+  formatDurationMs,
+  formatGroupDisplayName,
+  formatRelativeTime,
+} from "@/lib/utils";
 import { TactileButton } from "@/components/sasuga/tactile-button";
 import { Badge, type BadgeProps } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -89,6 +95,7 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
   const [diagnosis, setDiagnosis] = React.useState<OpsDiagnoseData | null>(null);
   const diagnoseSeqRef = React.useRef(0);
   const messagesSeqRef = React.useRef(0);
+  const tracesSeqRef = React.useRef(0);
   const inspectorRef = React.useRef<HTMLDivElement | null>(null);
 
   const [stateFilter, setStateFilter] = React.useState<"all" | MessageLedgerState>("all");
@@ -98,6 +105,7 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
   const [hasMoreMessages, setHasMoreMessages] = React.useState(false);
   const [loadingMessages, setLoadingMessages] = React.useState(false);
 
+  const [traceScope, setTraceScope] = React.useState<"current" | "all">("current");
   const [traces, setTraces] = React.useState<TraceFileItem[]>([]);
   const [totalTraces, setTotalTraces] = React.useState(0);
   const [loadingTraces, setLoadingTraces] = React.useState(false);
@@ -110,6 +118,7 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
   React.useEffect(() => {
     diagnoseSeqRef.current++;
     messagesSeqRef.current++;
+    tracesSeqRef.current++;
     setOffset(0);
     setMessageId("");
     setSelectedMessageId(null);
@@ -118,6 +127,10 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
     setRecentMessages([]);
     setTotalMessages(0);
     setHasMoreMessages(false);
+    setTraces([]);
+    setTotalTraces(0);
+    setSelectedTraceName(null);
+    setTraceDetail(null);
   }, [group]);
 
   React.useEffect(() => {
@@ -161,21 +174,26 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
 
   const loadTraces = React.useCallback(async () => {
     if (!tracesEnabled) return;
+    const reqId = ++tracesSeqRef.current;
     setLoadingTraces(true);
     try {
-      const res = await api.ops.traces();
+      const res = await api.ops.traces(traceScope === "current" ? group : undefined);
+      if (tracesSeqRef.current !== reqId) return;
       setTraces(res.files);
       setTotalTraces(res.total);
     } catch (err) {
+      if (tracesSeqRef.current !== reqId) return;
       pushToast({
         tone: "error",
         title: "加载 Trace 文件失败",
         detail: err instanceof Error ? err.message : "未知错误",
       });
     } finally {
-      setLoadingTraces(false);
+      if (tracesSeqRef.current === reqId) {
+        setLoadingTraces(false);
+      }
     }
-  }, [tracesEnabled, pushToast]);
+  }, [tracesEnabled, traceScope, group, pushToast]);
 
   React.useEffect(() => {
     void loadTraces();
@@ -593,7 +611,39 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
                 <h2 className="text-sm font-semibold text-primary">脱敏 Trace 文件</h2>
                 <p className="text-xs text-muted">点击任意文件在右侧抽屉查看脱敏后的链路 JSON</p>
               </div>
-              <Badge variant="neutral">{totalTraces} 个文件</Badge>
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  className="inline-flex rounded-lg border border-default bg-subtle p-0.5 text-xs"
+                  role="group"
+                  aria-label="Trace 范围筛选"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setTraceScope("current")}
+                    className={cn(
+                      "cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors",
+                      traceScope === "current"
+                        ? "bg-surface text-primary shadow-xs"
+                        : "text-muted hover:text-primary"
+                    )}
+                  >
+                    仅当前群
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTraceScope("all")}
+                    className={cn(
+                      "cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors",
+                      traceScope === "all"
+                        ? "bg-surface text-primary shadow-xs"
+                        : "text-muted hover:text-primary"
+                    )}
+                  >
+                    全部群
+                  </button>
+                </div>
+                <Badge variant="neutral">{totalTraces} 个文件</Badge>
+              </div>
             </div>
 
             <div className="p-4">
@@ -616,6 +666,7 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
                       <thead>
                         <tr className="border-b border-default text-xs font-medium text-muted">
                           <th className="py-2.5 pr-3">Trace 文件</th>
+                          <th className="py-2.5 px-3">所属群</th>
                           <th className="py-2.5 px-3 text-right">大小</th>
                           <th className="py-2.5 pl-3 text-right">更新时间</th>
                         </tr>
@@ -628,6 +679,20 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
                             className="cursor-pointer transition-colors hover:bg-hover"
                           >
                             <td className="py-2.5 pr-3 font-mono text-primary">{file.name}</td>
+                            <td className="py-2.5 px-3">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Badge variant={file.group ? "cyan" : "neutral"}>
+                                  {file.group
+                                    ? formatGroupDisplayName(file.group, meta?.groupAliases)
+                                    : "未标注"}
+                                </Badge>
+                                {file.messageId ? (
+                                  <span className="font-mono text-[11px] tabular-nums text-muted">
+                                    #{file.messageId}
+                                  </span>
+                                ) : null}
+                              </div>
+                            </td>
                             <td className="py-2.5 px-3 text-right tabular-nums text-secondary">
                               {formatBytes(file.bytes)}
                             </td>
@@ -653,8 +718,20 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
                             <FileText className="h-3.5 w-3.5 shrink-0 text-muted" />
                             <span className="truncate">{file.name}</span>
                           </div>
-                          <div className="mt-1 text-[11px] tabular-nums text-muted">
-                            {formatRelativeTime(file.updatedAt)}
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            <Badge variant={file.group ? "cyan" : "neutral"}>
+                              {file.group
+                                ? formatGroupDisplayName(file.group, meta?.groupAliases)
+                                : "未标注"}
+                            </Badge>
+                            {file.messageId ? (
+                              <span className="font-mono text-[11px] tabular-nums text-muted">
+                                #{file.messageId}
+                              </span>
+                            ) : null}
+                            <span className="text-[11px] tabular-nums text-muted">
+                              {formatRelativeTime(file.updatedAt)}
+                            </span>
                           </div>
                         </div>
                         <span className="shrink-0 text-xs tabular-nums text-secondary">

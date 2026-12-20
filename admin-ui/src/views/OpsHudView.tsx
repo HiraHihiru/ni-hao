@@ -25,7 +25,7 @@ import type {
   QqOnlineStatusData,
 } from "@/types/api";
 import { api } from "@/lib/api";
-import { cn, formatDurationMs, formatRelativeTime } from "@/lib/utils";
+import { cn, formatDurationMs, formatGroupDisplayName, formatRelativeTime } from "@/lib/utils";
 import { HudFrame, type HudStatus } from "@/components/sasuga/hud-frame";
 import { ChippingGauge } from "@/components/sasuga/chipping-gauge";
 import { TactileButton } from "@/components/sasuga/tactile-button";
@@ -327,7 +327,7 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
   const handleBackup = async () => {
     setActionBusy("backup");
     try {
-      const res = await api.ops.backup(group);
+      const res = await api.ops.backup();
       setLastBackup(res);
       pushToast({
         tone: "success",
@@ -566,7 +566,7 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
         {/* KPI 3: Knowledge Base Scale */}
         <div className="rounded-xl border border-default bg-surface p-4 shadow-[var(--shadow-card)]">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-muted">知识库规模</span>
+            <span className="text-xs font-medium text-muted">本群知识库规模</span>
             <Database className="h-4 w-4 text-muted" />
           </div>
           <div className="mt-2.5 text-xl font-semibold tabular-nums text-primary">
@@ -574,13 +574,16 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
           </div>
           <div className="mt-1.5 text-xs tabular-nums text-secondary">
             {db?.chunks !== undefined ? `${db.chunks} 个知识切片` : "暂无切片统计"}
+            {db?.total && (meta?.groups?.length ?? 0) > 1 ? (
+              <span className="text-muted"> · 全库共 {db.total.sources} 个来源</span>
+            ) : null}
           </div>
         </div>
 
         {/* KPI 4: Message Processing Stats */}
         <div className="rounded-xl border border-default bg-surface p-4 shadow-[var(--shadow-card)]">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-muted">消息处理统计</span>
+            <span className="text-xs font-medium text-muted">本群消息处理统计</span>
             <Activity className="h-4 w-4 text-muted" />
           </div>
           <div className="mt-2.5 text-xl font-semibold tabular-nums text-primary">
@@ -590,6 +593,9 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
             {db?.states
               ? `已发送 ${db.states.sent ?? 0} · 异常 ${errCount ?? 0}`
               : "暂无投递统计"}
+            {db?.total && (meta?.groups?.length ?? 0) > 1 ? (
+              <span className="text-muted"> · 全库共 {db.total.messages} 条消息</span>
+            ) : null}
           </div>
         </div>
       </div>
@@ -759,7 +765,7 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
         {/* Right: Storage & Backup */}
         <HudFrame
           title="存储与备份"
-          subtitle={`群 ${group}`}
+          subtitle={`当前群：${formatGroupDisplayName(group, meta?.groupAliases)}`}
           status={dbOk ? "online" : db ? "warn" : "neutral"}
           rightSlot={<Database className="h-4 w-4 text-muted" />}
         >
@@ -814,6 +820,9 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
                 <Archive className="h-3.5 w-3.5" />
                 {actionBusy === "backup" ? "正在创建快照..." : "创建数据库快照"}
               </TactileButton>
+              <p className="mt-1.5 text-center text-[11px] text-muted">
+                数据库快照包含全库所有群数据
+              </p>
               {lastBackup ? (
                 <div className="mt-2.5 rounded-lg border border-success-border bg-success-bg p-2.5 text-xs text-success-text">
                   <div className="truncate font-mono font-medium">{lastBackup.filename}</div>

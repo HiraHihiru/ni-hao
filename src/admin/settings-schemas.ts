@@ -4,6 +4,12 @@ const reasoningEnum = z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh
 const toolModeEnum = z.enum(['native', 'json']);
 const searchProviderIdEnum = z.enum(['tavily', 'tinyfish']);
 const searchProviderEntrySchema = z.object({ id: searchProviderIdEnum, enabled: z.boolean() }).strict();
+const groupAccessOverrideSchema = z.object({
+  publicWeb: z.enum(['allowed', 'forbidden']).optional(),
+  channelClearance: z.enum(['public', 'private']).optional(),
+  recentGroupMaxMinutes: z.number().int().min(1).max(1440).optional(),
+  recentGroupTaintMode: z.enum(['balanced', 'strict']).optional(),
+}).strict();
 
 const modelProfileInputSchema = z.object({
   id: z.string().trim().min(1).max(64),
@@ -78,6 +84,7 @@ export const saveAccessSchema = z.object({
   searchProviders: z.array(searchProviderEntrySchema).max(4).optional(),
   adminIds: z.array(z.string().trim().min(1).max(32)).max(32),
   channelClearance: z.enum(['public', 'private']),
+  groupPolicies: z.record(z.string().trim().min(1).max(64), groupAccessOverrideSchema).optional(),
 }).strict();
 
 export const saveDirectoriesSchema = z.object({

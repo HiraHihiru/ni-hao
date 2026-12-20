@@ -13,6 +13,7 @@
 ![OneBot](https://img.shields.io/badge/OneBot-v11%20%C2%B7%20NapCat-1F2937?style=flat-square)
 ![Web UI](https://img.shields.io/badge/Web%20UI-React%2019%20%C2%B7%20Tailwind%20v4-06B6D4?style=flat-square&logo=react&logoColor=white)
 ![MCP](https://img.shields.io/badge/MCP-11%20Tools%20%C2%B7%203%20Resources-7C3AED?style=flat-square)
+[![License: MIT](https://img.shields.io/badge/License-MIT-F59E0B?style=flat-square)](LICENSE)
 
 [核心能力](#核心能力) · [界面预览](#界面预览) · [快速开始](#快速开始) · [系统架构](#系统架构) · [MCP 接入](#本地-mcp-server-接入) · [校验与评测](#校验护栏与评测) · [文档导航](#文档导航)
 
@@ -243,4 +244,8 @@ args = [
 - API Key 与 OneBot Token 经本机 Windows DPAPI 加密，保存在仓库外的工作区。运行数据和密钥不进入仓库。
 - 公网搜索和 Dreaming 的外发内容，发送前都会在本地执行脱敏与 DLP 校验。
 - Web 运维台默认监听 `127.0.0.1`。远程访问请使用 Tailscale，不要暴露到公网。
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。
 </Content>

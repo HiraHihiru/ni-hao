@@ -21,7 +21,7 @@
 | --- | --- | --- | --- |
 | [cases.json](cases.json) | `schemaVersion: 1`，冻结 v0 | `frozen`，`synthetic-only` | 24 题冷启动合成基线，覆盖 `local`、`insufficient`、`multiturn`、`web`、`isolation`。永久冻结不改。 |
 | [seeds-v1.json](seeds-v1.json) | `schemaVersion: 2`，`seeds-v1-4` | `development`，`synthetic-only` | 10 题手写种子，保留真实口语表达与典型边界场景，与 `dev-v1.json` 同步原生 HTTP 夹具、金标来源和代码级断言。 |
-| [dev-v1.json](dev-v1.json) | `schemaVersion: 2`，`dev-v1-11` | `development`，`synthetic-only` | 76 题日常开发调优集。在原 66 题（含 10 道种子、23 道交叉模型扩展、8 道检索抗压、12 道原生 HTTP 联网、8 道模型驱动边界回归与 12 道长会话上下文工程题 `mt-ctx-*`）基础上，新增 10 道多引擎级联搜索（`cascade-http`）、合并转发按需读取/分页/注入隔离及群聊按需识图回归题，配套金标 `goldSources` 和代码级断言 `check`。 |
+| [dev-v1.json](dev-v1.json) | `schemaVersion: 2`，`dev-v1-12` | `development`，`synthetic-only` | 82 题日常开发调优集。在 `dev-v1-11`（76 题，含 10 道种子、23 道交叉模型扩展、8 道检索抗压、12 道原生 HTTP 联网、8 道模型驱动边界回归、12 道长会话上下文工程题 `mt-ctx-*` 及 10 道多引擎级联/转发/群图题）基础上，新增 6 道群文件（读取、注入隔离、过期兜底）、超长本地文档全文读取、跨归档历史召回及近期群聊上下文确定性回归题，配套金标 `goldSources` 和代码级断言 `check`。 |
 | [real-regression-v1.json](real-regression-v1.json) | `schemaVersion: 2`，`real-regression-v1` | `regression`，`redacted-real` | 脱敏真实线上回归集，10 题（持续积累）。采用代码级确定性断言，服务于 PR 离线干跑和发版前 Live Smoke 门禁。 |
 | [holdout-v1.json](holdout-v1.json) | `schemaVersion: 2`，`holdout-v1` | `holdout`，`synthetic-only` | 10 题验证保留集，按 5 类能力分层切出，与 `dev-v1.json` 零交集，用于迭代后泛化验证。 |
 | [final-test-v1.json](final-test-v1.json) | `schemaVersion: 2`，`final-test-v1` | `holdout`，`synthetic-only` | 10 题未触碰最终测试集，基于独立虚构业务域生成并封存，仅用于大版本收口或跨底模对比。 |

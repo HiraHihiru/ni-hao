@@ -549,7 +549,7 @@ test('P0: control.sourceCatalog respects clearance, preserves PromptEpoch across
     truncated: false,
   });
 
-  // Empty KB omits control.sourceCatalog
+  // Empty KB explicitly emits control.sourceCatalog = { total: 0 }
   const emptyStore = new KnowledgeStore(':memory:');
   const emptySnapshots: Array<unknown> = [];
   const emptyAssistant = new Assistant({
@@ -569,7 +569,7 @@ test('P0: control.sourceCatalog respects clearance, preserves PromptEpoch across
     now: () => (nowMs += 1000),
   });
   await emptyAssistant.handle(msg(4, '空库测试'));
-  assert.equal(emptySnapshots[0], undefined);
+  assert.deepEqual(emptySnapshots[0], { total: 0 });
   emptyStore.close();
   store.close();
 });

@@ -13,7 +13,7 @@ import type { MemoryScope, RecallHit, SessionSummary } from '../memory/memory.ts
 import { failureReply, ModelFailureError, sanitizePageFailures } from '../model/model-failure.ts';
 import type { FailureDetail } from '../model/model-failure.ts';
 import { extractUngroundedEmails, extractUrls } from './answer-evidence.ts';
-import type { AgentFeedback, AgentToolPolicy, Evidence, ForwardLoadResult, IncomingFileRef, IncomingForwardRef, IncomingImageRef, MediaPort, PublicModelInfo, Question, ResolvedImage, ResolvedReplyContext, SourceCatalogSummary, Supplement, TraceEvent } from './domain.ts';
+import type { AgentFeedback, AgentToolPolicy, Evidence, ForwardLoadResult, IncomingFileRef, IncomingForwardRef, IncomingImageRef, MediaPort, PublicModelInfo, Question, ResolvedImage, ResolvedReplyContext, SourceCatalogSummary, Supplement, ToolCallResult, TraceEvent } from './domain.ts';
 import type { ParsedGroupDocument } from '../knowledge/file-parser.ts';
 import type { conversationReplies, publicCapabilities } from './task-context.ts';
 
@@ -74,7 +74,7 @@ export interface TurnState {
   readonly classifyFailure: (error: unknown) => FailureDetail;
   memoryRevision: number; text: string; semantic: boolean; terminalOutcome?: TurnTerminalOutcome; finished: boolean; turnTainted: boolean;
   usedEvidenceIds: string[]; recalledIds: string[]; pending?: PendingClarification; pendingCapacityExceeded: boolean;
-  feedback?: AgentFeedback; lastToolResult?: 'evidence' | 'empty' | 'denied' | 'failed' | 'budget-exhausted'; lastActionInvalid: boolean;
+  feedback?: AgentFeedback; lastToolResult?: 'evidence' | 'empty' | 'denied' | 'failed' | 'budget-exhausted'; lastToolResults?: ToolCallResult[]; lastActionInvalid: boolean;
   failure?: FailureDetail; failureNotice?: string; failureReason: 'model-error' | 'retrieval-error' | 'supplement-error';
   publicSearchFailed: boolean; publicPageIncomplete: boolean; publicSearchDenied: boolean; supplementUnavailable: boolean;
   consecutivePublicQueryDenials: number; consecutiveEmptyLocalSearches: number; publicSearchProviderFailures: number; urlReadFailure?: string; historySearchFailed: boolean;
@@ -83,13 +83,13 @@ export interface TurnState {
   recentGroupContextFetched: boolean; recentGroupContextCalls: number; recentGroupHasMore: boolean; recentGroupNextCursor?: string;
   recentGroupAliases: Map<string, string>; recentGroupContext: string[]; toolsUsed: string[]; urlCoverage: UrlCoverage;
   localQueries: Set<string>; publicQueries: Set<string>; seenPublicCandidates: Set<string>; historyQueries: Set<string>; historyReads: Set<string>;
-  selfInfoQueries: Set<string>; urlReads: Set<string>; urlReadCount: number;
-  localSourceReads: { count: number; keys: Set<string> };
+  selfInfoQueries: Set<string>; urlReads: Set<string>; urlReadCount: number; seenUrlTocs: Set<string>;
+  localSourceReads: { count: number; keys: Set<string>; seenTocs: Set<string> };
   groupFiles: Map<string, IncomingFileRef>; groupFileReadKeys: Set<string>; groupFileReadCount: number;
   parsedGroupFiles: Map<string, Promise<CachedGroupFile>>; groupFileTexts: string[];
   groupForwards: Map<string, IncomingForwardRef>; forwardReadKeys: Set<string>; forwardReadCount: number;
   parsedForwards: Map<string, Promise<ForwardLoadResult>>; forwardTexts: string[];
-  groupImages: Map<string, IncomingImageRef>; recentImageReadKeys: Set<string>; recentImageReadCount: number;
+  groupImages: Map<string, IncomingImageRef>; recentImageReadKeys: Set<string>; recentImageReadCount: number; pendingImageReads: number;
   step: number; bootstrapSteps: number; semanticRepairs: Set<AgentFeedback['code']>; toolFailure?: { error: unknown };
 }
 
@@ -132,6 +132,7 @@ export interface CreateTurnStateInput {
   images?: readonly ResolvedImage[];
   groupFiles?: Map<string, IncomingFileRef>;
   groupForwards?: Map<string, IncomingForwardRef>;
+  groupImages?: Map<string, IncomingImageRef>;
   previousTurnAt?: number;
   trace: TurnTraceFn;
 }
@@ -223,7 +224,8 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     selfInfoQueries: new Set<string>(),
     urlReads: new Set<string>(),
     urlReadCount: 0,
-    localSourceReads: { count: 0, keys: new Set<string>() },
+    seenUrlTocs: new Set<string>(),
+    localSourceReads: { count: 0, keys: new Set<string>(), seenTocs: new Set<string>() },
     groupFiles: input.groupFiles ?? new Map<string, IncomingFileRef>(),
     groupFileReadKeys: new Set<string>(),
     groupFileReadCount: 0,
@@ -234,9 +236,10 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     forwardReadCount: 0,
     parsedForwards: new Map<string, Promise<ForwardLoadResult>>(),
     forwardTexts: [],
-    groupImages: new Map<string, IncomingImageRef>(),
+    groupImages: input.groupImages ?? new Map<string, IncomingImageRef>(),
     recentImageReadKeys: new Set<string>(),
     recentImageReadCount: 0,
+    pendingImageReads: 0,
     step: 0,
     bootstrapSteps: 0,
     semanticRepairs: new Set<AgentFeedback['code']>(),
@@ -337,7 +340,13 @@ export function addEvidence(state: TurnState, added: readonly Evidence[]): Evide
 }
 
 export function loadedPrivateContext(state: TurnState): boolean {
-  return state.evidence.some(isPrivateEvidence) || state.recalled.length > 0 || state.recentGroupContext.length > 0;
+  return state.turnTainted
+    || state.evidence.some(isPrivateEvidence)
+    || state.recalled.length > 0
+    || state.recalledTopics.some(topic => topic.taint === 'private')
+    || state.recentGroupContext.length > 0
+    || state.groupFileTexts.length > 0
+    || state.forwardTexts.length > 0;
 }
 
 export function createRepairHelper(state: TurnState): (code: AgentFeedback['code'], message: string) => boolean {

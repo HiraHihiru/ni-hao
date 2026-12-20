@@ -552,3 +552,97 @@ test('standalone group image stays metadata-only until read_recent_image loads i
   assert.deepEqual(stepImagesCounts, [0, 0, 1]);
   assert.match(sent.at(-1) ?? '', /已加载你刚才发的报错截图/);
 });
+
+test('recentGroupActivity exposes pre-registered F1/I1/FW1 handles for direct Step 1 reads and reuses handles in recent_group_context', async t => {
+  const { store } = fixture(t);
+  let now = baseNow;
+  const feedbacks: string[] = [];
+  const controlActivities: Array<{
+    recentFiles?: Array<{ ref: string; name: string }>;
+    recentImages?: Array<{ ref: string }>;
+    recentForwards?: Array<{ ref: string; summary?: string }>;
+  } | undefined> = [];
+  const sent: string[] = [];
+
+  const app = new Assistant({
+    store,
+    groups: new Set([group]),
+    selfId: '42',
+    now: () => now,
+    media: {
+      async loadImages(refs) {
+        return {
+          images: refs.map(ref => ({
+            data: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+            mediaType: 'image/png' as const,
+            source: ref.source,
+            byteLength: 4,
+          })),
+          warnings: [],
+        };
+      },
+      async loadGroupFile(_g, ref) {
+        return { ok: true as const, fileName: ref.name, bytes: Buffer.from('# Spec\n\nDirect handle content.', 'utf8') };
+      },
+      async loadForward() {
+        return {
+          ok: true as const,
+          text: '群友A: 转发里的关键结论。',
+          nodeCount: 1,
+          truncated: false,
+        };
+      },
+    },
+    transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: 'pre-reg-reply' }; } },
+    model: scriptedAgent(({ step, context }) => {
+      if (context.feedback) feedbacks.push(context.feedback.message);
+      if (step === 1) {
+        const blocks = context.prompt?.blocks.map(b => JSON.parse(b.json) as Record<string, unknown>) ?? [];
+        const control = blocks.findLast(b => b.kind === 'control') as { recentGroupActivity?: typeof controlActivities[number] } | undefined;
+        controlActivities.push(control?.recentGroupActivity);
+        return { kind: 'read-forward-msg', forwardRef: 'FW1' };
+      }
+      if (step === 2) return { kind: 'read-recent-image', imageRef: 'I1' };
+      if (step === 3) return { kind: 'read-group-file', fileRef: 'F1', find: 'Direct' };
+      if (step === 4) return { kind: 'recent-group-context' };
+      return { kind: 'contextual', basis: 'user-text', text: '已完成全部三种媒体直读与句柄复用校验。' };
+    }),
+  });
+
+  now = baseNow - 3 * 60_000;
+  await app.handle(chatEvent(951, [{ type: 'file', data: { file: 'spec.md', file_id: 'f-pre-1', file_size: '128' } }], 7, { card: '小明' }));
+  now = baseNow - 2 * 60_000;
+  await app.handle(chatEvent(952, [{ type: 'image', data: { file: 'shot.png', url: 'https://multimedia.nt.qq.com.cn/shot.png' } }], 7, { card: '小明' }));
+  now = baseNow - 60_000;
+  await app.handle(chatEvent(953, [{ type: 'forward', data: { id: 'fw-pre-1', summary: '讨论记录' } }], 7, { card: '小明' }));
+
+  now = baseNow;
+  await app.handle(mentionEvent(954, '直接帮我看下刚才发的三条内容', 7, { card: '小明' }));
+
+  assert.deepEqual(controlActivities[0]?.recentFiles, [{ ref: 'F1', name: 'spec.md' }]);
+  assert.deepEqual(controlActivities[0]?.recentImages, [{ ref: 'I1' }]);
+  assert.deepEqual(controlActivities[0]?.recentForwards, [{ ref: 'FW1', summary: '讨论记录' }]);
+
+  const forwardRes = feedbacks.find(msg => msg.includes('"forwardRef":"FW1"'));
+  assert.ok(forwardRes && forwardRes.includes('转发里的关键结论'), 'expected Step 1 read_forward_msg(FW1) to succeed');
+
+  const imageRes = feedbacks.find(msg => msg.includes('"status":"loaded"') && msg.includes('"imageRef":"I1"'));
+  assert.ok(imageRes, 'expected Step 2 read_recent_image(I1) to succeed');
+
+  const fileRes = feedbacks.find(msg => msg.includes('"fileRef":"F1"'));
+  assert.ok(fileRes && fileRes.includes('Direct handle content'), 'expected Step 3 read_group_file(F1) to succeed');
+
+  const recentMsg = feedbacks.find(msg => msg.includes('"messages":'));
+  assert.ok(recentMsg);
+  const recentParsed = JSON.parse(recentMsg) as {
+    messages: Array<{
+      file?: { ref: string; name: string };
+      images?: Array<{ ref: string }>;
+      forward?: { ref: string };
+    }>;
+  };
+  assert.equal(recentParsed.messages.find(m => m.file)?.file?.ref, 'F1');
+  assert.equal(recentParsed.messages.find(m => m.images?.length)?.images?.[0]?.ref, 'I1');
+  assert.equal(recentParsed.messages.find(m => m.forward)?.forward?.ref, 'FW1');
+  assert.match(sent.at(-1) ?? '', /已完成全部三种媒体直读与句柄复用校验/);
+});

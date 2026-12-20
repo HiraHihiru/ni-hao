@@ -104,7 +104,8 @@ test('Phase 1: soft-threshold async compaction isolates keptRecentTurns, records
       if (step === 1) seenPrompts.push(blocks);
       if (q.includes('精确故障码')) {
         const control = blocks.findLast(b => b.kind === 'control') as { compactionHistoryIds?: string[]; historyIds?: string[] } | undefined;
-        const compactHandle = control?.compactionHistoryIds?.[0];
+        const step1Control = blocks.findLast(b => b.kind === 'control' && Array.isArray(b.compactionHistoryIds)) as { compactionHistoryIds?: string[] } | undefined;
+        const compactHandle = step1Control?.compactionHistoryIds?.[0];
         if (step === 1 && compactHandle) {
           // Verify direct reply_recalled without history_read is rejected first
           sawDirectRecalledRejection = true;

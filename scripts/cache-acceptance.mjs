@@ -74,7 +74,10 @@ if (values.live && !process.env.OPENAI_API_KEY) {
           const blocks = wire.input.filter(item => item.role === 'user').flatMap(item => Array.isArray(item.content) ? item.content.map(part => JSON.parse(part.text)) : [JSON.parse(item.content)]);
           const control = blocks.findLast(item => item.kind === 'control');
           const legacy = blocks.at(-1);
-          const ids = control ? control.evidenceIds : legacy.evidence.map(item => item.id);
+          const toolOut = wire.input.findLast(item => item.type === 'function_call_output' && typeof item.output === 'string');
+          let toolIds;
+          if (toolOut) { try { const parsed = JSON.parse(toolOut.output); if (Array.isArray(parsed.evidenceIds)) toolIds = parsed.evidenceIds; } catch {} }
+          const ids = control ? (Array.isArray(control.evidenceIds) ? control.evidenceIds : (toolIds ?? [])) : legacy.evidence.map(item => item.id);
           const action = ids.length ? { kind: 'answered', text: workload[turn].answer, evidenceIds: ids } : { kind: 'local-search', query: '青枫' };
           const replyInput = { text: workload[turn].answer, evidenceIds: ids };
           response = wire.tools ? nativeResponse([{ id: `call_${requests.length}`, name: ids.length ? 'reply_answer' : 'local_search', input: ids.length ? replyInput : { query: '青枫' } }]) : openaiResponse(action);

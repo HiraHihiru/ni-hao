@@ -89,7 +89,7 @@ test('native SDK pairs retrieval/repair call IDs, rejects multi-call batches, an
   assert.deepEqual(await turn.act!('first', [], 3, context), { kind: 'unknown' });
   await model.forTurn().act!('second', [], 1, context);
   assert.equal(requests[0]?.tool_choice, 'required');
-  assert.equal(requests[0]?.parallel_tool_calls, false);
+  assert.equal(requests[0]?.parallel_tool_calls, true);
   assert.ok(requests[1]?.input.some((i: any) => i.type === 'function_call_output' && i.call_id === 'call_search' && i.output.includes('No matches')));
   const batchOut = requests[2]?.input.filter((i: any) => i.type === 'function_call_output' && (i.call_id === 'bad_args' || i.call_id === 'bad_batch'));
   assert.deepEqual(batchOut.map((i: any) => i.call_id), ['bad_args', 'bad_batch']);
@@ -172,8 +172,10 @@ test('evidence lifetime and memory boundaries keep recalled/preferences bounded 
     const wire = JSON.parse(String(init?.body));
     reqs.push(wire);
     const control = userBlocks(wire).findLast((b: any) => b.kind === 'control');
-    if (!control.evidenceIds.length) return nativeResponse([{ id: `s_${reqs.length}`, name: 'local_search', input: { query: '青枫' } }]);
-    return nativeResponse([{ id: `f_${reqs.length}`, name: 'reply_answer', input: { text: '专业版支持8个并发任务。', evidenceIds: control.evidenceIds } }]);
+    const lastToolOut = (wire.input as Array<{ type?: string; output?: string }>).findLast(i => i.type === 'function_call_output');
+    const evidenceIds: string[] = control?.evidenceIds ?? (lastToolOut?.output ? JSON.parse(lastToolOut.output).evidenceIds : []);
+    if (!evidenceIds.length) return nativeResponse([{ id: `s_${reqs.length}`, name: 'local_search', input: { query: '青枫' } }]);
+    return nativeResponse([{ id: `f_${reqs.length}`, name: 'reply_answer', input: { text: '专业版支持8个并发任务。', evidenceIds } }]);
   });
   const app = new Assistant({ store, model, selfId: '42', groups: new Set([group]), transport: { async send() { return { kind: 'confirmed', messageId: `r-${turn}` }; } } });
   try {
@@ -295,7 +297,7 @@ test('OpenAIModel.forTurn().act sends PromptTurn values and scoped handles on th
     recalled,
     {
       toolPolicy: { publicWeb: 'allowed' },
-      step: 2,
+      step: 1,
       maxSteps: 8,
       remainingLocalSearches: 2,
       remainingHistorySearches: 1,
@@ -371,7 +373,9 @@ test('local_search deduplicates queries and enforces budget without calling stor
     if (reqs.length === 4) return nativeResponse([{ id: 'ls_3', name: 'local_search', input: { query: '青枫' } }]);
     if (reqs.length === 5) return nativeResponse([{ id: 'ls_over', name: 'local_search', input: { query: '超出预算' } }]);
     const control = userBlocks(body).findLast((b: any) => b.kind === 'control');
-    return nativeResponse([{ id: 'ans_1', name: 'reply_answer', input: { text: '支持8个并发任务。', evidenceIds: control.evidenceIds } }]);
+    const lastToolOut = (body.input as Array<{ type?: string; output?: string }>).findLast(i => i.type === 'function_call_output');
+    const evidenceIds: string[] = control?.evidenceIds ?? (lastToolOut?.output ? JSON.parse(lastToolOut.output).evidenceIds : []);
+    return nativeResponse([{ id: 'ans_1', name: 'reply_answer', input: { text: '支持8个并发任务。', evidenceIds } }]);
   });
   const app = new Assistant({ store, model, selfId: '42', groups: new Set([group]), transport: { async send() { return { kind: 'confirmed', messageId: 'r-1' }; } } });
   try {
@@ -665,14 +669,32 @@ test('FallbackAnswerModel routes retryable request errors, honors vision & coold
   assert.equal(fallbackCalls, fbBefore);
 });
 
-test('OpenAIModel executes the first call of a read-only parallel batch while rejecting mixed/mutating batches', async () => {
+test('OpenAIModel executes up to 4 read-only parallel calls in a batch while skipping extra calls and rejecting mixed batches', async () => {
+  const evidence = [{ id: 'source1', title: 'Fixture', locator: 'fixture', text: 'supported', kind: 'local' as const }];
+  const scoped = {
+    ...context,
+    prompt: {
+      turn: 'current',
+      blocks: [{ json: JSON.stringify({ kind: 'control', turn: 'current', evidenceIds: ['current/source1'] }), checkpoint: false }],
+    },
+  };
   const { model, requests } = fixture([
     nativeResponse([
       { id: 'call_ro_1', name: 'local_search', input: { query: '智能体测试' } },
       { id: 'call_ro_2', name: 'local_search', input: { query: 'Agent 评测' } },
     ]),
     nativeResponse([
-      { id: 'call_done', name: 'reply_unknown', input: { text: '已查第一项' } },
+      { id: 'call_done', name: 'reply_unknown', input: { text: '已查两项' } },
+    ]),
+    nativeResponse([
+      { id: 'call_5_1', name: 'local_search', input: { query: 'q1' } },
+      { id: 'call_5_2', name: 'local_search', input: { query: 'q2' } },
+      { id: 'call_5_3', name: 'local_search', input: { query: 'q3' } },
+      { id: 'call_5_4', name: 'local_search', input: { query: 'q4' } },
+      { id: 'call_5_5', name: 'local_search', input: { query: 'q5' } },
+    ]),
+    nativeResponse([
+      { id: 'call_5_done', name: 'reply_unknown', input: { text: '已查四项' } },
     ]),
     nativeResponse([
       { id: 'call_mix_1', name: 'local_search', input: { query: 'a' } },
@@ -681,12 +703,59 @@ test('OpenAIModel executes the first call of a read-only parallel batch while re
   ]);
 
   const turn1 = model.forTurn();
-  assert.deepEqual(await turn1.act!('智能体测试怎么做', [], 1, context), { kind: 'local-search', query: '智能体测试' });
-  assert.deepEqual(await turn1.act!('智能体测试怎么做', [], 2, { ...context, toolsUsed: ['local-search'], feedback: { code: 'tool-result', message: 'matched=1' } }), { kind: 'unknown', text: '已查第一项' });
+  assert.deepEqual(await turn1.act!('智能体测试怎么做', [], 1, scoped), {
+    kind: 'tool-batch',
+    actions: [
+      { kind: 'local-search', query: '智能体测试' },
+      { kind: 'local-search', query: 'Agent 评测' },
+    ],
+  });
+  assert.deepEqual(
+    await turn1.act!('智能体测试怎么做', evidence, 2, {
+      ...scoped,
+      toolsUsed: ['local-search'],
+      toolResults: [
+        { feedback: { code: 'tool-result', message: 'res-1' } },
+        { feedback: { code: 'tool-result', message: 'res-2' } },
+      ],
+    }),
+    { kind: 'unknown', text: '已查两项' },
+  );
   const call1Out = requests[1]!.input.find((i: any) => i.type === 'function_call_output' && i.call_id === 'call_ro_1');
   const call2Out = requests[1]!.input.find((i: any) => i.type === 'function_call_output' && i.call_id === 'call_ro_2');
-  assert.ok(call1Out?.output.includes('matched=1'));
-  assert.ok(call2Out?.output.includes('Skipped extra parallel tool call'));
+  const parsed1 = JSON.parse(call1Out.output);
+  const parsed2 = JSON.parse(call2Out.output);
+  assert.equal(parsed1.feedback?.message, 'res-1');
+  assert.equal(parsed1.evidenceIds, undefined);
+  assert.equal(parsed2.feedback?.message, 'res-2');
+  assert.deepEqual(parsed2.evidenceIds, ['current/source1']);
+
+  // 5-call read-only batch admits first 4 and skips call #5
+  const turn2 = model.forTurn();
+  assert.deepEqual(await turn2.act!('五个查询', [], 1, scoped), {
+    kind: 'tool-batch',
+    actions: [
+      { kind: 'local-search', query: 'q1' },
+      { kind: 'local-search', query: 'q2' },
+      { kind: 'local-search', query: 'q3' },
+      { kind: 'local-search', query: 'q4' },
+    ],
+  });
+  assert.deepEqual(
+    await turn2.act!('五个查询', evidence, 2, {
+      ...scoped,
+      toolsUsed: ['local-search'],
+      toolResults: [
+        { feedback: { code: 'tool-result', message: 'r1' } },
+        { feedback: { code: 'tool-result', message: 'r2' } },
+        { feedback: { code: 'tool-result', message: 'r3' } },
+        { feedback: { code: 'tool-result', message: 'r4' } },
+      ],
+    }),
+    { kind: 'unknown', text: '已查四项' },
+  );
+  const call5Out = requests[3]!.input.find((i: any) => i.type === 'function_call_output' && i.call_id === 'call_5_5');
+  assert.ok(call5Out?.output.includes('Skipped extra parallel tool call'));
 
   // Mixed read-only + terminal batch must still be rejected
   assert.equal((await model.forTurn().act!('hello', [], 1, context)).kind, 'invalid');

@@ -23,7 +23,7 @@ import { KnowledgeGapStore } from '../memory/knowledge-gaps.ts';
 import { GroupPreferenceStore } from '../memory/group-preferences.ts';
 import { assertPublicSourceSafe, deleteSourceRecord, normalizeSourceMeta, sanitizeCatalogTitle, sourceVisibilityFilter, updateSourceStatusRecord } from './source-policy.ts';
 import { listGroupSources, listSourceChunks, readGroupSource, readLocalSourceDocument, readSourceFullMarkdown, resolveReadableLocalSource, updateGroupSourceContent } from './source-admin.ts';
-import { applySourceChunkTags, enrichSourceChunkTags, ensureChunkFtsSchema, replaceSourceChunks, retrieveEvidence } from './chunk-fts.ts';
+import { applySourceChunkTags, areLocalEvidenceDocsComplete, enrichSourceChunkTags, ensureChunkFtsSchema, replaceSourceChunks, retrieveEvidence } from './chunk-fts.ts';
 import { ensureKnowledgeStoreSchema, chunks, splitConversationState, decodeConversationRow, listRecentGroupMessages } from './store-helpers.ts';
 export { databaseIdentity, finalizeStoppedRuntime } from './store-helpers.ts';
 export type { StoppedRuntimeIdentity, StopFinalization } from './store-helpers.ts';
@@ -143,6 +143,10 @@ export class KnowledgeStore {
 
   retrieve(group: GroupScope, question: string, limit = 4, clearance: ChannelClearance = 'private'): Evidence[] {
     return retrieveEvidence(this.db, group, question, limit, clearance, this.readonlyMode);
+  }
+
+  areLocalEvidenceDocsComplete(group: GroupScope, evidence: readonly Evidence[]): boolean {
+    return areLocalEvidenceDocsComplete(this.db, group, evidence);
   }
 
   recordTrace(key: string, event: TraceEvent): void {

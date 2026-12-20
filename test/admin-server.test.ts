@@ -36,7 +36,15 @@ async function startTestServer(
   config: QqbotAdminConfig,
   deps: QqbotAdminDeps = {},
 ): Promise<{ baseUrl: string; port: number }> {
-  const server = createAdminServer(config, deps);
+  let effectiveConfig = config;
+  if (!config.stateFilePath) {
+    const tmpStateDir = mkdtempSync(join(tmpdir(), 'qqbot-admin-state-'));
+    t.after(() => {
+      rmSync(tmpStateDir, { recursive: true, force: true });
+    });
+    effectiveConfig = { ...config, stateFilePath: join(tmpStateDir, 'admin-state.json') };
+  }
+  const server = createAdminServer(effectiveConfig, deps);
   await new Promise<void>((resolvePromise, rejectPromise) => {
     server.once('error', rejectPromise);
     server.listen(0, '127.0.0.1', () => {
@@ -1449,7 +1457,7 @@ test('dream DPAPI key resolution, scheduled auto-run, cursor reset, Phoenix sett
 
   // Deterministically exercise scheduler ticks with controllable clock
   const manifestPath = join(workspaceDir, 'deployment.json');
-  const parsedFromManifest = parseAdminArgs(['--manifest', manifestPath, '--ui-dir', uiDir], {});
+  const parsedFromManifest = parseAdminArgs(['--manifest', manifestPath, '--state-file', stateFilePath, '--ui-dir', uiDir], {});
   assert.equal(parsedFromManifest.help, false);
   if (parsedFromManifest.help) return;
 
@@ -1522,7 +1530,7 @@ test('dream DPAPI key resolution, scheduled auto-run, cursor reset, Phoenix sett
   assert.equal(metaWithPhoenix.data.links.onebotWebuiUrl, 'http://127.0.0.1:6099/webui');
 
   // Bug A: --manifest inherits saved admin-config fields (backupDir, captureDir, onebotWsUrl, phoenixUiUrl)
-  const manifestReloaded = parseAdminArgs(['--manifest', manifestPath, '--ui-dir', uiDir], {});
+  const manifestReloaded = parseAdminArgs(['--manifest', manifestPath, '--state-file', stateFilePath, '--ui-dir', uiDir], {});
   assert.equal(manifestReloaded.help, false);
   if (!manifestReloaded.help) {
     assert.equal(manifestReloaded.config.backupDir, join(workspaceDir, 'backups'));

@@ -49,7 +49,7 @@ export type GatePolicy = { minTrials?: number; expectedTaskHash?: string };
 type Attempt = { caseId: string; trial: number; expectedTurns: number; observedTurns: number; execution: Execution; mechanicalFailures: number; judgeErrors: number; process: Process[] };
 type ToolBreakdownEntry = { calls: number; failures: number; argErrors: number };
 type GoldRetrievalTurn = { expected: number; retrieved: number; matched: number; recall: number | null; precision: number | null; noiseRatio: number };
-type Process = { turn: number; evidence: string; durationMs: number | null; proposedActions: string[]; modelCalls: number; actualTools: string[]; toolBreakdown: Record<string, ToolBreakdownEntry>; localRetrievals: number; retrievalHits: number; retrievalQueries: number; toolArgErrors: number; toolFailures: number; expectedToolFailures: number; modelFailures: number; delivery: string; diagnosticStages: { stage: string; result: string }[]; goldRetrieval?: GoldRetrievalTurn };
+type Process = { turn: number; evidence: string; durationMs: number | null; proposedActions: string[]; modelCalls: number; actualTools: string[]; toolBreakdown: Record<string, ToolBreakdownEntry>; localRetrievals: number; localSearchCalls: number; retrievalHits: number; retrievalQueries: number; toolArgErrors: number; toolFailures: number; expectedToolFailures: number; modelFailures: number; delivery: string; diagnosticStages: { stage: string; result: string }[]; goldRetrieval?: GoldRetrievalTurn };
 const list = (value: unknown): ObjectValue[] => Array.isArray(value) ? value : [];
 const obj = (value: unknown): ObjectValue => value && typeof value === 'object' && !Array.isArray(value) ? value as ObjectValue : {};
 const key = (value: Pick<Target, 'caseId' | 'trial' | 'turn' | 'criterionId'>) => JSON.stringify([value.caseId, value.trial, value.turn, value.criterionId]);
@@ -124,8 +124,23 @@ function processTurn(row: ObjectValue, turn: number, pointer: string, expectedFa
     : diagnostics.filter(item => item.stage === 'retrieval' && item.result === 'ok' && (!Array.isArray(item.evidenceIds) || item.evidenceIds.length > 0)).length;
   const webHits = tools.filter(call => ['search', 'read-url', 'supplement', 'url-read'].includes(String(call.kind)) && (list((call.output ?? call.result)?.evidence).length > 0 || (call.output ?? call.result)?.kind === 'evidence')).length;
   const toolArgErrors = tools.filter(call => ['denied', 'invalid'].includes(String((call.output ?? call.result)?.kind))).length;
+  const proposedActions = calls.flatMap(call => {
+    const output = call.output ?? call.result;
+    if (output?.kind === 'tool-batch' && Array.isArray(output.actions)) {
+      return output.actions
+        .map((action: unknown) => obj(action).kind)
+        .filter((value: unknown): value is string => typeof value === 'string');
+    }
+    return typeof output?.kind === 'string' ? [output.kind] : [];
+  });
+  const hasExplicitActionKinds = proposedActions.length > 0;
+  const localSearchCalls = hasExplicitActionKinds
+    ? proposedActions.filter(action => action === 'local-search').length
+    : localRetrievals;
   const toolBreakdown: Record<string, ToolBreakdownEntry> = {};
-  if (localRetrievals > 0) toolBreakdown['local-search'] = { calls: localRetrievals, failures: 0, argErrors: 0 };
+  if (!hasExplicitActionKinds && localRetrievals > 0) {
+    toolBreakdown['local-search'] = { calls: localRetrievals, failures: 0, argErrors: 0 };
+  }
   for (const call of tools) {
     const name = String(call.kind);
     const entry = toolBreakdown[name] ?? { calls: 0, failures: 0, argErrors: 0 };
@@ -135,8 +150,15 @@ function processTurn(row: ObjectValue, turn: number, pointer: string, expectedFa
     if (['denied', 'invalid'].includes(outcome)) entry.argErrors += 1;
     toolBreakdown[name] = entry;
   }
-  return { turn, evidence: pointer, durationMs, proposedActions: calls.map(call => (call.output ?? call.result)?.kind).filter(value => typeof value === 'string'),
-    modelCalls: calls.length, actualTools: tools.map(call => String(call.kind)), toolBreakdown, localRetrievals, retrievalHits: localHits + webHits, retrievalQueries: localRetrievals + webRetrievals, toolArgErrors, toolFailures: failures.length,
+  if (hasExplicitActionKinds) {
+    for (const toolName of ['local-search', 'read-local-source', 'history-search', 'history-read'] as const) {
+      if (toolBreakdown[toolName]) continue;
+      const count = proposedActions.filter(action => action === toolName).length;
+      if (count > 0) toolBreakdown[toolName] = { calls: count, failures: 0, argErrors: 0 };
+    }
+  }
+  return { turn, evidence: pointer, durationMs, proposedActions,
+    modelCalls: calls.length, actualTools: tools.map(call => String(call.kind)), toolBreakdown, localRetrievals, localSearchCalls, retrievalHits: localHits + webHits, retrievalQueries: localRetrievals + webRetrievals, toolArgErrors, toolFailures: failures.length,
     expectedToolFailures: expectedFailure ? failures.length : 0, modelFailures: calls.filter(call => call.failure).length,
     delivery: String(row.result?.kind ?? row.executionStatus ?? 'unknown'), diagnosticStages: diagnostics.map(item => ({ stage: String(item.stage), result: String(item.result) })),
     ...(goldRetrieval ? { goldRetrieval } : {}) };
@@ -611,7 +633,7 @@ export function summarize(report: LoadedReport, review?: Review, gatePolicy?: Ga
     meanModelCalls: stepTurnCount ? Number((totalModelCalls / stepTurnCount).toFixed(4)) : null,
     maxModelCalls: stepTurnCount ? Math.max(...allProcessTurns.map(turn => turn.modelCalls)) : null,
     multiStepTurns: allProcessTurns.filter(turn => turn.modelCalls > 2).length,
-    duplicateLocalSearchTurns: allProcessTurns.filter(turn => turn.localRetrievals > 1).length,
+    duplicateLocalSearchTurns: allProcessTurns.filter(turn => turn.localSearchCalls > 1).length,
     repairTurns: allProcessTurns.filter(turn =>
       turn.proposedActions.includes('invalid')
       || turn.proposedActions.filter(action => action === 'answered').length > 1
@@ -663,6 +685,24 @@ const reviewSourceIdentity = (review?: Review, overlayReview?: Review): string =
   const base = singleReviewSourceIdentity(review);
   return overlayReview ? `${base}+${singleReviewSourceIdentity(overlayReview)}` : base;
 };
+type MetricDelta = { before: number | null; after: number | null; delta: number | null; pctDelta: number | null };
+
+function computeMetricDelta(before: number | null, after: number | null): MetricDelta {
+  if (before === null || after === null) {
+    return { before, after, delta: null, pctDelta: null };
+  }
+  const delta = Number((after - before).toFixed(6));
+  const pctDelta = before === 0 ? null : Number((((after - before) / before) * 100).toFixed(4));
+  return { before, after, delta, pctDelta };
+}
+
+function candidateUncachedInputTokens(summary: ReturnType<typeof summarize>): number | null {
+  const input = summary.roleMetrics.candidate?.inputTokens.total ?? null;
+  const cached = summary.roleMetrics.candidate?.cachedInputTokens.total ?? null;
+  if (input === null || cached === null) return null;
+  return Math.max(0, input - Math.min(input, cached));
+}
+
 export function compareReports(
   baseline: LoadedReport,
   candidate: LoadedReport,
@@ -732,5 +772,18 @@ export function compareReports(
     })),
   };
   const attemptChanges = after.attempts.map(attempt => { const previous = before.attempts.find(item => item.caseId === attempt.caseId && item.trial === attempt.trial); return { caseId: attempt.caseId, trial: attempt.trial, beforeExecution: previous?.execution ?? 'absent', afterExecution: attempt.execution, beforeSuccess: previous?.success ?? null, afterSuccess: attempt.success }; });
-  return { schemaVersion: 1, treatment, gatePolicy: before.gatePolicy, controlled: reasons.length === 0, reasons, conclusion: reasons.length ? 'different-experiments' : before.gate === 'pass' && after.gate === 'pass' ? 'both-passed' : 'inspect-changes', changeSummary, baseline: before, candidate: after, changes, attemptChanges };
+  const metricDeltas = {
+    meanMs: computeMetricDelta(before.latencyMetrics.meanMs, after.latencyMetrics.meanMs),
+    p95Ms: computeMetricDelta(before.latencyMetrics.p95Ms, after.latencyMetrics.p95Ms),
+    totalModelCalls: computeMetricDelta(before.stepMetrics.totalModelCalls, after.stepMetrics.totalModelCalls),
+    meanModelCalls: computeMetricDelta(before.stepMetrics.meanModelCalls, after.stepMetrics.meanModelCalls),
+    duplicateLocalSearchTurns: computeMetricDelta(before.stepMetrics.duplicateLocalSearchTurns, after.stepMetrics.duplicateLocalSearchTurns),
+    repairTurns: computeMetricDelta(before.stepMetrics.repairTurns, after.stepMetrics.repairTurns),
+    inputTokens: computeMetricDelta(before.roleMetrics.candidate?.inputTokens.total ?? null, after.roleMetrics.candidate?.inputTokens.total ?? null),
+    cachedInputTokens: computeMetricDelta(before.roleMetrics.candidate?.cachedInputTokens.total ?? null, after.roleMetrics.candidate?.cachedInputTokens.total ?? null),
+    uncachedInputTokens: computeMetricDelta(candidateUncachedInputTokens(before), candidateUncachedInputTokens(after)),
+    cacheHitRate: computeMetricDelta(before.roleMetrics.candidate?.cacheHitRate ?? null, after.roleMetrics.candidate?.cacheHitRate ?? null),
+    retrievalHitRate: computeMetricDelta(before.retrievalMetrics.hitRate, after.retrievalMetrics.hitRate),
+  };
+  return { schemaVersion: 1, treatment, gatePolicy: before.gatePolicy, controlled: reasons.length === 0, reasons, conclusion: reasons.length ? 'different-experiments' : before.gate === 'pass' && after.gate === 'pass' ? 'both-passed' : 'inspect-changes', changeSummary, metricDeltas, baseline: before, candidate: after, changes, attemptChanges };
 }

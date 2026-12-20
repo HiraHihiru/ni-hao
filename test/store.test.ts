@@ -71,7 +71,7 @@ test('adjacent context stays within the local-plus-web evidence budget', async (
     store.importSource(GROUP, { key: 'long', title: 'Agent context', kind: 'local', text: '# Context\n\n' + Array.from({ length: 8 }, (_, i) => `Agent context ${i} ` + '说明'.repeat(400)).join('\n\n') });
     const evidence = store.retrieve(GROUP, 'Agent context', 4);
     assert.equal(evidence.length, 4);
-    assert(evidence.every(item => item.text.length <= 1200));
+    assert(evidence.every(item => item.text.length <= 3200));
     assert(evidence.reduce((sum, item) => sum + item.text.length, 0) + SEARCH_BUDGET.pagesPerSearch * SEARCH_BUDGET.excerptChars <= SEARCH_BUDGET.evidenceChars);
     let capturedBody = '';
     const model = new OpenAIModel({ apiKey: 'synthetic', model: 'gpt-6-luna', baseUrl: 'https://example.invalid' }, async (_u, init) => {
@@ -382,7 +382,7 @@ test('readonly KnowledgeStore on FTS5-indexed DB preserves merging, heading isol
 
     const budgetHits = ro.retrieve(GROUP, 'long_budget_token', 2, 'public');
     assert.equal(budgetHits.length, 1);
-    assert(budgetHits[0]!.text.length <= 1200);
+    assert(budgetHits[0]!.text.length <= 3200);
     assert.match(budgetHits[0]!.text, /long_budget_token/);
 
     assert.equal(ro.retrieve(GROUP, 'secret_clearance_token', 2, 'public').length, 0);

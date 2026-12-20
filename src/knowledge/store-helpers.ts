@@ -6,7 +6,7 @@ import type { GroupScope, MessageState, RuntimeDiagnosticSnapshot } from '../age
 import { conversationSchema, PENDING_TTL_MS, type ConversationState } from '../memory/conversation.ts';
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
-export const localPassageCharLimit = 1200;
+export const localPassageCharLimit = 3200;
 
 export function splitConversationState(state: ConversationState): { valueJson: string; promptEpochJson: string | null } {
   const parsed = conversationSchema.parse(state);

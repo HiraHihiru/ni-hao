@@ -556,3 +556,102 @@ test('loadOneBotGroupFile ignores non-HTTP Windows local paths in data.url and r
   assert.equal(timeoutRes.ok, false);
   if (!timeoutRes.ok) assert.equal(timeoutRes.code, 'timeout');
 });
+
+test('parseGroupEvent accepts non-numeric replyToId, rejects whitespace/control-char IDs, and Assistant populates round.reply.file', async t => {
+  const { store } = storeFixture(t);
+  const allowed = new Set([group]);
+
+  for (const validId of ['file-msg-101', 'upload:abc']) {
+    const ev = parseGroupEvent({
+      post_type: 'message',
+      message_type: 'group',
+      self_id: 42,
+      group_id: 101,
+      user_id: 7,
+      message_id: validId,
+      message: [
+        { type: 'reply', data: { id: validId } },
+        { type: 'at', data: { qq: '42' } },
+        { type: 'text', data: { text: '解析这个文件' } },
+      ],
+    }, allowed, '42');
+    assert.ok(ev, `expected valid event for ${validId}`);
+    assert.equal(ev.messageId, validId);
+    assert.equal(ev.replyToId, validId);
+  }
+
+  for (const invalidId of ['bad id', 'bad\tid', 'bad\nid', 'bad\x00id', 'bad\u202eid', '   ']) {
+    const badMsg = parseGroupEvent({
+      post_type: 'message',
+      message_type: 'group',
+      self_id: 42,
+      group_id: 101,
+      user_id: 7,
+      message_id: invalidId,
+      message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: 'hi' } }],
+    }, allowed, '42');
+    assert.equal(badMsg, null);
+
+    const badReply = parseGroupEvent({
+      post_type: 'message',
+      message_type: 'group',
+      self_id: 42,
+      group_id: 101,
+      user_id: 7,
+      message_id: 'valid-msg-1',
+      message: [
+        { type: 'reply', data: { id: invalidId } },
+        { type: 'at', data: { qq: '42' } },
+        { type: 'text', data: { text: 'hi' } },
+      ],
+    }, allowed, '42');
+    assert.ok(badReply);
+    assert.equal(badReply.replyToId, undefined);
+  }
+
+  const roundSnapshots: Array<{ reply?: { file?: { ref: string; name: string } } }> = [];
+  const resolvedReplyIds: string[] = [];
+  const app = new Assistant({
+    store,
+    groups: allowed,
+    selfId: '42',
+    media: {
+      async resolveReply(replyToId) {
+        resolvedReplyIds.push(replyToId);
+        return {
+          reply: { messageId: replyToId, senderAlias: '群友B', text: '[文件: report.pdf]', imageCount: 0 },
+          images: [],
+          files: [{ fileId: 'f-non-num', name: 'report.pdf', size: 1024 }],
+        };
+      },
+    },
+    transport: { async send() { return { kind: 'confirmed', messageId: 'bot-non-num' }; } },
+    model: {
+      promptIdentity: 'qqbot-context-v9',
+      async answer() { return { kind: 'unknown' }; },
+      async act(_q, _e, _step, context) {
+        const blocks = context?.prompt?.blocks.map(b => JSON.parse(b.json) as Record<string, unknown>) ?? [];
+        const roundBlock = blocks.findLast(b => b.kind === 'round') as { reply?: { file?: { ref: string; name: string } } } | undefined;
+        if (roundBlock) roundSnapshots.push(roundBlock);
+        return { kind: 'chat', text: '已看到引用的文件。' };
+      },
+    },
+  });
+
+  await app.handle({
+    post_type: 'message',
+    message_type: 'group',
+    self_id: 42,
+    group_id: 101,
+    user_id: 7,
+    message_id: 'msg-ask-1',
+    message: [
+      { type: 'reply', data: { id: 'file-msg-101' } },
+      { type: 'at', data: { qq: '42' } },
+      { type: 'text', data: { text: '看下这个文件' } },
+    ],
+  });
+
+  assert.deepEqual(resolvedReplyIds, ['file-msg-101']);
+  assert.deepEqual(roundSnapshots[0]?.reply?.file, { ref: 'F1', name: 'report.pdf', size: 1024 });
+});

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { findDocumentMatches, pickFocusedPassage } from './document-reader.ts';
+import { NegativeUrlCache, type NegativeFailureCode, type NegativeUrlCacheOptions } from './http-transport.ts';
 import { PublicHttpFetcher, PublicWebError, type PageData } from './public-web.ts';
 import { SEARCH_BUDGET } from './search-budget.ts';
 
@@ -91,13 +92,16 @@ export class UrlReader {
   readonly #extractFallback?: (url: string, signal?: AbortSignal) => Promise<PageData | undefined>;
   readonly #pages = new Map<string, Promise<PageResult>>();
   readonly #seededPages = new Map<string, StoredPage>();
+  readonly #negativeCache: NegativeUrlCache;
 
   constructor(
     fetcher = new PublicHttpFetcher(),
     extractFallback?: (url: string, signal?: AbortSignal) => Promise<PageData | undefined>,
+    options?: NegativeUrlCacheOptions & Readonly<{ negativeCache?: NegativeUrlCache }>,
   ) {
     this.#fetcher = fetcher;
     this.#extractFallback = extractFallback;
+    this.#negativeCache = options?.negativeCache ?? new NegativeUrlCache(options);
   }
 
   #putSeed(key: string, stored: StoredPage): void {
@@ -112,13 +116,21 @@ export class UrlReader {
     const primaryKey = normalizeSeedUrl(page.url);
     if (!primaryKey) return;
     const stored = storePageBounded({ ...page, url: primaryKey });
+    this.#negativeCache.delete(primaryKey);
     this.#putSeed(primaryKey, stored);
     if (aliasUrl) {
       const aliasKey = normalizeSeedUrl(aliasUrl);
       if (aliasKey && aliasKey !== primaryKey) {
+        this.#negativeCache.delete(aliasKey);
         this.#putSeed(aliasKey, stored);
       }
     }
+  }
+
+  seedFailure(url: string, code: NegativeFailureCode, httpStatus?: number): void {
+    const key = normalizeSeedUrl(url);
+    if (!key) return;
+    this.#negativeCache.set(key, code, httpStatus === undefined ? undefined : { httpStatus });
   }
 
   async read(url: string, offset = 0, signal?: AbortSignal, focus?: string, find?: string): Promise<ReadUrlResult> {
@@ -136,6 +148,8 @@ export class UrlReader {
 
     let stored = this.#seededPages.get(requestedUrl);
     if (!stored) {
+      const cachedFailure = this.#negativeCache.get(requestedUrl);
+      if (cachedFailure) return cachedFailure;
       let pending = this.#pages.get(requestedUrl);
       if (!pending) {
         if (this.#pages.size >= 2) return { kind: 'denied', code: 'url-limit' };
@@ -183,6 +197,7 @@ export class UrlReader {
 
   async #fetch(url: string, signal?: AbortSignal): Promise<PageResult> {
     let directResult: PageResult;
+    let cloudExtractable = false;
     try {
       const page = await this.#fetcher.fetchByDeadline(url, Date.now() + SEARCH_BUDGET.pageTimeoutMs, signal);
       if (!publicUrl.safeParse(page.url).success) {
@@ -196,7 +211,11 @@ export class UrlReader {
       if (signal?.aborted) return { kind: 'failed', code: 'cancelled' };
       if (error instanceof PublicWebError) {
         if (error.code === 'denied') {
-          if (!error.cloudExtractable) return { kind: 'denied', code: 'denied' };
+          if (!error.cloudExtractable) {
+            this.#negativeCache.set(url, 'denied');
+            return { kind: 'denied', code: 'denied' };
+          }
+          cloudExtractable = true;
           directResult = { kind: 'denied', code: 'denied' };
         } else {
           directResult = { kind: 'failed', code: error.code };
@@ -216,6 +235,9 @@ export class UrlReader {
       } catch {
         // Fall through to directResult
       }
+    }
+    if (!cloudExtractable) {
+      this.#negativeCache.set(url, directResult.code);
     }
     return directResult;
   }

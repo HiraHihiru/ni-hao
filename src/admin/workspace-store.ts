@@ -1,72 +1,63 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { groupScope, parseGroupScopes, type GroupScope } from '../agent/domain.ts';
 import { KnowledgeStore } from '../knowledge/store.ts';
-import { parseApiKeyList, PUBLIC_SEARCH_PROVIDER_IDS, type PublicSearchProviderId } from '../knowledge/public-web.ts';
+import { parseApiKeyList } from '../knowledge/public-web.ts';
 import { DEFAULT_MODEL_TIMEOUT_MS } from '../model/model-settings.ts';
-import { deleteEncryptedSecret, isValidSecretId, maskSecretHint, readEncryptedSecret, writeEncryptedSecret, type SecretCipher } from './secret-store.ts';
+import { deleteEncryptedSecret, isValidSecretId, maskSecretHint, writeEncryptedSecret, type SecretCipher } from './secret-store.ts';
 import {
   defaultDreamSchedule,
   defaultTracingConfig,
-  derivePhoenixUiUrl,
-  type ManagedDreamScheduleConfig,
-  type ManagedTracingConfig,
 } from './admin-feature-types.ts';
 import { writeManagedSettingsPs1 } from './managed-settings.ts';
+import {
+  assertManagedLocalPath,
+  assertUrl,
+  buildRuntimeConfigPatch,
+  hasControlChars,
+  hydrateWebAndAccess,
+  isValidToken,
+  maskSecretListHint,
+  normalizeSearchProviders,
+  writeAdminState,
+  writeDeploymentManifest,
+  writeJsonFile,
+  type AdminStateFile,
+  type ManagedAdminConfigFile,
+  type ManagedDirectories,
+  type ManagedOneBotConfig,
+  type ManagedSearchProviderConfig,
+  type ManagedWebAndAccessConfig,
+  type ModelProfileConfig,
+  type ReasoningEffort,
+  type RuntimeConfigPatch,
+} from './workspace-store-helpers.ts';
 
-export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
-export interface ModelProfileConfig {
-  readonly id: string; readonly label: string; readonly provider: 'openai';
-  readonly baseUrl: string; readonly model: string; readonly hasApiKey: boolean; readonly apiKeyHint: string;
-  readonly toolMode: 'native' | 'json'; readonly reasoningEffort: ReasoningEffort;
-  readonly maxOutputTokens: number; readonly supportsVision: boolean; readonly timeoutMs: number;
-}
+export {
+  assertManagedLocalPath,
+  assertUrl,
+  isValidToken,
+  maskSecretListHint,
+  normalizeSearchProviders,
+};
+export type {
+  AdminStateFile,
+  ManagedAdminConfigFile,
+  ManagedDirectories,
+  ManagedOneBotConfig,
+  ManagedSearchProviderConfig,
+  ManagedWebAndAccessConfig,
+  ModelProfileConfig,
+  ReasoningEffort,
+  RuntimeConfigPatch,
+};
 export interface ModelProfileInput {
   readonly id: string; readonly label: string; readonly provider?: 'openai';
   readonly baseUrl: string; readonly model: string; readonly apiKey?: string; readonly clearApiKey?: boolean;
   readonly toolMode?: 'native' | 'json'; readonly reasoningEffort?: ReasoningEffort;
   readonly maxOutputTokens?: number; readonly supportsVision?: boolean; readonly timeoutMs?: number;
-}
-export interface ManagedDirectories {
-  readonly workspaceDir: string; readonly database: string; readonly backupDir: string;
-  readonly logDirectory: string; readonly stateDirectory: string; readonly captureDir: string;
-  readonly inventoryPath?: string;
-}
-export interface ManagedOneBotConfig {
-  readonly enabled: boolean; readonly selfId: string; readonly groups: readonly GroupScope[];
-  readonly primaryGroup: GroupScope; readonly groupAliases?: Readonly<Record<string, GroupScope>>;
-  readonly wsUrl: string; readonly hasToken: boolean; readonly tokenHint: string; readonly webuiUrl?: string;
-  readonly longReplyForwardEnabled?: boolean; readonly longReplyForwardThreshold?: number;
-}
-export type ManagedSearchProviderConfig = Readonly<{ id: PublicSearchProviderId; enabled: boolean }>;
-export interface ManagedWebAndAccessConfig {
-  readonly publicWebEnabled: boolean; readonly hasTavilyKey: boolean; readonly tavilyKeyHint: string;
-  readonly hasTinyfishKey?: boolean; readonly tinyfishKeyHint?: string;
-  readonly tavilyKeyCount?: number; readonly tinyfishKeyCount?: number;
-  readonly searchProviders?: readonly ManagedSearchProviderConfig[];
-  readonly adminIds: readonly string[]; readonly channelClearance: 'public' | 'private';
-}
-export interface ManagedAdminConfigFile {
-  readonly schemaVersion: 1; readonly workspaceDir: string; readonly manifestPath: string;
-  readonly deploymentId: string; readonly managedConfigActive: boolean; readonly previousConfigPath?: string;
-  readonly directories: ManagedDirectories;
-  readonly models: { readonly activeProfileId: string; readonly fallbackProfileId?: string; readonly dreamProfileId?: string; readonly profiles: readonly ModelProfileConfig[] };
-  readonly onebot: ManagedOneBotConfig;
-  readonly webAndAccess: ManagedWebAndAccessConfig;
-  readonly tracing?: ManagedTracingConfig;
-  readonly dreamSchedule?: ManagedDreamScheduleConfig;
-}
-export interface AdminStateFile {
-  readonly schemaVersion: 1; readonly activeWorkspaceDir?: string; readonly activeManifestPath?: string;
-}
-export interface RuntimeConfigPatch {
-  readonly workspaceDir: string; readonly manifestPath: string; readonly database: string;
-  readonly group: GroupScope; readonly groups: readonly GroupScope[]; readonly groupAliases?: Readonly<Record<string, GroupScope>>;
-  readonly backupDir: string; readonly captureDir: string; readonly inventoryPath?: string;
-  readonly onebotWsUrl?: string; readonly onebotToken?: string; readonly onebotWebuiUrl?: string;
-  readonly onebotEnabled: boolean; readonly phoenixUiUrl?: string; readonly setupRequired: false;
 }
 export interface WorkspaceDeps {
   readonly stateFilePath: string; readonly appRoot: string; readonly cipher: SecretCipher;
@@ -82,64 +73,6 @@ export function defaultAdminStatePath(env: NodeJS.ProcessEnv = process.env): str
   return join(defaultWorkspaceDir(env), 'admin-state.json');
 }
 
-function hasControlChars(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return true;
-  }
-  return false;
-}
-
-export function isValidToken(value: string, digitsOnly: boolean, maxLen: number): boolean {
-  if (value.length < 1 || value.length > maxLen) return false;
-  for (let i = 0; i < value.length; i++) {
-    const c = value.charCodeAt(i);
-    const isDigit = c >= 0x30 && c <= 0x39;
-    if (digitsOnly) {
-      if (!isDigit) return false;
-    } else if (!isDigit && !(c >= 0x61 && c <= 0x7a) && !(c >= 0x41 && c <= 0x5a) && c !== 0x5f && c !== 0x2d) {
-      return false;
-    }
-  }
-  return true;
-}
-
-export function assertManagedLocalPath(raw: string, label: string, appRoot: string): string {
-  const value = raw.trim();
-  if (!value || value.length > 1024 || hasControlChars(value) || value.includes('://')) throw new Error(`Invalid ${label}`);
-  if (value.slice(0, 2) === '\\\\' || value.slice(0, 2) === '//' || !isAbsolute(value)) {
-    throw new Error(`${label} must be an absolute local non-UNC path`);
-  }
-  const resolved = resolve(value);
-  const rel = relative(resolve(appRoot), resolved);
-  if (rel === '' || (rel !== '..' && rel.slice(0, 3) !== '..\\' && rel.slice(0, 3) !== '../' && !isAbsolute(rel))) {
-    throw new Error(`${label} must be outside applicationRoot`);
-  }
-  return resolved;
-}
-
-export function assertUrl(raw: string, label: string, allowedProtocols: readonly string[], allowPathTrim = false): string {
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 1024 || hasControlChars(trimmed)) throw new Error(`Invalid ${label}`);
-  const url = new URL(trimmed);
-  if (url.username || url.password || !allowedProtocols.includes(url.protocol)) {
-    throw new Error(`Invalid ${label} protocol or credentials`);
-  }
-  if (url.protocol === 'ws:') {
-    const h = url.hostname.toLowerCase();
-    if (h !== 'localhost' && h !== '127.0.0.1' && h !== '::1' && h !== '[::1]') {
-      throw new Error('Insecure ws: URL is allowed only on loopback');
-    }
-  }
-  const text = url.toString();
-  return allowPathTrim && text.slice(-1) === '/' ? text.slice(0, -1) : text;
-}
-
-function writeJsonFile(filePath: string, data: unknown): void {
-  mkdirSync(dirname(filePath), { recursive: true });
-  writeFileSync(filePath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
-}
-
 export function readAdminState(stateFilePath: string): AdminStateFile {
   if (!existsSync(stateFilePath)) return { schemaVersion: 1 };
   const raw = JSON.parse(readFileSync(stateFilePath, 'utf8')) as Partial<AdminStateFile>;
@@ -147,38 +80,6 @@ export function readAdminState(stateFilePath: string): AdminStateFile {
     schemaVersion: 1,
     ...(typeof raw.activeWorkspaceDir === 'string' ? { activeWorkspaceDir: raw.activeWorkspaceDir } : {}),
     ...(typeof raw.activeManifestPath === 'string' ? { activeManifestPath: raw.activeManifestPath } : {}),
-  };
-}
-
-function writeAdminState(stateFilePath: string, state: AdminStateFile): void {
-  writeJsonFile(stateFilePath, state);
-}
-
-export function normalizeSearchProviders(raw?: readonly ManagedSearchProviderConfig[]): readonly ManagedSearchProviderConfig[] {
-  const out: ManagedSearchProviderConfig[] = [];
-  for (const item of raw ?? []) {
-    if (PUBLIC_SEARCH_PROVIDER_IDS.includes(item.id) && !out.some(p => p.id === item.id)) out.push({ id: item.id, enabled: item.enabled });
-  }
-  for (const id of PUBLIC_SEARCH_PROVIDER_IDS) {
-    if (!out.some(p => p.id === id)) out.push({ id, enabled: true });
-  }
-  return out;
-}
-
-export function maskSecretListHint(keys: readonly string[]): string {
-  if (keys.length === 0) return '';
-  const first = maskSecretHint(keys[0]!);
-  return keys.length === 1 ? first : `${first} (+${keys.length - 1})`;
-}
-
-function hydrateWebAndAccess(raw: ManagedWebAndAccessConfig): ManagedWebAndAccessConfig {
-  return {
-    ...raw,
-    hasTinyfishKey: raw.hasTinyfishKey ?? false,
-    tinyfishKeyHint: raw.tinyfishKeyHint ?? '',
-    tavilyKeyCount: raw.tavilyKeyCount ?? (raw.hasTavilyKey ? 1 : 0),
-    tinyfishKeyCount: raw.tinyfishKeyCount ?? 0,
-    searchProviders: normalizeSearchProviders(raw.searchProviders),
   };
 }
 
@@ -196,41 +97,6 @@ export function readAdminConfig(workspaceDir: string): ManagedAdminConfigFile | 
     tracing: raw.tracing ?? defaultTracingConfig(),
     dreamSchedule: raw.dreamSchedule ?? defaultDreamSchedule(),
     webAndAccess: hydrateWebAndAccess(raw.webAndAccess),
-  };
-}
-
-function writeDeploymentManifest(config: ManagedAdminConfigFile, appRoot: string, configPathOverride?: string): void {
-  writeJsonFile(config.manifestPath, {
-    schemaVersion: 1 as const,
-    deploymentId: config.deploymentId,
-    applicationRoot: resolve(appRoot),
-    configPath: configPathOverride ?? join(config.workspaceDir, 'managed-settings.ps1'),
-    database: config.directories.database,
-    group: config.onebot.primaryGroup,
-    groups: [...config.onebot.groups],
-    ...(config.onebot.groupAliases && Object.keys(config.onebot.groupAliases).length > 0 ? { groupAliases: config.onebot.groupAliases } : {}),
-    selfId: config.onebot.enabled ? config.onebot.selfId : '0',
-    logDirectory: config.directories.logDirectory,
-    stateDirectory: config.directories.stateDirectory,
-  });
-}
-
-async function buildRuntimeConfigPatch(config: ManagedAdminConfigFile, cipher: SecretCipher): Promise<RuntimeConfigPatch> {
-  const onebotToken = config.onebot.enabled && config.onebot.hasToken
-    ? await readEncryptedSecret(config.workspaceDir, 'onebot-token', cipher)
-    : undefined;
-  return {
-    workspaceDir: config.workspaceDir, manifestPath: config.manifestPath, database: config.directories.database,
-    group: config.onebot.primaryGroup, groups: config.onebot.groups,
-    ...(config.onebot.groupAliases ? { groupAliases: config.onebot.groupAliases } : {}),
-    backupDir: config.directories.backupDir, captureDir: config.directories.captureDir,
-    ...(config.directories.inventoryPath ? { inventoryPath: config.directories.inventoryPath } : {}),
-    ...(config.onebot.enabled && config.onebot.wsUrl ? { onebotWsUrl: config.onebot.wsUrl } : {}),
-    ...(onebotToken ? { onebotToken } : {}),
-    ...(config.onebot.webuiUrl ? { onebotWebuiUrl: config.onebot.webuiUrl } : {}),
-    onebotEnabled: config.onebot.enabled,
-    phoenixUiUrl: derivePhoenixUiUrl(config.tracing),
-    setupRequired: false,
   };
 }
 

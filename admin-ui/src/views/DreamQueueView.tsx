@@ -10,7 +10,7 @@ import type {
   MetaData,
 } from "@/types/api";
 import { api } from "@/lib/api";
-import { formatRelativeTime } from "@/lib/utils";
+import { formatGroupDisplayName, formatRelativeTime } from "@/lib/utils";
 import { HudFrame } from "@/components/sasuga/hud-frame";
 import {
   DailyReportCard,
@@ -64,6 +64,7 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
   activeGroupRef.current = group;
   const queueSeqRef = React.useRef(0);
   const reportsSeqRef = React.useRef(0);
+  const scheduleSeqRef = React.useRef(0);
 
   // Auto schedule controls
   const [scheduleData, setScheduleData] = React.useState<DreamScheduleResponse | null>(null);
@@ -75,6 +76,7 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
   const [schedSinceHours, setSchedSinceHours] = React.useState("24");
   const [schedMaxMessages, setSchedMaxMessages] = React.useState("200");
   const [schedDemo, setSchedDemo] = React.useState(false);
+  const [schedIncludeReport, setSchedIncludeReport] = React.useState(true);
   const [savingSchedule, setSavingSchedule] = React.useState(false);
 
   const loadQueue = React.useCallback(async () => {
@@ -124,16 +126,21 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
     setSchedSinceHours(String(res.config.sinceHours || 24));
     setSchedMaxMessages(String(res.config.maxMessages || 200));
     setSchedDemo(Boolean(res.config.demo));
+    setSchedIncludeReport(
+      res.config.includeReport ?? (res.scope === "default" ? true : false)
+    );
   }, []);
 
   const loadSchedule = React.useCallback(async () => {
+    const reqId = ++scheduleSeqRef.current;
     try {
-      const res = await api.dream.schedule();
+      const res = await api.dream.schedule(group);
+      if (scheduleSeqRef.current !== reqId) return;
       hydrateSchedule(res);
     } catch {
       // keep quiet on initial load if unsupported
     }
-  }, [hydrateSchedule]);
+  }, [group, hydrateSchedule]);
 
   const loadReports = React.useCallback(async () => {
     const reqId = ++reportsSeqRef.current;
@@ -156,6 +163,8 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
   React.useEffect(() => {
     queueSeqRef.current++;
     reportsSeqRef.current++;
+    scheduleSeqRef.current++;
+    setScheduleData(null);
     setLivePreview(null);
     setRunOutput(null);
     setRunError(null);
@@ -319,22 +328,26 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
 
   const handleSaveSchedule = async (e: React.FormEvent) => {
     e.preventDefault();
+    const saveGroup = group;
     setSavingSchedule(true);
     try {
       const res = await api.dream.updateSchedule({
+        group: saveGroup,
         enabled: schedEnabled,
         frequency: schedFrequency,
         dailyTime: schedDailyTime || "03:00",
         intervalHours: Number(schedIntervalHours) || 6,
         mode: schedMode,
-        groups: scheduleData?.config.groups ?? [],
         sinceHours: Number(schedSinceHours) || 24,
         maxMessages: Number(schedMaxMessages) || 200,
         maxGaps: scheduleData?.config.maxGaps ?? 100,
         maxLlmCalls: scheduleData?.config.maxLlmCalls ?? 4,
         demo: schedDemo,
+        includeReport: schedIncludeReport,
       });
-      hydrateSchedule(res);
+      if (activeGroupRef.current === saveGroup) {
+        hydrateSchedule(res);
+      }
       pushToast({
         tone: "success",
         title: schedEnabled ? "已保存并启用定时自动 Dream" : "已保存定时 Dream 策略（已暂停）",
@@ -356,6 +369,19 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
   const nextRunText = scheduleData?.runtime.nextRunAt
     ? new Date(scheduleData.runtime.nextRunAt).toLocaleString()
     : "暂无计划";
+  const groupDisplayName = formatGroupDisplayName(group, meta?.groupAliases);
+  const summaryScopeBadge =
+    scheduleData?.scope === "group"
+      ? { label: "本群独立", variant: "cyan" as const }
+      : scheduleData?.scope === "global-fallback"
+        ? { label: "继承全局", variant: "violet" as const }
+        : { label: schedEnabled ? "已启用" : "已暂停", variant: "neutral" as const };
+  const frameScopeBadge =
+    scheduleData?.scope === "group"
+      ? { label: "本群独立策略", variant: "cyan" as const }
+      : scheduleData?.scope === "global-fallback"
+        ? { label: "继承全局默认", variant: "violet" as const }
+        : { label: "未配置", variant: "neutral" as const };
 
   return (
     <div className="space-y-4">
@@ -416,10 +442,8 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
 
         <div className="rounded-xl border border-default bg-surface p-3.5 shadow-[var(--shadow-card)]">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-muted">自动定时状态</span>
-            <Badge variant={schedEnabled ? "emerald" : "neutral"}>
-              {schedEnabled ? "已启用" : "已暂停"}
-            </Badge>
+            <span className="text-xs font-medium text-muted">本群自动定时</span>
+            <Badge variant={summaryScopeBadge.variant}>{summaryScopeBadge.label}</Badge>
           </div>
           <div className="mt-1.5 text-sm font-semibold text-primary">
             {schedEnabled ? "运行中" : "已暂停"}
@@ -825,10 +849,11 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
           <HudFrame
             tag="定时"
             title="定时自动执行策略"
-            subtitle="管理台运行期间将按策略自动增量运行，无需手动配置 Windows 任务计划程序"
+            subtitle={`管理台运行期间将针对「${groupDisplayName}」按本群策略自动增量运行`}
             status={schedEnabled ? "online" : "neutral"}
             rightSlot={
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant={frameScopeBadge.variant}>{frameScopeBadge.label}</Badge>
                 <Badge variant={schedEnabled ? "emerald" : "neutral"}>
                   {schedEnabled ? "已启用" : "已暂停"}
                 </Badge>
@@ -848,16 +873,28 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
                   />
                   启用定时自动运行
                 </label>
-                <label className="flex cursor-pointer items-center gap-2 text-xs text-secondary">
-                  <input
-                    type="checkbox"
-                    checked={schedDemo}
-                    onChange={(e) => setSchedDemo(e.target.checked)}
-                    disabled={readonly}
-                    className="accent-accent"
-                  />
-                  演示模式 (demo)
-                </label>
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="flex cursor-pointer items-center gap-2 text-xs text-secondary">
+                    <input
+                      type="checkbox"
+                      checked={schedIncludeReport}
+                      onChange={(e) => setSchedIncludeReport(e.target.checked)}
+                      disabled={readonly}
+                      className="accent-accent"
+                    />
+                    自动生成群聊日报 (includeReport)
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2 text-xs text-secondary">
+                    <input
+                      type="checkbox"
+                      checked={schedDemo}
+                      onChange={(e) => setSchedDemo(e.target.checked)}
+                      disabled={readonly}
+                      className="accent-accent"
+                    />
+                    演示模式 (demo)
+                  </label>
+                </div>
               </div>
 
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
@@ -962,43 +999,50 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-default pt-3">
-                <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
-                  <span>
-                    上次运行：{" "}
-                    <span className="font-mono tabular-nums text-primary">
-                      {scheduleData?.config.lastRunAt
-                        ? formatRelativeTime(scheduleData.config.lastRunAt)
-                        : "—"}
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
+                    <span>
+                      上次运行：{" "}
+                      <span className="font-mono tabular-nums text-primary">
+                        {scheduleData?.config.lastRunAt
+                          ? formatRelativeTime(scheduleData.config.lastRunAt)
+                          : "—"}
+                      </span>
                     </span>
-                  </span>
-                  <span className="text-border-strong">|</span>
-                  <span className="flex items-center gap-1.5">
-                    上次状态：
-                    {scheduleData?.config.lastStatus ? (
-                      <Badge
-                        variant={
-                          scheduleData.config.lastStatus === "ok"
-                            ? "emerald"
-                            : scheduleData.config.lastStatus === "error"
-                              ? "crimson"
-                              : "amber"
-                        }
-                      >
-                        {scheduleData.config.lastStatus}
-                      </Badge>
-                    ) : (
-                      <span className="text-primary">—</span>
-                    )}
-                  </span>
-                  <span className="text-border-strong">|</span>
-                  <span>
-                    下次预计：{" "}
-                    <span className="font-mono tabular-nums text-primary">
-                      {scheduleData?.runtime.nextRunAt
-                        ? new Date(scheduleData.runtime.nextRunAt).toLocaleString()
-                        : "—"}
+                    <span className="text-border-strong">|</span>
+                    <span className="flex items-center gap-1.5">
+                      上次状态：
+                      {scheduleData?.config.lastStatus ? (
+                        <Badge
+                          variant={
+                            scheduleData.config.lastStatus === "ok"
+                              ? "emerald"
+                              : scheduleData.config.lastStatus === "error"
+                                ? "crimson"
+                                : "amber"
+                          }
+                        >
+                          {scheduleData.config.lastStatus}
+                        </Badge>
+                      ) : (
+                        <span className="text-primary">—</span>
+                      )}
                     </span>
-                  </span>
+                    <span className="text-border-strong">|</span>
+                    <span>
+                      下次预计：{" "}
+                      <span className="font-mono tabular-nums text-primary">
+                        {scheduleData?.runtime.nextRunAt
+                          ? new Date(scheduleData.runtime.nextRunAt).toLocaleString()
+                          : "—"}
+                      </span>
+                    </span>
+                  </div>
+                  {scheduleData?.config.lastSummary ? (
+                    <div className="text-xs text-secondary">
+                      最近摘要：{scheduleData.config.lastSummary}
+                    </div>
+                  ) : null}
                 </div>
 
                 <TactileButton type="submit" size="sm" disabled={readonly || savingSchedule}>

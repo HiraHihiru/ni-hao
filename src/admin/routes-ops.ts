@@ -1,7 +1,8 @@
-import { readdirSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { z } from 'zod';
+import type { GroupScope } from '../agent/domain.ts';
 import type { QqbotMcpConfig } from '../mcp/config.ts';
 import { resolveConfinedFilename, resolveMcpGroup } from '../mcp/config.ts';
 import { buildOpsHealthReport, type QqbotMcpDeps } from '../mcp/shared.ts';
@@ -35,21 +36,87 @@ function isSignedMessageId(value: string): boolean {
   return true;
 }
 
-function listCaptureFiles(captureDir: string) {
+const MAX_CAPTURE_INSPECT_FILES = 200;
+const MAX_CAPTURE_PARSE_BYTES = 2 * 1024 * 1024;
+
+interface CaptureListItem {
+  readonly name: string;
+  readonly bytes: number;
+  readonly updatedAt: string;
+  readonly group?: string;
+  readonly messageId?: string;
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function readCaptureMeta(filePath: string, size: number): { group?: string; messageId?: string } {
+  if (size > MAX_CAPTURE_PARSE_BYTES) return {};
+  try {
+    const raw = JSON.parse(readFileSync(filePath, 'utf8')) as {
+      capture?: { question?: { group?: unknown; messageId?: unknown } };
+    };
+    return {
+      group: nonEmptyString(raw?.capture?.question?.group),
+      messageId: nonEmptyString(raw?.capture?.question?.messageId),
+    };
+  } catch {
+    return {};
+  }
+}
+
+function toCaptureListItem(entry: {
+  name: string;
+  bytes: number;
+  updatedAt: string;
+  group?: string;
+  messageId?: string;
+}): CaptureListItem {
+  return {
+    name: entry.name,
+    bytes: entry.bytes,
+    updatedAt: entry.updatedAt,
+    ...(entry.group ? { group: entry.group } : {}),
+    ...(entry.messageId ? { messageId: entry.messageId } : {}),
+  };
+}
+
+function listCaptureFiles(captureDir: string, targetGroup?: GroupScope) {
   const entries = readdirSync(captureDir, { withFileTypes: true })
     .filter(entry => entry.isFile() && entry.name.toLowerCase().endsWith('.json'));
   const stats = entries.map(entry => {
-    const info = statSync(join(captureDir, entry.name));
+    const filePath = join(captureDir, entry.name);
+    const info = statSync(filePath);
     return {
+      filePath,
       name: entry.name,
       bytes: info.size,
       updatedAt: new Date(info.mtimeMs).toISOString(),
       mtimeMs: info.mtimeMs,
     };
   }).sort((a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name));
+
+  const inspected = stats.slice(0, MAX_CAPTURE_INSPECT_FILES).map(entry => ({
+    ...entry,
+    ...readCaptureMeta(entry.filePath, entry.bytes),
+  }));
+
+  if (targetGroup) {
+    const filtered = inspected.filter(entry => entry.group === targetGroup);
+    return {
+      group: targetGroup,
+      total: filtered.length,
+      totalAll: stats.length,
+      files: filtered.slice(0, 50).map(toCaptureListItem),
+    };
+  }
+
   return {
     total: stats.length,
-    files: stats.slice(0, 50).map(({ name, bytes, updatedAt }) => ({ name, bytes, updatedAt })),
+    files: inspected.slice(0, 50).map(toCaptureListItem),
   };
 }
 
@@ -93,29 +160,30 @@ async function handleBackup(config: ReadyAdminConfig, res: ServerResponse): Prom
   sendOk(res, await createDatabaseBackup(config.database, config.backupDir));
 }
 
+function resolveGroupParam(config: ReadyAdminConfig, requestedGroup?: string): GroupScope {
+  try {
+    return resolveMcpGroup(config, requestedGroup);
+  } catch (error) {
+    throw new HttpError(400, 'INVALID_GROUP', error instanceof Error ? error.message : 'Invalid group');
+  }
+}
+
+function resolveOptionalGroupParam(config: ReadyAdminConfig, url: URL): GroupScope | undefined {
+  const requestedGroup = url.searchParams.get('group')?.trim() || undefined;
+  return requestedGroup ? resolveGroupParam(config, requestedGroup) : undefined;
+}
+
 function handleDiagnose(config: ReadyAdminConfig, deps: QqbotMcpDeps, url: URL, res: ServerResponse): void {
   const messageId = url.searchParams.get('messageId')?.trim() ?? '';
   if (!isSignedMessageId(messageId)) {
     throw new HttpError(400, 'VALIDATION_ERROR', 'messageId must be a signed numeric OneBot message ID');
   }
-  const requestedGroup = url.searchParams.get('group') ?? undefined;
-  let targetGroup;
-  try {
-    targetGroup = resolveMcpGroup(config, requestedGroup);
-  } catch (error) {
-    throw new HttpError(400, 'INVALID_GROUP', error instanceof Error ? error.message : 'Invalid group');
-  }
+  const targetGroup = resolveGroupParam(config, url.searchParams.get('group') ?? undefined);
   sendOk(res, diagnose(config.database, targetGroup, messageId, deps.runtimeDeps));
 }
 
 function handleRecentMessages(config: ReadyAdminConfig, url: URL, res: ServerResponse): void {
-  const requestedGroup = url.searchParams.get('group') ?? undefined;
-  let targetGroup;
-  try {
-    targetGroup = resolveMcpGroup(config, requestedGroup);
-  } catch (error) {
-    throw new HttpError(400, 'INVALID_GROUP', error instanceof Error ? error.message : 'Invalid group');
-  }
+  const targetGroup = resolveGroupParam(config, url.searchParams.get('group') ?? undefined);
   const parsed = recentMessagesQuerySchema.safeParse({
     state: url.searchParams.get('state') || undefined,
     offset: url.searchParams.get('offset') ?? undefined,
@@ -127,11 +195,12 @@ function handleRecentMessages(config: ReadyAdminConfig, url: URL, res: ServerRes
   sendOk(res, listRecentMessages(config.database, targetGroup, parsed.data));
 }
 
-function handleTracesList(config: ReadyAdminConfig, res: ServerResponse): void {
+function handleTracesList(config: ReadyAdminConfig, url: URL, res: ServerResponse): void {
   if (!config.captureDir) {
     throw new HttpError(400, 'CAPTURE_DIR_REQUIRED', 'Capture directory (--capture-dir) is not configured');
   }
-  sendOk(res, listCaptureFiles(config.captureDir));
+  const targetGroup = resolveOptionalGroupParam(config, url);
+  sendOk(res, listCaptureFiles(config.captureDir, targetGroup));
 }
 
 function handleTraceGet(config: ReadyAdminConfig, rawFile: string, res: ServerResponse): void {
@@ -186,7 +255,8 @@ export function createOpsRouter(ctx: OpsRouteContext) {
   ): Promise<boolean> {
     if (method === 'GET' && pathname === '/api/ops/health') {
       const config = requireReadyConfig(ctx.state);
-      sendOk(res, await buildOpsHealthReport(config, ctx.deps));
+      const targetGroup = resolveOptionalGroupParam(config, url);
+      sendOk(res, await buildOpsHealthReport(config, ctx.deps, targetGroup));
       return true;
     }
     if (method === 'GET' && pathname === '/api/ops/qq-status') {
@@ -210,7 +280,7 @@ export function createOpsRouter(ctx: OpsRouteContext) {
       return true;
     }
     if (method === 'GET' && pathname === '/api/ops/traces') {
-      handleTracesList(requireReadyConfig(ctx.state), res);
+      handleTracesList(requireReadyConfig(ctx.state), url, res);
       return true;
     }
     if (method === 'GET' && pathname.slice(0, 16) === '/api/ops/traces/') {

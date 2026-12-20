@@ -26,6 +26,12 @@ interface ManagedSettingsConfig {
     readonly adminIds: readonly string[];
     readonly channelClearance: string;
     readonly searchProviders?: readonly { readonly id: 'tavily' | 'tinyfish'; readonly enabled: boolean }[];
+    readonly groupPolicies?: Readonly<Record<string, {
+      readonly publicWeb?: 'allowed' | 'forbidden';
+      readonly channelClearance?: 'public' | 'private';
+      readonly recentGroupMaxMinutes?: number;
+      readonly recentGroupTaintMode?: 'balanced' | 'strict';
+    }>>;
   };
   readonly tracing?: { readonly enabled: boolean; readonly endpoint: string };
 }
@@ -116,6 +122,9 @@ export function writeManagedSettingsPs1(config: ManagedSettingsConfig): void {
     `$env:QQBOT_WEB_SEARCH_PROVIDERS = '${escPs(enabledCsv)}'`,
     `$env:QQBOT_ADMIN_IDS = '${escPs(config.webAndAccess.adminIds.join(','))}'`,
     `$env:QQBOT_CHANNEL_CLEARANCE = '${escPs(config.webAndAccess.channelClearance)}'`,
+    config.webAndAccess.groupPolicies && Object.keys(config.webAndAccess.groupPolicies).length > 0
+      ? `$env:QQBOT_GROUP_POLICIES = '${escPs(JSON.stringify(config.webAndAccess.groupPolicies))}'`
+      : 'Remove-Item Env:\\QQBOT_GROUP_POLICIES -ErrorAction SilentlyContinue',
   );
   if (config.tracing?.enabled && config.tracing.endpoint && config.directories.captureDir) {
     lines.push(

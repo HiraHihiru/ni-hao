@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import type { GroupScope } from '../agent/domain.ts';
+import { groupScope, type GroupScope } from '../agent/domain.ts';
 import { PUBLIC_SEARCH_PROVIDER_IDS, type PublicSearchProviderId } from '../knowledge/public-web.ts';
 import { derivePhoenixUiUrl, type ManagedDreamScheduleConfig, type ManagedTracingConfig } from './admin-feature-types.ts';
 import { maskSecretHint, readEncryptedSecret, type SecretCipher } from './secret-store.ts';
@@ -24,12 +24,19 @@ export interface ManagedOneBotConfig {
   readonly longReplyForwardEnabled?: boolean; readonly longReplyForwardThreshold?: number;
 }
 export type ManagedSearchProviderConfig = Readonly<{ id: PublicSearchProviderId; enabled: boolean }>;
+export interface ManagedGroupAccessOverride {
+  readonly publicWeb?: 'allowed' | 'forbidden';
+  readonly channelClearance?: 'public' | 'private';
+  readonly recentGroupMaxMinutes?: number;
+  readonly recentGroupTaintMode?: 'balanced' | 'strict';
+}
 export interface ManagedWebAndAccessConfig {
   readonly publicWebEnabled: boolean; readonly hasTavilyKey: boolean; readonly tavilyKeyHint: string;
   readonly hasTinyfishKey?: boolean; readonly tinyfishKeyHint?: string;
   readonly tavilyKeyCount?: number; readonly tinyfishKeyCount?: number;
   readonly searchProviders?: readonly ManagedSearchProviderConfig[];
   readonly adminIds: readonly string[]; readonly channelClearance: 'public' | 'private';
+  readonly groupPolicies?: Readonly<Record<string, ManagedGroupAccessOverride>>;
 }
 export interface ManagedAdminConfigFile {
   readonly schemaVersion: 1; readonly workspaceDir: string; readonly manifestPath: string;
@@ -131,14 +138,45 @@ export function maskSecretListHint(keys: readonly string[]): string {
   return keys.length === 1 ? first : `${first} (+${keys.length - 1})`;
 }
 
+export function normalizeGroupPolicies(
+  raw?: Readonly<Record<string, ManagedGroupAccessOverride>>,
+  allowedGroups?: readonly GroupScope[],
+): Readonly<Record<string, ManagedGroupAccessOverride>> | undefined {
+  if (!raw) return undefined;
+  const allowed = allowedGroups ? new Set(allowedGroups) : undefined;
+  const out: Record<string, ManagedGroupAccessOverride> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (!v) continue;
+    const scope = groupScope(k);
+    if (allowed && !allowed.has(scope)) {
+      throw new Error(`Unknown group scope in groupPolicies: ${scope}`);
+    }
+    const entry: {
+      publicWeb?: 'allowed' | 'forbidden';
+      channelClearance?: 'public' | 'private';
+      recentGroupMaxMinutes?: number;
+      recentGroupTaintMode?: 'balanced' | 'strict';
+    } = {};
+    if (v.publicWeb !== undefined) entry.publicWeb = v.publicWeb;
+    if (v.channelClearance !== undefined) entry.channelClearance = v.channelClearance;
+    if (v.recentGroupMaxMinutes !== undefined) entry.recentGroupMaxMinutes = v.recentGroupMaxMinutes;
+    if (v.recentGroupTaintMode !== undefined) entry.recentGroupTaintMode = v.recentGroupTaintMode;
+    if (Object.keys(entry).length > 0) out[scope] = entry;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export function hydrateWebAndAccess(raw: ManagedWebAndAccessConfig): ManagedWebAndAccessConfig {
+  const { groupPolicies: rawGroupPolicies, ...rest } = raw;
+  const groupPolicies = normalizeGroupPolicies(rawGroupPolicies);
   return {
-    ...raw,
+    ...rest,
     hasTinyfishKey: raw.hasTinyfishKey ?? false,
     tinyfishKeyHint: raw.tinyfishKeyHint ?? '',
     tavilyKeyCount: raw.tavilyKeyCount ?? (raw.hasTavilyKey ? 1 : 0),
     tinyfishKeyCount: raw.tinyfishKeyCount ?? 0,
     searchProviders: normalizeSearchProviders(raw.searchProviders),
+    ...(groupPolicies ? { groupPolicies } : {}),
   };
 }
 

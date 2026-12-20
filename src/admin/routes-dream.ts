@@ -5,12 +5,23 @@ import { type QqbotMcpDeps, withReadonlyDreamStores, withWritableDreamStores } f
 import { runDream } from '../ops/dream-engine.ts';
 import { DemoDreamModel, OpenAIDreamModel, type DreamModel } from '../ops/dream-model.ts';
 import { approveDreamItem, listDreamItems, rejectDreamItem } from '../ops/dream-review.ts';
-import { isValidDailyTime, type ManagedDreamScheduleConfig } from './admin-feature-types.ts';
+import {
+  isValidDailyTime,
+  type ManagedDreamScheduleConfig,
+  type ManagedGroupDreamSchedule,
+} from './admin-feature-types.ts';
 import type { QqbotAdminConfig } from './config.ts';
 import {
-  computeNextDreamRunAt, inspectDreamModelSummary, readSavedDreamSchedule,
-  resolveDreamModelSelection, writeSavedDreamSchedule, type DreamScheduler,
+  inspectDreamModelSummary, resolveDreamModelSelection, type DreamScheduler,
 } from './dream-runtime.ts';
+import {
+  buildNextGlobalSchedule,
+  buildNextGroupSchedule,
+  computeNextDreamRunAt,
+  readSavedDreamSchedule,
+  resolveEffectiveGroupSchedule,
+  writeSavedDreamSchedule,
+} from './dream-schedule.ts';
 import { decodeRouteParam, HttpError, parseOptionalIntParam, readJsonBody, sendOk } from './http-utils.ts';
 import { requireReadyConfig, type MutableAdminState } from './routes-settings.ts';
 import { createWindowsDpapiCipher, type SecretCipher } from './secret-store.ts';
@@ -47,6 +58,7 @@ const resetCursorSchema = z.object({
 }).strict();
 
 const updateScheduleSchema = z.object({
+  group: groupField,
   enabled: z.boolean(),
   frequency: z.enum(['daily', 'interval']),
   dailyTime: z.string().trim().refine(isValidDailyTime, 'Invalid dailyTime (expected HH:MM)'),
@@ -58,6 +70,7 @@ const updateScheduleSchema = z.object({
   maxGaps: z.number().int().min(1).max(200).optional(),
   maxLlmCalls: z.number().int().min(1).max(10).optional(),
   demo: z.boolean(),
+  includeReport: z.boolean().optional(),
 }).strict();
 
 const reviewSchema = z.object({
@@ -85,25 +98,67 @@ function assertWritable(config: ReadyAdminConfig): void {
   }
 }
 
+function buildRuntimeBlock(
+  config: ReadyAdminConfig,
+  deps: QqbotMcpDeps,
+  runtimeStatus: { running: boolean; nextRunAt: string | null },
+) {
+  return {
+    running: runtimeStatus.running,
+    nextRunAt: runtimeStatus.nextRunAt,
+    model: inspectDreamModelSummary(config, deps.env ?? process.env),
+  };
+}
+
 function buildScheduleResponse(
   config: ReadyAdminConfig,
   deps: QqbotMcpDeps,
   options: DreamRouterOptions,
   schedule: ManagedDreamScheduleConfig,
 ) {
-  const nowMs = (deps.now ?? Date.now)();
   const runtimeStatus = options.scheduler?.status() ?? {
     running: false,
-    nextRunAt: computeNextDreamRunAt(schedule, nowMs),
+    nextRunAt: computeNextDreamRunAt(schedule, (deps.now ?? Date.now)()),
+  };
+  return { config: schedule, runtime: buildRuntimeBlock(config, deps, runtimeStatus) };
+}
+
+function buildGroupScheduleResponse(
+  config: ReadyAdminConfig,
+  deps: QqbotMcpDeps,
+  options: DreamRouterOptions,
+  targetGroup: string,
+  scope: 'group' | 'global-fallback' | 'default',
+  entry: ManagedGroupDreamSchedule,
+) {
+  const runtimeStatus = options.scheduler?.status(targetGroup) ?? {
+    running: false,
+    nextRunAt: computeNextDreamRunAt(entry, (deps.now ?? Date.now)()),
   };
   return {
-    config: schedule,
-    runtime: {
-      running: runtimeStatus.running,
-      nextRunAt: runtimeStatus.nextRunAt,
-      model: inspectDreamModelSummary(config, deps.env ?? process.env),
-    },
+    group: targetGroup,
+    scope,
+    config: { ...entry, groups: [targetGroup] },
+    runtime: buildRuntimeBlock(config, deps, runtimeStatus),
   };
+}
+
+function handleGetSchedule(
+  config: ReadyAdminConfig,
+  deps: QqbotMcpDeps,
+  options: DreamRouterOptions,
+  url: URL,
+  res: ServerResponse,
+): void {
+  const saved = readSavedDreamSchedule(config.workspaceDir);
+  const rawGroup = url.searchParams.get('group');
+  if (rawGroup) {
+    const targetGroup = resolveGroup(config, rawGroup);
+    const effective = resolveEffectiveGroupSchedule(config, saved, targetGroup);
+    sendOk(res, buildGroupScheduleResponse(config, deps, options, targetGroup, effective.scope, effective.config));
+    return;
+  }
+  sendOk(res, buildScheduleResponse(config, deps, options, saved));
 }
 
 function handleQueue(config: ReadyAdminConfig, deps: QqbotMcpDeps, url: URL, res: ServerResponse): void {
@@ -141,16 +196,11 @@ function handleListReports(config: ReadyAdminConfig, url: URL, res: ServerRespon
   const limit = Math.max(1, Math.min(30, rawLimit ?? 15));
   const items = withReadonlyDreamStores(config.database, (_store, dreamStore) =>
     dreamStore.listRuns(targetGroup, { limit, withReportOnly: true }).map(run => ({
-      runId: run.runId,
-      group: run.group,
-      mode: run.mode,
-      startedAt: run.startedAt,
-      finishedAt: run.finishedAt,
+      runId: run.runId, group: run.group, mode: run.mode,
+      startedAt: run.startedAt, finishedAt: run.finishedAt,
       date: new Date(run.startedAt).toISOString().slice(0, 10),
-      gapsProcessed: run.gapsProcessed,
-      messagesProcessed: run.messagesProcessed,
-      llmCalls: run.llmCalls,
-      reportMarkdown: run.reportMarkdown!,
+      gapsProcessed: run.gapsProcessed, messagesProcessed: run.messagesProcessed,
+      llmCalls: run.llmCalls, reportMarkdown: run.reportMarkdown!,
     })),
   );
   sendOk(res, { group: targetGroup, count: items.length, items });
@@ -199,21 +249,14 @@ async function handleRun(
   try {
     data = await withWritableDreamStores(config.database, async (store, dreamStore) => {
       const report = await runDream({
-        store,
-        dreamStore,
-        model,
-        group: targetGroup,
-        mode: body.mode ?? 'all',
+        store, dreamStore, model, group: targetGroup, mode: body.mode ?? 'all',
         sinceMs: (body.sinceHours ?? 24) * 60 * 60 * 1000,
         ...(body.maxMessages !== undefined ? { maxMessages: body.maxMessages } : {}),
         ...(body.maxGaps !== undefined ? { maxGaps: body.maxGaps } : {}),
         ...(body.maxLlmCalls !== undefined ? { maxLlmCalls: body.maxLlmCalls } : {}),
-        dryRun: body.dryRun ?? true,
-        useCursor: body.useCursor ?? true,
-        resetCursor: body.resetCursor ?? false,
-        includeReport: body.includeReport ?? true,
-        signal: ac.signal,
-        ...(deps.now ? { now: deps.now() } : {}),
+        dryRun: body.dryRun ?? true, useCursor: body.useCursor ?? true,
+        resetCursor: body.resetCursor ?? false, includeReport: body.includeReport ?? true,
+        signal: ac.signal, ...(deps.now ? { now: deps.now() } : {}),
       });
       return { ...report, modelMode: body.demo ? 'synthetic-offline-demo' : 'live-dream-model', modelSource, modelName, modelProfileLabel };
     });
@@ -244,32 +287,24 @@ async function handlePutSchedule(
   if (!config.workspaceDir) throw new HttpError(400, 'WORKSPACE_REQUIRED', 'Workspace directory is not configured');
   const body = updateScheduleSchema.parse(await readJsonBody(req, 16_384));
   const saved = readSavedDreamSchedule(config.workspaceDir);
-  const validatedGroups = [...new Set((body.groups ?? saved.groups).map(raw => resolveGroup(config, raw)))];
   const nowMs = (deps.now ?? Date.now)();
-  const scheduleChanged = !saved.enabled
-    || saved.frequency !== body.frequency
-    || saved.dailyTime !== body.dailyTime
-    || saved.intervalHours !== body.intervalHours;
-  const armedAt = body.enabled
-    ? (scheduleChanged || !saved.armedAt ? new Date(nowMs).toISOString() : saved.armedAt)
-    : saved.armedAt;
-  const nextSchedule: ManagedDreamScheduleConfig = {
-    enabled: body.enabled,
-    frequency: body.frequency,
-    dailyTime: body.dailyTime,
-    intervalHours: body.intervalHours,
-    mode: body.mode,
-    groups: validatedGroups,
-    sinceHours: body.sinceHours,
-    maxMessages: body.maxMessages,
-    maxGaps: body.maxGaps ?? saved.maxGaps,
-    maxLlmCalls: body.maxLlmCalls ?? saved.maxLlmCalls,
-    demo: body.demo,
-    ...(armedAt ? { armedAt } : {}),
-    ...(saved.lastRunAt ? { lastRunAt: saved.lastRunAt } : {}),
-    ...(saved.lastStatus ? { lastStatus: saved.lastStatus } : {}),
-    ...(saved.lastSummary ? { lastSummary: saved.lastSummary } : {}),
-  };
+  if (body.group !== undefined) {
+    const targetGroup = resolveGroup(config, body.group);
+    const nextEntry = buildNextGroupSchedule(saved.byGroup?.[targetGroup], body, nowMs);
+    const nextSchedule: ManagedDreamScheduleConfig = {
+      ...saved,
+      byGroup: {
+        ...(saved.byGroup ?? {}),
+        [targetGroup]: nextEntry,
+      },
+    };
+    writeSavedDreamSchedule(config.workspaceDir, nextSchedule);
+    options.scheduler?.refresh();
+    sendOk(res, buildGroupScheduleResponse(config, deps, options, targetGroup, 'group', nextEntry));
+    return;
+  }
+  const validatedGroups = [...new Set((body.groups ?? saved.groups).map(raw => resolveGroup(config, raw)))];
+  const nextSchedule = buildNextGlobalSchedule(saved, body, validatedGroups, nowMs);
   writeSavedDreamSchedule(config.workspaceDir, nextSchedule);
   options.scheduler?.refresh();
   sendOk(res, buildScheduleResponse(config, deps, options, nextSchedule));
@@ -327,31 +362,12 @@ export function createDreamRouter(
     req: IncomingMessage,
     res: ServerResponse,
   ): Promise<boolean> {
-    if (method === 'GET' && pathname === '/api/dream/queue') {
-      handleQueue(requireReadyConfig(state), deps, url, res);
-      return true;
-    }
-    if (method === 'GET' && pathname === '/api/dream/reports') {
-      handleListReports(requireReadyConfig(state), url, res);
-      return true;
-    }
-    if (method === 'POST' && pathname === '/api/dream/run') {
-      await handleRun(requireReadyConfig(state), deps, cipher, req, res);
-      return true;
-    }
-    if (method === 'POST' && pathname === '/api/dream/cursor/reset') {
-      await handleResetCursor(requireReadyConfig(state), req, res);
-      return true;
-    }
-    if (method === 'GET' && pathname === '/api/dream/schedule') {
-      const cfg = requireReadyConfig(state);
-      sendOk(res, buildScheduleResponse(cfg, deps, options, readSavedDreamSchedule(cfg.workspaceDir)));
-      return true;
-    }
-    if (method === 'PUT' && pathname === '/api/dream/schedule') {
-      await handlePutSchedule(requireReadyConfig(state), deps, options, req, res);
-      return true;
-    }
+  if (method === 'GET' && pathname === '/api/dream/queue') { handleQueue(requireReadyConfig(state), deps, url, res); return true; }
+  if (method === 'GET' && pathname === '/api/dream/reports') { handleListReports(requireReadyConfig(state), url, res); return true; }
+  if (method === 'POST' && pathname === '/api/dream/run') { await handleRun(requireReadyConfig(state), deps, cipher, req, res); return true; }
+  if (method === 'POST' && pathname === '/api/dream/cursor/reset') { await handleResetCursor(requireReadyConfig(state), req, res); return true; }
+  if (method === 'GET' && pathname === '/api/dream/schedule') { handleGetSchedule(requireReadyConfig(state), deps, options, url, res); return true; }
+  if (method === 'PUT' && pathname === '/api/dream/schedule') { await handlePutSchedule(requireReadyConfig(state), deps, options, req, res); return true; }
     if (method === 'POST' && pathname.slice(0, 17) === '/api/dream/items/' && pathname.slice(-7) === '/review') {
       const itemId = pathname.slice(17, -7);
       if (!itemId || itemId.indexOf('/') !== -1) return false;

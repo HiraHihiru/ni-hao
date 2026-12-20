@@ -50,6 +50,7 @@ import {
   type ModelProfileConfig,
   type RuntimeConfigPatch,
 } from './workspace-store.ts';
+import { normalizeGroupPolicies, type ManagedGroupAccessOverride } from './workspace-store-helpers.ts';
 
 export interface MutableAdminState {
   config: QqbotAdminConfig;
@@ -232,6 +233,16 @@ async function handleSaveAccess(state: MutableAdminState, cipher: SecretCipher, 
     }
   }
   const searchProviders = normalizeSearchProviders(body.searchProviders ?? current.webAndAccess.searchProviders);
+  let groupPolicies: Readonly<Record<string, ManagedGroupAccessOverride>> | undefined;
+  if (body.groupPolicies !== undefined) {
+    try {
+      groupPolicies = normalizeGroupPolicies(body.groupPolicies, current.onebot.groups);
+    } catch (error) {
+      throw new HttpError(400, 'VALIDATION_ERROR', error instanceof Error ? error.message : 'Invalid groupPolicies');
+    }
+  } else {
+    groupPolicies = current.webAndAccess.groupPolicies;
+  }
   const result = await persistManagedConfig({
     ...current,
     webAndAccess: {
@@ -240,6 +251,7 @@ async function handleSaveAccess(state: MutableAdminState, cipher: SecretCipher, 
       hasTinyfishKey, tinyfishKeyHint, tinyfishKeyCount,
       searchProviders,
       adminIds: body.adminIds, channelClearance: body.channelClearance,
+      ...(groupPolicies ? { groupPolicies } : {}),
     },
   }, adminAppRoot, cipher, true);
   applyPatch(state, result.runtimeConfigPatch);

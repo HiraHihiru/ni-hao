@@ -1,21 +1,26 @@
 export type DreamScheduleFrequency = 'daily' | 'interval';
 
-export interface ManagedDreamScheduleConfig {
+export interface ManagedGroupDreamSchedule {
   readonly enabled: boolean;
   readonly frequency: DreamScheduleFrequency;
   readonly dailyTime: string;
   readonly intervalHours: number;
   readonly mode: 'all' | 'gaps' | 'group';
-  readonly groups: readonly string[];
   readonly sinceHours: number;
   readonly maxMessages: number;
   readonly maxGaps: number;
   readonly maxLlmCalls: number;
   readonly demo: boolean;
+  readonly includeReport?: boolean;
   readonly armedAt?: string;
   readonly lastRunAt?: string;
   readonly lastStatus?: 'ok' | 'error' | 'skipped';
   readonly lastSummary?: string;
+}
+
+export interface ManagedDreamScheduleConfig extends ManagedGroupDreamSchedule {
+  readonly groups: readonly string[];
+  readonly byGroup?: Readonly<Record<string, ManagedGroupDreamSchedule>>;
 }
 
 export interface ManagedTracingConfig {
@@ -25,19 +30,27 @@ export interface ManagedTracingConfig {
 
 const DEFAULT_TRACE_ENDPOINT = 'http://127.0.0.1:16006/v1/traces';
 
-export function defaultDreamSchedule(): ManagedDreamScheduleConfig {
+export function defaultGroupDreamSchedule(): ManagedGroupDreamSchedule {
   return {
     enabled: false,
     frequency: 'daily',
     dailyTime: '03:00',
     intervalHours: 24,
     mode: 'all',
-    groups: [],
     sinceHours: 24,
     maxMessages: 200,
     maxGaps: 100,
     maxLlmCalls: 4,
     demo: false,
+    includeReport: true,
+  };
+}
+
+export function defaultDreamSchedule(): ManagedDreamScheduleConfig {
+  return {
+    ...defaultGroupDreamSchedule(),
+    groups: [],
+    includeReport: false,
   };
 }
 

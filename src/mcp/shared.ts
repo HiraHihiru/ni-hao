@@ -1,13 +1,14 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import type { GroupScope } from '../agent/domain.ts';
 import { KnowledgeStore } from '../knowledge/store.ts';
 import type { PublicHttpFetcher } from '../knowledge/public-web.ts';
 import { diagnoseRuntime, type RuntimeDiagnoseDeps } from '../ops/diagnostics.ts';
 import type { DreamModel } from '../ops/dream-model.ts';
 import { redactForDream } from '../ops/dream-redact.ts';
 import { DreamStore } from '../ops/dream-store.ts';
-import { inspectDatabase } from '../ops/maintenance.ts';
+import { inspectDatabase, inspectDatabaseForScope } from '../ops/maintenance.ts';
 import { servicesPreflight } from '../ops/services-preflight.ts';
 import { configuredMcpGroups, type QqbotMcpConfig } from './config.ts';
 import type { McpReadonlyStorePool } from './store-pool.ts';
@@ -114,13 +115,20 @@ export async function withWritableDreamStores<T>(
   }
 }
 
-export async function buildOpsHealthReport(config: QqbotMcpConfig, deps: QqbotMcpDeps) {
+export async function buildOpsHealthReport(
+  config: QqbotMcpConfig,
+  deps: QqbotMcpDeps,
+  requestedGroup?: GroupScope,
+) {
   let database: Record<string, unknown>;
   if (!existsSync(config.database)) {
     database = { exists: false, integrity: 'missing' };
   } else {
     try {
-      database = { exists: true, ...inspectDatabase(config.database) };
+      const inspection = requestedGroup
+        ? inspectDatabaseForScope(config.database, requestedGroup)
+        : inspectDatabase(config.database);
+      database = { exists: true, ...inspection };
     } catch (error) {
       database = { exists: true, integrity: 'error', reason: safeErrorMessage(error) };
     }
@@ -130,7 +138,7 @@ export async function buildOpsHealthReport(config: QqbotMcpConfig, deps: QqbotMc
     ? await servicesPreflight(config.inventoryPath)
     : { configured: false };
   return {
-    group: config.group,
+    group: requestedGroup ?? config.group,
     groups: configuredMcpGroups(config),
     ...(config.groupAliases && Object.keys(config.groupAliases).length ? { groupAliases: config.groupAliases } : {}),
     readonly: config.readonly,

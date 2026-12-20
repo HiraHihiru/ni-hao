@@ -29,6 +29,18 @@ export interface Inspection {
   states: Record<MessageState, number>;
 }
 
+export interface ScopedCounts {
+  sources: number;
+  chunks: number;
+  messages: number;
+  states: Record<MessageState, number>;
+}
+
+export interface ScopedInspection extends Inspection {
+  scope: string;
+  total: ScopedCounts;
+}
+
 function openReadOnly(filename: string): DatabaseSync {
   return new DatabaseSync(filename, { readOnly: true, timeout: 5000 });
 }
@@ -51,27 +63,64 @@ function countRows(db: DatabaseSync, table: string): number {
   return Number(db.prepare(`SELECT COUNT(*) AS total FROM ${table}`).get()?.total);
 }
 
-function readInspection(db: DatabaseSync): Inspection {
-  assertAppSchema(db);
-  assertIntegrity(db);
+function readMessageStates(db: DatabaseSync, scope?: string): Record<MessageState, number> {
   const states = Object.fromEntries(messageStates.map(state => [state, 0])) as Record<MessageState, number>;
-  for (const row of db.prepare('SELECT state, COUNT(*) AS total FROM messages GROUP BY state').all()) {
+  const rows = scope === undefined
+    ? db.prepare('SELECT state, COUNT(*) AS total FROM messages GROUP BY state').all()
+    : db.prepare('SELECT state, COUNT(*) AS total FROM messages WHERE scope = ? GROUP BY state').all(scope);
+  for (const row of rows) {
     const state = String(row.state);
     if (!messageStates.includes(state as MessageState)) throw new Error('Database contains an unknown message state');
     states[state as MessageState] = Number(row.total);
   }
+  return states;
+}
+
+function readInspection(db: DatabaseSync): Inspection {
+  assertAppSchema(db);
+  assertIntegrity(db);
   return {
     integrity: 'ok',
     sources: countRows(db, 'sources'),
     chunks: countRows(db, 'chunks'),
     messages: countRows(db, 'messages'),
-    states,
+    states: readMessageStates(db),
   };
 }
 
 export function inspectDatabase(filename: string): Inspection {
   const db = openReadOnly(resolve(filename));
   try { return readInspection(db); } finally { db.close(); }
+}
+
+export function inspectDatabaseForScope(filename: string, scope: string): ScopedInspection {
+  const db = openReadOnly(resolve(filename));
+  try {
+    const total = readInspection(db);
+    const sources = Number(db.prepare('SELECT COUNT(*) AS total FROM sources WHERE scope = ?').get(scope)?.total);
+    const chunks = Number(
+      db.prepare('SELECT COUNT(*) AS total FROM chunks c JOIN sources s ON s.id = c.source_id WHERE s.scope = ?')
+        .get(scope)?.total,
+    );
+    const messages = Number(db.prepare('SELECT COUNT(*) AS total FROM messages WHERE scope = ?').get(scope)?.total);
+    const states = readMessageStates(db, scope);
+    return {
+      integrity: total.integrity,
+      scope,
+      sources,
+      chunks,
+      messages,
+      states,
+      total: {
+        sources: total.sources,
+        chunks: total.chunks,
+        messages: total.messages,
+        states: total.states,
+      },
+    };
+  } finally {
+    db.close();
+  }
 }
 
 function samePath(left: string, right: string): boolean {

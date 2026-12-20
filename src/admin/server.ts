@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { extname, isAbsolute, relative, resolve } from 'node:path';
-import { configuredMcpGroups } from '../mcp/config.ts';
+import { configuredMcpGroups, resolveMcpGroup } from '../mcp/config.ts';
 import type { QqbotMcpDeps } from '../mcp/shared.ts';
 import { createAdminAuthGuard } from './auth.ts';
 import type { QqbotAdminConfig } from './config.ts';
@@ -162,12 +162,24 @@ export function createAdminServer(config: QqbotAdminConfig, deps: QqbotAdminDeps
     if (method === 'GET' && pathname === '/api/meta') {
       const cur = state.config;
       const onebotEnabled = cur.onebotEnabled ?? true;
+      const requestedGroup = url.searchParams.get('group')?.trim() || undefined;
+      let resolvedGroup = cur.group;
+      if (cur.group && requestedGroup) {
+        try {
+          resolvedGroup = resolveMcpGroup(
+            { group: cur.group, groups: cur.groups, groupAliases: cur.groupAliases },
+            requestedGroup,
+          );
+        } catch {
+          resolvedGroup = cur.group;
+        }
+      }
       sendOk(res, {
         setupRequired: Boolean(cur.setupRequired),
         defaultWorkspaceDir: cur.defaultWorkspaceDir ?? defaultWorkspaceDir(),
         ...(cur.workspaceDir ? { workspaceDir: cur.workspaceDir } : {}),
         ...(cur.manifestPath ? { manifestPath: cur.manifestPath } : {}),
-        group: cur.group,
+        group: resolvedGroup,
         groups: cur.group ? configuredMcpGroups({ group: cur.group, groups: cur.groups }) : [],
         ...(cur.groupAliases ? { groupAliases: cur.groupAliases } : {}),
         readonly: cur.readonly,

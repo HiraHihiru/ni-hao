@@ -191,6 +191,7 @@ export function loadReport(path: string): LoadedReport {
     const fixtureHash = scenario ? digest(definitions.map(({ criteria: _criteria, messages: _messages, goal: _goal, ...fixture }) => fixture)) : digest(definitions.map(item => ({
       id: item.id,
       ...(item.referenceTime ? { referenceTime: item.referenceTime } : {}),
+      ...(item.publicWebPolicy ? { publicWebPolicy: item.publicWebPolicy } : {}),
       sources: item.sources,
       fixture: item.fixture,
       boundaries: list(item.turns).map(turn => turn.boundaries),

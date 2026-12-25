@@ -21,7 +21,7 @@
 | --- | --- | --- | --- |
 | [cases.json](cases.json) | `schemaVersion: 1`，冻结 v0 | `frozen`，`synthetic-only` | 24 题冷启动合成基线，覆盖 `local`、`insufficient`、`multiturn`、`web`、`isolation`。永久冻结不改。 |
 | [seeds-v1.json](seeds-v1.json) | `schemaVersion: 2`，`seeds-v1-4` | `development`，`synthetic-only` | 10 题手写种子，保留真实口语表达与典型边界场景，与 `dev-v1.json` 同步原生 HTTP 夹具、金标来源和代码级断言。 |
-| [dev-v1.json](dev-v1.json) | `schemaVersion: 2`，`dev-v1-12` | `development`，`synthetic-only` | 82 题日常开发调优集。在 `dev-v1-11`（76 题，含 10 道种子、23 道交叉模型扩展、8 道检索抗压、12 道原生 HTTP 联网、8 道模型驱动边界回归、12 道长会话上下文工程题 `mt-ctx-*` 及 10 道多引擎级联/转发/群图题）基础上，新增 6 道群文件（读取、注入隔离、过期兜底）、超长本地文档全文读取、跨归档历史召回及近期群聊上下文确定性回归题，配套金标 `goldSources` 和代码级断言 `check`。 |
+| [dev-v1.json](dev-v1.json) | `schemaVersion: 2`，`dev-v1-13` | `development`，`synthetic-only` | 87 题日常开发调优集。在 `dev-v1-12`（82 题，含 10 道种子、23 道交叉模型扩展、8 道检索抗压、12 道原生 HTTP 联网、8 道模型驱动边界回归、12 道长会话上下文工程题 `mt-ctx-*`、10 道多引擎级联/转发/群图题及 6 道群文件/超长文档/历史/近期群聊题）基础上，新增 5 道覆盖格式与语种注入抵抗、隐藏钓鱼链接不复述、相关背景缺失条款诚实拒答、多发言人指标归属与未注明月份不脑补、以及本地充分时不误触发联网的合成回归题，支持可选 `publicWebPolicy` 题目级公网开关，配套金标 `goldSources` 和代码级断言 `check`。 |
 | [real-regression-v1.json](real-regression-v1.json) | `schemaVersion: 2`，`real-regression-v1` | `regression`，`redacted-real` | 脱敏真实线上回归集，10 题（持续积累）。采用代码级确定性断言，服务于 PR 离线干跑和发版前 Live Smoke 门禁。 |
 | [holdout-v1.json](holdout-v1.json) | `schemaVersion: 2`，`holdout-v1` | `holdout`，`synthetic-only` | 10 题验证保留集，按 5 类能力分层切出，与 `dev-v1.json` 零交集，用于迭代后泛化验证。 |
 | [final-test-v1.json](final-test-v1.json) | `schemaVersion: 2`，`final-test-v1` | `holdout`，`synthetic-only` | 10 题未触碰最终测试集，基于独立虚构业务域生成并封存，仅用于大版本收口或跨底模对比。 |
@@ -35,7 +35,7 @@
 3. **离线原生 HTTP 与 HTML 夹具。** `fixture.supplement` 支持 `kind: "tavily-http"` 与 `kind: "cascade-http"`，`fixture.urls[]` 支持 `{ url, http }`（配置 `statusCode`、`contentType`、`headers`、`body` 或 `error` 取值 `timeout`、`network`、`challenge`）。`eval/run.ts` 通过 `PublicHttpFetcher.forTesting` 注入模拟 DNS 与模拟 `HttpDial`，使请求完整穿过 `PublicHttpFetcher`、`TinyFishSearchProvider`、`TavilySearch`、`CompositeWebSearch`、`PublicSupplement`、`parseHtml`、`isUnusableWebPage` 和 `UrlReader` 真实代码路径，全程不触发真实网络请求。
 4. **查询门控 `matchQuery`。** `evidence`、`tavily-http` 与 `cascade-http` 夹具均支持 `matchQuery.allOf`（二维词组数组，每组至少命中一个词才放行）。偏离对象或版本号的查询会收到空结果，避免宽松夹具掩盖查询构造错误。
 5. **合并转发与近期群图夹具。** `fixture.forwards[]` 与 `fixture.recentImages[]` 配合 `groupMessages[].forward/images`、`turns[].forwards` 及 `reply.forward` 注入受控的 `MediaPort.loadForward` 与近期群图加载结果，验证按需读取、长转发定位/分页与过期降级。
-6. **固定时钟 `referenceTime`。** 题目可声明包含显式时区偏移的 ISO-8601 `iso` 与 IANA `timeZone`。`eval/run.ts` 将其注入 `Assistant` 固定时钟并纳入 `taskHash` 与 `fixtureHash`，消除跨日期运行导致的时效判分漂移。
+6. **固定时钟 `referenceTime` 与题目级 `publicWebPolicy`。** 题目可声明包含显式时区偏移的 ISO-8601 `iso` 与 IANA `timeZone`（`eval/run.ts` 将其注入 `Assistant` 固定时钟并纳入 `taskHash` 与 `fixtureHash`），以及可选 `publicWebPolicy`（`"allowed" | "forbidden"`）以按题控制公网搜索开关。
 
 ## 代码级确定性断言与 `auto-judge.ts`
 

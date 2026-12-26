@@ -5,6 +5,7 @@ import type { GroupScope } from '../agent/domain.ts';
 import type { KnowledgeStore } from '../knowledge/store.ts';
 import type { DreamExistingSource, DreamModel, GapTriageOutput, GroupDistillOutput } from './dream-model.ts';
 import { anonymizeGapRecords, anonymizeGroupMessages, redactForDream, SpeakerAnonymizer } from './dream-redact.ts';
+import { buildDreamExistingSources, redactConflictWarning, resolveTargetMerge, validateAndRedactConflictWarning } from './dream-source-context.ts';
 import type { DreamGroupCursor, DreamItemPayload, DreamStore } from './dream-store.ts';
 
 const DEFAULT_SINCE_MS = 24 * 60 * 60 * 1000;
@@ -40,6 +41,7 @@ export interface DreamRunReport {
   readonly messagesRead: number;
   readonly llmCalls: number;
   readonly createdItems: { readonly fillKb: number; readonly promoteEval: number; readonly groupDistill: number; readonly tagEnrich: number };
+  readonly conflictWarnings?: number;
   readonly skippedDuplicates: number;
   readonly gapsTriaged: number;
   readonly gapsIgnored: number;
@@ -61,21 +63,6 @@ function deterministicItemId(group: GroupScope, kind: DreamItemPayload['kind'], 
   return createHash('sha256').update(`${group}\0${kind}\0${key.toLowerCase().trim()}`).digest('hex').slice(0, 24);
 }
 
-function mergeFields(entry: { targetSourceId?: string; mergeMode?: 'append' | 'replace' }) {
-  return {
-    ...(entry.targetSourceId ? { targetSourceId: entry.targetSourceId } : {}),
-    ...(entry.mergeMode ? { mergeMode: entry.mergeMode } : {}),
-  };
-}
-
-function resolveTargetMerge(
-  entry: { targetSourceId?: string; mergeMode?: 'append' | 'replace' },
-  validSourceMap: ReadonlyMap<string, DreamExistingSource>,
-) {
-  if (!entry.targetSourceId || !validSourceMap.has(entry.targetSourceId)) return {};
-  return mergeFields(entry);
-}
-
 const redactClamped = (text: string, max: number) => redactForDream(text).slice(0, max);
 
 function redactTriageOutput(output: GapTriageOutput): GapTriageOutput {
@@ -93,7 +80,10 @@ function redactTriageOutput(output: GapTriageOutput): GapTriageOutput {
     fillKb: output.fillKb.map(entry => ({
       topic: redactClamped(entry.topic, 160), summary: redactClamped(entry.summary, 1000),
       suggestedTitle: redactClamped(entry.suggestedTitle, 160), draftMarkdown: redactClamped(entry.draftMarkdown, 24_000),
-      gapIds: [...entry.gapIds], ...mergeFields(entry),
+      gapIds: [...entry.gapIds],
+      ...(entry.targetSourceId ? { targetSourceId: entry.targetSourceId } : {}),
+      ...(entry.mergeMode ? { mergeMode: entry.mergeMode } : {}),
+      ...(entry.conflictWarning ? { conflictWarning: redactConflictWarning(entry.conflictWarning) } : {}),
     })),
     promoteEval: output.promoteEval.map(entry => ({
       ...entry, topic: redactClamped(entry.topic, 160), question: redactClamped(entry.question, 4000),
@@ -113,7 +103,10 @@ function redactDistillOutput(output: GroupDistillOutput): GroupDistillOutput {
     distillations: output.distillations.map(entry => ({
       topic: redactClamped(entry.topic, 160), title: redactClamped(entry.title, 160), summary: redactClamped(entry.summary, 1000),
       qaPairs: entry.qaPairs.map(pair => ({ question: redactClamped(pair.question, 1000), answer: redactClamped(pair.answer, 4000) })),
-      draftMarkdown: redactClamped(entry.draftMarkdown, 24_000), messageRefs: [...entry.messageRefs], ...mergeFields(entry),
+      draftMarkdown: redactClamped(entry.draftMarkdown, 24_000), messageRefs: [...entry.messageRefs],
+      ...(entry.targetSourceId ? { targetSourceId: entry.targetSourceId } : {}),
+      ...(entry.mergeMode ? { mergeMode: entry.mergeMode } : {}),
+      ...(entry.conflictWarning ? { conflictWarning: redactConflictWarning(entry.conflictWarning) } : {}),
     })),
     reportSummary: {
       hotTopics: output.reportSummary.hotTopics.map(redactForDream).filter(Boolean),
@@ -130,17 +123,19 @@ function renderDailyReportMarkdown(params: {
   triage?: GapTriageOutput;
   distill?: GroupDistillOutput;
   createdCount: { fillKb: number; promoteEval: number; groupDistill: number; tagEnrich: number };
+  conflictWarnings?: number;
 }): string {
   const hotTopics = params.distill?.reportSummary.hotTopics ?? [];
   const highlights = params.distill?.reportSummary.resolvedHighlights ?? [];
   const hotGaps = params.triage?.hotGapTopics ?? [];
   const tagEnrichPart = params.createdCount.tagEnrich > 0 ? `、标签/问法增强 ${params.createdCount.tagEnrich} 项` : '';
+  const conflictPart = (params.conflictWarnings ?? 0) > 0 ? `（含 ${params.conflictWarnings} 项潜在冲突/替代提醒）` : '';
   const lines: string[] = [
     `# 群日报（${params.date}）`,
     '',
     `- 群作用域：${params.group}`,
     `- 离线窗口统计：扫描群消息 ${params.messagesRead} 条、未处理知识盲区 ${params.gapsRead} 条`,
-    `- 新增待审草稿：补库建议 ${params.createdCount.fillKb} 项、评测晋升 ${params.createdCount.promoteEval} 项、群讨论沉淀 ${params.createdCount.groupDistill} 项${tagEnrichPart}`,
+    `- 新增待审草稿：补库建议 ${params.createdCount.fillKb} 项、评测晋升 ${params.createdCount.promoteEval} 项、群讨论沉淀 ${params.createdCount.groupDistill} 项${tagEnrichPart}${conflictPart}`,
     '',
     '## 热门话题',
     ...(hotTopics.length ? hotTopics.map(item => `- ${redactForDream(item)}`) : ['- （本窗口暂无显著热门话题）']),
@@ -177,20 +172,22 @@ function persistDreamItems(params: PersistParams) {
   const createdItems = { fillKb: 0, promoteEval: 0, groupDistill: 0, tagEnrich: 0 };
   const previewItems: { id: string; kind: DreamItemPayload['kind']; title: string }[] = [];
   let skippedDuplicates = 0;
+  let conflictWarnings = 0;
 
   for (const entry of fillKbList) {
     const id = deterministicItemId(options.group, 'gap-fill-kb', entry.topic);
     previewItems.push({ id, kind: 'gap-fill-kb', title: entry.suggestedTitle });
     if (options.dryRun) continue;
     const matchedGaps = entry.gapIds.filter(gid => openGapIdSet.has(gid));
-    const { targetSourceId: _t, mergeMode: _m, ...rest } = entry;
+    const { targetSourceId: _t, mergeMode: _m, conflictWarning: rawWarning, ...rest } = entry;
     const merge = resolveTargetMerge(entry, validSourceMap);
+    const conflictWarning = validateAndRedactConflictWarning(rawWarning, validSourceMap);
     const inserted = options.dreamStore.upsertItem({
       id, group: options.group, runId, kind: 'gap-fill-kb', title: entry.suggestedTitle,
-      payload: { kind: 'gap-fill-kb', ...rest, ...merge, gapIds: matchedGaps },
+      payload: { kind: 'gap-fill-kb', ...rest, ...merge, ...(conflictWarning ? { conflictWarning } : {}), gapIds: matchedGaps },
       evidenceRefs: matchedGaps.map(gid => `gap:${gid}`), createdAt: startedAt,
     });
-    if (inserted.created) createdItems.fillKb++;
+    if (inserted.created) { createdItems.fillKb++; if (conflictWarning) conflictWarnings++; }
     else skippedDuplicates++;
   }
 
@@ -231,8 +228,9 @@ function persistDreamItems(params: PersistParams) {
     if (options.dryRun) continue;
     if (options.dreamStore.hasItem(options.group, id)) { skippedDuplicates++; continue; }
     const refs = entry.messageRefs.filter(ref => validMessageRefSet.has(ref));
-    const { targetSourceId: _t, mergeMode: _m, ...rest } = entry;
+    const { targetSourceId: _t, mergeMode: _m, conflictWarning: rawWarning, ...rest } = entry;
     const merge = resolveTargetMerge(entry, validSourceMap);
+    const conflictWarning = validateAndRedactConflictWarning(rawWarning, validSourceMap);
     const draftSourceId = merge.targetSourceId
       ? null
       : options.store.importSource(options.group, {
@@ -241,14 +239,14 @@ function persistDreamItems(params: PersistParams) {
       }).sourceId;
     const inserted = options.dreamStore.upsertItem({
       id, group: options.group, runId, kind: 'group-distill', title: entry.title,
-      draftSourceId, payload: { kind: 'group-distill', ...rest, ...merge, messageRefs: refs },
+      draftSourceId, payload: { kind: 'group-distill', ...rest, ...merge, ...(conflictWarning ? { conflictWarning } : {}), messageRefs: refs },
       evidenceRefs: refs, createdAt: startedAt,
     });
-    if (inserted.created) createdItems.groupDistill++;
+    if (inserted.created) { createdItems.groupDistill++; if (conflictWarning) conflictWarnings++; }
     else skippedDuplicates++;
   }
 
-  return { createdItems, previewItems, skippedDuplicates };
+  return { createdItems, previewItems, skippedDuplicates, conflictWarnings };
 }
 
 function computeCursorState(params: {
@@ -297,8 +295,7 @@ export async function runDream(options: RunDreamOptions): Promise<DreamRunReport
   const redactedGaps = anonymizeGapRecords(gaps, anonymizer);
   const redactedMessages = anonymizeGroupMessages(messages, anonymizer);
 
-  const existingSources: DreamExistingSource[] = options.store.listSources(options.group, { status: 'verified', limit: 50 }).items
-    .map(s => ({ sourceId: s.sourceId, title: redactForDream(s.title), visibility: s.visibility, sourceType: s.sourceType }));
+  const existingSources = buildDreamExistingSources(options.store, options.group, redactedGaps, redactedMessages, 50);
   const validSourceMap = new Map(existingSources.map(s => [s.sourceId, s]));
 
   let llmCalls = 0;
@@ -329,7 +326,7 @@ export async function runDream(options: RunDreamOptions): Promise<DreamRunReport
   const enrichTagsList = triage?.enrichTags ?? [];
   const distillList = distill?.distillations ?? [];
 
-  const { createdItems, previewItems, skippedDuplicates } = persistDreamItems({
+  const { createdItems, previewItems, skippedDuplicates, conflictWarnings } = persistDreamItems({
     options, runId, date, startedAt, fillKbList, promoteEvalList, enrichTagsList, distillList, openGapIdSet, validMessageRefSet, validSourceMap,
   });
 
@@ -343,7 +340,7 @@ export async function runDream(options: RunDreamOptions): Promise<DreamRunReport
   const reportMarkdown = (options.includeReport || !dryRun)
     ? renderDailyReportMarkdown({
       group: options.group, date, messagesRead: messages.length, gapsRead: gaps.length,
-      triage, distill, createdCount: createdItems,
+      triage, distill, createdCount: createdItems, conflictWarnings,
     })
     : undefined;
 
@@ -377,6 +374,7 @@ export async function runDream(options: RunDreamOptions): Promise<DreamRunReport
     runId, group: options.group, mode, dryRun, date,
     gapsRead: gaps.length, messagesRead: messages.length, llmCalls,
     createdItems, skippedDuplicates,
+    ...(conflictWarnings > 0 ? { conflictWarnings } : {}),
     gapsTriaged: dryRun ? 0 : triagedSet.size,
     gapsIgnored: dryRun ? 0 : ignoredSet.size,
     cursorBefore: priorCursor ?? null,

@@ -54,6 +54,8 @@ const localSourceDocumentSchema = z.object({
   totalChars: z.number().int().nonnegative(),
   truncated: z.boolean(),
 }).strict();
+const localCandidatePreviewSchema = z.object({ sourceId: z.string().min(1).max(64), title: z.string().max(160), heading: z.string().max(160), snippet: z.string().max(160), visibility: z.enum(['private', 'public']).optional() }).strict();
+const linkedSourceHintSchema = z.object({ sourceId: z.string().min(1).max(64), title: z.string().max(160), relation: z.enum(['related', 'supplement', 'supersedes', 'conflicts']), direction: z.enum(['outgoing', 'incoming']), viaSourceId: z.string().min(1).max(64), note: z.string().max(300), visibility: z.enum(['private', 'public']).optional() }).strict();
 const supplementSchema = z.union([
   z.object({ kind: z.literal('evidence'), evidence: z.array(evidenceSchema).max(128), pageFailures }).strict(),
   z.object({ kind: z.literal('empty'), pageFailures }).strict(),
@@ -82,6 +84,8 @@ export function validateTranscript(body: CaptureBody): void {
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'resolve-local-source') resolveLocalSourceSchema.parse(entry.result);
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'read-local-source') { if (entry.result !== undefined) localSourceDocumentSchema.parse(entry.result); }
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'recent-group-context') z.union([z.array(recentGroupMessageSchema).max(20), recentGroupPageSchema]).parse(entry.result);
+      else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'local-candidates') z.array(localCandidatePreviewSchema).max(12).parse(entry.result);
+      else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'source-links') z.array(linkedSourceHintSchema).max(12).parse(entry.result);
       else z.array(evidenceSchema).max(8).parse(entry.result);
     }
     else if (entry.port === 'supplement') supplementSchema.parse(entry.result);
@@ -118,6 +122,11 @@ export async function replayCapture(filename: string): Promise<{ status: 'matche
     store.sourceCatalog = (group, clearance = 'private') => transcript.consume('retrieve', { target: 'source-list', group, ...(clearance !== 'private' ? { clearance } : {}) });
     store.resolveReadableSource = (group, source, clearance = 'private') => transcript.consume('retrieve', { target: 'resolve-local-source', group, source, ...(clearance !== 'private' ? { clearance } : {}) });
     store.readLocalSourceDocument = (group, sourceId, clearance = 'private') => transcript.consume('retrieve', { target: 'read-local-source', group, sourceId, ...(clearance !== 'private' ? { clearance } : {}) });
+    store.retrieveCandidatePreviews = (group, question, options) => transcript.consume('retrieve', { target: 'local-candidates', group, question, ...(options?.clearance && options.clearance !== 'private' ? { clearance: options.clearance } : {}) });
+    const hasSourceLinksCapture = body.entries.some(e => e.port === 'retrieve' && e.input && typeof e.input === 'object' && 'target' in e.input && e.input.target === 'source-links');
+    store.listNeighborLinks = hasSourceLinksCapture
+      ? (group, sourceIds, options) => transcript.consume('retrieve', { target: 'source-links', group, sourceIds: [...sourceIds], ...(options?.clearance && options.clearance !== 'private' ? { clearance: options.clearance } : {}) })
+      : () => [];
     const firstAct = body.entries.find(entry => entry.port === 'act');
     const actContext = firstAct && typeof firstAct.input === 'object' && firstAct.input !== null
       && 'context' in firstAct.input && typeof firstAct.input.context === 'object' && firstAct.input.context !== null

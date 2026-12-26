@@ -22,9 +22,11 @@ import { GroupMessageStore } from '../memory/group-messages.ts';
 import { KnowledgeGapStore } from '../memory/knowledge-gaps.ts';
 import { GroupPreferenceStore } from '../memory/group-preferences.ts';
 import { assertPublicSourceSafe, deleteSourceRecord, normalizeSourceMeta, sanitizeCatalogTitle, sourceVisibilityFilter, updateSourceStatusRecord } from './source-policy.ts';
-import { listGroupSources, listSourceChunks, readGroupSource, readLocalSourceDocument, readSourceFullMarkdown, resolveReadableLocalSource, updateGroupSourceContent } from './source-admin.ts';
+import { listGroupSources, listSourceChunks, listUntaggedVerifiedSources, readGroupSource, readLocalSourceDocument, readSourceFullMarkdown, resolveReadableLocalSource, updateGroupSourceContent } from './source-admin.ts';
+import { retrieveLocalCandidatePreviews } from './local-candidates.ts';
 import { applySourceChunkTags, areLocalEvidenceDocsComplete, enrichSourceChunkTags, ensureChunkFtsSchema, replaceSourceChunks, retrieveEvidence } from './chunk-fts.ts';
 import { ensureKnowledgeStoreSchema, chunks, splitConversationState, decodeConversationRow, listRecentGroupMessages } from './store-helpers.ts';
+import { deleteSourceLink, ensureSourceLinksSchema, listNeighborLinksForSources, listSourceLinks, upsertSourceLink, type LinkedSourceHint, type SourceLinkRelation, type SourceLinkView, type UpsertSourceLinkResult } from './source-links.ts';
 export { databaseIdentity, finalizeStoppedRuntime } from './store-helpers.ts';
 export type { StoppedRuntimeIdentity, StopFinalization } from './store-helpers.ts';
 
@@ -52,6 +54,7 @@ export class KnowledgeStore {
       if (!options.readonly) {
         ensureKnowledgeStoreSchema(this.db);
         ensureChunkFtsSchema(this.db);
+        ensureSourceLinksSchema(this.db);
       }
       this.memory = new SessionMemory(this.db, options);
       this.groupMessages = new GroupMessageStore(this.db, options);
@@ -90,6 +93,10 @@ export class KnowledgeStore {
   updateSourceContent(group: GroupScope, sourceId: string, update: Parameters<typeof updateGroupSourceContent>[3]) { if (this.readonlyMode) throw new Error('Store is read-only'); return updateGroupSourceContent(this.db, group, sourceId, update); }
   applyChunkTags(group: GroupScope, sourceId: string, tagsByChunkId: ReadonlyMap<string, string>) { if (this.readonlyMode) throw new Error('Store is read-only'); return applySourceChunkTags(this.db, group, sourceId, tagsByChunkId); }
   enrichSourceTags(group: GroupScope, sourceId: string, tags: readonly string[], options?: { heading?: string }) { if (this.readonlyMode) throw new Error('Store is read-only'); return enrichSourceChunkTags(this.db, group, sourceId, tags, options); }
+  upsertSourceLink(group: GroupScope, input: { fromSourceId: string; toSourceId: string; relation: SourceLinkRelation; note?: string; createdBy?: string; now?: number }): UpsertSourceLinkResult { if (this.readonlyMode) throw new Error('Store is read-only'); return upsertSourceLink(this.db, group, input); }
+  deleteSourceLink(group: GroupScope, input: { fromSourceId: string; toSourceId: string; relation?: SourceLinkRelation }): { deleted: number } { if (this.readonlyMode) throw new Error('Store is read-only'); return deleteSourceLink(this.db, group, input); }
+  listSourceLinks(group: GroupScope, options?: { sourceId?: string; relation?: SourceLinkRelation; limit?: number; clearance?: ChannelClearance }): SourceLinkView[] { return listSourceLinks(this.db, group, options); }
+  listNeighborLinks(group: GroupScope, sourceIds: readonly string[], options?: { excludeSourceIds?: ReadonlySet<string>; limit?: number; clearance?: ChannelClearance }): LinkedSourceHint[] { return listNeighborLinksForSources(this.db, group, sourceIds, options); }
   lastConversationTime(key: string): number | undefined { const row = this.db.prepare('SELECT updated_at FROM conversations WHERE key=?').get(key); return row && Number.isFinite(Number(row.updated_at)) ? Number(row.updated_at) : undefined; }
 
   recordModelProgress(key: string, progress: ModelProgress): void {
@@ -144,6 +151,8 @@ export class KnowledgeStore {
   retrieve(group: GroupScope, question: string, limit = 4, clearance: ChannelClearance = 'private'): Evidence[] {
     return retrieveEvidence(this.db, group, question, limit, clearance, this.readonlyMode);
   }
+  retrieveCandidatePreviews(group: GroupScope, question: string, options?: { excludeSourceIds?: ReadonlySet<string>; limit?: number; clearance?: ChannelClearance }) { return retrieveLocalCandidatePreviews(this.db, group, question, { ...options, readonlyMode: this.readonlyMode }); }
+  listUntaggedVerifiedSources(group: GroupScope, limit = 50) { return listUntaggedVerifiedSources(this.db, group, limit); }
 
   areLocalEvidenceDocsComplete(group: GroupScope, evidence: readonly Evidence[]): boolean {
     return areLocalEvidenceDocsComplete(this.db, group, evidence);

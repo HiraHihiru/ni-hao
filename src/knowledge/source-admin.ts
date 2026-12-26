@@ -319,3 +319,25 @@ export function readLocalSourceDocument(
     truncated,
   };
 }
+
+export function listUntaggedVerifiedSources(
+  db: DatabaseSync,
+  group: GroupScope,
+  limit = 50,
+): Array<{ sourceId: string; title: string; visibility: SourceVisibility }> {
+  const cols = sourceCols(db);
+  const cappedLimit = Number.isFinite(limit) ? Math.max(1, Math.min(200, Math.trunc(limit))) : 50;
+  const statusClause = cols.status ? " AND s.status='verified'" : '';
+  const hasChunkTags = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='chunk_tags'").get() !== undefined;
+  const untaggedPredicate = hasChunkTags
+    ? "EXISTS (SELECT 1 FROM chunks c LEFT JOIN chunk_tags ct ON ct.chunk_id=c.id WHERE c.source_id=s.id AND (ct.tags IS NULL OR trim(ct.tags)=''))"
+    : 'EXISTS (SELECT 1 FROM chunks c WHERE c.source_id=s.id)';
+  const rows = db.prepare(
+    `SELECT ${selectCols(cols, 's')} FROM sources s WHERE s.scope=? AND s.kind='local'${statusClause} AND ${untaggedPredicate} ORDER BY s.title ASC, s.id ASC LIMIT ?`,
+  ).all(group, cappedLimit);
+  return rows.map(row => ({
+    sourceId: String(row.id),
+    title: sanitizeCatalogTitle(String(row.title)),
+    visibility: decodeRowMeta(row).visibility,
+  }));
+}

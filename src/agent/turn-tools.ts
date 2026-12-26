@@ -13,7 +13,7 @@ import { runReadGroupFile, runReadUrl, seedSupplementPages } from './turn-doc-to
 import { runReadForwardMsg } from './turn-forward-tools.ts';
 import { runRecentGroupContext } from './turn-group-context.ts';
 import { runHistoryRead, runHistorySearch } from './turn-history-tools.ts';
-import { runReadLocalSource } from './turn-local-source.ts';
+import { collectNeighborLinks, runReadLocalSource } from './turn-local-source.ts';
 import { runReadRecentImage } from './turn-media.ts';
 import { addEvidence, cancellable, createRepairHelper, describePublicQueryDenial, recordSuppressedFailure } from './turn-state.ts';
 import type { TurnState } from './turn-state.ts';
@@ -106,12 +106,36 @@ function runLocalSearch(state: TurnState, action: Extract<AgentToolAction, { kin
   const emptyCatalogHint = localEvidence.length === 0 && emptyCatalog
     ? { totalLocalSources: 0, hint: '当前群本地知识库暂无任何资料，不要再调用 local_search；如问题属公开知识且允许联网请改用 public_search，否则直接说明未知。' }
     : {};
-  const completeHint = localEvidence.length > 0 && state.store.areLocalEvidenceDocsComplete(state.question.group, localEvidence)
-    ? { allHitsComplete: true, hint: '已返回命中文档完整正文，无需再调 read_local_source。' }
+  const seenSourceIds = new Set(state.evidence.filter(e => e.kind === 'local').map(e => e.id.split(':', 1)[0] ?? '').filter(Boolean));
+  const moreCandidates = localEvidence.length >= 4
+    ? captureRetrieve(
+      { target: 'local-candidates', group: state.question.group, question: query, ...(state.channelClearance !== 'private' ? { clearance: state.channelClearance } : {}) },
+      () => state.store.retrieveCandidatePreviews(state.question.group, query, { excludeSourceIds: seenSourceIds, limit: 8, clearance: state.channelClearance }),
+    )
+    : [];
+  for (const candidate of moreCandidates) {
+    if (candidate.visibility === 'private' && !state.privateCatalogTitles.includes(candidate.title)) {
+      (state.privateCatalogTitles as string[]).push(candidate.title);
+    }
+  }
+  const hitSourceIds = [...new Set(localEvidence.map(e => e.id.split(':', 1)[0] ?? '').filter(Boolean))];
+  const linkedSources = collectNeighborLinks(state, hitSourceIds, seenSourceIds);
+  const allHitsComplete = localEvidence.length > 0 && state.store.areLocalEvidenceDocsComplete(state.question.group, localEvidence);
+  const hasFollowupCandidates = moreCandidates.length > 0 || linkedSources.length > 0;
+  const followupHint = '若 moreCandidates 或 linkedSources 中有匹配或替代/冲突/补充条目，请优先调 read_local_source(source=<sourceId>) 精读。';
+  const completeHint = allHitsComplete
+    ? {
+      allHitsComplete: true,
+      hint: hasFollowupCandidates ? `已返回当前命中文档完整正文，勿重复读取；${followupHint}` : '已返回命中文档完整正文，无需再调 read_local_source。',
+    }
+    : hasFollowupCandidates ? { hint: followupHint } : {};
+  const moreCandidatesHint = moreCandidates.length > 0
+    ? { moreCandidates: moreCandidates.map(({ sourceId, title, heading, snippet }) => ({ sourceId, title, heading, snippet })) }
     : {};
+  const linkedSourcesHint = linkedSources.length > 0 ? { linkedSources } : {};
   state.trace('retrieval', localEvidence.length ? 'ok' : 'empty', toolStarted, localEvidence.map(item => item.id));
   state.lastToolResult = localEvidence.length ? 'evidence' : 'empty';
-  state.feedback = { code: 'tool-result', message: JSON.stringify({ status: localEvidence.length ? 'ok' : 'empty', matched: localEvidence.length, newlyAdded, totalEvidence: state.evidence.length, remainingLocalSearches, consecutiveEmpty: state.consecutiveEmptyLocalSearches, ...emptyCatalogHint, ...completeHint }) };
+  state.feedback = { code: 'tool-result', message: JSON.stringify({ status: localEvidence.length ? 'ok' : 'empty', matched: localEvidence.length, newlyAdded, totalEvidence: state.evidence.length, remainingLocalSearches, consecutiveEmpty: state.consecutiveEmptyLocalSearches, ...emptyCatalogHint, ...completeHint, ...moreCandidatesHint, ...linkedSourcesHint }) };
   return {};
 }
 

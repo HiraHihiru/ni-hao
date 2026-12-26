@@ -107,7 +107,7 @@ function runLocalSearch(state: TurnState, action: Extract<AgentToolAction, { kin
     ? { totalLocalSources: 0, hint: '当前群本地知识库暂无任何资料，不要再调用 local_search；如问题属公开知识且允许联网请改用 public_search，否则直接说明未知。' }
     : {};
   const seenSourceIds = new Set(state.evidence.filter(e => e.kind === 'local').map(e => e.id.split(':', 1)[0] ?? '').filter(Boolean));
-  const moreCandidates = localEvidence.length >= 4
+  const moreCandidates = localEvidence.length >= 4 && (state.sourceCatalog?.total ?? 0) >= SEARCH_BUDGET.moreCandidatesMinSources
     ? captureRetrieve(
       { target: 'local-candidates', group: state.question.group, question: query, ...(state.channelClearance !== 'private' ? { clearance: state.channelClearance } : {}) },
       () => state.store.retrieveCandidatePreviews(state.question.group, query, { excludeSourceIds: seenSourceIds, limit: 8, clearance: state.channelClearance }),

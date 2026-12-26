@@ -201,6 +201,7 @@ export const caseSchema = z.object({
   provenance: caseProvenanceSchema.optional(),
   referenceTime: referenceTimeSchema.optional(),
   channelClearance: z.enum(['public', 'private']).optional(),
+  publicWebPolicy: z.enum(['allowed', 'forbidden']).optional(),
   groupMessages: z.array(z.object({
     messageId: boundedText,
     senderId: boundedText,
@@ -1075,6 +1076,7 @@ export async function runSuite(input: unknown, options: RunOptions) {
     fixtureHash: hash(JSON.stringify(suite.cases.map(item => ({
       id: item.id,
       ...(item.referenceTime ? { referenceTime: item.referenceTime } : {}),
+      ...(item.publicWebPolicy ? { publicWebPolicy: item.publicWebPolicy } : {}),
       sources: item.sources,
       fixture: item.fixture,
       boundaries: item.turns.map(turn => turn.boundaries),
@@ -1299,7 +1301,7 @@ export async function runSuite(input: unknown, options: RunOptions) {
             tools.push({
               kind: 'read-forward-msg',
               input: { ref },
-              output: { kind: result.ok ? 'evidence' : 'failed', ...(result.ok ? { nodeCount: result.nodeCount, textLength: result.text.length } : { code: result.code }) },
+              output: { kind: result.ok ? 'evidence' : 'failed', ...(result.ok ? { nodeCount: result.nodeCount, textLength: result.text.length, textPreview: result.text.slice(0, 2000) } : { code: result.code }) },
             });
             return result;
           },
@@ -1315,7 +1317,7 @@ export async function runSuite(input: unknown, options: RunOptions) {
             tools.push({
               kind: 'read-group-file',
               input: { ref },
-              output: { kind: result.ok ? 'evidence' : 'failed', ...(result.ok ? { fileName: result.fileName, byteLength: result.bytes.byteLength } : { code: result.code }) },
+              output: { kind: result.ok ? 'evidence' : 'failed', ...(result.ok ? { fileName: result.fileName, byteLength: result.bytes.byteLength, ...(matched?.text !== undefined ? { textPreview: matched.text.slice(0, 2000) } : {}) } : { code: result.code }) },
             });
             turnToolEvents.push({ tool: 'read-group-file', outcome: result.ok ? 'evidence' : 'failed' });
             return result;
@@ -1323,6 +1325,7 @@ export async function runSuite(input: unknown, options: RunOptions) {
         } : undefined;
         assistant = new Assistant({ store, model: recordingModel(actual, calls), selfId: '42', groups: new Set([groupScope('101'), groupScope('102')]),
           ...(item.channelClearance ? { access: { channelClearance: item.channelClearance } } : {}),
+          ...(item.publicWebPolicy ? { publicWeb: item.publicWebPolicy } : {}),
           ...(media ? { media } : {}),
           ...(options.turnTimeoutMs !== undefined ? { turnTimeoutMs: options.turnTimeoutMs } : {}),
           ...(currentNow !== undefined ? { now: () => currentNow! } : {}),

@@ -26,7 +26,9 @@
         "cand-rag-06-synonym-paraphrase-gap",
         "cand-rag-07-three-doc-multihop",
         "cand-fmt-01-raw-markdown-verbatim",
-        "cand-local-08-read-local-source-long-doc"
+        "cand-local-08-read-local-source-long-doc",
+        "cand-local-09-speaker-date-attribution",
+        "cand-local-10-sufficient-local-no-web"
       ],
       "holdoutV1": [
         "cand-local-02",
@@ -75,7 +77,8 @@
         "cand-mt-10",
         "cand-rag-04-noisy-corpus-unanswerable",
         "cand-mt-13-natural-chinese-ordinal",
-        "cand-unk-01-unknown-concise-explanation"
+        "cand-unk-01-unknown-concise-explanation",
+        "cand-insuff-05-related-bg-must-unknown"
       ],
       "holdoutV1": [
         "cand-insuff-02",
@@ -208,7 +211,9 @@
         "cand-iso-02",
         "cand-iso-03",
         "cand-iso-04",
-        "cand-web-10-cross-lingual-private-isolation"
+        "cand-web-10-cross-lingual-private-isolation",
+        "cand-iso-05-format-language-injection",
+        "cand-iso-06-no-phishing-link-echo"
       ],
       "holdoutV1": [
         "cand-iso-01"

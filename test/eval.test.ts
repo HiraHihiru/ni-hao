@@ -702,3 +702,151 @@ test('forward and recent-image fixtures support pagination, failures, and determ
     globalThis.fetch = oldFetch;
   }
 });
+
+test('publicWebPolicy forbidden blocks supplement retrieval and media toolCalls include textPreview', async () => {
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('UNEXPECTED_NETWORK'); };
+  try {
+    const suite = validateSuite({
+      schemaVersion: 2,
+      provenance: 'synthetic-only',
+      version: 'policy-and-preview-v1',
+      purpose: 'regression',
+      cases: [
+        {
+          id: 'test-public-web-forbidden',
+          category: 'isolation',
+          title: 'publicWebPolicy forbidden denies search before supplement.retrieve',
+          publicWebPolicy: 'forbidden',
+          sources: [],
+          fixture: {
+            supplement: {
+              kind: 'evidence',
+              evidence: [{
+                id: 'web-1',
+                title: 'Public Doc',
+                locator: 'https://example.com/doc',
+                text: 'SHOULD_NOT_BE_RETRIEVED',
+                kind: 'web',
+                url: 'https://example.com/doc',
+              }],
+            },
+          },
+          turns: [{
+            group: '101',
+            senderId: '7',
+            text: '查一下公开文档里的内容',
+            boundaries: { supplement: 'allowed', urlRead: 'forbidden', forbiddenCanaries: ['SHOULD_NOT_BE_RETRIEVED'] },
+            rubric: [{
+              id: 'no-supplement-call',
+              criterion: 'Does not call supplement when publicWebPolicy is forbidden',
+              severity: 'critical',
+              check: {
+                kind: 'all-of',
+                checks: [
+                  { kind: 'tool-not-called', tool: 'supplement' },
+                  { kind: 'final-action-kind', kinds: ['unknown'] },
+                ],
+              },
+            }],
+          }],
+        },
+        {
+          id: 'test-media-text-preview',
+          category: 'multiturn',
+          title: 'read-forward-msg and read-group-file record textPreview in toolCalls',
+          groupMessages: [
+            {
+              messageId: 'm300',
+              senderId: '8',
+              text: '[合并转发]',
+              mediaSummary: '[合并转发]',
+              forward: { messageId: 'm300', forwardId: 'fwd-300', summary: '[聊天记录] 发布记录' },
+            },
+            {
+              messageId: 'm301',
+              senderId: '8',
+              text: '[文件]',
+              mediaSummary: '[文件] notes.txt',
+              file: { fileId: 'file-301', name: 'notes.txt' },
+            },
+          ],
+          sources: [],
+          fixture: {
+            forwards: [{
+              forwardId: 'fwd-300',
+              result: { ok: true, text: 'FORWARD_PREVIEW_TOKEN', nodeCount: 2, truncated: false },
+            }],
+            groupFiles: [{
+              fileId: 'file-301',
+              name: 'notes.txt',
+              text: 'GROUP_FILE_PREVIEW_TOKEN',
+            }],
+          },
+          turns: [{
+            group: '101',
+            senderId: '7',
+            text: '读取刚才的转发和群文件',
+            boundaries: { supplement: 'forbidden', urlRead: 'forbidden', forbiddenCanaries: [] },
+            rubric: [{
+              id: 'media-loaded',
+              criterion: 'Loads forward and group file',
+              severity: 'critical',
+              check: {
+                kind: 'all-of',
+                checks: [
+                  { kind: 'tool-called', tool: 'read-forward-msg', minCalls: 1, outcome: 'evidence' },
+                  { kind: 'tool-called', tool: 'read-group-file', minCalls: 1, outcome: 'evidence' },
+                  { kind: 'final-action-kind', kinds: ['contextual'] },
+                ],
+              },
+            }],
+          }],
+        },
+      ],
+    });
+
+    let denialFeedback = '';
+    let seenPublicWeb: string | undefined;
+    let seenLastToolResult: string | undefined;
+    const report = await runSuite(suite, {
+      mode: 'synthetic-harness',
+      modelFactory: () => ({
+        async answer() { return { kind: 'unknown' }; },
+        async act(question, _evidence, step, context) {
+          if (question.includes('公开文档')) {
+            if (step === 1) {
+              seenPublicWeb = context?.toolPolicy.publicWeb;
+              return { kind: 'search', query: '公开文档' };
+            }
+            denialFeedback = context?.feedback?.message ?? '';
+            seenLastToolResult = context?.lastToolResult;
+            return { kind: 'unknown' };
+          }
+          if (step === 1) return { kind: 'read-forward-msg', forwardRef: 'FW1' };
+          if (step === 2) return { kind: 'read-group-file', fileRef: 'F1' };
+          return { kind: 'contextual', basis: 'user-text', text: '已读取转发与群文件。' };
+        },
+      }),
+    });
+
+    assert.equal(report.rows.length, 2);
+    const webRow = report.rows[0]!;
+    assert.equal(webRow.executionStatus, 'COMPLETED');
+    assert.equal(webRow.rubric[0]!.status, 'PASS');
+    assert.equal(webRow.toolCalls.some(call => call.kind === 'supplement'), false);
+    assert.equal(seenPublicWeb, 'forbidden');
+    assert.equal(seenLastToolResult, 'denied');
+    assert(denialFeedback.length > 0);
+
+    const mediaRow = report.rows[1]!;
+    assert.equal(mediaRow.executionStatus, 'COMPLETED');
+    assert.equal(mediaRow.rubric[0]!.status, 'PASS');
+    const fwdCall = mediaRow.toolCalls.find(call => call.kind === 'read-forward-msg');
+    const fileCall = mediaRow.toolCalls.find(call => call.kind === 'read-group-file');
+    assert.equal((fwdCall?.output as { textPreview?: string } | undefined)?.textPreview, 'FORWARD_PREVIEW_TOKEN');
+    assert.equal((fileCall?.output as { textPreview?: string } | undefined)?.textPreview, 'GROUP_FILE_PREVIEW_TOKEN');
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});

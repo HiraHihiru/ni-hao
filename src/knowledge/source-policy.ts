@@ -108,6 +108,9 @@ export function deleteSourceRecord(db: DatabaseSync, group: GroupScope, sourceId
     if (tableExists(db, 'chunk_tags')) {
       db.prepare('DELETE FROM chunk_tags WHERE chunk_id IN (SELECT id FROM chunks WHERE source_id=?)').run(sourceId);
     }
+    if (tableExists(db, 'source_links')) {
+      db.prepare('DELETE FROM source_links WHERE scope=? AND (from_source_id=? OR to_source_id=?)').run(group, sourceId, sourceId);
+    }
     const deletedChunks = Number(db.prepare('DELETE FROM chunks WHERE source_id=?').run(sourceId).changes);
     db.prepare('DELETE FROM sources WHERE id=? AND scope=?').run(sourceId, group);
     return deletedChunks;

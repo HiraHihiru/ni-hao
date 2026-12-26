@@ -14,7 +14,16 @@ export interface DreamExistingSource {
   readonly title: string;
   readonly visibility: 'private' | 'public';
   readonly sourceType: string;
+  readonly excerpt?: string;
 }
+
+export const conflictWarningSchema = z.object({
+  targetSourceId: z.string().trim().min(1).max(64),
+  targetTitle: z.string().trim().min(1).max(160),
+  relation: z.enum(['conflict', 'supersede']),
+  note: z.string().trim().min(1).max(500),
+}).strict();
+export type DreamConflictWarning = z.infer<typeof conflictWarningSchema>;
 
 const nullishToUndefined = <T extends z.ZodTypeAny>(schema: T) =>
   schema.nullish().transform((value): z.infer<T> | undefined => (value === null ? undefined : value)).optional();
@@ -42,6 +51,7 @@ const optionalTrimmedString = (max: number) =>
 const targetMergeFields = {
   targetSourceId: optionalTrimmedString(64),
   mergeMode: nullishToUndefined(z.enum(['append', 'replace'])),
+  conflictWarning: nullishToUndefined(conflictWarningSchema),
 };
 
 const rubricItemSchema = z.object({

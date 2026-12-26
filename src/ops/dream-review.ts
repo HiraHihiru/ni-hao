@@ -5,6 +5,7 @@ import type { GroupScope } from '../agent/domain.ts';
 import type { SourceVisibility } from '../boundary/access.ts';
 import type { KnowledgeStore } from '../knowledge/store.ts';
 import { redactForDream } from './dream-redact.ts';
+import type { DreamConflictWarning } from './dream-schemas.ts';
 import type { DreamItem, DreamItemKind, DreamItemStatus, DreamStore } from './dream-store.ts';
 
 export type { DreamItemKind, DreamItemStatus };
@@ -17,6 +18,7 @@ export interface ApproveDreamResult {
   readonly visibility?: SourceVisibility;
   readonly updatedChunks?: number;
   readonly mergedIntoSourceId?: string;
+  readonly linkedTargetSourceId?: string;
   readonly caseId?: string;
   readonly casePath?: string;
   readonly taskPath?: string;
@@ -162,6 +164,23 @@ interface ApproveContext {
   markdown?: string;
 }
 
+function linkConflictWarningIfPresent(
+  ctx: ApproveContext,
+  sourceId: string,
+  warning?: DreamConflictWarning,
+): string | undefined {
+  if (!warning || sourceId === warning.targetSourceId) return undefined;
+  const res = ctx.store.upsertSourceLink(ctx.group, {
+    fromSourceId: sourceId,
+    toSourceId: warning.targetSourceId,
+    relation: warning.relation === 'supersede' ? 'supersedes' : 'conflicts',
+    note: warning.note,
+    createdBy: 'dream-review',
+    now: ctx.now,
+  });
+  return res.ok ? warning.targetSourceId : undefined;
+}
+
 function approveTagEnrich(ctx: ApproveContext): ApproveDreamResult {
   const { item } = ctx;
   if (item.payload.kind !== 'source-tag-enrich') throw new Error('Invalid payload kind');
@@ -198,8 +217,9 @@ function approveFillKb(ctx: ApproveContext): ApproveDreamResult {
     key: `dream-kb:${item.id}`, title: titleOverride ?? item.payload.suggestedTitle, text,
     kind: 'local', visibility, status: 'verified', sourceType: 'document', origin: `盲区补库 · ${ctx.date}`,
   });
+  const linkedTargetSourceId = linkConflictWarningIfPresent(ctx, imported.sourceId, item.payload.conflictWarning);
   ctx.dreamStore.setItemStatus(ctx.group, item.id, 'approved', ctx.reviewer, ctx.now);
-  return { status: 'approved', itemId: item.id, kind: item.kind, sourceId: imported.sourceId, visibility };
+  return { status: 'approved', itemId: item.id, kind: item.kind, sourceId: imported.sourceId, visibility, ...(linkedTargetSourceId ? { linkedTargetSourceId } : {}) };
 }
 
 function approveGroupDistill(ctx: ApproveContext): ApproveDreamResult {
@@ -223,15 +243,17 @@ function approveGroupDistill(ctx: ApproveContext): ApproveDreamResult {
       key: `dream-distill:${item.id}`, title: title ?? item.payload.title, text: text ?? item.payload.draftMarkdown,
       kind: 'local', visibility, status: 'verified', sourceType: 'group-distilled', origin: `群讨论整理 · ${ctx.date}`,
     });
+    const linkedTargetSourceId = linkConflictWarningIfPresent(ctx, imported.sourceId, item.payload.conflictWarning);
     ctx.dreamStore.setItemStatus(ctx.group, item.id, 'approved', ctx.reviewer, ctx.now);
-    return { status: 'approved', itemId: item.id, kind: item.kind, sourceId: imported.sourceId, visibility };
+    return { status: 'approved', itemId: item.id, kind: item.kind, sourceId: imported.sourceId, visibility, ...(linkedTargetSourceId ? { linkedTargetSourceId } : {}) };
   }
   const updated = (title !== undefined || text !== undefined)
     ? ctx.store.updateSourceContent(ctx.group, item.draftSourceId, { title, text, status: 'verified', visibility })
     : ctx.store.updateSourceStatus(ctx.group, item.draftSourceId, 'verified', visibility);
   if (!updated.updated) throw new Error(`Draft source not found: ${item.draftSourceId}`);
+  const linkedTargetSourceId = linkConflictWarningIfPresent(ctx, item.draftSourceId, item.payload.conflictWarning);
   ctx.dreamStore.setItemStatus(ctx.group, item.id, 'approved', ctx.reviewer, ctx.now);
-  return { status: 'approved', itemId: item.id, kind: item.kind, sourceId: item.draftSourceId, visibility };
+  return { status: 'approved', itemId: item.id, kind: item.kind, sourceId: item.draftSourceId, visibility, ...(linkedTargetSourceId ? { linkedTargetSourceId } : {}) };
 }
 
 export function approveDreamItem(params: {

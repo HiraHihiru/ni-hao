@@ -126,7 +126,8 @@ export function registerKnowledgeTools(server: McpServer, config: QqbotMcpConfig
     const targetGroup = resolveMcpGroup(config, input.group);
     const source = store.readSource(targetGroup, input.sourceId, { offset: input.offset, maxChars: input.maxChars });
     if (!source) throw new Error(`Source not found: ${input.sourceId}`);
-    return { group: targetGroup, ...source };
+    const links = store.listSourceLinks(targetGroup, { sourceId: input.sourceId });
+    return { group: targetGroup, ...source, ...(links.length > 0 ? { links } : {}) };
   }, deps.readonlyPool)));
 
   if (config.readonly) return;

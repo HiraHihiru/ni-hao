@@ -27,6 +27,41 @@ function selectLocalPassage(
   return { matches, passage };
 }
 
+export function collectNeighborLinks(
+  state: TurnState,
+  sourceIds: readonly string[],
+  excludeSourceIds: ReadonlySet<string>,
+) {
+  const uniqueIds = [...new Set(sourceIds.filter(Boolean))];
+  if (uniqueIds.length === 0) return [];
+  const links = captureRetrieve(
+    {
+      target: 'source-links',
+      group: state.question.group,
+      sourceIds: uniqueIds,
+      ...(state.channelClearance !== 'private' ? { clearance: state.channelClearance } : {}),
+    },
+    () => state.store.listNeighborLinks(state.question.group, uniqueIds, {
+      excludeSourceIds,
+      limit: 6,
+      clearance: state.channelClearance,
+    }),
+  );
+  for (const link of links) {
+    if (link.visibility === 'private' && !state.privateCatalogTitles.includes(link.title)) {
+      (state.privateCatalogTitles as string[]).push(link.title);
+    }
+  }
+  return links.map(({ sourceId, title, relation, direction, viaSourceId, note }) => ({
+    sourceId,
+    title,
+    relation,
+    direction,
+    viaSourceId,
+    ...(note ? { note } : {}),
+  }));
+}
+
 export function runReadLocalSource(
   state: TurnState,
   action: Extract<AgentToolAction, { kind: 'read-local-source' }>,
@@ -121,6 +156,8 @@ export function runReadLocalSource(
   };
 
   state.evidence = addEvidence(state, [evidence]);
+  const seenSourceIds = new Set(state.evidence.filter(e => e.kind === 'local').map(e => e.id.split(':', 1)[0] ?? '').filter(Boolean));
+  const linkedSources = collectNeighborLinks(state, [doc.sourceId], seenSourceIds);
   state.trace('retrieval', 'ok', started, [evidence.id]);
   state.lastToolResult = 'evidence';
   const isFullyReadOnFirstPass = !doc.truncated && offset === 0 && end >= doc.text.length;
@@ -139,6 +176,7 @@ export function runReadLocalSource(
       ...(passage.matched !== undefined ? { focusMatched: passage.matched } : {}),
       ...(emitSections ? { sections: compactToc(doc.sections, SEARCH_BUDGET.tocSectionsLimit) } : {}),
       ...(matches ? { matches } : {}),
+      ...(linkedSources.length > 0 ? { linkedSources } : {}),
     }),
   };
   return {};

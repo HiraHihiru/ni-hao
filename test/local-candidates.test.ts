@@ -27,6 +27,16 @@ function makeEvent(text: string, messageId: number, groupId = 101) {
 test('local_search surfaces rank 5..12 distinct moreCandidates readable via read_local_source', async () => {
   const store = new KnowledgeStore(':memory:');
   try {
+    // Seed 14 unrelated padding docs + 7 matching docs so sourceCatalog.total = 21 (>= moreCandidatesMinSources)
+    for (let i = 1; i <= 14; i++) {
+      store.importSource(group101, {
+        key: `pad-${i}`,
+        title: `无关归档-${String(i).padStart(2, '0')}`,
+        kind: 'local',
+        visibility: 'private',
+        text: '# 归档\n\n历史会议纪要备份。',
+      });
+    }
     for (let i = 1; i <= 7; i++) {
       store.importSource(group101, {
         key: `doc-${i}`,
@@ -85,6 +95,51 @@ test('local_search surfaces rank 5..12 distinct moreCandidates readable via read
     const readFeedback = JSON.parse(contexts[2]?.feedback?.message ?? '{}') as { status: string; sourceId: string };
     assert.equal(readFeedback.status, 'ok');
     assert.equal(readFeedback.sourceId, targetSourceId);
+  } finally {
+    store.close();
+  }
+});
+
+test('local_search omits moreCandidates when sourceCatalog is within full catalog limit (<= 20)', async () => {
+  const store = new KnowledgeStore(':memory:');
+  try {
+    for (let i = 1; i <= 7; i++) {
+      store.importSource(group101, {
+        key: `small-doc-${i}`,
+        title: `小库清单-${String(i).padStart(2, '0')}`,
+        kind: 'local',
+        visibility: 'private',
+        text: `# 第${i}章\n\n小库校验参数 BETA_CONFIG_${i} 说明。`,
+      });
+    }
+
+    const contexts: AgentContext[] = [];
+    const model: AnswerModel = {
+      async answer() { throw new Error('Agent only'); },
+      async act(_q, evidence, step, ctx) {
+        contexts.push(structuredClone(ctx));
+        if (step === 1) return { kind: 'local-search', query: '小库校验参数' };
+        return { kind: 'answered', text: '已依据小库命中作答。', evidenceIds: evidence.map((e: Evidence) => e.id) } satisfies AgentAction;
+      },
+    };
+    const app = new Assistant({
+      store,
+      model,
+      selfId: '42',
+      groups: new Set([group101]),
+      transport: { async send() { return { kind: 'confirmed', messageId: 'm-small' }; } },
+    });
+
+    const outcome = await app.handle(makeEvent('小库校验参数有哪些？', 104));
+    assert.equal(outcome.kind, 'replied');
+    const searchFeedback = JSON.parse(contexts[1]?.feedback?.message ?? '{}') as {
+      matched: number;
+      hint?: string;
+      moreCandidates?: unknown;
+    };
+    assert.equal(searchFeedback.matched, 4);
+    assert.equal(searchFeedback.moreCandidates, undefined);
+    assert.equal(searchFeedback.hint, '已返回命中文档完整正文，无需再调 read_local_source。');
   } finally {
     store.close();
   }
@@ -216,6 +271,16 @@ test('trace-replay round-trip succeeds when local-candidates is captured', async
   const captureDir = join(dir, 'captures');
   const manager = (await configureCapture(captureDir, 'http://127.0.0.1:19996/v1/traces'))!;
   try {
+    // Seed 16 unrelated padding docs + 6 matching docs so sourceCatalog.total = 22 (>= moreCandidatesMinSources)
+    for (let i = 1; i <= 16; i++) {
+      store.importSource(group101, {
+        key: `cap-pad-${i}`,
+        title: `无关回放归档-${String(i).padStart(2, '0')}`,
+        kind: 'local',
+        visibility: 'private',
+        text: '# 归档\n\n无关历史记录。',
+      });
+    }
     for (let i = 1; i <= 6; i++) {
       store.importSource(group101, {
         key: `cap-${i}`,

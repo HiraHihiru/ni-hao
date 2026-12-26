@@ -24,6 +24,7 @@ export const SEARCH_BUDGET = Object.freeze({
   tocSectionsLimit: 30,
   evidenceCount: 12,
   evidenceChars: 64_000,
+  moreCandidatesMinSources: 21,
 });
 
 export const SEARCH_TRACE_LIMIT = SEARCH_BUDGET.steps * 4 + 2;

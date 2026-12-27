@@ -271,9 +271,10 @@ export class OpenAIModel implements AgentAnswerModel {
     const started = performance.now();
     try {
       signal.throwIfAborted();
+      const terminalOnly = context.maxSteps !== undefined && step >= context.maxSteps;
       const result = streamText({
         telemetry: sdkTelemetry(), model: this.model, instructions: requestInstructions, messages: state.messages,
-        tools: nativeToolsFor(context.toolPolicy), toolChoice: 'required', ...MAIN_REQUEST_LIMITS, ...(this.config.maxOutputTokens !== undefined ? { maxOutputTokens: this.config.maxOutputTokens } : {}), ...STREAM_REQUEST_LIMITS,
+        tools: nativeToolsFor(context.toolPolicy, terminalOnly ? { terminalOnly: true } : undefined), toolChoice: 'required', ...MAIN_REQUEST_LIMITS, ...(this.config.maxOutputTokens !== undefined ? { maxOutputTokens: this.config.maxOutputTokens } : {}), ...STREAM_REQUEST_LIMITS,
         abortSignal: signal,
         providerOptions: { openai: { store: false, ...responsesCompatibility(this.config).reasoning, ...NATIVE_REQUEST_OPTIONS, promptCacheKey: this.config.promptCacheKey ?? PROMPT_FORMAT, ...(explicit ? { promptCacheOptions: { mode: 'explicit' } } : {}) } },
         onError: ({ error }) => { streamError ??= error; },

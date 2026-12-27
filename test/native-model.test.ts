@@ -770,3 +770,24 @@ test('OpenAIModel normalizes read_forward_msg tool call and treats it as read-on
   const action = await model.forTurn().act!('总结刚发的转发消息', [], 1, context);
   assert.deepEqual(action, { kind: 'read-forward-msg', forwardRef: 'FW1', offset: 0, find: '重点' });
 });
+
+test('OpenAIModel restricts tools to terminal reply_* tools on final step while keeping search/read tools on earlier steps', async () => {
+  const { model, requests } = fixture([
+    nativeResponse([{ id: 's1', name: 'local_search', input: { query: '青枫' } }]),
+    nativeResponse([{ id: 's6', name: 'reply_unknown', input: {} }]),
+  ]);
+  await model.forTurn().act!('青枫是什么？', [], 1, { ...context, maxSteps: 6 });
+  await model.forTurn().act!('青枫是什么？', [], 6, { ...context, maxSteps: 6 });
+
+  const step1Tools = new Set<string>(requests[0]!.tools.map((t: any) => t.name));
+  const step6Tools = new Set<string>(requests[1]!.tools.map((t: any) => t.name));
+
+  for (const searchOrRead of ['local_search', 'read_local_source', 'history_search', 'history_read', 'public_search', 'read_url']) {
+    assert.equal(step1Tools.has(searchOrRead), true, `step 1 should include ${searchOrRead}`);
+    assert.equal(step6Tools.has(searchOrRead), false, `final step should exclude ${searchOrRead}`);
+  }
+  for (const terminal of ['reply_answer', 'reply_recalled', 'reply_unknown', 'reply_clarify', 'reply_chat', 'reply_contextual']) {
+    assert.equal(step6Tools.has(terminal), true, `final step should include ${terminal}`);
+  }
+  assert.equal(step6Tools.size, 6);
+});

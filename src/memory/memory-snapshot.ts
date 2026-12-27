@@ -209,7 +209,7 @@ export function searchMemoryHistory(
   hasHistory: boolean,
   scope: MemoryScope,
   query: string,
-  options: { after?: number; before?: number; limit?: number },
+  options: { after?: number; before?: number; limit?: number; excludeIds?: readonly string[] },
   now: number,
 ): RecallHit[] {
   const limit = options.limit ?? 4;
@@ -217,7 +217,7 @@ export function searchMemoryHistory(
   const before = Math.min(now, options.before ?? now);
   if (after > before) return [];
   const normalized = query.trim();
-  const rows = hybridSearchHistoryRows(db, hasHistory, scopeKey(scope), normalized, after, before, limit, now);
+  const rows = hybridSearchHistoryRows(db, hasHistory, scopeKey(scope), normalized, after, before, limit, now, options.excludeIds);
   let remaining = 10000;
   const selected = rows.slice(0, limit);
   return selected.map((row, index) => {

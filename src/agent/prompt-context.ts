@@ -166,6 +166,7 @@ export class PromptTurn {
       ...(includeTurnStatic ? { toolPolicy: execution.toolPolicy } : {}),
       step: execution.step,
       ...(includeTurnStatic && execution.maxSteps !== undefined ? { maxSteps: execution.maxSteps } : {}),
+      ...(execution.maxSteps !== undefined && execution.step !== undefined && execution.step >= execution.maxSteps ? { finalStep: true } : {}),
       ...(execution.remainingLocalSearches !== undefined ? { remainingLocalSearches: execution.remainingLocalSearches } : {}),
       ...(execution.remainingHistorySearches !== undefined ? { remainingHistorySearches: execution.remainingHistorySearches } : {}),
       ...(execution.remainingHistoryReads !== undefined ? { remainingHistoryReads: execution.remainingHistoryReads } : {}),

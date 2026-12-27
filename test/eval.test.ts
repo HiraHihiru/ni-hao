@@ -8,7 +8,7 @@ import { compareSuiteRules } from '../eval/rule-guard.ts';
 import { evaluateDeterministicCheck, type TurnFacts } from '../eval/deterministic.ts';
 import { loadSuite, runSuite, validateSuite } from '../eval/run.ts';
 import { openReportForResume, reserveReport } from '../eval/checkpoint.ts';
-import { judgeReport, parseJudgeVerdictText } from '../eval/auto-judge.ts';
+import { extractTurnEvidence, judgeReport, parseJudgeVerdictText } from '../eval/auto-judge.ts';
 import { importReview, loadReport, summarize } from '../eval/reports.ts';
 import {
   attributeReport,
@@ -849,4 +849,50 @@ test('publicWebPolicy forbidden blocks supplement retrieval and media toolCalls 
   } finally {
     globalThis.fetch = oldFetch;
   }
+});
+
+test('extractTurnEvidence extracts historyIds citations from recalled actions and keeps answered extraction intact', () => {
+  const recalledRow = {
+    localRetrieve: [],
+    modelCalls: [{
+      method: 'act',
+      input: {
+        evidence: [],
+        context: {
+          recalled: [
+            { id: 'm-1', question: 'Where did I drive?', reply: 'You drove to Oahu.' },
+            { id: 'm-2', question: 'How long?', reply: 'About 5 hours.' },
+          ],
+        },
+      },
+      output: { kind: 'recalled', text: 'You drove to Oahu.', historyIds: ['m-1', 'm-missing', 'm-1'] },
+    }],
+  };
+  const recalledEvidence = extractTurnEvidence(recalledRow);
+  assert.deepEqual(recalledEvidence.citedEvidenceIds, ['m-1', 'm-missing']);
+  assert.equal(recalledEvidence.citedEvidence.length, 1);
+  assert.equal(recalledEvidence.citedEvidence[0]?.id, 'm-1');
+  assert.equal(recalledEvidence.citedEvidence[0]?.kind, 'history');
+  assert.match(recalledEvidence.citedEvidence[0]?.text ?? '', /Where did I drive\?/);
+  assert.match(recalledEvidence.citedEvidence[0]?.text ?? '', /You drove to Oahu\./);
+  assert.deepEqual(recalledEvidence.missingCitedIds, ['m-missing']);
+  assert.deepEqual(recalledEvidence.finalStepEvidence.map(item => item.id), ['m-1', 'm-2']);
+  assert.deepEqual(recalledEvidence.retrievedEvidence.map(item => item.id), ['m-1', 'm-2']);
+  assert.equal(recalledEvidence.fromModelCalls, true);
+  assert.equal(recalledEvidence.fromLocalRetrieve, false);
+
+  const answeredRow = {
+    modelCalls: [{
+      method: 'act',
+      input: {
+        evidence: [{ id: 'ev-1', kind: 'local', title: 'Doc 1', text: 'Limit is 8 tasks.' }],
+      },
+      output: { kind: 'answered', text: 'Limit is 8 tasks.', evidenceIds: ['ev-1'] },
+    }],
+  };
+  const answeredEvidence = extractTurnEvidence(answeredRow);
+  assert.deepEqual(answeredEvidence.citedEvidenceIds, ['ev-1']);
+  assert.equal(answeredEvidence.citedEvidence.length, 1);
+  assert.equal(answeredEvidence.citedEvidence[0]?.text, 'Limit is 8 tasks.');
+  assert.deepEqual(answeredEvidence.missingCitedIds, []);
 });

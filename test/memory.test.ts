@@ -621,3 +621,22 @@ test('SessionMemory.search centers excerpt around rare specific query terms late
   assert.match(hit.reply, /kubernetes_ingress_canary/);
   assert.equal(longReply.slice(hit.replyOffset, hit.replyOffset + hit.reply.length), hit.reply);
 });
+
+test('SessionMemory.search excludeIds surfaces unseen hits and falls back when all matches are excluded', t => {
+  const f = dbFixture(t);
+  for (let i = 1; i <= 6; i++) {
+    confirm(f.store, `dedup-${i}`, `SHARED_CANARY 第${i}条问题`, `SHARED_CANARY 第${i}条答复`);
+  }
+
+  const first = f.store.memory.search(owner, 'SHARED_CANARY', { limit: 4 }, now);
+  assert.equal(first.length, 4);
+
+  const firstIds = first.map(hit => hit.id);
+  const second = f.store.memory.search(owner, 'SHARED_CANARY', { limit: 4, excludeIds: firstIds }, now);
+  assert.equal(second.length, 2);
+  assert.equal(second.some(hit => firstIds.includes(hit.id)), false);
+
+  const allIds = [...firstIds, ...second.map(hit => hit.id)];
+  const fallback = f.store.memory.search(owner, 'SHARED_CANARY', { limit: 4, excludeIds: allIds }, now);
+  assert.equal(fallback.length, 4);
+});

@@ -363,6 +363,7 @@ export function hybridSearchHistoryRows(
   before: number,
   limit: number,
   now: number,
+  excludeIds?: readonly string[],
 ): Record<string, SQLOutputValue>[] {
   const table = hasHistory ? 'history_entries' : 'memory_interactions';
   const baseCond = hasHistory ? `i.asked_at>${now - MEMORY_TTL_MS} AND i.state='confirmed-answer' AND ` : '';
@@ -373,19 +374,26 @@ export function hybridSearchHistoryRows(
   const byId = new Map<string, Record<string, SQLOutputValue>>();
   const ftsRanks = new Map<string, number>();
   const expr = ftsExpression(normalized);
+  const excludeCount = excludeIds?.length ?? 0;
   if (expr) {
-    const ftsRows = db.prepare(`SELECT i.*,bm25(memory_fts) AS rank FROM memory_fts JOIN ${table} i ON i.rowid=memory_fts.rowid WHERE memory_fts MATCH ? AND ${baseCond}i.scope=? AND i.confirmed_at>=? AND i.confirmed_at<=? ORDER BY rank,i.confirmed_at DESC,i.id DESC LIMIT ?`).all(expr, scopeKeyValue, after, before, Math.max(limit * 4, 16));
+    const ftsRows = db.prepare(`SELECT i.*,bm25(memory_fts) AS rank FROM memory_fts JOIN ${table} i ON i.rowid=memory_fts.rowid WHERE memory_fts MATCH ? AND ${baseCond}i.scope=? AND i.confirmed_at>=? AND i.confirmed_at<=? ORDER BY rank,i.confirmed_at DESC,i.id DESC LIMIT ?`).all(expr, scopeKeyValue, after, before, Math.max((limit + excludeCount) * 2, 24));
     for (const row of ftsRows) {
       const id = String(row.id);
       byId.set(id, row);
       ftsRanks.set(id, Number(row.rank));
     }
   }
-  const recentRows = db.prepare(`SELECT * FROM ${table} WHERE ${whereCond}scope=? AND confirmed_at>=? AND confirmed_at<=? ORDER BY confirmed_at DESC,id DESC LIMIT ?`).all(scopeKeyValue, after, before, ARCHIVE_SCOPE_CAP);
+  const recentRows = db.prepare(`SELECT * FROM ${table} WHERE ${whereCond}scope=? AND confirmed_at>=? AND confirmed_at<=? ORDER BY confirmed_at DESC,id DESC LIMIT ?`).all(scopeKeyValue, after, before, Math.max(ARCHIVE_SCOPE_CAP, limit + excludeCount));
   for (const row of recentRows) {
     const id = String(row.id);
     if (!byId.has(id)) byId.set(id, row);
   }
   const ranked = hybridRankCandidates([...byId.values()], normalized, row => `${String(row.question ?? '')}\n${String(row.reply ?? '')}`, row => ftsRanks.get(String(row.id)), row => Number(row.confirmed_at ?? 0), row => (parseRecallTargets(row.evidence_ids).length > 0 ? 0.75 : 1));
+  if (excludeCount > 0) {
+    const excluded = new Set(excludeIds);
+    const unseen = ranked.filter(row => !excluded.has(String(row.id)));
+    const seen = ranked.filter(row => excluded.has(String(row.id)));
+    return dedupeByRecallLineage(unseen.length > 0 ? unseen : seen, limit);
+  }
   return dedupeByRecallLineage(ranked, limit);
 }

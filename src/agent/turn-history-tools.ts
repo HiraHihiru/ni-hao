@@ -6,14 +6,15 @@ import type { AgentToolAction, Evidence } from './domain.ts';
 import type { TurnState } from './turn-state.ts';
 
 function mergeRecalledHits(existing: readonly RecallHit[], incoming: readonly RecallHit[], evidence: readonly Evidence[]): RecallHit[] {
+  const maxCount = Math.min(SEARCH_BUDGET.recalledCount, Math.max(SEARCH_BUDGET.historySearchLimit, SEARCH_BUDGET.evidenceCount - evidence.length));
   const merged = new Map(existing.map(item => [item.id, item]));
   for (const hit of incoming) {
-    if (merged.has(hit.id) || merged.size < Math.min(SEARCH_BUDGET.recalledCount, SEARCH_BUDGET.evidenceCount - evidence.length)) {
+    if (merged.has(hit.id) || merged.size < maxCount) {
       merged.set(hit.id, hit);
     }
   }
   let used = 0;
-  const room = Math.min(SEARCH_BUDGET.recalledChars, SEARCH_BUDGET.evidenceChars - evidence.reduce((size, item) => size + item.text.length, 0));
+  const room = Math.min(SEARCH_BUDGET.recalledChars, Math.max(6000, SEARCH_BUDGET.evidenceChars - evidence.reduce((size, item) => size + item.text.length, 0)));
   return [...merged.values()].filter(hit => { used += hit.question.length + hit.reply.length; return used <= room; });
 }
 
@@ -100,7 +101,7 @@ export function runHistorySearch(state: TurnState, action: Extract<AgentToolActi
   try {
     const hits = captureRetrieve(
       { target: 'history', scope, query: action.query, ...(action.after !== undefined ? { after: action.after } : {}), ...(action.before !== undefined ? { before: action.before } : {}) },
-      () => state.store.memory.search(scope, action.query, { after: action.after, before: action.before, limit: SEARCH_BUDGET.recalledCount }, state.memoryNow),
+      () => state.store.memory.search(scope, action.query, { after: action.after, before: action.before, limit: SEARCH_BUDGET.historySearchLimit }, state.memoryNow),
     );
     const topics = state.store.memory.searchArchivedTopics(scope, action.query, { after: action.after, before: action.before, limit: 3 }, state.memoryNow);
     const seenTopicIds = new Set(state.recalledTopics.map(topic => topic.id));

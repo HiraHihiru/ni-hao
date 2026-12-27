@@ -136,9 +136,56 @@ export function parseInteractionRow(row: Record<string, SQLOutputValue>): Memory
 }
 
 export function excerptText(raw: string, query: string, limit: number): { text: string; offset: number } {
-  const needles = [query, ...searchTerms(query)].filter(Boolean);
+  if (raw.length <= limit) return { text: raw, offset: 0 };
   const lower = raw.toLowerCase();
-  const matches = needles.map(needle => lower.indexOf(needle.toLowerCase())).filter(index => index >= 0);
-  const offset = matches.length ? Math.max(0, Math.min(...matches) - 80) : 0;
-  return { text: raw.slice(offset, offset + limit), offset };
+  const maxStart = Math.max(0, raw.length - limit);
+  const candidateStarts = new Set<number>([0]);
+  const phrase = query.trim().toLowerCase();
+  const exactPos = phrase ? lower.indexOf(phrase) : -1;
+  if (exactPos >= 0) candidateStarts.add(Math.min(maxStart, Math.max(0, exactPos - 80)));
+
+  const termEntries: Array<{ length: number; weight: number; positions: number[] }> = [];
+  for (const term of searchTerms(query)) {
+    if (!term) continue;
+    const positions: number[] = [];
+    let countInRaw = 0;
+    let from = 0;
+    while (from <= lower.length - term.length) {
+      const pos = lower.indexOf(term, from);
+      if (pos < 0) break;
+      countInRaw++;
+      if (positions.length < 16) {
+        positions.push(pos);
+        candidateStarts.add(Math.min(maxStart, Math.max(0, pos - 80)));
+      }
+      from = pos + Math.max(1, term.length);
+    }
+    if (positions.length) {
+      termEntries.push({
+        length: term.length,
+        weight: Math.min(term.length, 12) / (1 + Math.log(1 + countInRaw)),
+        positions,
+      });
+    }
+  }
+
+  let bestStart = 0;
+  let bestScore = -1;
+  for (const start of [...candidateStarts].sort((a, b) => a - b)) {
+    const end = start + limit;
+    let score = 0;
+    for (const entry of termEntries) {
+      if (entry.positions.some(pos => pos >= start && pos + entry.length <= end)) {
+        score += entry.weight;
+      }
+    }
+    if (exactPos >= 0 && phrase.length <= limit && exactPos >= start && exactPos + phrase.length <= end) {
+      score += 20;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestStart = start;
+    }
+  }
+  return { text: raw.slice(bestStart, bestStart + limit), offset: bestStart };
 }

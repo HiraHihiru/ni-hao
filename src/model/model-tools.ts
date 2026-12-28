@@ -1,6 +1,8 @@
-import { InvalidToolInputError, JSONParseError, NoSuchToolError, type Schema, TypeValidationError, jsonSchema, tool } from 'ai';
+import { type Schema, jsonSchema, tool } from 'ai';
 import { z } from 'zod';
 import type { AgentAction, AgentContext, AgentFeedback, AgentToolAction, AgentToolPolicy, Evidence } from '../agent/domain.ts';
+import type { FormatFailureDetail } from './model-failure.ts';
+import { classifyToolCallError, describeInvalidHandles, firstZodField, formatZodIssues, safeToolName } from './model-tool-errors.ts';
 import {
   agentActionSchema,
   forgetPreferenceInputSchema,
@@ -133,38 +135,35 @@ function nativeAction(name: string, input: unknown): unknown {
   return { ...input, kind: kinds[name as keyof typeof kinds] };
 }
 
-function safeToolName(name: string | undefined): string {
-  return name && /^[A-Za-z0-9_.-]{1,40}$/u.test(name) ? name : 'unknown';
-}
-
-function formatZodIssues(issues: readonly z.core.$ZodIssue[]): string {
-  const parts = issues.slice(0, 3).map(issue => {
-    const path = issue.path.length ? issue.path.join('.') : 'input';
-    const detail = issue.code === 'custom' && issue.message ? issue.message : issue.code;
-    return `${path}: ${detail}`;
-  });
-  return (parts.join('; ') || 'schema mismatch').slice(0, 200);
-}
-
-function formatToolCallError(toolName: string | undefined, error: unknown): string {
-  const safeName = safeToolName(toolName);
-  if (NoSuchToolError.isInstance(error)) {
-    return `Unknown tool "${safeName}". Call one of the declared tools.`;
-  }
-  if (InvalidToolInputError.isInstance(error)) {
-    if (JSONParseError.isInstance(error.cause)) {
-      return `Malformed JSON arguments for "${safeName}".`;
-    }
-    if (TypeValidationError.isInstance(error.cause) && error.cause.cause instanceof z.ZodError) {
-      return `Invalid arguments for "${safeName}": ${formatZodIssues(error.cause.cause.issues)}.`.slice(0, 240);
+function resolveAliasHandleMap(
+  turn: string,
+  currentIds: ReadonlySet<string>,
+  aliases: Readonly<Record<string, string>> | undefined,
+): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!aliases) return map;
+  for (const [oldId, targetId] of Object.entries(aliases)) {
+    let cur = targetId;
+    const seen = new Set<string>([oldId]);
+    for (let hop = 0; hop < 4; hop++) {
+      if (currentIds.has(cur)) {
+        map.set(promptHandle(turn, oldId), cur);
+        break;
+      }
+      if (seen.has(cur)) break;
+      seen.add(cur);
+      const next = aliases[cur];
+      if (!next) break;
+      cur = next;
     }
   }
-  return `Invalid tool call for "${safeName}". Check schema and required fields.`;
+  return map;
 }
 
-function normalizeAgentActionDetailed(value: unknown, evidence: readonly Evidence[], context?: AgentContext): { action: AgentAction; hint?: string } {
-  const invalid = (hint: string): { action: AgentAction; hint: string } => ({
-    action: { kind: 'invalid', failure: { kind: 'format', code: 'invalid-action' } },
+function normalizeAgentActionDetailed(value: unknown, evidence: readonly Evidence[], context?: AgentContext, toolName?: string): { action: AgentAction; hint?: string } {
+  const toolMeta = toolName ? { tool: safeToolName(toolName) } : {};
+  const invalid = (hint: string, meta?: Omit<FormatFailureDetail, 'kind' | 'code'>): { action: AgentAction; hint: string } => ({
+    action: { kind: 'invalid', failure: { kind: 'format', code: 'invalid-action', ...meta } },
     hint,
   });
   let candidate: unknown = value;
@@ -175,14 +174,19 @@ function normalizeAgentActionDetailed(value: unknown, evidence: readonly Evidenc
       for (const [field, bound] of [['after', 'start'], ['before', 'end']] as const) {
         if (next[field] === undefined) continue;
         const resolved = parseTimeBound(next[field] as number | string, bound, context?.timeZone);
-        if (resolved === undefined) return invalid(`Invalid ${field} bound: use ISO date/time (e.g. "2026-12-29") or Unix epoch ms.`);
+        if (resolved === undefined) {
+          return invalid(`Invalid ${field} bound: use ISO date/time (e.g. "2026-12-29") or Unix epoch ms.`, { ...toolMeta, reason: 'invalid-time-bound', field });
+        }
         next[field] = resolved;
       }
       candidate = next;
     }
   }
   const parsed = agentActionSchema.safeParse(candidate);
-  if (!parsed.success) return invalid(`Invalid action fields: ${formatZodIssues(parsed.error.issues)}.`);
+  if (!parsed.success) {
+    const field = firstZodField(parsed.error.issues);
+    return invalid(`Invalid action fields: ${formatZodIssues(parsed.error.issues)}.`, { ...toolMeta, reason: 'schema-invalid', ...(field ? { field } : {}) });
+  }
   const answer = parsed.data;
   if (!context?.prompt) return { action: answer };
   const turn = context.prompt.turn;
@@ -193,18 +197,24 @@ function normalizeAgentActionDetailed(value: unknown, evidence: readonly Evidenc
     const matched = item?.id ?? compactionId ?? archivedId;
     return matched
       ? { action: { ...answer, id: matched } }
-      : invalid('Invalid history_read id: must match a current-turn handle from control.historyIds, control.compactionHistoryIds, or control.archivedTopics (keep turn prefix).');
+      : invalid(`Invalid history_read id (${!answer.id.startsWith(`${turn}/`) ? `missing/wrong turn prefix; expected "${turn}/"` : 'not in current-turn history handles'}): must match a current-turn handle from control.historyIds, control.compactionHistoryIds, or control.archivedTopics.`, { tool: 'history_read', reason: 'invalid-history-id', field: 'id' });
   }
   if (answer.kind !== 'answered' && answer.kind !== 'recalled') return { action: answer };
   const current = answer.kind === 'answered' ? evidence : context.recalled ?? [];
   const byHandle = new Map(current.map(item => [promptHandle(turn, item.id), item.id]));
+  const aliasByHandle = answer.kind === 'answered'
+    ? resolveAliasHandleMap(turn, new Set(evidence.map(item => item.id)), context.evidenceAliases)
+    : undefined;
   const ids = answer.kind === 'answered' ? answer.evidenceIds : answer.historyIds;
-  if (ids.some(id => !byHandle.has(id))) {
+  const resolveId = (id: string) => byHandle.get(id) ?? aliasByHandle?.get(id);
+  const invalidIndices = ids.flatMap((id, idx) => (resolveId(id) === undefined ? [idx] : []));
+  if (invalidIndices.length > 0) {
+    const desc = describeInvalidHandles(ids, invalidIndices, turn);
     return answer.kind === 'answered'
-      ? invalid('Invalid reply_answer evidenceIds: every ID must match a current-turn handle from control.evidenceIds (keep turn prefix).')
-      : invalid('Invalid reply_recalled historyIds: every ID must match a current-turn handle from control.historyIds (keep turn prefix).');
+      ? invalid(`Invalid reply_answer evidenceIds ${desc}: every ID must match a current-turn handle from control.evidenceIds (keep turn prefix "${turn}/").`, { tool: 'reply_answer', reason: 'invalid-evidence-id', field: 'evidenceIds' })
+      : invalid(`Invalid reply_recalled historyIds ${desc}: every ID must match a current-turn handle from control.historyIds (keep turn prefix "${turn}/").`, { tool: 'reply_recalled', reason: 'invalid-history-id', field: 'historyIds' });
   }
-  const resolved = ids.map(id => byHandle.get(id)!);
+  const resolved = [...new Set(ids.map(id => resolveId(id)!))];
   return { action: answer.kind === 'answered' ? { ...answer, evidenceIds: resolved } : { ...answer, historyIds: resolved } };
 }
 
@@ -237,7 +247,7 @@ const MAX_PARALLEL_READ_CALLS = 4;
 export type NativeToolBatchResolution =
   | { mode: 'single'; action: AgentAction; invalidFeedback?: string }
   | { mode: 'parallel-batch'; action: { kind: 'tool-batch'; actions: AgentToolAction[] }; executedCount: number }
-  | { mode: 'reject-batch'; action: { kind: 'invalid'; failure: { kind: 'format'; code: 'invalid-action' } }; rejectedMessages: string[] };
+  | { mode: 'reject-batch'; action: { kind: 'invalid'; failure: FormatFailureDetail }; rejectedMessages: string[] };
 
 const GENERIC_BATCH_REJECT_MESSAGE = 'Multiple tool calls were rejected. No action was executed. Call only read-only tools in parallel (max 4), or call a single tool.';
 
@@ -250,13 +260,14 @@ export function resolveNativeToolBatch(
   const first = calls[0];
   if (calls.length === 1 && pendingCount === 1 && first) {
     if (first.invalid) {
-      return { mode: 'single', action: { kind: 'invalid', failure: { kind: 'format', code: 'invalid-action' } }, invalidFeedback: formatToolCallError(first.toolName, first.error) };
+      const classified = classifyToolCallError(first.toolName, first.error);
+      return { mode: 'single', action: { kind: 'invalid', failure: classified.failure }, invalidFeedback: classified.message };
     }
-    const detailed = normalizeAgentActionDetailed(nativeAction(first.toolName ?? '', first.input), evidence, context);
+    const detailed = normalizeAgentActionDetailed(nativeAction(first.toolName ?? '', first.input), evidence, context, first.toolName);
     return { mode: 'single', action: detailed.action, ...(detailed.action.kind === 'invalid' ? { invalidFeedback: detailed.hint } : {}) };
   }
   if (calls.length > 1 && calls.length === pendingCount && calls.every(call => !call.invalid)) {
-    const normalized = calls.map(call => normalizeAgentActionDetailed(nativeAction(call.toolName ?? '', call.input), evidence, context));
+    const normalized = calls.map(call => normalizeAgentActionDetailed(nativeAction(call.toolName ?? '', call.input), evidence, context, call.toolName));
     if (normalized.every(entry => entry.action.kind !== 'invalid' && isReadOnlyToolAction(entry.action))) {
       const admitted = normalized.slice(0, MAX_PARALLEL_READ_CALLS).map(entry => entry.action as AgentToolAction);
       return { mode: 'parallel-batch', action: { kind: 'tool-batch', actions: admitted }, executedCount: admitted.length };
@@ -265,17 +276,20 @@ export function resolveNativeToolBatch(
   if (pendingCount > 1 || calls.length > 1) {
     const evaluated = calls.map(call => {
       const name = safeToolName(call.toolName);
-      if (call.invalid) return { name, kind: 'invalid' as const, reason: formatToolCallError(call.toolName, call.error) };
-      const detailed = normalizeAgentActionDetailed(nativeAction(call.toolName ?? '', call.input), evidence, context);
+      if (call.invalid) {
+        const classified = classifyToolCallError(call.toolName, call.error);
+        return { name, kind: 'invalid' as const, reason: classified.message, field: classified.failure.field };
+      }
+      const detailed = normalizeAgentActionDetailed(nativeAction(call.toolName ?? '', call.input), evidence, context, call.toolName);
       if (detailed.action.kind === 'invalid') {
-        return { name, kind: 'invalid' as const, reason: detailed.hint ?? `Invalid arguments for "${name}".` };
+        return { name, kind: 'invalid' as const, reason: detailed.hint ?? `Invalid arguments for "${name}".`, field: detailed.action.failure?.field };
       }
       if (!isReadOnlyToolAction(detailed.action)) return { name, kind: 'non-readonly' as const };
       return { name, kind: 'readonly' as const };
     });
     const terminalNames = [...new Set(evaluated.filter(e => e.kind === 'non-readonly').map(e => e.name))];
-    const invalidReasons = evaluated.filter(e => e.kind === 'invalid').map(e => `${e.name}: ${e.reason}`);
-    const invalidSummary = invalidReasons.slice(0, 2).join('; ');
+    const invalidEntries = evaluated.filter((e): e is { name: string; kind: 'invalid'; reason: string; field: string | undefined } => e.kind === 'invalid');
+    const invalidSummary = invalidEntries.map(e => `${e.name}: ${e.reason}`).slice(0, 2).join('; ');
     const rejectedMessages = evaluated.map((entry, idx) => {
       if (entry.kind === 'invalid') return `Not executed (batch rejected): ${entry.reason}`;
       if (entry.kind === 'non-readonly') {
@@ -290,12 +304,16 @@ export function resolveNativeToolBatch(
       }
       return GENERIC_BATCH_REJECT_MESSAGE;
     });
-    return { mode: 'reject-batch', action: { kind: 'invalid', failure: { kind: 'format', code: 'invalid-action' } }, rejectedMessages };
+    const batchFailure: FormatFailureDetail = terminalNames.length > 0
+      ? { kind: 'format', code: 'invalid-action', tool: terminalNames[0]!, reason: 'batch-mixed' }
+      : { kind: 'format', code: 'invalid-action', ...(invalidEntries[0] ? { tool: invalidEntries[0].name, reason: 'batch-invalid' as const, ...(invalidEntries[0].field ? { field: invalidEntries[0].field } : {}) } : {}) };
+    return { mode: 'reject-batch', action: { kind: 'invalid', failure: batchFailure }, rejectedMessages };
   }
-  const invalidFeedback = first?.invalid
-    ? formatToolCallError(first.toolName, first.error)
-    : 'Call exactly one declared tool per step; do not reply with plain text.';
-  return { mode: 'single', action: { kind: 'invalid', failure: { kind: 'format', code: 'invalid-action' } }, invalidFeedback };
+  if (first?.invalid) {
+    const classified = classifyToolCallError(first.toolName, first.error);
+    return { mode: 'single', action: { kind: 'invalid', failure: classified.failure }, invalidFeedback: classified.message };
+  }
+  return { mode: 'single', action: { kind: 'invalid', failure: { kind: 'format', code: 'invalid-action', reason: 'plain-text' } }, invalidFeedback: 'Call exactly one declared tool per step; do not reply with plain text.' };
 }
 
 export function buildNativeToolOutputs(input: {

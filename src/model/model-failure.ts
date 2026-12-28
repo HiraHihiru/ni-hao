@@ -1,8 +1,24 @@
 import type { PageReadFailure, PublicWebErrorCode } from '../knowledge/public-web.ts';
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
 
-export type FormatFailureDetail =
-  | { kind: 'format'; code: 'invalid-json' | 'invalid-action' | 'no-output' | 'output-limit' };
+export type FormatFailureReason =
+  | 'plain-text'
+  | 'unknown-tool'
+  | 'malformed-json'
+  | 'schema-invalid'
+  | 'batch-mixed'
+  | 'batch-invalid'
+  | 'invalid-evidence-id'
+  | 'invalid-history-id'
+  | 'invalid-time-bound';
+
+export type FormatFailureDetail = {
+  kind: 'format';
+  code: 'invalid-json' | 'invalid-action' | 'no-output' | 'output-limit';
+  tool?: string;
+  reason?: FormatFailureReason;
+  field?: string;
+};
 
 export type SupplementFailureDetail = {
   kind: 'supplement';
@@ -43,6 +59,7 @@ export type FailureDetail =
 const FAILURE_JSON_LIMIT = 256;
 
 const formatCodes = new Set(['invalid-json', 'invalid-action', 'no-output', 'output-limit']);
+const formatReasons = new Set<FormatFailureReason>(['plain-text', 'unknown-tool', 'malformed-json', 'schema-invalid', 'batch-mixed', 'batch-invalid', 'invalid-evidence-id', 'invalid-history-id', 'invalid-time-bound']);
 const supplementCodes = new Set<SupplementFailureDetail['code']>(['denied', 'dependency-unavailable', 'challenge', 'http-status', 'invalid-response', 'network', 'timeout', 'too-large', 'unsupported-content-type']);
 const httpErrorTypes = new Set<HttpErrorType>(['invalid_request_error', 'authentication_error', 'permission_error', 'not_found_error', 'rate_limit_error', 'server_error', 'insufficient_quota', 'api_error', 'content_filter', 'context_length_exceeded']);
 
@@ -91,7 +108,19 @@ export function sanitizePageFailures(value: unknown): readonly PageReadFailure[]
 export function sanitizeFailure(value: unknown): FailureDetail | undefined {
   if (!record(value) || typeof value.code !== 'string') return undefined;
   let failure: FailureDetail | undefined;
-  if (value.kind === 'format' && formatCodes.has(value.code)) failure = { kind: 'format', code: value.code as FormatFailureDetail['code'] };
+  if (value.kind === 'format' && formatCodes.has(value.code)) {
+    const base: FormatFailureDetail = { kind: 'format', code: value.code as FormatFailureDetail['code'] };
+    const tool = safeToken(value.tool, /^[a-zA-Z0-9_.-]{1,40}$/u);
+    const reason = typeof value.reason === 'string' && formatReasons.has(value.reason as FormatFailureReason) ? value.reason as FormatFailureReason : undefined;
+    const field = safeToken(value.field, /^[a-zA-Z0-9_.\[\]-]{1,48}$/u);
+    const enriched: FormatFailureDetail = {
+      ...base,
+      ...(tool ? { tool } : {}),
+      ...(reason ? { reason } : {}),
+      ...(field ? { field } : {}),
+    };
+    failure = JSON.stringify(enriched).length <= FAILURE_JSON_LIMIT ? enriched : base;
+  }
   else if (value.kind === 'supplement' && (value.phase === 'search' || value.phase === 'page') && supplementCodes.has(value.code as SupplementFailureDetail['code'])) {
     const httpStatus = publicHttpStatus(value.code, value.httpStatus);
     failure = { kind: 'supplement', phase: value.phase, code: value.code as SupplementFailureDetail['code'], ...(httpStatus === undefined ? {} : { httpStatus }) };

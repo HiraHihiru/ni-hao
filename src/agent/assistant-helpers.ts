@@ -69,6 +69,7 @@ async function requestAgentAction(state: TurnState, model: AnswerModel, promptTu
       ...(state.replies.length ? { replies: state.replies } : {}),
       ...(state.recentGroupActivity && !state.recentGroupContextFetched ? { recentGroupActivity: state.recentGroupActivity } : {}),
       ...(state.sourceCatalog ? { sourceCatalog: state.sourceCatalog } : {}),
+      ...(state.evidenceAliases.size ? { evidenceAliases: Object.fromEntries(state.evidenceAliases) } : {}),
       ...(state.replyContext ? { replyContext: state.replyContext } : {}),
       ...(state.images.length ? { images: state.images } : {}),
       ...(state.feedback ? { feedback: state.feedback } : {}),

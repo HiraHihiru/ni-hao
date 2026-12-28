@@ -168,6 +168,7 @@ export interface AgentContext {
   replyContext?: ResolvedReplyContext;
   images?: readonly ResolvedImage[];
   sourceCatalog?: SourceCatalogSummary;
+  evidenceAliases?: Readonly<Record<string, string>>;
 }
 
 interface ModelInfo {

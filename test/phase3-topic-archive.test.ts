@@ -554,3 +554,54 @@ test('Phase 3++: multiple history_search queries merge hits across topics withou
     store.close();
   }
 });
+
+test('Phase 3++: consecutive history_search calls on a shared topic exclude already-recalled hits', async () => {
+  const store = new KnowledgeStore(':memory:');
+  let nowMs = 1_800_000_000_000;
+  let turn = 0;
+  let firstFeedback: { matched?: number; newlyAdded?: number; totalRecalled?: number } | undefined;
+  let secondFeedback: { matched?: number; newlyAdded?: number; totalRecalled?: number } | undefined;
+  let recalledCount = 0;
+
+  const model: AnswerModel = {
+    promptIdentity: 'phase3-dedup-search-v1',
+    async answer() { return { kind: 'unknown' }; },
+    async act(_q, _ev, step, context) {
+      if (step === 1) turn++;
+      if (turn <= 6) return { kind: 'chat', text: `SHARED_TOPIC_99 第${turn}条记录已确认。` };
+      if (step === 1) return { kind: 'history-search', query: 'SHARED_TOPIC_99' };
+      if (step === 2) {
+        firstFeedback = JSON.parse(context?.feedback?.message ?? '{}') as { matched?: number; newlyAdded?: number; totalRecalled?: number };
+        return { kind: 'history-search', query: 'SHARED_TOPIC_99 detail' };
+      }
+      secondFeedback = JSON.parse(context?.feedback?.message ?? '{}') as { matched?: number; newlyAdded?: number; totalRecalled?: number };
+      const recalled = context?.recalled ?? [];
+      recalledCount = recalled.length;
+      return { kind: 'recalled', text: '已召回全部 6 条同主题历史记录。', historyIds: recalled.map(hit => hit.id) };
+    },
+  };
+
+  const assistant = new Assistant({
+    store,
+    model,
+    transport: { async send() { return { kind: 'confirmed', messageId: `m-${turn}-${nowMs}` } satisfies SendResult; } },
+    groups: new Set([group]),
+    selfId: '42',
+    now: () => (nowMs += 1000),
+  });
+
+  try {
+    for (let i = 1; i <= 6; i++) assert.equal((await assistant.handle(msg(i, `讨论 SHARED_TOPIC_99 detail 第${i}条`))).kind, 'replied');
+    const res = await assistant.handle(msg(7, '帮我回忆所有 SHARED_TOPIC_99 相关记录'));
+    assert.equal(res.kind, 'replied');
+    assert.equal(firstFeedback?.matched, 4);
+    assert.equal(firstFeedback?.newlyAdded, 4);
+    assert.equal(firstFeedback?.totalRecalled, 4);
+    assert.equal(secondFeedback?.matched, 2);
+    assert.equal(secondFeedback?.newlyAdded, 2);
+    assert.equal(secondFeedback?.totalRecalled, 6);
+    assert.equal(recalledCount, 6);
+  } finally {
+    store.close();
+  }
+});

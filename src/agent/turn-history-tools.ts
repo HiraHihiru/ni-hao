@@ -101,7 +101,7 @@ export function runHistorySearch(state: TurnState, action: Extract<AgentToolActi
   try {
     const hits = captureRetrieve(
       { target: 'history', scope, query: action.query, ...(action.after !== undefined ? { after: action.after } : {}), ...(action.before !== undefined ? { before: action.before } : {}) },
-      () => state.store.memory.search(scope, action.query, { after: action.after, before: action.before, limit: SEARCH_BUDGET.historySearchLimit }, state.memoryNow),
+      () => state.store.memory.search(scope, action.query, { after: action.after, before: action.before, limit: SEARCH_BUDGET.historySearchLimit, excludeIds: state.recalled.map(item => item.id) }, state.memoryNow),
     );
     const topics = state.store.memory.searchArchivedTopics(scope, action.query, { after: action.after, before: action.before, limit: 3 }, state.memoryNow);
     const seenTopicIds = new Set(state.recalledTopics.map(topic => topic.id));

@@ -77,9 +77,19 @@ export const nativeToolIdentity = Object.entries(nativeTools).map(([name, defini
   schema: (definition.inputSchema as Schema<unknown>).jsonSchema,
 }));
 
-export function nativeToolsFor(policy: AgentToolPolicy) {
+const TERMINAL_NATIVE_TOOLS = new Set([
+  'reply_answer',
+  'reply_recalled',
+  'reply_unknown',
+  'reply_clarify',
+  'reply_chat',
+  'reply_contextual',
+]);
+
+export function nativeToolsFor(policy: AgentToolPolicy, options?: { terminalOnly?: boolean }) {
   return Object.fromEntries(Object.entries(nativeTools).filter(([name]) =>
-    policy.publicWeb === 'allowed' || (name !== 'public_search' && name !== 'read_url')));
+    (!options?.terminalOnly || TERMINAL_NATIVE_TOOLS.has(name))
+    && (policy.publicWeb === 'allowed' || (name !== 'public_search' && name !== 'read_url'))));
 }
 
 const kinds = {

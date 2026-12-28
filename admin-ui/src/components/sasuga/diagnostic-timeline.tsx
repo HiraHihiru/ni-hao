@@ -174,11 +174,43 @@ export function ModelTelemetryStrip({
   if (usageItems.length === 0 && progressItems.length === 0) return null;
 
   const callCount = Math.max(usageItems.length, progressItems.length);
-  const compactionCount = usageItems.filter((item) => item.kind === "compaction").length;
-  const inputTokens = usageItems.reduce((sum, item) => sum + (item.inputTokens ?? 0), 0);
-  const cachedTokens = usageItems.reduce((sum, item) => sum + (item.cachedInputTokens ?? 0), 0);
-  const outputTokens = usageItems.reduce((sum, item) => sum + (item.outputTokens ?? 0), 0);
+  const turnUsage = usageItems.filter((item) => item.kind !== "compaction");
+  const compactionUsage = usageItems.filter((item) => item.kind === "compaction");
+  const primaryUsage = turnUsage.length > 0 ? turnUsage : usageItems;
+
+  const inputTokens = primaryUsage.reduce((sum, item) => sum + (item.inputTokens ?? 0), 0);
+  const cachedTokens = primaryUsage.reduce((sum, item) => sum + (item.cachedInputTokens ?? 0), 0);
+  const outputTokens = primaryUsage.reduce((sum, item) => sum + (item.outputTokens ?? 0), 0);
   const cacheRate = inputTokens > 0 ? Math.round((cachedTokens / inputTokens) * 100) : null;
+
+  let turnSeq = 0;
+  let prevTurnInput = 0;
+  const rows = usageItems.map((item, idx) => {
+    const isCompaction = item.kind === "compaction";
+    const inTok = item.inputTokens ?? 0;
+    const cachedTok = item.cachedInputTokens ?? 0;
+    const rawPct = inTok > 0 && item.cachedInputTokens !== undefined ? Math.round((cachedTok / inTok) * 100) : null;
+    let prefixPct: number | null = null;
+    let stepIndex: number | null = null;
+    if (!isCompaction) {
+      turnSeq += 1;
+      stepIndex = turnSeq;
+      if (turnSeq >= 2 && prevTurnInput > 0 && item.cachedInputTokens !== undefined) {
+        prefixPct = Math.min(100, Math.round((cachedTok / prevTurnInput) * 100));
+      }
+      prevTurnInput = inTok;
+    }
+    return { idx, item, isCompaction, stepIndex, inTok, cachedTok, rawPct, prefixPct };
+  });
+
+  const prefixValues = rows
+    .map((row) => row.prefixPct)
+    .filter((v): v is number => v !== null);
+  const avgPrefixPct =
+    prefixValues.length > 0
+      ? Math.round(prefixValues.reduce((sum, v) => sum + v, 0) / prefixValues.length)
+      : null;
+  const cliffRow = rows.find((row) => row.prefixPct !== null && row.prefixPct < 60);
 
   const totalDurationMs =
     usageItems.length > 0
@@ -192,55 +224,158 @@ export function ModelTelemetryStrip({
       ? Math.round(firstEventValues.reduce((sum, v) => sum + v, 0) / firstEventValues.length)
       : null;
 
+  const pctColor = (pct: number | null) =>
+    pct === null
+      ? "text-muted"
+      : pct >= 85
+        ? "text-success-text"
+        : pct >= 60
+          ? "text-warn-text"
+          : "font-semibold text-danger-text";
+
   return (
-    <div className={cn("grid grid-cols-2 gap-2.5 sm:grid-cols-4", className)}>
-      <div className="rounded-lg border border-default bg-subtle/60 px-3 py-2.5">
-        <div className="flex items-center gap-1.5 text-[11px] text-muted">
-          <Sparkles className="h-3 w-3 text-accent-fg" />
-          <span>模型调用</span>
+    <div className={cn("space-y-2.5", className)}>
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        <div className="rounded-lg border border-default bg-subtle/60 px-3 py-2.5">
+          <div className="flex items-center gap-1.5 text-[11px] text-muted">
+            <Sparkles className="h-3 w-3 text-accent-fg" />
+            <span>模型调用</span>
+          </div>
+          <div className="mt-1 flex flex-wrap items-baseline gap-1.5">
+            <span className="text-sm font-semibold tabular-nums text-primary">{callCount} 次</span>
+            {compactionUsage.length > 0 ? (
+              <span className="text-[10px] text-muted">含压缩 {compactionUsage.length}</span>
+            ) : null}
+          </div>
         </div>
-        <div className="mt-1 flex items-baseline gap-1.5">
-          <span className="text-sm font-semibold tabular-nums text-primary">{callCount} 次</span>
-          {compactionCount > 0 ? (
-            <span className="text-[10px] text-muted">含压缩 {compactionCount}</span>
-          ) : null}
-        </div>
-      </div>
 
-      <div className="rounded-lg border border-default bg-subtle/60 px-3 py-2.5">
-        <div className="text-[11px] text-muted">输入 / 缓存命中</div>
-        <div className="mt-1 flex flex-wrap items-center gap-1.5">
-          <span className="text-sm font-semibold tabular-nums text-primary">
-            {usageItems.length > 0 ? formatTokenCount(inputTokens) : "—"}
-          </span>
-          {cacheRate !== null && cachedTokens > 0 ? (
-            <Badge variant={cacheRate >= 50 ? "emerald" : "cyan"} className="px-1.5 py-0 text-[10px]">
-              缓存 {cacheRate}%
-            </Badge>
-          ) : null}
-        </div>
-      </div>
-
-      <div className="rounded-lg border border-default bg-subtle/60 px-3 py-2.5">
-        <div className="text-[11px] text-muted">输出 Tokens</div>
-        <div className="mt-1 text-sm font-semibold tabular-nums text-primary">
-          {usageItems.length > 0 ? formatTokenCount(outputTokens) : "—"}
-        </div>
-      </div>
-
-      <div className="rounded-lg border border-default bg-subtle/60 px-3 py-2.5">
-        <div className="text-[11px] text-muted">模型耗时 / 首事件</div>
-        <div className="mt-1 flex flex-wrap items-baseline gap-1.5">
-          <span className="text-sm font-semibold tabular-nums text-primary">
-            {formatDurationMs(totalDurationMs)}
-          </span>
-          {avgFirstEventMs !== null ? (
-            <span className="text-[10px] tabular-nums text-muted">
-              首事件 {formatDurationMs(avgFirstEventMs)}
+        <div className="rounded-lg border border-default bg-subtle/60 px-3 py-2.5">
+          <div className="text-[11px] text-muted">主对话输入 / 缓存</div>
+          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+            <span className="text-sm font-semibold tabular-nums text-primary">
+              {primaryUsage.length > 0 ? formatTokenCount(inputTokens) : "—"}
             </span>
+            {cacheRate !== null && cachedTokens > 0 ? (
+              <Badge variant={cacheRate >= 80 ? "emerald" : cacheRate >= 60 ? "cyan" : "amber"} className="px-1.5 py-0 text-[10px]">
+                总占比 {cacheRate}%
+              </Badge>
+            ) : null}
+          </div>
+          {avgPrefixPct !== null ? (
+            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+              <span className={cn("text-[10px] tabular-nums", pctColor(avgPrefixPct))}>
+                前缀复用 {avgPrefixPct}%
+              </span>
+              {cliffRow && cliffRow.stepIndex !== null ? (
+                <Badge variant="crimson" className="px-1.5 py-0 text-[10px]">
+                  第 {cliffRow.stepIndex} 步回落
+                </Badge>
+              ) : null}
+            </div>
           ) : null}
         </div>
+
+        <div className="rounded-lg border border-default bg-subtle/60 px-3 py-2.5">
+          <div className="text-[11px] text-muted">主对话输出 Tokens</div>
+          <div className="mt-1 text-sm font-semibold tabular-nums text-primary">
+            {primaryUsage.length > 0 ? formatTokenCount(outputTokens) : "—"}
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-default bg-subtle/60 px-3 py-2.5">
+          <div className="text-[11px] text-muted">模型耗时 / 首事件</div>
+          <div className="mt-1 flex flex-wrap items-baseline gap-1.5">
+            <span className="text-sm font-semibold tabular-nums text-primary">
+              {formatDurationMs(totalDurationMs)}
+            </span>
+            {avgFirstEventMs !== null ? (
+              <span className="text-[10px] tabular-nums text-muted">
+                首事件 {formatDurationMs(avgFirstEventMs)}
+              </span>
+            ) : null}
+          </div>
+        </div>
       </div>
+
+      {rows.length > 0 ? (
+        <details className="group rounded-lg border border-default bg-subtle/40">
+          <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 px-3 py-2 text-[11px] font-medium text-secondary hover:text-primary">
+            <span className="flex flex-wrap items-center gap-2">
+              <span>展开 {rows.length} 次模型调用缓存明细</span>
+              {cliffRow && cliffRow.stepIndex !== null ? (
+                <Badge variant="crimson" className="px-1.5 py-0 text-[10px]">
+                  第 {cliffRow.stepIndex} 步缓存回落至 {cliffRow.prefixPct}%
+                </Badge>
+              ) : null}
+              {compactionUsage.length > 0 ? (
+                <span className="text-[10px] font-normal text-muted">
+                  已剔除异步压缩不计入主对话缓存率
+                </span>
+              ) : null}
+            </span>
+            <ChevronDown className="h-3.5 w-3.5 text-muted transition-transform group-open:rotate-180" />
+          </summary>
+          <div className="overflow-x-auto border-t border-default bg-surface/60">
+            <table className="w-full min-w-[460px] text-left text-[11px]">
+              <thead className="border-b border-default bg-subtle/60 text-[10px] text-muted">
+                <tr>
+                  <th className="py-1.5 pl-3 pr-2 font-medium">#</th>
+                  <th className="py-1.5 px-2 font-medium">类型</th>
+                  <th className="py-1.5 px-2 text-right font-medium">输入</th>
+                  <th className="py-1.5 px-2 text-right font-medium">命中缓存</th>
+                  <th className="py-1.5 px-2 text-right font-medium">总占比</th>
+                  <th className="py-1.5 px-2 text-right font-medium">步间复用</th>
+                  <th className="py-1.5 px-2 text-right font-medium">输出</th>
+                  <th className="py-1.5 pl-2 pr-3 text-right font-medium">耗时</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-default)] font-mono tabular-nums">
+                {rows.map((row) => (
+                  <tr
+                    key={row.idx}
+                    className={cn(
+                      row.prefixPct !== null && row.prefixPct < 60 && "bg-danger-bg/40"
+                    )}
+                  >
+                    <td className="py-1.5 pl-3 pr-2 text-muted">{row.idx + 1}</td>
+                    <td className="py-1.5 px-2 font-sans">
+                      {row.isCompaction ? (
+                        <Badge variant="neutral" className="px-1.5 py-0 text-[10px]">
+                          压缩
+                        </Badge>
+                      ) : (
+                        <span className="text-secondary">主对话 #{row.stepIndex}</span>
+                      )}
+                    </td>
+                    <td className="py-1.5 px-2 text-right text-primary">
+                      {row.inTok > 0 ? row.inTok.toLocaleString("en-US") : "—"}
+                    </td>
+                    <td className="py-1.5 px-2 text-right text-secondary">
+                      {row.item.cachedInputTokens !== undefined
+                        ? row.cachedTok.toLocaleString("en-US")
+                        : "—"}
+                    </td>
+                    <td className={cn("py-1.5 px-2 text-right", pctColor(row.rawPct))}>
+                      {row.rawPct !== null ? `${row.rawPct}%` : "—"}
+                    </td>
+                    <td className={cn("py-1.5 px-2 text-right", pctColor(row.prefixPct))}>
+                      {row.prefixPct !== null ? `${row.prefixPct}%` : "—"}
+                    </td>
+                    <td className="py-1.5 px-2 text-right text-secondary">
+                      {row.item.outputTokens !== undefined
+                        ? row.item.outputTokens.toLocaleString("en-US")
+                        : "—"}
+                    </td>
+                    <td className="py-1.5 pl-2 pr-3 text-right text-muted">
+                      {formatDurationMs(row.item.durationMs)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      ) : null}
     </div>
   );
 }

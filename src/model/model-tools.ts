@@ -222,7 +222,9 @@ const MAX_PARALLEL_READ_CALLS = 4;
 export type NativeToolBatchResolution =
   | { mode: 'single'; action: AgentAction; invalidFeedback?: string }
   | { mode: 'parallel-batch'; action: { kind: 'tool-batch'; actions: AgentToolAction[] }; executedCount: number }
-  | { mode: 'reject-batch'; action: { kind: 'invalid'; failure: { kind: 'format'; code: 'invalid-action' } } };
+  | { mode: 'reject-batch'; action: { kind: 'invalid'; failure: { kind: 'format'; code: 'invalid-action' } }; rejectedMessages: string[] };
+
+const GENERIC_BATCH_REJECT_MESSAGE = 'Multiple tool calls were rejected. No action was executed. Call only read-only tools in parallel (max 4), or call a single tool.';
 
 export function resolveNativeToolBatch(
   calls: readonly { toolName?: string; input?: unknown; invalid?: boolean; error?: unknown }[],
@@ -246,7 +248,34 @@ export function resolveNativeToolBatch(
     }
   }
   if (pendingCount > 1 || calls.length > 1) {
-    return { mode: 'reject-batch', action: { kind: 'invalid', failure: { kind: 'format', code: 'invalid-action' } } };
+    const evaluated = calls.map(call => {
+      const name = safeToolName(call.toolName);
+      if (call.invalid) return { name, kind: 'invalid' as const, reason: formatToolCallError(call.toolName, call.error) };
+      const detailed = normalizeAgentActionDetailed(nativeAction(call.toolName ?? '', call.input), evidence, context);
+      if (detailed.action.kind === 'invalid') {
+        return { name, kind: 'invalid' as const, reason: detailed.hint ?? `Invalid arguments for "${name}".` };
+      }
+      if (!isReadOnlyToolAction(detailed.action)) return { name, kind: 'non-readonly' as const };
+      return { name, kind: 'readonly' as const };
+    });
+    const terminalNames = [...new Set(evaluated.filter(e => e.kind === 'non-readonly').map(e => e.name))];
+    const invalidReasons = evaluated.filter(e => e.kind === 'invalid').map(e => `${e.name}: ${e.reason}`);
+    const invalidSummary = invalidReasons.slice(0, 2).join('; ');
+    const rejectedMessages = evaluated.map((entry, idx) => {
+      if (entry.kind === 'invalid') return `Not executed (batch rejected): ${entry.reason}`;
+      if (entry.kind === 'non-readonly') {
+        const others = evaluated.filter((_, j) => j !== idx).map(e => e.name).join(', ');
+        return `"${entry.name}" is a terminal or state-changing tool and cannot be batched with other calls (${others}). Call ONLY "${entry.name}" by itself in the next step.`;
+      }
+      if (terminalNames.length) {
+        return `Not executed because "${terminalNames.join(', ')}" cannot be batched with other tools. Call ONLY "${terminalNames[0]!}" alone to reply, or call only read-only tools in parallel.`;
+      }
+      if (invalidSummary) {
+        return `Not executed because another tool in the same batch had invalid arguments (${invalidSummary}). Fix or omit the invalid call and retry.`;
+      }
+      return GENERIC_BATCH_REJECT_MESSAGE;
+    });
+    return { mode: 'reject-batch', action: { kind: 'invalid', failure: { kind: 'format', code: 'invalid-action' } }, rejectedMessages };
   }
   const invalidFeedback = first?.invalid
     ? formatToolCallError(first.toolName, first.error)
@@ -257,13 +286,14 @@ export function resolveNativeToolBatch(
 export function buildNativeToolOutputs(input: {
   pending: readonly { toolCallId: string; toolName: string }[];
   rejectedBatch: boolean;
+  rejectedMessages?: readonly string[];
   executedParallelCount: number;
   invalidFeedback?: string;
   evidence: readonly Evidence[];
   context: AgentContext;
   scoped: (id: string) => string;
 }): Array<{ type: 'tool-result'; toolCallId: string; toolName: string; output: { type: 'text'; value: string } }> {
-  const { pending, rejectedBatch, executedParallelCount, invalidFeedback, evidence, context, scoped } = input;
+  const { pending, rejectedBatch, rejectedMessages, executedParallelCount, invalidFeedback, evidence, context, scoped } = input;
   const promptIds = context.prompt
     ? {
         evidenceIds: evidence.map(item => scoped(item.id)),
@@ -281,11 +311,14 @@ export function buildNativeToolOutputs(input: {
       });
 
   if (rejectedBatch) {
-    const value = JSON.stringify(fullPayload({
-      code: 'invalid-action',
-      message: 'Multiple tool calls were rejected. No action was executed. Call only read-only tools in parallel (max 4), or call a single tool.',
-    }));
-    return pending.map(call => ({ type: 'tool-result' as const, ...call, output: { type: 'text' as const, value } }));
+    return pending.map((call, idx) => {
+      const isLast = idx === pending.length - 1;
+      const feedback: AgentFeedback = { code: 'invalid-action', message: rejectedMessages?.[idx] ?? GENERIC_BATCH_REJECT_MESSAGE };
+      const payload = promptIds
+        ? { feedback, ...(isLast ? promptIds : {}) }
+        : (isLast ? fullPayload(feedback) : { feedback });
+      return { type: 'tool-result' as const, ...call, output: { type: 'text' as const, value: JSON.stringify(payload) } };
+    });
   }
 
   if (pending.length === 1) {

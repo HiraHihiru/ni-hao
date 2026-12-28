@@ -9,6 +9,7 @@ const groupAccessOverrideSchema = z.object({
   channelClearance: z.enum(['public', 'private']).optional(),
   recentGroupMaxMinutes: z.number().int().min(1).max(1440).optional(),
   recentGroupTaintMode: z.enum(['balanced', 'strict']).optional(),
+  groupChatSearch: z.enum(['allowed', 'forbidden']).optional(),
 }).strict();
 
 const modelProfileInputSchema = z.object({
@@ -84,6 +85,8 @@ export const saveAccessSchema = z.object({
   searchProviders: z.array(searchProviderEntrySchema).max(4).optional(),
   adminIds: z.array(z.string().trim().min(1).max(32)).max(32),
   channelClearance: z.enum(['public', 'private']),
+  groupChatSearch: z.enum(['allowed', 'forbidden']).optional(),
+  groupMessageRetentionDays: z.number().int().min(1).max(365).optional(),
   groupPolicies: z.record(z.string().trim().min(1).max(64), groupAccessOverrideSchema).optional(),
 }).strict();
 

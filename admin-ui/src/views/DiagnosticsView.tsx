@@ -14,7 +14,7 @@ import type {
   MetaData,
   OpsDiagnoseData,
   RecentMessageItem,
-  SearchMetaView,
+  TraceDetailView,
   TraceFileItem,
 } from "@/types/api";
 import { api } from "@/lib/api";
@@ -25,6 +25,11 @@ import {
   formatGroupDisplayName,
   formatRelativeTime,
 } from "@/lib/utils";
+import {
+  ModelTelemetryStrip,
+  StageTimeline,
+  TraceDetailPanel,
+} from "@/components/sasuga/diagnostic-timeline";
 import { TactileButton } from "@/components/sasuga/tactile-button";
 import { Badge, type BadgeProps } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -65,24 +70,58 @@ function stateBadgeVariant(state: string): BadgeProps["variant"] {
   }
 }
 
-function attemptVariant(status: string): BadgeProps["variant"] {
-  if (status === "ok") return "emerald";
-  if (status === "empty" || status === "skipped-cooldown") return "amber";
-  if (status === "failed") return "crimson";
-  return "neutral";
+function ledgerStateLabel(state: unknown): string {
+  switch (state) {
+    case "sent":
+      return "已发送";
+    case "failed":
+      return "失败";
+    case "uncertain":
+      return "待确认";
+    case "processing":
+      return "处理中";
+    case "sending":
+      return "发送中";
+    default:
+      return "—";
+  }
 }
 
-function stageResultVariant(result: string): BadgeProps["variant"] {
-  switch (result) {
-    case "ok":
-      return "emerald";
-    case "failed":
-    case "invalid":
-      return "crimson";
-    case "empty":
-      return "amber";
+function runtimeStatusLabel(status: string | undefined): string {
+  switch (status) {
+    case "observed-live":
+      return "在线运行";
+    case "stale":
+      return "心跳过期";
+    case "not-running":
+      return "未运行";
+    case "process-replaced":
+      return "进程已替换";
+    case "different-database":
+      return "库路径不匹配";
+    case "schema-incomplete":
+      return "库表未就绪";
+    case "unavailable":
+      return "不可探测";
+    case "not-recorded":
+      return "无记录";
     default:
-      return "neutral";
+      return "—";
+  }
+}
+
+function connectionLabel(conn: string | undefined): string {
+  switch (conn) {
+    case "connected":
+      return "已连接";
+    case "connecting":
+      return "连接中";
+    case "disconnected":
+      return "已断开";
+    case "unknown":
+      return "未知";
+    default:
+      return "—";
   }
 }
 
@@ -481,14 +520,20 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
                     {/* 4 个指标芯片 */}
                     <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                       <div className="rounded-lg border border-default bg-subtle p-3">
-                        <div className="text-[11px] text-muted">状态</div>
+                        <div className="text-[11px] text-muted">账本状态</div>
                         <div className="mt-1 text-xs font-semibold text-primary">
-                          {diagnosis.status}
+                          {ledgerStateLabel(diagnosis.ledgerState)}
+                        </div>
+                        <div className="mt-0.5 font-mono text-[10px] text-muted">
+                          {diagnosis.ledgerState ? String(diagnosis.ledgerState) : diagnosis.status}
                         </div>
                       </div>
                       <div className="rounded-lg border border-default bg-subtle p-3">
                         <div className="text-[11px] text-muted">运行态</div>
                         <div className="mt-1 text-xs font-semibold text-primary">
+                          {runtimeStatusLabel(diagnosis.runtimeStatus)}
+                        </div>
+                        <div className="mt-0.5 font-mono text-[10px] text-muted">
                           {diagnosis.runtimeStatus ?? "—"}
                         </div>
                       </div>
@@ -497,86 +542,38 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
                         <div className="mt-1 text-xs font-semibold tabular-nums text-primary">
                           {formatDurationMs(diagnosis.heartbeatAgeMs)}
                         </div>
+                        <div className="mt-0.5 font-mono text-[10px] tabular-nums text-muted">
+                          {typeof diagnosis.attempts === "number"
+                            ? `尝试 ${diagnosis.attempts} 次`
+                            : "—"}
+                        </div>
                       </div>
                       <div className="rounded-lg border border-default bg-subtle p-3">
                         <div className="text-[11px] text-muted">OneBot 连接</div>
                         <div className="mt-1 text-xs font-semibold text-primary">
+                          {connectionLabel(diagnosis.connection)}
+                        </div>
+                        <div className="mt-0.5 font-mono text-[10px] text-muted">
                           {diagnosis.connection ?? "—"}
                         </div>
                       </div>
                     </div>
 
+                    {/* 模型遥测概览 */}
+                    <ModelTelemetryStrip
+                      modelUsage={diagnosis.modelUsage}
+                      modelProgress={diagnosis.modelProgress}
+                    />
+
                     {/* 处理阶段时间线 */}
                     {diagnosis.stages && diagnosis.stages.length > 0 ? (
-                      <div className="rounded-lg border border-default bg-subtle/50 p-3.5">
-                        <div className="mb-2.5 text-xs font-semibold text-primary">
-                          处理阶段时间线
-                        </div>
-                        <div className="space-y-2">
-                          {diagnosis.stages.map((st, idx) => {
-                            const stageName = String(st.stage ?? st.name ?? `阶段 ${idx + 1}`);
-                            const stageResult = typeof st.result === "string" ? st.result : null;
-                            const errorCat =
-                              typeof st.errorCategory === "string" ? st.errorCategory : null;
-                            const rawMeta = (st as Record<string, unknown>).searchMeta;
-                            const searchMeta: SearchMetaView | null =
-                              stageName === "supplement" &&
-                              rawMeta &&
-                              typeof rawMeta === "object" &&
-                              !Array.isArray(rawMeta) &&
-                              ("provider" in rawMeta || "attempts" in rawMeta)
-                                ? (rawMeta as SearchMetaView)
-                                : null;
-                            const searchAttempts = Array.isArray(searchMeta?.attempts)
-                              ? searchMeta.attempts
-                              : [];
-                            return (
-                              <div
-                                key={idx}
-                                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-default bg-surface px-3 py-2 text-xs"
-                              >
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="font-medium text-primary">{stageName}</span>
-                                  {stageResult ? (
-                                    <Badge variant={stageResultVariant(stageResult)}>
-                                      {stageResult}
-                                    </Badge>
-                                  ) : null}
-                                  {errorCat ? <Badge variant="crimson">{errorCat}</Badge> : null}
-                                  {searchMeta?.provider ? (
-                                    <Badge variant="cyan">来源: {searchMeta.provider}</Badge>
-                                  ) : null}
-                                  {searchAttempts.map((attempt, ai) => (
-                                    <Badge key={ai} variant={attemptVariant(attempt.status)}>
-                                      {`${attempt.provider}: ${attempt.status}${
-                                        attempt.httpStatus
-                                          ? ` (${attempt.httpStatus})`
-                                          : attempt.candidateCount !== undefined &&
-                                              attempt.status === "ok"
-                                            ? ` (${attempt.candidateCount})`
-                                            : attempt.code && attempt.status === "failed"
-                                              ? ` (${attempt.code})`
-                                              : ""
-                                      }`}
-                                    </Badge>
-                                  ))}
-                                </div>
-                                <span className="tabular-nums text-muted">
-                                  {typeof st.durationMs === "number"
-                                    ? formatDurationMs(st.durationMs)
-                                    : String(st.status ?? "")}
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
+                      <StageTimeline stages={diagnosis.stages} />
                     ) : null}
 
                     {/* 默认折叠的原始状态 JSON */}
                     <details className="group rounded-lg border border-default bg-subtle/40">
                       <summary className="flex cursor-pointer list-none items-center justify-between px-3.5 py-2.5 text-xs font-medium text-secondary hover:text-primary">
-                        <span>原始状态 JSON（ledgerState / attempts / modelUsage）</span>
+                        <span>原始状态 JSON（stages / ledgerState / attempts / modelUsage）</span>
                         <ChevronDown className="h-4 w-4 text-muted transition-transform group-open:rotate-180" />
                       </summary>
                       <pre className="max-h-80 overflow-auto border-t border-default bg-canvas p-3 font-mono text-[11px] leading-relaxed text-secondary">
@@ -584,6 +581,7 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
                           {
                             ledgerState: diagnosis.ledgerState,
                             attempts: diagnosis.attempts,
+                            stages: diagnosis.stages,
                             modelUsage: diagnosis.modelUsage,
                             modelProgress: diagnosis.modelProgress,
                           },
@@ -756,13 +754,11 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
           <SheetHeader>
             <SheetTitle className="font-mono text-sm">{selectedTraceName}</SheetTitle>
           </SheetHeader>
-          <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-default bg-canvas p-3">
+          <div className="min-h-0 flex-1 overflow-auto pr-1">
             {loadingTraceDetail ? (
-              <div className="text-xs text-muted">正在加载脱敏 Trace...</div>
+              <div className="py-10 text-center text-xs text-muted">正在加载脱敏 Trace...</div>
             ) : (
-              <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-secondary">
-                {JSON.stringify(traceDetail, null, 2)}
-              </pre>
+              <TraceDetailPanel detail={traceDetail as TraceDetailView | null} />
             )}
           </div>
         </SheetContent>

@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { DEFAULT_GROUP_MESSAGE_RETENTION_DAYS } from '../boundary/access.ts';
 import { secretFilePath } from './secret-store.ts';
 
 interface ManagedSettingsConfig {
@@ -25,12 +26,15 @@ interface ManagedSettingsConfig {
     readonly publicWebEnabled: boolean;
     readonly adminIds: readonly string[];
     readonly channelClearance: string;
+    readonly groupChatSearch?: 'allowed' | 'forbidden';
+    readonly groupMessageRetentionDays?: number;
     readonly searchProviders?: readonly { readonly id: 'tavily' | 'tinyfish'; readonly enabled: boolean }[];
     readonly groupPolicies?: Readonly<Record<string, {
       readonly publicWeb?: 'allowed' | 'forbidden';
       readonly channelClearance?: 'public' | 'private';
       readonly recentGroupMaxMinutes?: number;
       readonly recentGroupTaintMode?: 'balanced' | 'strict';
+      readonly groupChatSearch?: 'allowed' | 'forbidden';
     }>>;
   };
   readonly tracing?: { readonly enabled: boolean; readonly endpoint: string };
@@ -122,6 +126,8 @@ export function writeManagedSettingsPs1(config: ManagedSettingsConfig): void {
     `$env:QQBOT_WEB_SEARCH_PROVIDERS = '${escPs(enabledCsv)}'`,
     `$env:QQBOT_ADMIN_IDS = '${escPs(config.webAndAccess.adminIds.join(','))}'`,
     `$env:QQBOT_CHANNEL_CLEARANCE = '${escPs(config.webAndAccess.channelClearance)}'`,
+    `$env:QQBOT_GROUP_CHAT_SEARCH = '${escPs(config.webAndAccess.groupChatSearch ?? 'allowed')}'`,
+    `$env:QQBOT_GROUP_MESSAGE_RETENTION_DAYS = '${config.webAndAccess.groupMessageRetentionDays ?? DEFAULT_GROUP_MESSAGE_RETENTION_DAYS}'`,
     config.webAndAccess.groupPolicies && Object.keys(config.webAndAccess.groupPolicies).length > 0
       ? `$env:QQBOT_GROUP_POLICIES = '${escPs(JSON.stringify(config.webAndAccess.groupPolicies))}'`
       : 'Remove-Item Env:\\QQBOT_GROUP_POLICIES -ErrorAction SilentlyContinue',

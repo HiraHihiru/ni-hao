@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { dirname } from 'node:path';
+import { DEFAULT_GROUP_MESSAGE_RETENTION_DAYS } from '../boundary/access.ts';
 import { KnowledgeStore } from '../knowledge/store.ts';
 import { parseApiKeyList } from '../knowledge/public-web.ts';
 import type { QqbotMcpConfig } from '../mcp/config.ts';
@@ -251,6 +252,8 @@ async function handleSaveAccess(state: MutableAdminState, cipher: SecretCipher, 
       hasTinyfishKey, tinyfishKeyHint, tinyfishKeyCount,
       searchProviders,
       adminIds: body.adminIds, channelClearance: body.channelClearance,
+      groupChatSearch: body.groupChatSearch ?? current.webAndAccess.groupChatSearch ?? 'allowed',
+      groupMessageRetentionDays: body.groupMessageRetentionDays ?? current.webAndAccess.groupMessageRetentionDays ?? DEFAULT_GROUP_MESSAGE_RETENTION_DAYS,
       ...(groupPolicies ? { groupPolicies } : {}),
     },
   }, adminAppRoot, cipher, true);

@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { groupScope, type GroupScope } from '../agent/domain.ts';
+import { DEFAULT_GROUP_MESSAGE_RETENTION_DAYS, type GroupChatSearchPolicy } from '../boundary/access.ts';
 import { PUBLIC_SEARCH_PROVIDER_IDS, type PublicSearchProviderId } from '../knowledge/public-web.ts';
 import { derivePhoenixUiUrl, type ManagedDreamScheduleConfig, type ManagedTracingConfig } from './admin-feature-types.ts';
 import { maskSecretHint, readEncryptedSecret, type SecretCipher } from './secret-store.ts';
@@ -29,6 +30,7 @@ export interface ManagedGroupAccessOverride {
   readonly channelClearance?: 'public' | 'private';
   readonly recentGroupMaxMinutes?: number;
   readonly recentGroupTaintMode?: 'balanced' | 'strict';
+  readonly groupChatSearch?: GroupChatSearchPolicy;
 }
 export interface ManagedWebAndAccessConfig {
   readonly publicWebEnabled: boolean; readonly hasTavilyKey: boolean; readonly tavilyKeyHint: string;
@@ -36,6 +38,8 @@ export interface ManagedWebAndAccessConfig {
   readonly tavilyKeyCount?: number; readonly tinyfishKeyCount?: number;
   readonly searchProviders?: readonly ManagedSearchProviderConfig[];
   readonly adminIds: readonly string[]; readonly channelClearance: 'public' | 'private';
+  readonly groupChatSearch?: GroupChatSearchPolicy;
+  readonly groupMessageRetentionDays?: number;
   readonly groupPolicies?: Readonly<Record<string, ManagedGroupAccessOverride>>;
 }
 export interface ManagedAdminConfigFile {
@@ -156,11 +160,13 @@ export function normalizeGroupPolicies(
       channelClearance?: 'public' | 'private';
       recentGroupMaxMinutes?: number;
       recentGroupTaintMode?: 'balanced' | 'strict';
+      groupChatSearch?: GroupChatSearchPolicy;
     } = {};
     if (v.publicWeb !== undefined) entry.publicWeb = v.publicWeb;
     if (v.channelClearance !== undefined) entry.channelClearance = v.channelClearance;
     if (v.recentGroupMaxMinutes !== undefined) entry.recentGroupMaxMinutes = v.recentGroupMaxMinutes;
     if (v.recentGroupTaintMode !== undefined) entry.recentGroupTaintMode = v.recentGroupTaintMode;
+    if (v.groupChatSearch !== undefined) entry.groupChatSearch = v.groupChatSearch;
     if (Object.keys(entry).length > 0) out[scope] = entry;
   }
   return Object.keys(out).length > 0 ? out : undefined;
@@ -169,6 +175,12 @@ export function normalizeGroupPolicies(
 export function hydrateWebAndAccess(raw: ManagedWebAndAccessConfig): ManagedWebAndAccessConfig {
   const { groupPolicies: rawGroupPolicies, ...rest } = raw;
   const groupPolicies = normalizeGroupPolicies(rawGroupPolicies);
+  const groupMessageRetentionDays = typeof raw.groupMessageRetentionDays === 'number'
+    && Number.isInteger(raw.groupMessageRetentionDays)
+    && raw.groupMessageRetentionDays >= 1
+    && raw.groupMessageRetentionDays <= 365
+    ? raw.groupMessageRetentionDays
+    : DEFAULT_GROUP_MESSAGE_RETENTION_DAYS;
   return {
     ...rest,
     hasTinyfishKey: raw.hasTinyfishKey ?? false,
@@ -176,6 +188,8 @@ export function hydrateWebAndAccess(raw: ManagedWebAndAccessConfig): ManagedWebA
     tavilyKeyCount: raw.tavilyKeyCount ?? (raw.hasTavilyKey ? 1 : 0),
     tinyfishKeyCount: raw.tinyfishKeyCount ?? 0,
     searchProviders: normalizeSearchProviders(raw.searchProviders),
+    groupChatSearch: raw.groupChatSearch === 'forbidden' ? 'forbidden' : 'allowed',
+    groupMessageRetentionDays,
     ...(groupPolicies ? { groupPolicies } : {}),
   };
 }

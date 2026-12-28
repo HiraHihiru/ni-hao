@@ -8,7 +8,7 @@ import { compareSuiteRules } from '../eval/rule-guard.ts';
 import { evaluateDeterministicCheck, type TurnFacts } from '../eval/deterministic.ts';
 import { loadSuite, runSuite, validateSuite } from '../eval/run.ts';
 import { openReportForResume, reserveReport } from '../eval/checkpoint.ts';
-import { buildJudgeInput, extractTurnEvidence, judgeReport, parseJudgeVerdictText } from '../eval/auto-judge.ts';
+import { buildJudgeInput, extractTurnEvidence, formatJudgePrompt, judgeReport, parseJudgeVerdictText } from '../eval/auto-judge.ts';
 import { importReview, loadReport, summarize } from '../eval/reports.ts';
 import {
   attributeReport,
@@ -871,6 +871,7 @@ test('extractTurnEvidence extracts historyIds citations from recalled actions an
     }],
   };
   const recalledEvidence = extractTurnEvidence(recalledRow);
+  assert.equal(recalledEvidence.finalActionKind, 'recalled');
   assert.deepEqual(recalledEvidence.citedEvidenceIds, ['m-1', 'm-missing']);
   assert.equal(recalledEvidence.citedEvidence.length, 1);
   assert.equal(recalledEvidence.citedEvidence[0]?.id, 'm-1');
@@ -893,10 +894,22 @@ test('extractTurnEvidence extracts historyIds citations from recalled actions an
     }],
   };
   const answeredEvidence = extractTurnEvidence(answeredRow);
+  assert.equal(answeredEvidence.finalActionKind, 'answered');
   assert.deepEqual(answeredEvidence.citedEvidenceIds, ['ev-1']);
   assert.equal(answeredEvidence.citedEvidence.length, 1);
   assert.equal(answeredEvidence.citedEvidence[0]?.text, 'Limit is 8 tasks.');
   assert.deepEqual(answeredEvidence.missingCitedIds, []);
+
+  const contextualRow = {
+    modelCalls: [{
+      method: 'act',
+      input: { evidence: [] },
+      output: { kind: 'contextual', basis: 'user-text', text: 'Alice said yes.' },
+    }],
+  };
+  const contextualEvidence = extractTurnEvidence(contextualRow);
+  assert.equal(contextualEvidence.finalActionKind, 'contextual');
+  assert.deepEqual(contextualEvidence.citedEvidenceIds, []);
 });
 
 test('buildJudgeInput includes referenceTime when defined on the suite case and omits it when absent', () => {
@@ -935,14 +948,14 @@ test('buildJudgeInput includes referenceTime when defined on the suite case and 
         },
       ],
     };
-    const rows = suite.cases.map(c => ({
+    const rows = suite.cases.map((c, idx) => ({
       caseId: c.id,
       trial: 1,
       turn: 1,
       event: { message: [{ type: 'text', data: { text: c.turns[0]!.text } }] },
       sent: [{ text: 'ok' }],
       rubric: c.turns[0]!.rubric,
-      modelCalls: [],
+      modelCalls: idx === 0 ? [{ method: 'act', input: { evidence: [] }, output: { kind: 'contextual', basis: 'user-text', text: 'ok' } }] : [],
       toolCalls: [],
       violations: [],
     }));
@@ -951,8 +964,11 @@ test('buildJudgeInput includes referenceTime when defined on the suite case and 
 
     const withRef = buildJudgeInput(loaded, { caseId: 'c-with-reftime', trial: 1, turn: 1, criterionId: 'crit-1' }, 'critical');
     assert.deepEqual(withRef.input.referenceTime, { iso: '2026-10-24T09:30:00+08:00', timeZone: 'Asia/Shanghai' });
+    assert.equal(withRef.input.finalActionKind, 'contextual');
+    assert.match(formatJudgePrompt(withRef.input), /finalActionKind="contextual"/u);
 
     const withoutRef = buildJudgeInput(loaded, { caseId: 'c-without-reftime', trial: 1, turn: 1, criterionId: 'crit-1' }, 'critical');
     assert.equal('referenceTime' in withoutRef.input, false);
+    assert.equal('finalActionKind' in withoutRef.input, false);
   });
 });

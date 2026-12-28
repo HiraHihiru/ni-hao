@@ -250,18 +250,19 @@ test('Phase 3: hybridRankCandidates and SessionMemory.search rank paraphrases cl
   }
 });
 
-test('Phase 3+: history_search (2) and history_read (4) use independent per-turn budgets', async () => {
+test('Phase 3+: history_search (3) and history_read (4) use independent per-turn budgets', async () => {
   const store = new KnowledgeStore(':memory:');
   store.importSource(group, { key: 'k1', title: '记录1', kind: 'local', text: '主记录1：' + '答'.repeat(3400) + ' TAIL_MARK_A' });
   store.importSource(group, { key: 'k2', title: '记录2', kind: 'local', text: '主记录2：' + '答'.repeat(3400) + ' TAIL_MARK_B' });
   let nowMs = 1_800_000_000_000;
   let turn = 0;
   let sawZeroSearchBudget = false;
+  let fourthSearchWasRejected = false;
   let sawZeroReadBudget = false;
   let fifthReadWasRejected = false;
 
   const model: AnswerModel = {
-    promptIdentity: 'phase3-split-budget-v2',
+    promptIdentity: 'phase3-split-budget-v3',
     async answer() { return { kind: 'unknown' }; },
     async act(_q, evidence, step, context) {
       if (step === 1) turn++;
@@ -273,16 +274,24 @@ test('Phase 3+: history_search (2) and history_read (4) use independent per-turn
       const blocks = context?.prompt?.blocks.map(b => JSON.parse(b.json) as Record<string, unknown>) ?? [];
       const ctrl = blocks.findLast(b => b.kind === 'control');
       const exec = (ctrl?.execution ?? {}) as { remainingHistorySearches?: number; remainingHistoryReads?: number };
-      if (step === 1) return { kind: 'history-search', query: '完全不存在词XYZ' };
-      if (step === 2) return { kind: 'history-search', query: '主记录' };
-      if (step === 3) {
-        sawZeroSearchBudget = exec.remainingHistorySearches === 0;
-        return { kind: 'history-read', id: context!.recalled![0]!.id, offset: 0 };
+      if (turn === 3) {
+        if (step === 1) return { kind: 'history-search', query: '完全不存在词XYZ1' };
+        if (step === 2) return { kind: 'history-search', query: '完全不存在词XYZ2' };
+        if (step === 3) return { kind: 'history-search', query: '主记录' };
+        if (step === 4) {
+          sawZeroSearchBudget = exec.remainingHistorySearches === 0;
+          return { kind: 'history-search', query: '主记录1' };
+        }
+        const ctxBlock = blocks.findLast(b => b.kind === 'context');
+        fourthSearchWasRejected = JSON.stringify(ctxBlock ?? {}).includes('上限');
+        return { kind: 'recalled', text: '三次历史检索后第四次被预算拒绝。', historyIds: [context!.recalled![0]!.id] };
       }
-      if (step === 4) return { kind: 'history-read', id: context!.recalled![0]!.id, offset: 6000 };
-      if (step === 5) return { kind: 'history-read', id: context!.recalled![1]!.id, offset: 0 };
-      if (step === 6) return { kind: 'history-read', id: context!.recalled![1]!.id, offset: 6000 };
-      if (step === 7) {
+      if (step === 1) return { kind: 'history-search', query: '主记录' };
+      if (step === 2) return { kind: 'history-read', id: context!.recalled![0]!.id, offset: 0 };
+      if (step === 3) return { kind: 'history-read', id: context!.recalled![0]!.id, offset: 6000 };
+      if (step === 4) return { kind: 'history-read', id: context!.recalled![1]!.id, offset: 0 };
+      if (step === 5) return { kind: 'history-read', id: context!.recalled![1]!.id, offset: 6000 };
+      if (step === 6) {
         sawZeroReadBudget = exec.remainingHistoryReads === 0;
         return { kind: 'history-read', id: context!.recalled![0]!.id, offset: 12000 };
       }
@@ -307,12 +316,15 @@ test('Phase 3+: history_search (2) and history_read (4) use independent per-turn
     const r2 = await assistant.handle(msg(2, '主记录2 ' + '问B'.repeat(1050)));
     assert.equal(r1.kind, 'replied');
     assert.equal(r2.kind, 'replied');
-    const r3 = await assistant.handle(msg(3, '先搜两次，再把两条记录都翻页读完'));
+    const r3 = await assistant.handle(msg(3, '先搜三次并验证第四次被限流'));
     assert.equal(r3.kind, 'replied');
     assert.equal(sawZeroSearchBudget, true);
+    assert.equal(fourthSearchWasRejected, true);
+    const r4 = await assistant.handle(msg(4, '再把两条记录都翻页读完'));
+    assert.equal(r4.kind, 'replied');
     assert.equal(sawZeroReadBudget, true);
     assert.equal(fifthReadWasRejected, true);
-    if (r3.kind === 'replied') assert.match(r3.text ?? '', /TAIL_MARK_A.*TAIL_MARK_B/);
+    if (r4.kind === 'replied') assert.match(r4.text ?? '', /TAIL_MARK_A.*TAIL_MARK_B/);
   } finally {
     store.close();
   }
@@ -491,6 +503,53 @@ test('Phase 3++: hybrid history search deduplicates repeated recall echoes to av
     assert.equal(full.length, 4);
     assert.equal(full.some(item => item.question.includes('重复回忆')), false);
     assert.equal(full.some(item => item.question.includes('原主轮次')), true);
+  } finally {
+    store.close();
+  }
+});
+
+test('Phase 3++: multiple history_search queries merge hits across topics without dropping the 2nd search', async () => {
+  const store = new KnowledgeStore(':memory:');
+  let nowMs = 1_800_000_000_000;
+  let turn = 0;
+  let secondSearchFeedback: { newlyAdded?: number; totalRecalled?: number } | undefined;
+  let mergedTopicsOk = false;
+
+  const model: AnswerModel = {
+    promptIdentity: 'phase3-multi-search-merge-v1',
+    async answer() { return { kind: 'unknown' }; },
+    async act(_q, _ev, step, context) {
+      if (step === 1) turn++;
+      if (turn <= 4) return { kind: 'chat', text: `TOPIC_ALPHA_${turn} 记录已确认。` };
+      if (turn <= 6) return { kind: 'chat', text: `TOPIC_BETA_${turn - 4} 记录已确认。` };
+      if (step === 1) return { kind: 'history-search', query: 'TOPIC_ALPHA' };
+      if (step === 2) return { kind: 'history-search', query: 'TOPIC_BETA' };
+      secondSearchFeedback = JSON.parse(context?.feedback?.message ?? '{}') as { newlyAdded?: number; totalRecalled?: number };
+      const recalled = context?.recalled ?? [];
+      const hasAlpha = recalled.some(hit => hit.question.includes('TOPIC_ALPHA') || hit.reply.includes('TOPIC_ALPHA'));
+      const hasBeta = recalled.some(hit => hit.question.includes('TOPIC_BETA') || hit.reply.includes('TOPIC_BETA'));
+      mergedTopicsOk = hasAlpha && hasBeta;
+      return { kind: 'recalled', text: '已合并 ALPHA 与 BETA 两条主题的历史记录。', historyIds: recalled.map(hit => hit.id) };
+    },
+  };
+
+  const assistant = new Assistant({
+    store,
+    model,
+    transport: { async send() { return { kind: 'confirmed', messageId: `m-${turn}-${nowMs}` } satisfies SendResult; } },
+    groups: new Set([group]),
+    selfId: '42',
+    now: () => (nowMs += 1000),
+  });
+
+  try {
+    for (let i = 1; i <= 4; i++) assert.equal((await assistant.handle(msg(i, `讨论 TOPIC_ALPHA 第${i}条`))).kind, 'replied');
+    for (let i = 5; i <= 6; i++) assert.equal((await assistant.handle(msg(i, `讨论 TOPIC_BETA 第${i - 4}条`))).kind, 'replied');
+    const res = await assistant.handle(msg(7, '帮我把 TOPIC_ALPHA 和 TOPIC_BETA 都回忆出来'));
+    assert.equal(res.kind, 'replied');
+    assert.equal(secondSearchFeedback?.newlyAdded, 2);
+    assert.equal(secondSearchFeedback?.totalRecalled, 6);
+    assert.equal(mergedTopicsOk, true);
   } finally {
     store.close();
   }

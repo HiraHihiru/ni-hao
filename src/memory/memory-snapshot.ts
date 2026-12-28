@@ -218,12 +218,12 @@ export function searchMemoryHistory(
   if (after > before) return [];
   const normalized = query.trim();
   const rows = hybridSearchHistoryRows(db, hasHistory, scopeKey(scope), normalized, after, before, limit, now);
-  let remaining = 6000;
+  let remaining = 10000;
   const selected = rows.slice(0, limit);
   return selected.map((row, index) => {
     const item = parseInteractionRow(row);
     const budget = Math.floor(remaining / (selected.length - index));
-    const question = excerptText(item.question, normalized, Math.min(1000, Math.floor(budget / 3))); remaining -= question.text.length;
+    const question = excerptText(item.question, normalized, Math.min(1000, Math.floor(budget * 0.45))); remaining -= question.text.length;
     const reply = excerptText(item.reply, normalized, Math.min(2000, budget - question.text.length)); remaining -= reply.text.length;
     return { id: item.id, question: question.text, reply: reply.text, confirmedAt: item.confirmedAt, messageId: item.messageId, replyMessageId: item.replyMessageId, evidenceIds: item.evidenceIds, questionOffset: question.offset, replyOffset: reply.offset };
   });

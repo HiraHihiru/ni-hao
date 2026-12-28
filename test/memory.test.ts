@@ -608,3 +608,16 @@ test('GroupPreferenceStore persists per-group persona/policy with revision track
     ro.close();
   }
 });
+
+test('SessionMemory.search centers excerpt around rare specific query terms late in a long message', t => {
+  const f = dbFixture(t);
+  const commonFiller = 'go '.repeat(800);
+  const longReply = `${commonFiller}中间过渡段落说明。${'普通描述文本 '.repeat(80)}最终定位到 kubernetes_ingress_canary 灰度策略细节。`;
+  confirm(f.store, 'long-excerpt', '请解释 go 和 kubernetes_ingress_canary 的配置', longReply);
+  const hits = f.store.memory.search(owner, 'go kubernetes_ingress_canary', {}, now);
+  assert.equal(hits.length, 1);
+  const hit = hits[0]!;
+  assert.ok(hit.replyOffset > 0, 'excerpt should advance past leading common term occurrences');
+  assert.match(hit.reply, /kubernetes_ingress_canary/);
+  assert.equal(longReply.slice(hit.replyOffset, hit.replyOffset + hit.reply.length), hit.reply);
+});

@@ -24,7 +24,7 @@ function toPreview(row: Record<string, unknown>): LocalCandidatePreview {
     sourceId: String(row.source_id),
     title: sanitizeCatalogTitle(String(row.title)),
     heading: extractHeading(String(row.locator)).replace(/\s+/gu, ' ').trim().slice(0, 160),
-    snippet: String(row.text).replace(/\s+/gu, ' ').trim().slice(0, 80),
+    snippet: String(row.text).replace(/\s+/gu, ' ').trim().slice(0, 180),
     visibility: rowVisibility(row),
   };
 }

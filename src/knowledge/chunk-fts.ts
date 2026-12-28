@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Evidence, GroupScope } from '../agent/domain.ts';
 import type { ChannelClearance } from '../boundary/access.ts';
 import { assertPublicSourceSafe, sourceVisibilityFilter } from './source-policy.ts';
-import { hasFtsColumnCached, hasTableCached, isChunkFtsSyncedCached } from './db-meta-cache.ts';
+import { hasFtsColumnCached as hasFtsColumn, hasTableCached as hasTable, isChunkFtsSyncedCached as isChunkFtsSynced } from './db-meta-cache.ts';
 import { localPassageCharLimit, terms, tokenizeTerms } from './store-helpers.ts';
 
 const LOCATOR_SEP = ' · ';
@@ -27,18 +27,6 @@ function parseChunkLocator(locator: string): ParsedLocator | undefined {
 
 export function extractHeading(locator: string): string {
   return parseChunkLocator(locator)?.heading ?? locator;
-}
-
-function hasTable(db: DatabaseSync, name: string): boolean {
-  return hasTableCached(db, name);
-}
-
-function hasFtsColumn(db: DatabaseSync, column: string): boolean {
-  return hasFtsColumnCached(db, column);
-}
-
-function isChunkFtsSynced(db: DatabaseSync): boolean {
-  return isChunkFtsSyncedCached(db);
 }
 
 export function ensureChunkFtsSchema(db: DatabaseSync): void {
@@ -227,18 +215,26 @@ function rowToEvidence(row: Record<string, unknown>): Evidence {
   return item;
 }
 
+function partitionByExclude(items: Evidence[], limit: number, excludeIds?: ReadonlySet<string>): Evidence[] {
+  if (!excludeIds?.size) return items.slice(0, limit);
+  const unseen = items.filter(item => !excludeIds.has(item.id));
+  return (unseen.length > 0 ? unseen : items).slice(0, limit);
+}
+
 function retrieveWithFts(
   db: DatabaseSync,
   group: GroupScope,
   uniqueTerms: readonly string[],
   limit: number,
   clearance: ChannelClearance,
+  excludeIds?: ReadonlySet<string>,
 ): Evidence[] {
   const { hasVisibility, hasOrigin, clause } = sourceVisibilityFilter(db, clearance, 's');
   const visCol = hasVisibility ? 's.visibility' : 'NULL AS visibility';
   const originCol = hasOrigin ? 's.origin' : 'NULL AS origin';
   const matchExpr = uniqueTerms.slice(0, 128).map(t => `"${t.replace(/"/g, '""')}"`).join(' OR ');
-  const candidateLimit = Math.max(24, limit * 4);
+  const hasExclude = Boolean(excludeIds?.size);
+  const candidateLimit = hasExclude ? Math.max((limit + excludeIds!.size) * 2, 24) : Math.max(24, limit * 4);
   const bm25Expr = hasFtsColumn(db, 'tag_tokens') ? 'bm25(chunks_fts, 2.0, 1.0, 0.25, 0.9)' : 'bm25(chunks_fts, 2.0, 1.0, 0.25)';
   const candidates = db.prepare(
     `SELECT c.rowid AS chunk_rowid, c.id, c.source_id, c.text, c.locator, s.title, s.kind, s.url, ${visCol}, ${originCol}
@@ -254,6 +250,7 @@ function retrieveWithFts(
   const nextStmt = db.prepare('SELECT rowid AS chunk_rowid, text, locator FROM chunks WHERE source_id=? AND rowid > ? ORDER BY rowid ASC LIMIT 1');
   const selected: Evidence[] = [];
   const covered = new Set<number>();
+  let unseenCount = 0;
 
   for (const row of candidates) {
     const chunkRowId = Number(row.chunk_rowid);
@@ -285,9 +282,11 @@ function retrieveWithFts(
       covered.add(chunkRowId);
     }
     selected.push(item);
-    if (selected.length === limit) break;
+    if (hasExclude) {
+      if (!excludeIds!.has(item.id) && ++unseenCount === limit) break;
+    } else if (selected.length === limit) break;
   }
-  return selected;
+  return partitionByExclude(selected, limit, excludeIds);
 }
 
 function retrieveLegacyFallback(
@@ -296,6 +295,7 @@ function retrieveLegacyFallback(
   uniqueTerms: readonly string[],
   limit: number,
   clearance: ChannelClearance,
+  excludeIds?: ReadonlySet<string>,
 ): Evidence[] {
   const query = new Set(uniqueTerms);
   const { hasVisibility, hasOrigin, clause } = sourceVisibilityFilter(db, clearance, 's');
@@ -325,8 +325,11 @@ function retrieveLegacyFallback(
     return { item: rowToEvidence(row), score, index };
   }).filter(row => row.score > 0).sort((a, b) => b.score - a.score || a.index - b.index);
 
+  const hasExclude = Boolean(excludeIds?.size);
+  const poolLimit = hasExclude ? Math.max((limit + excludeIds!.size) * 2, 24) : limit;
   const selected: Evidence[] = [];
   const covered = new Set<number>();
+  let unseenCount = 0;
   for (const candidate of ranked) {
     if (covered.has(candidate.index)) continue;
     const anchor = rows[candidate.index]!;
@@ -347,9 +350,12 @@ function retrieveLegacyFallback(
       covered.add(candidate.index);
     }
     selected.push(candidate.item);
-    if (selected.length === limit) break;
+    if (hasExclude) {
+      if (!excludeIds!.has(candidate.item.id) && ++unseenCount === limit) break;
+      if (selected.length >= poolLimit) break;
+    } else if (selected.length === limit) break;
   }
-  return selected;
+  return partitionByExclude(selected, limit, excludeIds);
 }
 
 export function areLocalEvidenceDocsComplete(db: DatabaseSync, group: GroupScope, evidence: readonly Evidence[]): boolean {
@@ -380,12 +386,13 @@ export function retrieveEvidence(
   limit: number,
   clearance: ChannelClearance,
   readonlyMode: boolean,
+  excludeIds?: ReadonlySet<string>,
 ): Evidence[] {
   if (!Number.isInteger(limit) || limit < 1 || limit > 8) throw new Error('Invalid evidence limit');
   const uniqueTerms = [...new Set(tokenizeTerms(question))];
   if (uniqueTerms.length === 0) return [];
   const useFts = hasTable(db, 'chunks_fts') && (!readonlyMode || isChunkFtsSynced(db));
   return useFts
-    ? retrieveWithFts(db, group, uniqueTerms, limit, clearance)
-    : retrieveLegacyFallback(db, group, uniqueTerms, limit, clearance);
+    ? retrieveWithFts(db, group, uniqueTerms, limit, clearance, excludeIds)
+    : retrieveLegacyFallback(db, group, uniqueTerms, limit, clearance, excludeIds);
 }

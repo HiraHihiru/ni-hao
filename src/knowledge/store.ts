@@ -148,8 +148,8 @@ export class KnowledgeStore {
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
 
-  retrieve(group: GroupScope, question: string, limit = 4, clearance: ChannelClearance = 'private'): Evidence[] {
-    return retrieveEvidence(this.db, group, question, limit, clearance, this.readonlyMode);
+  retrieve(group: GroupScope, question: string, limit = 4, clearance: ChannelClearance = 'private', excludeIds?: ReadonlySet<string>): Evidence[] {
+    return retrieveEvidence(this.db, group, question, limit, clearance, this.readonlyMode, excludeIds);
   }
   retrieveCandidatePreviews(group: GroupScope, question: string, options?: { excludeSourceIds?: ReadonlySet<string>; limit?: number; clearance?: ChannelClearance }) { return retrieveLocalCandidatePreviews(this.db, group, question, { ...options, readonlyMode: this.readonlyMode }); }
   listUntaggedVerifiedSources(group: GroupScope, limit = 50) { return listUntaggedVerifiedSources(this.db, group, limit); }

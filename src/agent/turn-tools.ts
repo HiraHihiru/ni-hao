@@ -91,7 +91,7 @@ function runLocalSearch(state: TurnState, action: Extract<AgentToolAction, { kin
   let localEvidence: Evidence[];
   const beforeIds = new Set(state.evidence.map(item => item.id));
   try {
-    localEvidence = captureRetrieve({ group: state.question.group, question: query, limit: 4, ...(state.channelClearance !== 'private' ? { clearance: state.channelClearance } : {}) }, () => state.store.retrieve(state.question.group, query, 4, state.channelClearance));
+    localEvidence = captureRetrieve({ group: state.question.group, question: query, limit: 4, ...(state.channelClearance !== 'private' ? { clearance: state.channelClearance } : {}) }, () => state.store.retrieve(state.question.group, query, 4, state.channelClearance, beforeIds.size > 0 ? beforeIds : undefined));
     state.evidence = addEvidence(state, localEvidence);
   } catch (error) {
     const detail = state.classifyFailure(error);

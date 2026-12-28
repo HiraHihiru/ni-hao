@@ -12,6 +12,7 @@ import { isPublicIp } from '../../../../src/boundary/urls.ts';
 import { PublicHttpFetcher, TavilySearch } from '../../../../src/knowledge/public-web.ts';
 import { KnowledgeStore } from '../../../../src/knowledge/store.ts';
 import { PublicSupplement } from '../../../../src/knowledge/supplement.ts';
+import { UrlReader } from '../../../../src/knowledge/url-reader.ts';
 import { hasValidAnswerEvidence } from '../../../../src/agent/answer-evidence.ts';
 import { SEARCH_BUDGET } from '../../../../src/knowledge/search-budget.ts';
 import { captureChild, CHILD_OUTPUT_LIMIT, terminateOwnedTree } from './child-capture.mjs';
@@ -150,7 +151,7 @@ function fixtureWire(sources) {
     let destroyed = false;
     const listeners = [];
     const reply = () => {
-      if (call.method === 'POST' && call.hostname === 'api.tavily.com' && call.path === '/search') return { status: 200, headers: { 'content-type': 'application/json' }, chunks: [JSON.stringify({ results: sources.map(source => ({ url: source.url })) })] };
+      if (call.method === 'POST' && call.hostname === 'api.tavily.com' && call.path === '/search') return { status: 200, headers: { 'content-type': 'application/json' }, chunks: [JSON.stringify({ results: sources.map((source, idx) => ({ url: source.url, title: `Offline Source ${idx + 1}`, content: `Offline candidate ${idx + 1}` })) })] };
       if (call.method === 'GET') {
         const source = sources.find(item => {
           const url = new URL(item.url);
@@ -193,7 +194,7 @@ function defaultChecks(caseValid) {
   return { caseValid, agentLoop: false, supplementCalled: false, supplementQueryForwarded: false, searchPost: false, searchQuery: false, pageGets: false, allowedRequests: false, callBudget: false, sourceCount: false, httpsSources: false, excerptLimit: false, answerCallWebEvidence: false, answerMatchesReply: false, answerGrounded: false, citedSource: false, answerTerms: false, replied: false, sentLedger: false, captureOnlyTransport: false, cleanup: false };
 }
 
-export function offlineReport({ runId, qa, requests, modelCalls, supplementResult, supplementCall, outcome, ledger, evidence }) {
+export function offlineReport({ runId, qa, requests, modelCalls, supplementResult, supplementCall, evidenceUrlById, outcome, ledger, evidence }) {
   const checks = defaultChecks(true);
   const post = requests.filter(item => item.method === 'POST');
   const gets = requests.filter(item => item.method === 'GET');
@@ -212,7 +213,8 @@ export function offlineReport({ runId, qa, requests, modelCalls, supplementResul
   checks.sourceCount = supplementResult?.kind === 'evidence' && supplementEvidence.length > 0 && supplementEvidence.length <= qa.sources.length && new Set(supplementEvidence.map(item => item.id)).size === supplementEvidence.length && supplementEvidence.every(item => qa.sources.some(source => source.url === item.url) && gets.some(call => { const url = new URL(item.url); return call.hostname === url.hostname && call.path === `${url.pathname}${url.search}`; }));
   checks.httpsSources = supplementEvidence.length > 0 && supplementEvidence.every(item => item.kind === 'web' && typeof item.url === 'string' && publicHttps(item.url));
   checks.excerptLimit = supplementEvidence.length > 0 && supplementEvidence.every(item => item.text.length > 0 && item.text.length <= SEARCH_BUDGET.excerptChars);
-  const webIds = new Set(supplementEvidence.map(item => item.id));
+  const answerWebIds = new Set(modelCalls.flatMap(call => call.webEvidenceIds ?? []));
+  const webIds = new Set([...supplementEvidence.map(item => item.id), ...answerWebIds]);
   const reply = outcome.kind === 'replied' ? outcome.text : '';
   const answerBody = reply.split('\n\n来源\n')[0];
   const replyAnswerSha256 = createHash('sha256').update(answerBody).digest('hex');
@@ -220,7 +222,7 @@ export function offlineReport({ runId, qa, requests, modelCalls, supplementResul
   checks.answerMatchesReply = Boolean(answerCall);
   checks.answerCallWebEvidence = Boolean(answerCall && answerCall.kinds.includes('web') && answerCall.resultEvidenceIds?.length > 0 && answerCall.resultEvidenceIds.every(id => webIds.has(id) && answerCall.evidenceIds.includes(id)));
   checks.answerGrounded = Boolean(answerCall && answerCall.resultKind === 'answered' && answerCall.validCitation === true && answerCall.resultEvidenceIds?.some(id => webIds.has(id)));
-  const cited = answerCall?.resultEvidenceIds?.map(id => supplementEvidence.find(item => item.id === id)?.url).filter(url => typeof url === 'string') ?? [];
+  const cited = answerCall?.resultEvidenceIds?.map(id => supplementEvidence.find(item => item.id === id)?.url ?? evidenceUrlById?.get(id)).filter(url => typeof url === 'string') ?? [];
   checks.citedSource = checks.answerGrounded && cited.length > 0 && cited.every(url => citedSources(reply).includes(url)) && citedSources(reply).every(url => cited.includes(url));
   checks.answerTerms = outcome.kind === 'replied' && qa.requiredAnswerTerms.every(term => normalize(answerBody).includes(normalize(term)));
   checks.replied = outcome.kind === 'replied';
@@ -271,7 +273,9 @@ export async function runOffline(options = {}) {
     } };
     const demo = new DemoModel();
     const modelCalls = [];
+    const evidenceUrlById = new Map();
     const model = { async answer(question, evidenceItems) {
+      for (const item of evidenceItems) if (item.url) evidenceUrlById.set(item.id, item.url);
       const result = await demo.answer(question, evidenceItems);
       modelCalls.push({
         actionKind: result.kind,
@@ -294,7 +298,14 @@ export async function runOffline(options = {}) {
         modelCalls.push({ actionKind: 'search', proposedQuery, evidenceIds: evidenceItems.map(item => item.id), kinds: evidenceItems.map(item => item.kind), webEvidenceIds: evidenceItems.filter(item => item.kind === 'web').map(item => item.id) });
         return { kind: 'search', query: proposedQuery };
       }
-      return this.answer(question, evidenceItems);
+      const readIdx = step - 3;
+      if (readIdx >= 0 && readIdx < qa.sources.length) {
+        const url = qa.sources[readIdx].url;
+        modelCalls.push({ actionKind: 'read-url', evidenceIds: evidenceItems.map(item => item.id), kinds: evidenceItems.map(item => item.kind), webEvidenceIds: evidenceItems.filter(item => item.kind === 'web').map(item => item.id) });
+        return { kind: 'read-url', url };
+      }
+      const fullPages = evidenceItems.filter(item => item.id.startsWith('url-'));
+      return this.answer(question, fullPages.length ? fullPages : evidenceItems);
     } };
     const sent = [];
     const transport = { async send(question, text) { sent.push({ key: question.key, text }); return { kind: 'confirmed', messageId: 'capture-1' }; } };
@@ -302,7 +313,7 @@ export async function runOffline(options = {}) {
     let outcome;
     let ledger;
     try {
-      const assistant = new Assistant({ store, model, transport, supplement, groups: new Set([groupScope('101')]), selfId: '42' });
+      const assistant = new Assistant({ store, model, transport, supplement, urlReader: new UrlReader(fetcher), groups: new Set([groupScope('101')]), selfId: '42' });
       outcome = await assistant.handle(event);
       const key = `42:101:${messageId}`;
       ledger = { key, state: store.state(key), sent: sent.length };
@@ -317,7 +328,7 @@ export async function runOffline(options = {}) {
     capture.reply = outcome.kind === 'replied' ? outcome.text : null;
     capture.sent = sent;
     capture.ledger = ledger;
-    report = offlineReport({ runId, qa, requests, modelCalls, supplementResult, supplementCall, outcome, ledger, evidence });
+    report = offlineReport({ runId, qa, requests, modelCalls, supplementResult, supplementCall, evidenceUrlById, outcome, ledger, evidence });
   } catch (error) {
     report = { schemaVersion: 1, runId, mode: 'offline', status: 'failed', question: qa?.question ?? null, checks: defaultChecks(Boolean(qa)), capturedRequests: [], modelCalls: [], supplement: { kind: 'none', sources: [] }, answerSource: { citedEvidenceIds: [], citedHttpsSources: [], replyLength: 0, replySha256: createHash('sha256').update('').digest('hex') }, ledger: { key: null, state: null }, cleanup: { scratchRemoved: false }, evidence, error: boundedError(error) };
   } finally {

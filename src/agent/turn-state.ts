@@ -13,6 +13,8 @@ import type { MemoryScope, RecallHit, SessionSummary } from '../memory/memory.ts
 import { failureReply, ModelFailureError, sanitizePageFailures } from '../model/model-failure.ts';
 import type { FailureDetail } from '../model/model-failure.ts';
 import { extractUngroundedEmails, extractUrls } from './answer-evidence.ts';
+import { mergeEvidence, normalizeAllowedWebUrl } from './evidence-merge.ts';
+export { mergeEvidence, normalizeAllowedWebUrl };
 import type { AgentFeedback, AgentToolPolicy, Evidence, ForwardLoadResult, IncomingFileRef, IncomingForwardRef, IncomingImageRef, MediaPort, PublicModelInfo, Question, ResolvedImage, ResolvedReplyContext, SourceCatalogSummary, Supplement, ToolCallResult, TraceEvent } from './domain.ts';
 import type { ParsedGroupDocument } from '../knowledge/file-parser.ts';
 import type { conversationReplies, publicCapabilities } from './task-context.ts';
@@ -40,7 +42,7 @@ export interface TurnState {
   readonly store: KnowledgeStore;
   readonly supplement?: Supplement;
   readonly media?: MediaPort;
-  readonly urlReader: Pick<UrlReader, 'read'> & { seedPage?: UrlReader['seedPage'] };
+  readonly urlReader: Pick<UrlReader, 'read'> & { seedPage?: UrlReader['seedPage']; seedExcerpt?: UrlReader['seedExcerpt'] };
   readonly timeZone?: string; readonly optionsPublicWeb?: 'allowed' | 'forbidden'; readonly webDirectivePublicWeb?: 'allowed' | 'forbidden';
   readonly question: Question; readonly effectiveText: string; readonly localQuestion: string; readonly publicOrigin: string;
   readonly scope: MemoryScope | undefined;
@@ -82,7 +84,7 @@ export interface TurnState {
   selfInfoFetched: boolean; capabilityHelpRepairSent: boolean; sourceListFetched: boolean;
   recentGroupContextFetched: boolean; recentGroupContextCalls: number; recentGroupHasMore: boolean; recentGroupNextCursor?: string;
   recentGroupAliases: Map<string, string>; recentGroupContext: string[]; toolsUsed: string[]; urlCoverage: UrlCoverage;
-  localQueries: Set<string>; publicQueries: Set<string>; seenPublicCandidates: Set<string>; historyQueries: Set<string>; historyReads: Set<string>;
+  localQueries: Set<string>; publicQueries: Set<string>; allowedSearchUrls: Set<string>; seenPublicCandidates: Set<string>; historyQueries: Set<string>; historyReads: Set<string>;
   selfInfoQueries: Set<string>; urlReads: Set<string>; urlReadCount: number; seenUrlTocs: Set<string>;
   localSourceReads: { count: number; keys: Set<string>; seenTocs: Set<string> };
   groupFiles: Map<string, IncomingFileRef>; groupFileReadKeys: Set<string>; groupFileReadCount: number;
@@ -98,7 +100,7 @@ export interface CreateTurnStateInput {
   store: KnowledgeStore;
   supplement?: Supplement;
   media?: MediaPort;
-  urlReader?: Pick<UrlReader, 'read'> & { seedPage?: UrlReader['seedPage'] };
+  urlReader?: Pick<UrlReader, 'read'> & { seedPage?: UrlReader['seedPage']; seedExcerpt?: UrlReader['seedExcerpt'] };
   timeZone?: string;
   optionsPublicWeb?: 'allowed' | 'forbidden';
   webDirectivePublicWeb?: 'allowed' | 'forbidden';
@@ -218,6 +220,7 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     urlCoverage: new UrlCoverage(),
     localQueries: new Set<string>(),
     publicQueries: new Set<string>(),
+    allowedSearchUrls: new Set<string>(),
     seenPublicCandidates: new Set<string>(),
     historyQueries: new Set<string>(),
     historyReads: new Set<string>(),
@@ -312,24 +315,6 @@ export function describeUrlReadFailure(code?: string): string {
     case 'http-status': return '网页返回异常状态码（http-status）';
     default: return code ?? '没有可读正文';
   }
-}
-
-export function mergeEvidence(
-  current: readonly Evidence[],
-  added: readonly Evidence[],
-  budget: { count: number; chars: number } = { count: SEARCH_BUDGET.evidenceCount, chars: SEARCH_BUDGET.evidenceChars },
-): Evidence[] {
-  const merged = new Map<string, Evidence>();
-  let used = 0;
-  for (const item of [...current, ...added]) {
-    if (merged.has(item.id) || merged.size >= budget.count) continue;
-    const room = budget.chars - used;
-    if (room <= 0) break;
-    const text = item.text.slice(0, Math.min(SEARCH_BUDGET.excerptChars, room));
-    merged.set(item.id, { ...item, text });
-    used += text.length;
-  }
-  return [...merged.values()];
 }
 
 export function addEvidence(state: TurnState, added: readonly Evidence[]): Evidence[] {

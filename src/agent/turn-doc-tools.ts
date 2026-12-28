@@ -5,7 +5,7 @@ import type { UrlReadEvidence } from '../knowledge/url-reader.ts';
 import { hasAllowedSessionWebUrl } from '../memory/evidence-index.ts';
 import { capturePort } from '../ops/turn-capture.ts';
 import { SEARCH_EXCERPT_LOCATOR, type AgentFeedback, type AgentToolAction, type Evidence, type IncomingFileRef, type ResolvedReplyContext } from './domain.ts';
-import { addEvidence, assertTurnCurrent, cancellable, type CachedGroupFile, type TurnState } from './turn-state.ts';
+import { addEvidence, assertTurnCurrent, cancellable, normalizeAllowedWebUrl, type CachedGroupFile, type TurnState } from './turn-state.ts';
 
 export type PreparedTurnFile = Readonly<{ ref: string; name: string; size?: number }>;
 
@@ -48,7 +48,11 @@ export function prepareTurnGroupFiles(
 export function seedSupplementPages(state: TurnState, evidence: readonly Evidence[]) {
   const pages: Array<{ url: string; totalChars: number; excerptChars: number; sections: ReturnType<typeof compactToc> }> = [];
   for (const item of evidence) {
-    if (!item.url || item.locator === SEARCH_EXCERPT_LOCATOR) continue;
+    if (!item.url) continue;
+    if (item.locator === SEARCH_EXCERPT_LOCATOR) {
+      state.urlReader.seedExcerpt?.(item.url, { title: item.title, text: item.text });
+      continue;
+    }
     const cached = state.supplement?.cachedPage?.(item.url);
     if (!cached) continue;
     state.urlReader.seedPage?.(cached, item.url);
@@ -79,7 +83,8 @@ export async function runReadUrl(
   }
   const allowed = state.urls.includes(url)
     || state.contextualUrls.has(url)
-    || state.evidence.some(item => item.kind === 'web' && item.locator !== SEARCH_EXCERPT_LOCATOR && item.url?.split('#', 1)[0] === url)
+    || state.allowedSearchUrls.has(url)
+    || state.evidence.some(item => item.kind === 'web' && normalizeAllowedWebUrl(item.url) === url)
     || hasAllowedSessionWebUrl(state.conversation.recentEvidence, url);
   const effectiveFocus = focus ?? action.focus;
   const effectiveFind = action.find;
@@ -93,7 +98,7 @@ export async function runReadUrl(
   }
   if (state.toolPolicy.publicWeb === 'forbidden' || !allowed || state.urlReads.has(key)) {
     const lastToolResult = 'denied' as const;
-    const feedback: AgentFeedback = { code: 'tool-result', message: '网页读取被拒绝：只允许本轮用户给出的链接、本轮已成功读取的公开检索链接或会话 recentSources 中未污染的公开链接，且不得重复同一段。' };
+    const feedback: AgentFeedback = { code: 'tool-result', message: '网页读取被拒绝：只允许本轮用户给出的链接、本轮公开检索返回的链接或会话 recentSources 中未污染的公开链接，且不得重复同一段。' };
     state.lastToolResult = lastToolResult;
     state.feedback = feedback;
     return { feedback, lastToolResult };
@@ -141,7 +146,13 @@ export async function runReadUrl(
     return { page: result, feedback, lastToolResult };
   }
   if (result.code !== 'offset-out-of-range') state.urlReadFailure = result.code;
-  const feedback: AgentFeedback = { code: 'tool-result', message: `网页读取结果：${result.kind}，原因：${result.code}。不能声称已经读到原文。` };
+  const hasExcerpt = state.evidence.some(item => item.kind === 'web' && item.locator === SEARCH_EXCERPT_LOCATOR && normalizeAllowedWebUrl(item.url) === url);
+  const feedback: AgentFeedback = {
+    code: 'tool-result',
+    message: hasExcerpt
+      ? `网页读取结果：${result.kind}，原因：${result.code}。未能读到该页有效正文，不得声称已读原文；但该来源的搜索摘录仍保留在 evidence 中，如摘录已足够回答请直接引用该摘录作答，否则请尝试其他候选链接或说明未知。`
+      : `网页读取结果：${result.kind}，原因：${result.code}。不能声称已经读到原文。`,
+  };
   state.feedback = feedback;
   return { feedback, lastToolResult };
 }

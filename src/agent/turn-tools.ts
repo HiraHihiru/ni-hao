@@ -6,7 +6,6 @@ import type { UrlReadEvidence } from '../knowledge/url-reader.ts';
 import { compactionPrivateTexts } from '../memory/compaction.ts';
 import { evidenceIndexPrivateTexts } from '../memory/evidence-index.ts';
 import { sanitizeFailure, sanitizePageFailures } from '../model/model-failure.ts';
-import { SEARCH_EXCERPT_LOCATOR } from './domain.ts';
 import type { AgentFeedback, AgentToolAction, Evidence, ToolCallResult } from './domain.ts';
 import { renderCapabilities, renderPreferences, renderPublicInfo } from './task-context.ts';
 import { runReadGroupFile, runReadUrl, seedSupplementPages } from './turn-doc-tools.ts';
@@ -15,7 +14,7 @@ import { runRecentGroupContext } from './turn-group-context.ts';
 import { runHistoryRead, runHistorySearch } from './turn-history-tools.ts';
 import { collectNeighborLinks, runReadLocalSource } from './turn-local-source.ts';
 import { runReadRecentImage } from './turn-media.ts';
-import { addEvidence, cancellable, createRepairHelper, describePublicQueryDenial, recordSuppressedFailure } from './turn-state.ts';
+import { addEvidence, cancellable, createRepairHelper, describePublicQueryDenial, normalizeAllowedWebUrl, recordSuppressedFailure } from './turn-state.ts';
 import type { TurnState } from './turn-state.ts';
 
 export interface ToolExecutionResult {
@@ -196,6 +195,13 @@ async function runPublicSearch(state: TurnState, action: Extract<AgentToolAction
     state.feedback = feedback;
     return { feedback, lastToolResult };
   }
+  if (state.publicQueries.size >= SEARCH_BUDGET.publicSearches) {
+    const lastToolResult = 'budget-exhausted' as const;
+    const feedback: AgentFeedback = { code: 'tool-result', message: `本轮公开检索次数已达上限（${SEARCH_BUDGET.publicSearches} 次），不再执行新的 public_search。请对已发现的候选 URL 调用 read_url 精读正文，或依据已有证据作答、澄清或说明未知。` };
+    state.lastToolResult = lastToolResult;
+    state.feedback = feedback;
+    return { feedback, lastToolResult };
+  }
   const { publicContext, privateContext, sensitiveSources } = collectPublicSearchContexts(state);
   const plannedQuery = SafePublicQuery.planProposal(state.publicOrigin, action.query, publicContext, privateContext, sensitiveSources.length ? sensitiveSources : undefined);
   if (!plannedQuery.ok) {
@@ -267,29 +273,48 @@ async function runPublicSearch(state: TurnState, action: Extract<AgentToolAction
     return { feedback, lastToolResult };
   }
   if (result.kind !== 'evidence') return { lastToolResult };
+  return recordPublicSearchEvidence(state, result.evidence, pageFailures);
+}
+
+function recordPublicSearchEvidence(
+  state: TurnState,
+  evidence: readonly Evidence[],
+  pageFailures: ReturnType<typeof sanitizePageFailures>,
+): ToolExecutionResult {
   state.publicSearchDenied = false;
   state.publicSearchFailed = false;
   if (!pageFailures) state.publicPageIncomplete = false;
   state.consecutivePublicQueryDenials = 0;
+  for (const item of evidence) {
+    const normalized = normalizeAllowedWebUrl(item.url);
+    if (normalized) state.allowedSearchUrls.add(normalized);
+  }
   const beforeIds = new Set(state.evidence.map(item => item.id));
-  state.evidence = addEvidence(state, result.evidence);
+  state.evidence = addEvidence(state, evidence);
   const newlyAdded = state.evidence.filter(item => !beforeIds.has(item.id)).length;
-  const pages = seedSupplementPages(state, result.evidence);
-  const shouldHintReadUrl = pages.length > 0 || result.evidence.some(item => item.url && item.locator !== SEARCH_EXCERPT_LOCATOR && item.text.length >= 1500);
+  const pages = seedSupplementPages(state, evidence);
+  const remainingPublicSearches = Math.max(0, SEARCH_BUDGET.publicSearches - state.publicQueries.size);
+  const remainingUrlReads = Math.max(0, SEARCH_BUDGET.urlReads - state.urlReadCount);
+  const candidates = evidence.filter(item => item.url).map(item => ({ url: item.url!, title: item.title }));
+  const hint = remainingPublicSearches === 0 && candidates.length > 0 && remainingUrlReads > 0
+    ? `以上仅为搜索摘录（原网页未读），且本轮 public_search 预算已用完。切勿仅凭搜索摘录就放弃并回答未知——请立即从已有 candidates 挑选 1-3 个最可能含答案的 URL 并行调用 read_url(url, find=关键词) 精读正文核验（本轮还剩 ${remainingUrlReads} 次 read_url 额度）。`
+    : '以上为搜索摘录（原网页未读）。若摘录已直接证明问题可直接作答；若缺细节或需核验，切勿直接回答未知或急于重复搜索，请先从 candidates 挑选 1-3 个最权威的 url 并行调用 read_url(url, find=关键词) 精读正文。';
   const feedback: AgentFeedback = {
     code: 'tool-result',
     message: JSON.stringify({
       status: 'ok',
-      matched: result.evidence.length,
+      matched: evidence.length,
       newlyAdded,
       totalEvidence: state.evidence.length,
+      remainingPublicSearches,
+      ...(candidates.length ? { candidates } : {}),
       ...(pages.length ? { pages } : {}),
       ...(pageFailures ? { pageFailures } : {}),
-      ...(shouldHintReadUrl ? { hint: '公开检索已返回网页节选，可能不包含目标页面全部章节。若所需章节、参数或数值未出现在当前节选中，请对该结果中的 url 调用 read_url（可传 find 关键词在全文定位命中偏移、传 focus 直达小节，或传 offset 分页）读取完整正文后再作答。' } : {}),
+      hint,
     }),
   };
   state.feedback = feedback;
-  return { feedback, lastToolResult };
+  return { feedback, lastToolResult: 'evidence' };
 }
 
 function finishSync(state: TurnState, res: { page?: UrlReadEvidence }): ToolExecutionResult {
@@ -335,8 +360,22 @@ function toToolCallResult(res: ToolExecutionResult): ToolCallResult {
 export async function executeToolBatch(state: TurnState, actions: readonly AgentToolAction[]): Promise<void> {
   const results: Array<ToolCallResult | undefined> = Array.from({ length: actions.length });
   const asyncIndices: number[] = [];
+  let searchCount = 0;
   for (let idx = 0; idx < actions.length; idx++) {
     const action = actions[idx]!;
+    if (action.kind === 'search') {
+      searchCount++;
+      if (searchCount > 2) {
+        results[idx] = {
+          result: 'denied',
+          feedback: {
+            code: 'tool-result',
+            message: '单步最多并行执行 2 条 public_search；请先查看候选结果，或改用 read_url 并行精读（最多 4 个）。',
+          },
+        };
+        continue;
+      }
+    }
     if (ASYNC_TOOL_KINDS.has(action.kind)) asyncIndices.push(idx);
     else results[idx] = toToolCallResult(await executeToolAction(state, action));
   }

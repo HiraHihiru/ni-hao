@@ -95,9 +95,11 @@ test('UrlReader supports 160k cached documents, 8k slices, find in-page search, 
   }
   assert.equal(fetchCount, 1);
 
-  // External unseeded 2-URL limit still works independently of seeded pages
-  assert.equal((await reader.read('https://example.org/other-unseeded')).kind, 'evidence');
-  assert.equal((await reader.read('https://example.org/third-unseeded')).kind, 'denied');
+  // External unseeded URL limit matches SEARCH_BUDGET.urlReads independently of seeded pages
+  for (let i = 2; i <= SEARCH_BUDGET.urlReads; i++) {
+    assert.equal((await reader.read(`https://example.org/unseeded-${i}`)).kind, 'evidence');
+  }
+  assert.equal((await reader.read(`https://example.org/unseeded-${SEARCH_BUDGET.urlReads + 1}`)).kind, 'denied');
 });
 
 test('Assistant seeds public_search full pages into UrlReader and supports find + 6-read budget', async t => {
@@ -168,10 +170,10 @@ test('Assistant seeds public_search full pages into UrlReader and supports find 
 
   assert.equal(result.kind, 'replied');
   assert.ok(sent[0]?.includes('4200 req/min'));
-  // Fetched only once during public_search; read_url hit the seeded cache!
+  // Discovery fetches 0 pages; read_url performs the single ingestion fetch with find!
   assert.equal(pageFetchCount, 1);
 
-  const searchFeedback = JSON.parse(feedbacks[0]!) as { pages?: Array<{ totalChars: number; sections: unknown[] }> };
-  assert.ok((searchFeedback.pages?.[0]?.totalChars ?? 0) > 60_000);
-  assert.ok((searchFeedback.pages?.[0]?.sections.length ?? 0) > 0);
+  const searchFeedback = JSON.parse(feedbacks[0]!) as { candidates?: Array<{ url: string; title: string }>; remainingPublicSearches?: number };
+  assert.equal(searchFeedback.candidates?.[0]?.url, 'https://example.org/long-article');
+  assert.equal(searchFeedback.remainingPublicSearches, 2);
 });

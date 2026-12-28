@@ -57,6 +57,7 @@ async function requestAgentAction(state: TurnState, model: AnswerModel, promptTu
       toolPolicy: state.toolPolicy, toolsUsed: [...state.toolsUsed],
       maxSteps: Math.max(1, SEARCH_BUDGET.steps - state.bootstrapSteps),
       remainingLocalSearches: state.sourceCatalog && state.sourceCatalog.total > 0 ? Math.max(0, SEARCH_BUDGET.localSearches - state.localQueries.size) : 0,
+      ...(state.toolPolicy.publicWeb === 'allowed' && state.supplement ? { remainingPublicSearches: Math.max(0, SEARCH_BUDGET.publicSearches - state.publicQueries.size) } : {}),
       remainingHistorySearches: Math.max(0, SEARCH_BUDGET.historySearches - state.historyQueries.size),
       remainingHistoryReads: Math.max(0, SEARCH_BUDGET.historyReads - state.historyReads.size),
       conversation: structuredClone(state.conversation),

@@ -65,6 +65,7 @@ type PromptExecution = Pick<
   | 'step'
   | 'maxSteps'
   | 'remainingLocalSearches'
+  | 'remainingPublicSearches'
   | 'remainingHistorySearches'
   | 'remainingHistoryReads'
   | 'now'
@@ -168,6 +169,7 @@ export class PromptTurn {
       ...(includeTurnStatic && execution.maxSteps !== undefined ? { maxSteps: execution.maxSteps } : {}),
       ...(execution.maxSteps !== undefined && execution.step !== undefined && execution.step >= execution.maxSteps ? { finalStep: true } : {}),
       ...(execution.remainingLocalSearches !== undefined ? { remainingLocalSearches: execution.remainingLocalSearches } : {}),
+      ...(execution.remainingPublicSearches !== undefined ? { remainingPublicSearches: execution.remainingPublicSearches } : {}),
       ...(execution.remainingHistorySearches !== undefined ? { remainingHistorySearches: execution.remainingHistorySearches } : {}),
       ...(execution.remainingHistoryReads !== undefined ? { remainingHistoryReads: execution.remainingHistoryReads } : {}),
       ...timing,

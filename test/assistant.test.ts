@@ -500,7 +500,7 @@ test('conversation taint tracking prevents over-tainting web answers, propagates
 
     turn = 2;
     await f.app.handle(event('它怎么兼容应用？第一点怎么优化的？', 2));
-    assert.deepEqual(searched, ['鸿蒙系统 5.0', '鸿蒙系统 兼容应用', 'Postgres 17 并行查询', 'PG17 并行查询', 'CVE-2024-12345 affected versions']);
+    assert.deepEqual(searched, ['鸿蒙系统 5.0', '鸿蒙系统 兼容应用', 'Postgres 17 并行查询', 'PG17 并行查询']);
 
     turn = 3;
     await f.app.handle(event('星火计划内部架构是什么？', 3));
@@ -716,7 +716,9 @@ test('empty KB short-circuits repeated local searches, search-phase failure bloc
   });
   try {
     await shortWeb.app.handle(event('联网查星火默认端口', 13));
-    const fb = JSON.parse(shortWeb.contexts[1]?.feedback?.message ?? '{}') as { hint?: string };
-    assert.equal(fb.hint, undefined);
+    const fb = JSON.parse(shortWeb.contexts[1]?.feedback?.message ?? '{}') as { hint?: string; remainingPublicSearches?: number; candidates?: Array<{ url: string }> };
+    assert.equal(fb.remainingPublicSearches, 2);
+    assert.equal(fb.candidates?.[0]?.url, url);
+    assert.match(fb.hint ?? '', /read_url/);
   } finally { shortWeb.store.close(); }
 });

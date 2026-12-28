@@ -10,6 +10,7 @@ import {
   FileJson,
   FolderCog,
   Globe,
+  History,
   KeyRound,
   Loader2,
   Lock,
@@ -273,6 +274,8 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
   >({});
   const [adminQqCsv, setAdminQqCsv] = React.useState("");
   const [defaultVisibility, setDefaultVisibility] = React.useState<"private" | "public">("private");
+  const [groupChatSearch, setGroupChatSearch] = React.useState<"allowed" | "forbidden">("allowed");
+  const [groupMessageRetentionDays, setGroupMessageRetentionDays] = React.useState("30");
   const [groupPolicies, setGroupPolicies] = React.useState<Record<string, GroupAccessOverrideView>>(
     {}
   );
@@ -345,6 +348,8 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
     setClearTinyfish(false);
     setAdminQqCsv((data.webAndAccess.adminIds ?? []).join(", "));
     setDefaultVisibility(data.webAndAccess.channelClearance ?? "private");
+    setGroupChatSearch(data.webAndAccess.groupChatSearch ?? "allowed");
+    setGroupMessageRetentionDays(String(data.webAndAccess.groupMessageRetentionDays ?? 30));
     setGroupPolicies(data.webAndAccess.groupPolicies ?? {});
 
     setBackupDir(data.directories.backupDir ?? "");
@@ -704,6 +709,16 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
   };
 
   const handleSaveAccess = async () => {
+    const retentionRaw = groupMessageRetentionDays.trim();
+    const retentionDays = retentionRaw === "" ? 30 : Number(retentionRaw);
+    if (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 365) {
+      pushToast({
+        tone: "error",
+        title: "群聊历史保留天数需为 1–365 之间的整数",
+      });
+      return;
+    }
+
     const cleanedGroupPolicies: Record<string, GroupAccessOverrideView> = {};
     for (const [gid, policy] of Object.entries(groupPolicies)) {
       if (!gid.trim() || !policy) continue;
@@ -713,6 +728,9 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
       }
       if (policy.channelClearance === "public" || policy.channelClearance === "private") {
         entry.channelClearance = policy.channelClearance;
+      }
+      if (policy.groupChatSearch === "allowed" || policy.groupChatSearch === "forbidden") {
+        entry.groupChatSearch = policy.groupChatSearch;
       }
       if (policy.recentGroupMaxMinutes !== undefined) {
         if (
@@ -747,6 +765,8 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
         searchProviders,
         adminIds: parseCsvIds(adminQqCsv),
         channelClearance: defaultVisibility,
+        groupChatSearch,
+        groupMessageRetentionDays: retentionDays,
         groupPolicies: cleanedGroupPolicies,
       });
       hydrateFromSettings(updated);
@@ -1772,7 +1792,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                       联网补充搜索与权限策略
                     </h3>
                     <p className="text-xs text-muted">
-                      配置公网搜索源优先级与回退、API Key、管理员 QQ 白名单与默认资料密级
+                      配置公网搜索源优先级与回退、API Key、群聊历史检索与保留策略、管理员白名单与默认密级
                     </p>
                   </div>
                   <Badge variant="neutral">全局生效</Badge>
@@ -1987,6 +2007,90 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                     </div>
                   </div>
 
+                  {/* 长期群聊检索 */}
+                  <div className="space-y-3.5 rounded-xl border border-default bg-subtle/40 p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <History className="h-3.5 w-3.5 text-accent-fg" />
+                        <h4 className="text-xs font-semibold text-primary">
+                          长期群聊检索（group_chat_search）
+                        </h4>
+                        <Badge variant={groupChatSearch === "allowed" ? "emerald" : "amber"}>
+                          {groupChatSearch === "allowed" ? "默认允许" : "全局禁止"}
+                        </Badge>
+                      </div>
+                      <Badge variant="cyan" className="tabular-nums">
+                        保留 {groupMessageRetentionDays.trim() || "30"} 天
+                      </Badge>
+                    </div>
+
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <div className="space-y-1.5">
+                        <label className="block text-xs font-medium text-secondary">
+                          全局群聊检索开关
+                        </label>
+                        <Select
+                          value={groupChatSearch}
+                          disabled={readonly}
+                          onValueChange={(v) =>
+                            setGroupChatSearch(v as "allowed" | "forbidden")
+                          }
+                        >
+                          <SelectTrigger className="h-9 bg-surface text-xs">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="allowed">允许检索（allowed）</SelectItem>
+                            <SelectItem value="forbidden">禁止检索（forbidden）</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <p className="text-[11px] leading-relaxed text-muted">
+                          控制模型是否可按关键词、发言人或时间回查群聊记录，可在下方按群单独覆盖。
+                        </p>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="block text-xs font-medium text-secondary">
+                          群聊历史保留天数（天）
+                        </label>
+                        <Input
+                          type="number"
+                          min={1}
+                          max={365}
+                          value={groupMessageRetentionDays}
+                          disabled={readonly}
+                          onChange={(e) => setGroupMessageRetentionDays(e.target.value)}
+                          placeholder="默认 30"
+                          className="h-9 bg-surface font-mono text-xs tabular-nums"
+                        />
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          {[7, 30, 90, 180, 365].map((days) => {
+                            const active = groupMessageRetentionDays.trim() === String(days);
+                            return (
+                              <button
+                                key={days}
+                                type="button"
+                                disabled={readonly}
+                                onClick={() => setGroupMessageRetentionDays(String(days))}
+                                className={cn(
+                                  "cursor-pointer rounded-full border px-2 py-0.5 text-[11px] font-medium tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                                  active
+                                    ? "border-accent-border bg-accent-soft text-accent-fg"
+                                    : "border-default bg-surface text-secondary hover:bg-hover hover:text-primary"
+                                )}
+                              >
+                                {days}天
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <p className="text-[11px] leading-relaxed text-muted">
+                          1–365 天，默认 30 天；仅作用于群聊历史，个人历史固定 30 天。
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
                   {/* 按群策略覆盖 */}
                   <div className="space-y-4 rounded-xl border border-default bg-subtle/40 p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2007,8 +2111,8 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                       </TactileButton>
                     </div>
 
-                    <div className="grid gap-3.5 sm:grid-cols-2">
-                      <div className="space-y-1.5 sm:col-span-2">
+                    <div className="space-y-3.5">
+                      <div className="space-y-1.5">
                         <label className="block text-xs font-medium text-secondary">
                           目标群聊
                         </label>
@@ -2030,109 +2134,139 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                         </Select>
                       </div>
 
-                      <div className="space-y-1.5">
-                        <label className="block text-xs font-medium text-secondary">
-                          联网搜索
-                        </label>
-                        <Select
-                          value={activeGroupPolicy.publicWeb ?? "inherit"}
-                          disabled={readonly || !policyGroup}
-                          onValueChange={(v) =>
-                            updateGroupPolicyField(
-                              policyGroup,
-                              "publicWeb",
-                              v as "inherit" | "allowed" | "forbidden"
-                            )
-                          }
-                        >
-                          <SelectTrigger className="h-9 bg-surface text-xs">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="inherit">继承全局</SelectItem>
-                            <SelectItem value="allowed">允许（allowed）</SelectItem>
-                            <SelectItem value="forbidden">禁止（forbidden）</SelectItem>
-                          </SelectContent>
-                        </Select>
+                      <div className="grid gap-3.5 sm:grid-cols-3">
+                        <div className="space-y-1.5">
+                          <label className="block text-xs font-medium text-secondary">
+                            联网搜索
+                          </label>
+                          <Select
+                            value={activeGroupPolicy.publicWeb ?? "inherit"}
+                            disabled={readonly || !policyGroup}
+                            onValueChange={(v) =>
+                              updateGroupPolicyField(
+                                policyGroup,
+                                "publicWeb",
+                                v as "inherit" | "allowed" | "forbidden"
+                              )
+                            }
+                          >
+                            <SelectTrigger className="h-9 bg-surface text-xs">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="inherit">继承全局</SelectItem>
+                              <SelectItem value="allowed">允许（allowed）</SelectItem>
+                              <SelectItem value="forbidden">禁止（forbidden）</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="block text-xs font-medium text-secondary">
+                            群资料密级
+                          </label>
+                          <Select
+                            value={activeGroupPolicy.channelClearance ?? "inherit"}
+                            disabled={readonly || !policyGroup}
+                            onValueChange={(v) =>
+                              updateGroupPolicyField(
+                                policyGroup,
+                                "channelClearance",
+                                v as "inherit" | "private" | "public"
+                              )
+                            }
+                          >
+                            <SelectTrigger className="h-9 bg-surface text-xs">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="inherit">继承全局</SelectItem>
+                              <SelectItem value="private">群内私有（private）</SelectItem>
+                              <SelectItem value="public">公开（public）</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="block text-xs font-medium text-secondary">
+                            长期群聊检索
+                          </label>
+                          <Select
+                            value={activeGroupPolicy.groupChatSearch ?? "inherit"}
+                            disabled={readonly || !policyGroup}
+                            onValueChange={(v) =>
+                              updateGroupPolicyField(
+                                policyGroup,
+                                "groupChatSearch",
+                                v as "inherit" | "allowed" | "forbidden"
+                              )
+                            }
+                          >
+                            <SelectTrigger className="h-9 bg-surface text-xs">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="inherit">继承全局</SelectItem>
+                              <SelectItem value="allowed">允许（allowed）</SelectItem>
+                              <SelectItem value="forbidden">禁止（forbidden）</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
                       </div>
 
-                      <div className="space-y-1.5">
-                        <label className="block text-xs font-medium text-secondary">
-                          群资料密级
-                        </label>
-                        <Select
-                          value={activeGroupPolicy.channelClearance ?? "inherit"}
-                          disabled={readonly || !policyGroup}
-                          onValueChange={(v) =>
-                            updateGroupPolicyField(
-                              policyGroup,
-                              "channelClearance",
-                              v as "inherit" | "private" | "public"
-                            )
-                          }
-                        >
-                          <SelectTrigger className="h-9 bg-surface text-xs">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="inherit">继承全局</SelectItem>
-                            <SelectItem value="private">群内私有（private）</SelectItem>
-                            <SelectItem value="public">公开（public）</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
+                      <div className="grid gap-3.5 sm:grid-cols-2">
+                        <div className="space-y-1.5">
+                          <label className="block text-xs font-medium text-secondary">
+                            近期群聊窗口（分钟）
+                          </label>
+                          <Input
+                            type="number"
+                            min={1}
+                            max={1440}
+                            value={
+                              activeGroupPolicy.recentGroupMaxMinutes !== undefined
+                                ? String(activeGroupPolicy.recentGroupMaxMinutes)
+                                : ""
+                            }
+                            disabled={readonly || !policyGroup}
+                            onChange={(e) => {
+                              const raw = e.target.value.trim();
+                              updateGroupPolicyField(
+                                policyGroup,
+                                "recentGroupMaxMinutes",
+                                raw === "" ? undefined : Number(raw)
+                              );
+                            }}
+                            placeholder="留空继承全局（120）"
+                            className="bg-surface font-mono text-xs tabular-nums"
+                          />
+                        </div>
 
-                      <div className="space-y-1.5">
-                        <label className="block text-xs font-medium text-secondary">
-                          近期群聊窗口（分钟）
-                        </label>
-                        <Input
-                          type="number"
-                          min={1}
-                          max={1440}
-                          value={
-                            activeGroupPolicy.recentGroupMaxMinutes !== undefined
-                              ? String(activeGroupPolicy.recentGroupMaxMinutes)
-                              : ""
-                          }
-                          disabled={readonly || !policyGroup}
-                          onChange={(e) => {
-                            const raw = e.target.value.trim();
-                            updateGroupPolicyField(
-                              policyGroup,
-                              "recentGroupMaxMinutes",
-                              raw === "" ? undefined : Number(raw)
-                            );
-                          }}
-                          placeholder="留空继承全局（120）"
-                          className="bg-surface font-mono text-xs tabular-nums"
-                        />
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <label className="block text-xs font-medium text-secondary">
-                          近期群聊污染控制
-                        </label>
-                        <Select
-                          value={activeGroupPolicy.recentGroupTaintMode ?? "inherit"}
-                          disabled={readonly || !policyGroup}
-                          onValueChange={(v) =>
-                            updateGroupPolicyField(
-                              policyGroup,
-                              "recentGroupTaintMode",
-                              v as "inherit" | "balanced" | "strict"
-                            )
-                          }
-                        >
-                          <SelectTrigger className="h-9 bg-surface text-xs">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="inherit">继承全局</SelectItem>
-                            <SelectItem value="balanced">均衡（balanced）</SelectItem>
-                            <SelectItem value="strict">严格（strict）</SelectItem>
-                          </SelectContent>
-                        </Select>
+                        <div className="space-y-1.5">
+                          <label className="block text-xs font-medium text-secondary">
+                            近期群聊污染控制
+                          </label>
+                          <Select
+                            value={activeGroupPolicy.recentGroupTaintMode ?? "inherit"}
+                            disabled={readonly || !policyGroup}
+                            onValueChange={(v) =>
+                              updateGroupPolicyField(
+                                policyGroup,
+                                "recentGroupTaintMode",
+                                v as "inherit" | "balanced" | "strict"
+                              )
+                            }
+                          >
+                            <SelectTrigger className="h-9 bg-surface text-xs">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="inherit">继承全局</SelectItem>
+                              <SelectItem value="balanced">均衡（balanced）</SelectItem>
+                              <SelectItem value="strict">严格（strict）</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
                       </div>
                     </div>
 

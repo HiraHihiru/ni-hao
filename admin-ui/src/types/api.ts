@@ -125,6 +125,101 @@ export interface OpsBackupData {
   messages: number;
 }
 
+export interface StageFailureView {
+  kind: string;
+  code: string;
+  phase?: "search" | "page";
+  httpStatus?: number;
+  errorType?: string;
+  errorCode?: string;
+  errorParam?: string;
+}
+
+export interface PageReadFailureView {
+  candidate: number;
+  code: string;
+  httpStatus?: number;
+}
+
+export interface SendDiagnosticView {
+  reason: string;
+  retcode?: number;
+  echo?: string;
+}
+
+export interface DiagnosticStageView {
+  stage?: string;
+  name?: string;
+  result?: string;
+  status?: string;
+  durationMs?: number;
+  recordedAt?: number;
+  evidenceIds?: string[];
+  errorCategory?: string;
+  failure?: StageFailureView;
+  pageFailures?: PageReadFailureView[];
+  searchMeta?: SearchMetaView;
+  sendDiagnostic?: SendDiagnosticView;
+  [key: string]: unknown;
+}
+
+export interface ModelUsageItemView {
+  provider: string;
+  kind?: "turn" | "compaction";
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedInputTokens?: number;
+  cacheWriteTokens?: number;
+  cacheWrite30mTokens?: number;
+  cacheWrite12hTokens?: number;
+  durationMs: number;
+}
+
+export interface ModelProgressItemView {
+  provider: string;
+  startedAt: number;
+  durationMs: number;
+  headersMs?: number;
+  firstEventMs?: number;
+  firstProgressMs?: number;
+  lastProgressMs?: number;
+  terminalMs?: number;
+  closedMs?: number;
+  httpStatus?: number;
+  endReason: string;
+}
+
+export interface TraceDetailView {
+  schemaVersion?: number;
+  mode?: string;
+  runId?: string;
+  provenance?: string;
+  sourceCompatibility?: string;
+  integrity?: string;
+  complete?: boolean;
+  replayEligible?: boolean;
+  replayValidation?: string;
+  incompleteReason?: string;
+  replayReason?: string;
+  outcome?: {
+    semantic?: string;
+    delivery?: string;
+    reason?: string;
+    ledger?: string;
+  };
+  counts?: {
+    entries?: number;
+    observations?: number;
+    byPort?: Record<string, number>;
+  };
+  sends?: Array<{ kind?: string; diagnostic?: SendDiagnosticView }>;
+  stages?: DiagnosticStageView[];
+  modelUsage?: ModelUsageItemView[];
+  modelProgress?: ModelProgressItemView[];
+  outputTruncated?: boolean;
+  [key: string]: unknown;
+}
+
 export interface OpsDiagnoseData {
   status: string;
   runtimeStatus?: string;
@@ -134,9 +229,9 @@ export interface OpsDiagnoseData {
   lifecycle?: unknown;
   ledgerState?: unknown;
   attempts?: number | null;
-  stages?: Array<Record<string, unknown>>;
-  modelUsage?: Record<string, unknown> | null;
-  modelProgress?: Record<string, unknown> | null;
+  stages?: DiagnosticStageView[];
+  modelUsage?: ModelUsageItemView[] | Record<string, unknown> | null;
+  modelProgress?: ModelProgressItemView[] | Record<string, unknown> | null;
   runtime?: OpsRuntimeDetail | null;
   [key: string]: unknown;
 }
@@ -439,6 +534,7 @@ export interface GroupAccessOverrideView {
   channelClearance?: "public" | "private";
   recentGroupMaxMinutes?: number;
   recentGroupTaintMode?: "balanced" | "strict";
+  groupChatSearch?: "allowed" | "forbidden";
 }
 
 export interface ManagedWebAndAccessView {
@@ -452,6 +548,8 @@ export interface ManagedWebAndAccessView {
   searchProviders?: ManagedSearchProviderItem[];
   adminIds: string[];
   channelClearance: "private" | "public";
+  groupChatSearch?: "allowed" | "forbidden";
+  groupMessageRetentionDays?: number;
   groupPolicies?: Record<string, GroupAccessOverrideView>;
 }
 
@@ -538,6 +636,8 @@ export interface UpdateAccessInput {
   searchProviders?: ManagedSearchProviderItem[];
   adminIds: string[];
   channelClearance: "private" | "public";
+  groupChatSearch?: "allowed" | "forbidden";
+  groupMessageRetentionDays?: number;
   groupPolicies?: Record<string, GroupAccessOverrideView>;
 }
 

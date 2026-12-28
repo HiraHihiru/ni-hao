@@ -5,7 +5,7 @@ import { type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { groupScope } from '../src/agent/domain.ts';
-import { parseAccessConfig, resolveGroupAccess } from '../src/boundary/access.ts';
+import { parseAccessConfig, parseGroupMessageRetentionDays, resolveGroupAccess } from '../src/boundary/access.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
 import { parseAdminArgs, type QqbotAdminConfig } from '../src/admin/config.ts';
 import { createDreamScheduler } from '../src/admin/dream-runtime.ts';
@@ -473,4 +473,90 @@ test('GET /api/meta?group=... resolves known group and falls back gracefully on 
   };
   assert.equal(metaFallback.ok, true);
   assert.equal(metaFallback.data.group, '101');
+});
+
+test('groupChatSearch and groupMessageRetentionDays hydrate defaults, persist to managed-settings.ps1, and validate bounds', async t => {
+  const { workspaceDir, baseUrl } = await setupMultiGroupServer(t);
+
+  const initial = await (await fetch(`${baseUrl}/api/settings`)).json() as {
+    ok: boolean;
+    data: {
+      webAndAccess: {
+        groupChatSearch?: string;
+        groupMessageRetentionDays?: number;
+      };
+    };
+  };
+  assert.equal(initial.ok, true);
+  assert.equal(initial.data.webAndAccess.groupChatSearch, 'allowed');
+  assert.equal(initial.data.webAndAccess.groupMessageRetentionDays, 30);
+
+  const saveRes = await fetch(`${baseUrl}/api/settings/access`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      publicWebEnabled: true,
+      adminIds: [],
+      channelClearance: 'private',
+      groupChatSearch: 'forbidden',
+      groupMessageRetentionDays: 90,
+      groupPolicies: {
+        '102': { groupChatSearch: 'allowed' },
+      },
+    }),
+  });
+  assert.equal(saveRes.status, 200);
+  const saveBody = await saveRes.json() as {
+    ok: boolean;
+    data: {
+      settings: {
+        webAndAccess: {
+          groupChatSearch?: string;
+          groupMessageRetentionDays?: number;
+          groupPolicies?: Record<string, { groupChatSearch?: string }>;
+        };
+      };
+    };
+  };
+  assert.equal(saveBody.ok, true);
+  assert.equal(saveBody.data.settings.webAndAccess.groupChatSearch, 'forbidden');
+  assert.equal(saveBody.data.settings.webAndAccess.groupMessageRetentionDays, 90);
+  assert.deepEqual(saveBody.data.settings.webAndAccess.groupPolicies, { '102': { groupChatSearch: 'allowed' } });
+
+  const adminConfig = JSON.parse(readFileSync(join(workspaceDir, 'admin-config.json'), 'utf8')) as {
+    webAndAccess: {
+      groupChatSearch?: string;
+      groupMessageRetentionDays?: number;
+      groupPolicies?: Record<string, { groupChatSearch?: string }>;
+    };
+  };
+  assert.equal(adminConfig.webAndAccess.groupChatSearch, 'forbidden');
+  assert.equal(adminConfig.webAndAccess.groupMessageRetentionDays, 90);
+  assert.deepEqual(adminConfig.webAndAccess.groupPolicies, { '102': { groupChatSearch: 'allowed' } });
+
+  const ps1 = readFileSync(join(workspaceDir, 'managed-settings.ps1'), 'utf8');
+  const env = parseManagedEnv(ps1);
+  assert.equal(env.QQBOT_GROUP_CHAT_SEARCH, 'forbidden');
+  assert.equal(env.QQBOT_GROUP_MESSAGE_RETENTION_DAYS, '90');
+  assert.equal(parseGroupMessageRetentionDays(env.QQBOT_GROUP_MESSAGE_RETENTION_DAYS), 90);
+  const accessCfg = parseAccessConfig({
+    QQBOT_GROUP_CHAT_SEARCH: env.QQBOT_GROUP_CHAT_SEARCH,
+    QQBOT_GROUP_POLICIES: env.QQBOT_GROUP_POLICIES,
+  });
+  assert.equal(resolveGroupAccess('101', accessCfg).groupChatSearch, 'forbidden');
+  assert.equal(resolveGroupAccess('102', accessCfg).groupChatSearch, 'allowed');
+
+  for (const invalidDays of [0, 366]) {
+    const badRes = await fetch(`${baseUrl}/api/settings/access`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        publicWebEnabled: true,
+        adminIds: [],
+        channelClearance: 'private',
+        groupMessageRetentionDays: invalidDays,
+      }),
+    });
+    assert.equal(badRes.status, 400);
+  }
 });

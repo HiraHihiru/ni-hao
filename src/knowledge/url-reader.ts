@@ -152,7 +152,7 @@ export class UrlReader {
       if (cachedFailure) return cachedFailure;
       let pending = this.#pages.get(requestedUrl);
       if (!pending) {
-        if (this.#pages.size >= 2) return { kind: 'denied', code: 'url-limit' };
+        if (this.#pages.size >= SEARCH_BUDGET.urlReads) return { kind: 'denied', code: 'url-limit' };
         pending = this.#fetch(requestedUrl, signal);
         this.#pages.set(requestedUrl, pending);
       }

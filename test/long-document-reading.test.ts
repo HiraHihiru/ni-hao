@@ -95,9 +95,11 @@ test('UrlReader supports 160k cached documents, 8k slices, find in-page search, 
   }
   assert.equal(fetchCount, 1);
 
-  // External unseeded 2-URL limit still works independently of seeded pages
-  assert.equal((await reader.read('https://example.org/other-unseeded')).kind, 'evidence');
-  assert.equal((await reader.read('https://example.org/third-unseeded')).kind, 'denied');
+  // External unseeded URL limit matches SEARCH_BUDGET.urlReads independently of seeded pages
+  for (let i = 2; i <= SEARCH_BUDGET.urlReads; i++) {
+    assert.equal((await reader.read(`https://example.org/unseeded-${i}`)).kind, 'evidence');
+  }
+  assert.equal((await reader.read(`https://example.org/unseeded-${SEARCH_BUDGET.urlReads + 1}`)).kind, 'denied');
 });
 
 test('Assistant seeds public_search full pages into UrlReader and supports find + 6-read budget', async t => {

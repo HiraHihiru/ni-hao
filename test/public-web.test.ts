@@ -213,6 +213,10 @@ test('UrlReader reads redirected pages in bounded continuations, supports target
     { status: 302, headers: { location: '/article' } },
     { chunks: [`<title>Article &amp; title</title><script>secret</script><p>${'a'.repeat(SEARCH_BUDGET.excerptChars)}${'b'.repeat(SEARCH_BUDGET.excerptChars + 1)}</p>`] },
     { chunks: ['<p>second</p>'] },
+    { chunks: ['<p>third</p>'] },
+    { chunks: ['<p>fourth</p>'] },
+    { chunks: ['<p>fifth</p>'] },
+    { chunks: ['<p>sixth</p>'] },
   ]);
   const reader = new UrlReader(fetcher);
   const first = await reader.read('https://example.com/start');
@@ -228,12 +232,16 @@ test('UrlReader reads redirected pages in bounded continuations, supports target
   assert.equal(second.kind, 'evidence');
   if (second.kind === 'evidence') assert.equal(second.evidence.text, 'b'.repeat(SEARCH_BUDGET.excerptChars));
   assert.equal((await reader.read('https://example.com/2')).kind, 'evidence');
+  assert.equal((await reader.read('https://example.com/3')).kind, 'evidence');
+  assert.equal((await reader.read('https://example.com/4')).kind, 'evidence');
+  assert.equal((await reader.read('https://example.com/5')).kind, 'evidence');
+  assert.equal((await reader.read('https://example.com/6')).kind, 'evidence');
   const callsBeforeLimit = calls.length;
-  assert.deepEqual(await reader.read('https://example.com/3'), { kind: 'denied', code: 'url-limit' });
+  assert.deepEqual(await reader.read('https://example.com/7'), { kind: 'denied', code: 'url-limit' });
   assert.equal(calls.length, callsBeforeLimit);
   assert.deepEqual(await reader.read('https://example.com/2', 100), { kind: 'empty', code: 'offset-out-of-range' });
   assert.deepEqual(await reader.read('https://example.com/2', -1), { kind: 'denied', code: 'invalid-offset' });
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, SEARCH_BUDGET.urlReads + 1);
 
   const targeted = new UrlReader(harness([{ chunks: ['<main><h1>手册</h1>' + Array.from({ length: 16 }, (_, i) => `<p>通用说明第 ${i + 1} 条。${'例行检查和交接记录。'.repeat(57)}</p>`).join('') + '<h2>故障回滚窗口</h2><p>每周三凌晨两点到四点。</p></main>'] }]).fetcher);
   const focused = await targeted.read('https://example.com/guide', 0, undefined, '故障回滚窗口是什么？');

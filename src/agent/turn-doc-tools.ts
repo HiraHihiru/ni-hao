@@ -5,7 +5,7 @@ import type { UrlReadEvidence } from '../knowledge/url-reader.ts';
 import { hasAllowedSessionWebUrl } from '../memory/evidence-index.ts';
 import { capturePort } from '../ops/turn-capture.ts';
 import { SEARCH_EXCERPT_LOCATOR, type AgentFeedback, type AgentToolAction, type Evidence, type IncomingFileRef, type ResolvedReplyContext } from './domain.ts';
-import { addEvidence, assertTurnCurrent, cancellable, type CachedGroupFile, type TurnState } from './turn-state.ts';
+import { addEvidence, assertTurnCurrent, cancellable, normalizeAllowedWebUrl, type CachedGroupFile, type TurnState } from './turn-state.ts';
 
 export type PreparedTurnFile = Readonly<{ ref: string; name: string; size?: number }>;
 
@@ -79,7 +79,8 @@ export async function runReadUrl(
   }
   const allowed = state.urls.includes(url)
     || state.contextualUrls.has(url)
-    || state.evidence.some(item => item.kind === 'web' && item.url?.split('#', 1)[0] === url)
+    || state.allowedSearchUrls.has(url)
+    || state.evidence.some(item => item.kind === 'web' && normalizeAllowedWebUrl(item.url) === url)
     || hasAllowedSessionWebUrl(state.conversation.recentEvidence, url);
   const effectiveFocus = focus ?? action.focus;
   const effectiveFind = action.find;

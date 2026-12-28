@@ -148,3 +148,123 @@ test('public_search enforces hard budget of 3/turn, caps tool-batch at 2/step, a
     assert.equal(offlineRemaining, undefined);
   } finally { store.close(); }
 });
+
+test('after 3 searches fill 12 excerpt slots with 15 candidates, truncated candidate #14 is still readable and full pages evict/replace excerpts', async () => {
+  const store = new KnowledgeStore(':memory:');
+  const group = groupScope('101');
+  const extractCalls: string[] = [];
+  const dial: HttpDial = (opts, callback) => {
+    let bodyText = '';
+    let destroyed = false;
+    return {
+      once: () => undefined,
+      end: (body) => {
+        bodyText = body ? new TextDecoder().decode(body) : '';
+        if (opts.hostname === 'api.tavily.com' && opts.path === '/search') {
+          const query = JSON.parse(bodyText).query as string;
+          const results = Array.from({ length: 5 }, (_, idx) => ({
+            url: `https://cand.example/${query}/${idx + 1}`,
+            title: `${query} Result ${idx + 1}`,
+            content: `Short excerpt ${query}-${idx + 1}.`,
+          }));
+          const payload = JSON.stringify({ results });
+          queueMicrotask(() => callback({
+            statusCode: 200,
+            headers: { 'content-type': 'application/json' },
+            body: (async function* () { if (!destroyed) yield encoder.encode(payload); })(),
+            destroy: () => { destroyed = true; },
+          }));
+          return;
+        }
+        if (opts.hostname === 'api.tavily.com' && opts.path === '/extract') {
+          const urls = JSON.parse(bodyText).urls as string[];
+          extractCalls.push(...urls);
+          const payload = JSON.stringify({
+            results: urls.map(url => ({ url, raw_content: `# Full Page\n\nComplete verified body for ${url}.` })),
+          });
+          queueMicrotask(() => callback({
+            statusCode: 200,
+            headers: { 'content-type': 'application/json' },
+            body: (async function* () { if (!destroyed) yield encoder.encode(payload); })(),
+            destroy: () => { destroyed = true; },
+          }));
+          return;
+        }
+        queueMicrotask(() => callback({
+          statusCode: 403,
+          headers: { 'content-type': 'text/html', 'cf-mitigated': 'challenge' },
+          body: (async function* () { if (!destroyed) yield encoder.encode('blocked'); })(),
+          destroy: () => { destroyed = true; },
+        }));
+      },
+      destroy: () => { destroyed = true; },
+    };
+  };
+  const fetcher = PublicHttpFetcher.forTesting(publicDns, dial);
+  const supplement = new PublicSupplement(new TavilySearch({ apiKey: 'synthetic', extractFallback: true }, fetcher));
+  const urlReader = new UrlReader(fetcher, (u, sig) => supplement.extractPage(u, sig));
+  const feedbacks: string[] = [];
+  const toolResultHistory: Array<readonly { result?: string; feedback: { message: string } }[]> = [];
+  const sent: string[] = [];
+  let seenAtStep4: readonly Evidence[] = [];
+
+  const model: AnswerModel = {
+    async answer() { return { kind: 'unknown' }; },
+    async act(_q, evidence: readonly Evidence[], step: number, context: AgentContext): Promise<AgentAction> {
+      if (context.feedback?.message) feedbacks.push(context.feedback.message);
+      if (context.toolResults) toolResultHistory.push(context.toolResults);
+      if (step === 1) {
+        return { kind: 'tool-batch', actions: [{ kind: 'search', query: 's1' }, { kind: 'search', query: 's2' }] };
+      }
+      if (step === 2) return { kind: 'search', query: 's3' };
+      if (step === 3) {
+        assert.equal(evidence.length, 12);
+        return {
+          kind: 'tool-batch',
+          actions: [
+            { kind: 'read-url', url: 'https://cand.example/s3/4' },
+            { kind: 'read-url', url: 'https://cand.example/s1/1' },
+          ],
+        };
+      }
+      seenAtStep4 = evidence;
+      const fullS3 = evidence.find(e => e.text.includes('Complete verified body for https://cand.example/s3/4'));
+      const fullS1 = evidence.find(e => e.text.includes('Complete verified body for https://cand.example/s1/1'));
+      assert.ok(fullS3 && fullS1);
+      return { kind: 'answered', text: '已精读候选页正文并确认结果。', evidenceIds: [fullS3.id, fullS1.id] };
+    },
+  };
+
+  const app = new Assistant({
+    store,
+    model,
+    groups: new Set([group]),
+    selfId: '42',
+    supplement,
+    urlReader,
+    transport: { async send(_q, reply) { sent.push(reply); return { kind: 'confirmed', messageId: 'm-4' }; } },
+  });
+  try {
+    const res = await app.handle({
+      post_type: 'message',
+      message_type: 'group',
+      self_id: 42,
+      user_id: 7,
+      group_id: 101,
+      message_id: 4,
+      message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '多候选深读核验' } }],
+    });
+    assert.equal(res.kind, 'replied');
+    const search3 = JSON.parse(feedbacks[1]!) as { remainingPublicSearches: number; hint: string };
+    assert.equal(search3.remainingPublicSearches, 0);
+    assert.match(search3.hint, /切勿仅凭搜索摘录就放弃并回答未知/u);
+    assert.match(search3.hint, /还剩 6 次 read_url 额度/u);
+    assert.equal(toolResultHistory[1]?.[0]?.result, 'evidence');
+    assert.equal(toolResultHistory[1]?.[1]?.result, 'evidence');
+    assert.deepEqual(extractCalls.sort(), ['https://cand.example/s1/1', 'https://cand.example/s3/4']);
+    assert.ok(seenAtStep4.length <= 12);
+    assert.equal(seenAtStep4.filter(e => e.url === 'https://cand.example/s1/1').length, 1);
+    assert.equal(seenAtStep4.filter(e => e.url === 'https://cand.example/s3/4').length, 1);
+    assert.ok(sent[0]?.includes('已精读候选页正文并确认结果'));
+  } finally { store.close(); }
+});

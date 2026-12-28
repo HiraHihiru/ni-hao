@@ -130,9 +130,21 @@ export async function replayCapture(filename: string): Promise<{ status: 'matche
     const firstAct = body.entries.find(entry => entry.port === 'act');
     const actContext = firstAct && typeof firstAct.input === 'object' && firstAct.input !== null
       && 'context' in firstAct.input && typeof firstAct.input.context === 'object' && firstAct.input.context !== null
-      ? (firstAct.input.context as { recentGroupActivity?: ReturnType<KnowledgeStore['groupMessages']['recentActivity']>; sourceCatalog?: { total: number; titles: string[] } })
+      ? (firstAct.input.context as { recentGroupActivity?: ReturnType<KnowledgeStore['groupMessages']['recentActivity']>; groupChatHistory?: { totalMessages: number; earliestDate: string; latestDate: string }; sourceCatalog?: { total: number; titles: string[] } })
       : undefined;
     store.groupMessages.recentActivity = () => actContext?.recentGroupActivity;
+    store.groupMessages.historySummary = () => actContext?.groupChatHistory
+      ? { totalMessages: actContext.groupChatHistory.totalMessages, earliestAt: Date.parse(`${actContext.groupChatHistory.earliestDate}T12:00:00Z`), latestAt: Date.parse(`${actContext.groupChatHistory.latestDate}T12:00:00Z`) }
+      : undefined;
+    store.groupMessages.searchHistory = (group, _currentMessageId, _currentSenderId, _now, options) => transcript.consume('retrieve', {
+      target: 'group-chat-search',
+      group,
+      query: options.query,
+      ...(options.speaker ? { speaker: options.speaker } : {}),
+      ...(options.after !== undefined ? { after: options.after } : {}),
+      ...(options.before !== undefined ? { before: options.before } : {}),
+      ...(options.limit !== undefined ? { limit: options.limit } : {}),
+    });
     store.turnSourceCatalog = () => actContext?.sourceCatalog ? { total: actContext.sourceCatalog.total, titles: [...actContext.sourceCatalog.titles] } : { total: 0, titles: [] };
     store.memory.archiveHint = () => body.archiveHint;
     store.groupMessages.recentContext = (group, _currentMessageId, _currentSenderId, _now, options) => transcript.consume('retrieve', { target: 'recent-group-context', group, ...(options?.minutes !== undefined ? { minutes: options.minutes } : {}), ...(options?.limit !== undefined ? { limit: options.limit } : {}) });

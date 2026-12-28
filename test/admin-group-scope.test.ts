@@ -428,7 +428,7 @@ test('per-group groupPolicies in /api/settings/access persists to managed-settin
   const envWithPolicy = parseManagedEnv(ps1WithPolicy);
   assert.ok(envWithPolicy.QQBOT_GROUP_POLICIES);
   const accessCfg = parseAccessConfig({ QQBOT_GROUP_POLICIES: envWithPolicy.QQBOT_GROUP_POLICIES });
-  assert.deepEqual(resolveGroupAccess('102', accessCfg), policy102);
+  assert.deepEqual(resolveGroupAccess('102', accessCfg), { ...policy102, groupChatSearch: 'allowed' });
 
   const putCleared = await fetch(`${baseUrl}/api/settings/access`, {
     method: 'PUT',

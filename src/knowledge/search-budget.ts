@@ -6,6 +6,7 @@ export const SEARCH_BUDGET = Object.freeze({
   historySearchLimit: 4,
   historyReads: 4,
   publicSearches: 3,
+  groupChatSearches: 3,
   recalledCount: 12,
   recalledChars: 24000,
   turnMs: 180_000,

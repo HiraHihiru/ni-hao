@@ -8,7 +8,7 @@ import { parseGroupEvent, parseGroupMessageLog } from '../onebot/onebot.ts';
 import { memoryScope, memorySnapshotSchema } from '../memory/memory.ts';
 import { modelUsageContext } from '../model/model-usage.ts';
 import { modelProgressContext } from '../model/model-progress.ts';
-import { PromptTurn } from './prompt-context.ts';
+import { formatExecutionTime, PromptTurn } from './prompt-context.ts';
 import { CompactionRunner } from './compaction-runner.ts';
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
 import { failureReply, ModelFailureError } from '../model/model-failure.ts';
@@ -169,6 +169,16 @@ export class Assistant {
         registerForward: ref => registerGroupForward(groupForwards, ref),
       })
       : undefined;
+    const rawGroupHistory = !ingress.commandHandled && Boolean(model.act) && groupAccess.groupChatSearch === 'allowed'
+      ? store.groupMessages.historySummary(question.group, memoryNow, question.messageId)
+      : undefined;
+    const groupChatHistory = rawGroupHistory
+      ? {
+          totalMessages: rawGroupHistory.totalMessages,
+          earliestDate: formatExecutionTime(rawGroupHistory.earliestAt, this.options.timeZone).currentDate,
+          latestDate: formatExecutionTime(rawGroupHistory.latestAt, this.options.timeZone).currentDate,
+        }
+      : undefined;
     const catalog = !ingress.commandHandled && Boolean(model.act) ? store.turnSourceCatalog(question.group, groupAccess.channelClearance) : undefined;
     const sourceCatalog = catalog ? { total: catalog.total, titles: catalog.titles, truncated: catalog.total > catalog.titles.length } : undefined;
     const privateCatalogTitles = !ingress.commandHandled && Boolean(model.act) && groupAccess.channelClearance !== 'public' ? store.privateCatalogTitles(question.group) : [];
@@ -186,6 +196,7 @@ export class Assistant {
       self: model.publicInfo ? { ...model.publicInfo, capabilities: publicCapabilities(Boolean(supplement), supportsVision) } : undefined,
       userRole: resolveUserRole(question.senderId, this.options.access), channelClearance: groupAccess.channelClearance,
       recentGroupMaxMinutes: groupAccess.recentGroupMaxMinutes, recentGroupTaintMode: groupAccess.recentGroupTaintMode,
+      groupChatSearchPolicy: groupAccess.groupChatSearch, groupChatHistory,
       recentGroupActivity, sourceCatalog, privateCatalogTitles, supportsVision, replyContext, images: mediaRes.images, groupFiles, groupForwards, groupImages, previousTurnAt, trace: createTraceFn(store, question.key),
     });
     try {

@@ -79,7 +79,7 @@ export function validateTranscript(body: CaptureBody): void {
     else if (entry.port === 'retrieve') {
       if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'history-list') historyPageSchema.parse(entry.result);
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'history-read') historyDetailSchema.parse(entry.result);
-      else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'history') z.array(recallHitSchema).max(4).parse(entry.result);
+      else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'history') z.array(recallHitSchema).max(8).parse(entry.result);
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'source-list') z.object({ total: z.number().int().nonnegative(), titles: z.array(z.string().max(160)).max(20) }).strict().parse(entry.result);
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'resolve-local-source') resolveLocalSourceSchema.parse(entry.result);
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'read-local-source') { if (entry.result !== undefined) localSourceDocumentSchema.parse(entry.result); }

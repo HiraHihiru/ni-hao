@@ -1,6 +1,7 @@
 import { sanitizeSendResultDiagnostic } from '../ops/send-diagnostic.ts';
 import type { SendDiagnostic } from '../ops/send-diagnostic.ts';
 import { capturePort, observe, outcome } from '../ops/turn-capture.ts';
+import { formatLocalDateTime } from '../boundary/time-bound.ts';
 import type { TurnCapture } from '../ops/turn-capture.ts';
 import { agentActionSchema } from '../model/model-schema.ts';
 import { boundedConversation, conversationKey, confirmedConversation } from '../memory/conversation.ts';
@@ -194,7 +195,7 @@ export async function deliverReply(state: TurnState, transport: Transport, clock
           })
         : overflow || state.pendingCapacityExceeded
           ? boundedConversation({ history: state.conversation.history, ...(state.conversation.compaction ? { compaction: state.conversation.compaction } : {}), ...(state.conversation.recentEvidence?.length ? { recentEvidence: state.conversation.recentEvidence } : {}), ...(state.conversation.browser ? { browser: state.conversation.browser } : {}) })
-          : state.semantic ? confirmedConversation(state.conversation, state.effectiveText, state.text, state.pending, state.turnTainted ? 'private' : undefined, !ephemeralGroupTurn && state.scope ? historyEntryId(state.scope, state.question.key) : undefined, recentEvidence, ephemeralGroupTurn) : undefined;
+          : state.semantic ? confirmedConversation(state.conversation, state.effectiveText, state.text, state.pending, state.turnTainted ? 'private' : undefined, !ephemeralGroupTurn && state.scope ? historyEntryId(state.scope, state.question.key) : undefined, recentEvidence, ephemeralGroupTurn, { user: formatLocalDateTime(state.memoryNow, state.timeZone), assistant: formatLocalDateTime(commitTime, state.timeZone) }) : undefined;
       const epoch = !historyReply && !overflow && !state.pendingCapacityExceeded && state.semantic && nextConversation ? promptTurn?.confirmed(state.text, nextConversation) : undefined;
       if (nextConversation && epoch) nextConversation.promptEpoch = epoch;
       const persistedIds = state.recalledIds.length ? state.recalledIds : state.usedEvidenceIds;

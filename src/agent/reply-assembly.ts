@@ -56,5 +56,5 @@ export function renderClarify(body: ModelAuthoredBody, options: readonly string[
 }
 
 export function renderRecalled(body: ModelAuthoredBody, selected: readonly RecallHit[]): string {
-  return `${body.trim()}\n\n历史记录\n${selected.map((item, index) => `[${index + 1}] ${new Date(item.confirmedAt).toISOString()} | 用户消息 ${item.messageId} | 已确认回复 ${item.replyMessageId} | 摘录位置 ${item.questionOffset}/${item.replyOffset}`).join('\n')}`;
+  return `${body.trim()}\n\n历史记录\n${selected.map((item, index) => `[${index + 1}] ${item.confirmedTime ?? new Date(item.confirmedAt).toISOString()} | 用户消息 ${item.messageId} | 已确认回复 ${item.replyMessageId} | 摘录位置 ${item.questionOffset}/${item.replyOffset}`).join('\n')}`;
 }

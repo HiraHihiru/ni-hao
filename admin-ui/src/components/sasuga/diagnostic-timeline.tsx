@@ -426,9 +426,21 @@ export function StageTimeline({ stages, title = "处理阶段时间线" }: Stage
           const stageResult = typeof st.result === "string" ? st.result : null;
           const resultMeta = stageResult ? RESULT_META[stageResult] : undefined;
           const errorCat = typeof st.errorCategory === "string" ? st.errorCategory : null;
-          const evidenceIds = Array.isArray(st.evidenceIds)
+          const rawEvidenceIds = Array.isArray(st.evidenceIds)
             ? st.evidenceIds.filter((id): id is string => typeof id === "string")
             : [];
+          const groupToolMarker =
+            rawStage === "retrieval" &&
+            (rawEvidenceIds[0] === "recent_group_context" || rawEvidenceIds[0] === "group_chat_search")
+              ? rawEvidenceIds[0]
+              : null;
+          const displayLabel =
+            groupToolMarker === "recent_group_context"
+              ? "近期群聊读取"
+              : groupToolMarker === "group_chat_search"
+                ? "长期群聊检索"
+                : (meta?.label ?? rawStage);
+          const evidenceIds = groupToolMarker ? rawEvidenceIds.slice(1) : rawEvidenceIds;
           const rawSearchMeta = st.searchMeta;
           const searchMeta: SearchMetaView | null =
             rawStage === "supplement" &&
@@ -481,7 +493,7 @@ export function StageTimeline({ stages, title = "处理阶段时间线" }: Stage
                       <Icon className="h-3 w-3" />
                     </span>
                     <span className="font-medium text-primary">
-                      {meta?.label ?? rawStage}
+                      {displayLabel}
                     </span>
                     {meta ? (
                       <span className="font-mono text-[10px] text-muted">{rawStage}</span>
@@ -522,7 +534,9 @@ export function StageTimeline({ stages, title = "处理阶段时间线" }: Stage
                         title={evidenceIds.join(", ")}
                         className="px-2 py-0 text-[10px] tabular-nums"
                       >
-                        命中 {evidenceIds.length} 条证据
+                        {groupToolMarker
+                          ? `命中 ${evidenceIds.length} 条群消息`
+                          : `命中 ${evidenceIds.length} 条证据`}
                       </Badge>
                     ) : null}
                     {errorCat ? (

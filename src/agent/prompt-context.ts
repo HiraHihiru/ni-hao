@@ -7,6 +7,7 @@ import { maskPromptBlocks } from '../model/observation-masking.ts';
 
 export const PROMPT_FORMAT = 'qqbot-context-v9';
 export const PROMPT_REQUEST_BYTES = 256 * 1024;
+const FINAL_STEP_ALLOWED_TOOLS = ['reply_answer', 'reply_recalled', 'reply_unknown', 'reply_clarify', 'reply_chat', 'reply_contextual'] as const;
 export interface PromptRequest { turn: string; blocks: readonly PromptBlock[] }
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const historyDigest = (conversation: ConversationState) => digest(JSON.stringify({
@@ -165,16 +166,19 @@ export class PromptTurn {
             })()
           : { ...(execution.timeZone ? { timeZone: execution.timeZone } : {}) })
       : {};
+    const isFinalStep = execution.maxSteps !== undefined && execution.step !== undefined && execution.step >= execution.maxSteps;
+    const isPenultimateStep = !isFinalStep && execution.maxSteps !== undefined && execution.step !== undefined && execution.maxSteps >= 3 && execution.step === execution.maxSteps - 1;
     const status = {
       ...(includeTurnStatic ? { toolPolicy: execution.toolPolicy } : {}),
       step: execution.step,
       ...(includeTurnStatic && execution.maxSteps !== undefined ? { maxSteps: execution.maxSteps } : {}),
-      ...(execution.maxSteps !== undefined && execution.step !== undefined && execution.step >= execution.maxSteps ? { finalStep: true } : {}),
-      ...(execution.remainingLocalSearches !== undefined ? { remainingLocalSearches: execution.remainingLocalSearches } : {}),
-      ...(execution.remainingPublicSearches !== undefined ? { remainingPublicSearches: execution.remainingPublicSearches } : {}),
-      ...(execution.remainingHistorySearches !== undefined ? { remainingHistorySearches: execution.remainingHistorySearches } : {}),
-      ...(execution.remainingHistoryReads !== undefined ? { remainingHistoryReads: execution.remainingHistoryReads } : {}),
-      ...(execution.remainingGroupChatSearches !== undefined ? { remainingGroupChatSearches: execution.remainingGroupChatSearches } : {}),
+      ...(isPenultimateStep ? { stepsRemaining: 2 } : {}),
+      ...(isFinalStep ? { finalStep: true, allowedTools: FINAL_STEP_ALLOWED_TOOLS } : {}),
+      ...(execution.remainingLocalSearches !== undefined ? { remainingLocalSearches: isFinalStep ? 0 : execution.remainingLocalSearches } : {}),
+      ...(execution.remainingPublicSearches !== undefined ? { remainingPublicSearches: isFinalStep ? 0 : execution.remainingPublicSearches } : {}),
+      ...(execution.remainingHistorySearches !== undefined ? { remainingHistorySearches: isFinalStep ? 0 : execution.remainingHistorySearches } : {}),
+      ...(execution.remainingHistoryReads !== undefined ? { remainingHistoryReads: isFinalStep ? 0 : execution.remainingHistoryReads } : {}),
+      ...(execution.remainingGroupChatSearches !== undefined ? { remainingGroupChatSearches: isFinalStep ? 0 : execution.remainingGroupChatSearches } : {}),
       ...timing,
       toolsUsed: [...execution.toolsUsed],
       lastToolResult: execution.lastToolResult,

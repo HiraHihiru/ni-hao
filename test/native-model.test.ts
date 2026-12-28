@@ -788,23 +788,145 @@ test('OpenAIModel normalizes read_forward_msg tool call and treats it as read-on
   assert.deepEqual(action, { kind: 'read-forward-msg', forwardRef: 'FW1', offset: 0, find: '重点' });
 });
 
-test('OpenAIModel restricts tools to terminal reply_* tools on final step while keeping search/read tools on earlier steps', async () => {
+test('OpenAIModel keeps tools static on final step (with PromptTurn soft constraints) and restricts tools only past maxSteps', async () => {
   const { model, requests } = fixture([
     nativeResponse([{ id: 's1', name: 'local_search', input: { query: '青枫' } }]),
     nativeResponse([{ id: 's6', name: 'reply_unknown', input: {} }]),
+    nativeResponse([{ id: 's7', name: 'reply_unknown', input: {} }]),
   ]);
-  await model.forTurn().act!('青枫是什么？', [], 1, { ...context, maxSteps: 6 });
-  await model.forTurn().act!('青枫是什么？', [], 6, { ...context, maxSteps: 6 });
+  const turn = model.forTurn();
+  const promptTurn = new PromptTurn({
+    format: model.promptIdentity,
+    revision: 1,
+    key: 'final-step-cache-test',
+    question: '青枫是什么？',
+    preferences: [],
+    conversation: { history: [] },
+  });
+  const baseCtx = { toolPolicy: { publicWeb: 'allowed' as const }, toolsUsed: [], maxSteps: 6, remainingLocalSearches: 2, remainingPublicSearches: 2, remainingHistorySearches: 2, remainingHistoryReads: 2, remainingGroupChatSearches: 3 };
+  const prompt1 = promptTurn.request([], [], { ...baseCtx, step: 1 });
+  const prompt6 = promptTurn.request([], [], { ...baseCtx, step: 6 });
+  await turn.act!('青枫是什么？', [], 1, { ...baseCtx, prompt: prompt1 });
+  await turn.act!('青枫是什么？', [], 6, { ...baseCtx, prompt: prompt6 });
+  await turn.act!('青枫是什么？', [], 7, baseCtx);
 
-  const step1Tools = new Set<string>(requests[0]!.tools.map((t: any) => t.name));
-  const step6Tools = new Set<string>(requests[1]!.tools.map((t: any) => t.name));
+  const step1Tools = requests[0]!.tools.map((t: any) => t.name);
+  const step6Tools = requests[1]!.tools.map((t: any) => t.name);
+  const step7Tools = new Set<string>(requests[2]!.tools.map((t: any) => t.name));
 
+  // Keep tool definitions byte-stable through step === maxSteps to preserve KV-cache prefix
+  assert.deepEqual(step6Tools, step1Tools);
+  const control6 = JSON.parse(prompt6.blocks.at(-1)!.json);
+  assert.equal(control6.execution.finalStep, true);
+  assert.deepEqual(control6.execution.allowedTools, ['reply_answer', 'reply_recalled', 'reply_unknown', 'reply_clarify', 'reply_chat', 'reply_contextual']);
+  assert.equal(control6.execution.remainingLocalSearches, 0);
+  assert.equal(control6.execution.remainingPublicSearches, 0);
+  assert.equal(control6.execution.remainingHistorySearches, 0);
+  assert.equal(control6.execution.remainingHistoryReads, 0);
+  assert.equal(control6.execution.remainingGroupChatSearches, 0);
+
+  // Penultimate step advertises stepsRemaining: 2
+  const prompt5 = promptTurn.request([], [], { ...baseCtx, step: 5 });
+  assert.equal(JSON.parse(prompt5.blocks.at(-1)!.json).execution.stepsRemaining, 2);
+
+  // Strictly past maxSteps falls back to hard terminal-only tool subset
   for (const searchOrRead of ['local_search', 'read_local_source', 'history_search', 'history_read', 'public_search', 'read_url']) {
-    assert.equal(step1Tools.has(searchOrRead), true, `step 1 should include ${searchOrRead}`);
-    assert.equal(step6Tools.has(searchOrRead), false, `final step should exclude ${searchOrRead}`);
+    assert.equal(step7Tools.has(searchOrRead), false, `past maxSteps should exclude ${searchOrRead}`);
   }
   for (const terminal of ['reply_answer', 'reply_recalled', 'reply_unknown', 'reply_clarify', 'reply_chat', 'reply_contextual']) {
-    assert.equal(step6Tools.has(terminal), true, `final step should include ${terminal}`);
+    assert.equal(step7Tools.has(terminal), true, `past maxSteps should include ${terminal}`);
   }
-  assert.equal(step6Tools.size, 6);
+  assert.equal(step7Tools.size, 6);
+});
+
+test('OpenAIModel gives targeted per-call feedback on rejected batches without duplicating evidenceIds', async () => {
+  const evidence = [{ id: 'ev1', title: 'Doc', locator: 'p1', text: 'body', kind: 'local' as const }];
+  const scoped = {
+    ...context,
+    prompt: {
+      turn: 't1',
+      blocks: [{ json: JSON.stringify({ kind: 'control', turn: 't1', evidenceIds: ['t1/ev1'] }), checkpoint: false }],
+    },
+  };
+  const { model, requests } = fixture([
+    nativeResponse([
+      { id: 'mix_1', name: 'local_search', input: { query: 'alpha' } },
+      { id: 'mix_2', name: 'reply_chat', input: { text: 'hello' } },
+    ]),
+    nativeResponse([{ id: 'mix_done', name: 'reply_chat', input: { text: 'hello' } }]),
+    nativeResponse([
+      { id: 'ro_ok', name: 'local_search', input: { query: 'alpha' } },
+      { id: 'ro_bad', name: 'read_url', input: { url: '' } },
+    ]),
+    nativeResponse([{ id: 'ro_done', name: 'reply_unknown', input: {} }]),
+  ]);
+
+  // Mixed batch: terminal + read-only
+  const turn1 = model.forTurn();
+  assert.equal((await turn1.act!('q', evidence, 1, scoped)).kind, 'invalid');
+  await turn1.act!('q', evidence, 2, scoped);
+  const mixOut1 = JSON.parse(requests[1]!.input.find((i: any) => i.type === 'function_call_output' && i.call_id === 'mix_1').output);
+  const mixOut2 = JSON.parse(requests[1]!.input.find((i: any) => i.type === 'function_call_output' && i.call_id === 'mix_2').output);
+  assert.equal(mixOut1.evidenceIds, undefined);
+  assert.deepEqual(mixOut2.evidenceIds, ['t1/ev1']);
+  assert.match(mixOut1.feedback.message, /reply_chat/);
+  assert.match(mixOut2.feedback.message, /reply_chat.*cannot be batched/i);
+
+  // Read-only batch with one schema-invalid call
+  const turn2 = model.forTurn();
+  assert.equal((await turn2.act!('q', evidence, 1, scoped)).kind, 'invalid');
+  await turn2.act!('q', evidence, 2, scoped);
+  const roOut1 = JSON.parse(requests[3]!.input.find((i: any) => i.type === 'function_call_output' && i.call_id === 'ro_ok').output);
+  const roOut2 = JSON.parse(requests[3]!.input.find((i: any) => i.type === 'function_call_output' && i.call_id === 'ro_bad').output);
+  assert.equal(roOut1.evidenceIds, undefined);
+  assert.deepEqual(roOut2.evidenceIds, ['t1/ev1']);
+  assert.match(roOut1.feedback.message, /read_url/);
+  assert.match(roOut2.feedback.message, /Not executed.*read_url/i);
+});
+
+test('OpenAIModel delivers invalidFeedback on the next step after a plain-text 0-tool-call response', async () => {
+  const plainTextResponse = () => {
+    const item = { id: 'msg_1', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'plain text', annotations: [] }] };
+    const events = [
+      { type: 'response.output_item.added', output_index: 0, item: { ...item, content: [], status: 'in_progress' } },
+      { type: 'response.output_text.delta', item_id: 'msg_1', output_index: 0, content_index: 0, delta: 'plain text' },
+      { type: 'response.output_item.done', output_index: 0, item },
+      {
+        type: 'response.completed',
+        response: {
+          id: 'resp_plain',
+          object: 'response',
+          created_at: 0,
+          status: 'completed',
+          error: null,
+          incomplete_details: null,
+          model: 'gpt-6-luna',
+          output: [item],
+          usage: { input_tokens: 10, output_tokens: 3, total_tokens: 13 },
+        },
+      },
+    ];
+    return new Response(events.map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  };
+
+  // Without PromptTurn
+  const f1 = fixture([
+    plainTextResponse(),
+    nativeResponse([{ id: 'fixed', name: 'reply_unknown', input: {} }]),
+  ]);
+  const t1 = f1.model.forTurn();
+  assert.equal((await t1.act!('q', [], 1, context)).kind, 'invalid');
+  assert.equal((await t1.act!('q', [], 2, context)).kind, 'unknown');
+  assert.ok(JSON.stringify(f1.requests[1]!.input).includes('do not reply with plain text'));
+
+  // With PromptTurn context block
+  const f2 = fixture([
+    plainTextResponse(),
+    nativeResponse([{ id: 'fixed2', name: 'reply_unknown', input: {} }]),
+  ]);
+  const t2 = f2.model.forTurn();
+  const pt = new PromptTurn({ format: f2.model.promptIdentity, revision: 1, key: 'plain-override', question: 'q', preferences: [], conversation: { history: [] } });
+  assert.equal((await t2.act!('q', [], 1, { ...context, prompt: pt.request([], [], { ...context, step: 1 }) })).kind, 'invalid');
+  assert.equal((await t2.act!('q', [], 2, { ...context, lastActionInvalid: true, feedback: { code: 'invalid-action', message: 'generic' }, prompt: pt.request([], [], { ...context, step: 2, lastActionInvalid: true, feedback: { code: 'invalid-action', message: 'generic' } }) })).kind, 'unknown');
+  assert.ok(JSON.stringify(f2.requests[1]!.input).includes('do not reply with plain text'));
 });

@@ -79,33 +79,29 @@ function waitRetryDelay(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-function normalizeNativePromptBlock(block: PromptBlock, deliveredToolFeedback: boolean): PromptBlock | undefined {
-  if (!deliveredToolFeedback) return block;
+function normalizeNativePromptBlock(block: PromptBlock, deliveredToolFeedback: boolean, overrideInvalidFeedback?: string): { block?: PromptBlock; consumedOverride?: boolean } {
   let parsed: unknown;
-  try { parsed = JSON.parse(block.json); } catch { return block; }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return block;
+  try { parsed = JSON.parse(block.json); } catch { return { block }; }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return { block };
   const record = parsed as Record<string, unknown>;
+  if (!deliveredToolFeedback) {
+    if (overrideInvalidFeedback && record.kind === 'context' && typeof record.feedback === 'object' && record.feedback !== null && (record.feedback as Record<string, unknown>).code === 'invalid-action') {
+      return { block: { ...block, json: JSON.stringify({ ...record, feedback: { ...(record.feedback as Record<string, unknown>), message: overrideInvalidFeedback } }) }, consumedOverride: true };
+    }
+    return { block };
+  }
   if (record.kind === 'context' && 'feedback' in record) {
     const { feedback: _omitted, ...rest } = record;
-    if ('replies' in rest && (!Array.isArray(rest.replies) || rest.replies.length === 0)) {
-      delete rest.replies;
-    }
-    if (Object.keys(rest).every(key => key === 'kind' || key === 'turn')) return undefined;
-    return { ...block, json: JSON.stringify(rest) };
+    if ('replies' in rest && (!Array.isArray(rest.replies) || rest.replies.length === 0)) delete rest.replies;
+    if (Object.keys(rest).every(key => key === 'kind' || key === 'turn')) return {};
+    return { block: { ...block, json: JSON.stringify(rest) } };
   }
-  if (
-    record.kind === 'control'
-    && typeof record.execution === 'object'
-    && record.execution !== null
-    && !Array.isArray(record.execution)
-    && typeof (record.execution as Record<string, unknown>).step === 'number'
-    && ((record.execution as Record<string, unknown>).step as number) >= 2
-  ) {
+  if (record.kind === 'control' && typeof record.execution === 'object' && record.execution !== null && !Array.isArray(record.execution) && typeof (record.execution as Record<string, unknown>).step === 'number' && ((record.execution as Record<string, unknown>).step as number) >= 2) {
     const { evidenceIds: _ev, historyIds: _hi, execution, ...rest } = record;
     const { toolsUsed: _tu, lastToolResult: _ltr, ...execRest } = execution as Record<string, unknown>;
-    return { ...block, json: JSON.stringify({ ...rest, execution: execRest }) };
+    return { block: { ...block, json: JSON.stringify({ ...rest, execution: execRest }) } };
   }
-  return block;
+  return { block };
 }
 
 interface NativeTurn {
@@ -113,6 +109,7 @@ interface NativeTurn {
   blocks: Set<string>;
   pending: { toolCallId: string; toolName: string }[];
   rejectedBatch: boolean;
+  rejectedMessages: string[];
   executedParallelCount: number;
   attachedImageCount: number;
   invalidFeedback?: string;
@@ -171,7 +168,7 @@ export class OpenAIModel implements AgentAnswerModel {
   }
 
   forTurn(): AgentAnswerModel {
-    const state: NativeTurn = { messages: [], blocks: new Set(), pending: [], rejectedBatch: false, executedParallelCount: 0, attachedImageCount: 0 };
+    const state: NativeTurn = { messages: [], blocks: new Set(), pending: [], rejectedBatch: false, rejectedMessages: [], executedParallelCount: 0, attachedImageCount: 0 };
     return {
       publicInfo: this.publicInfo,
       promptIdentity: this.promptIdentity,
@@ -220,12 +217,14 @@ export class OpenAIModel implements AgentAnswerModel {
     const grounded = groundedMessages(question, evidence, { ...context, step });
     const scoped = (id: string) => context.prompt ? promptHandle(context.prompt.turn, id) : id;
     const deliveredToolFeedback = state.pending.length > 0;
+    let pendingInvalidOverride = !deliveredToolFeedback ? state.invalidFeedback : undefined;
     if (state.pending.length) {
       state.messages.push({
         role: 'tool',
         content: buildNativeToolOutputs({
           pending: state.pending,
           rejectedBatch: state.rejectedBatch,
+          rejectedMessages: state.rejectedMessages,
           executedParallelCount: state.executedParallelCount,
           invalidFeedback: state.invalidFeedback,
           evidence,
@@ -235,19 +234,24 @@ export class OpenAIModel implements AgentAnswerModel {
       });
       state.pending = [];
       state.rejectedBatch = false;
+      state.rejectedMessages = [];
       state.executedParallelCount = 0;
-      state.invalidFeedback = undefined;
     }
+    state.invalidFeedback = undefined;
     const explicit = explicitPromptCache(this.config);
     const blocks = context.prompt?.blocks ?? [{ json: grounded[1].content, checkpoint: false }];
     for (const block of blocks) {
-      const effective = normalizeNativePromptBlock(block, deliveredToolFeedback);
-      if (!effective) continue;
-      const dedupKey = blockDedupKey(effective.json);
+      const normalized = normalizeNativePromptBlock(block, deliveredToolFeedback, pendingInvalidOverride);
+      if (normalized.consumedOverride) pendingInvalidOverride = undefined;
+      if (!normalized.block) continue;
+      const dedupKey = blockDedupKey(normalized.block.json);
       if (!state.blocks.has(dedupKey)) {
-        state.messages.push({ role: 'user', content: [{ type: 'text', text: effective.json, ...(explicit && effective.checkpoint ? { providerOptions: { openai: { promptCacheBreakpoint: { mode: 'explicit' } } } } : {}) }] });
+        state.messages.push({ role: 'user', content: [{ type: 'text', text: normalized.block.json, ...(explicit && normalized.block.checkpoint ? { providerOptions: { openai: { promptCacheBreakpoint: { mode: 'explicit' } } } } : {}) }] });
         state.blocks.add(dedupKey);
       }
+    }
+    if (pendingInvalidOverride) {
+      state.messages.push({ role: 'user', content: [{ type: 'text', text: JSON.stringify({ feedback: { code: 'invalid-action', message: pendingInvalidOverride } }) }] });
     }
     const newImages = context.images?.slice(state.attachedImageCount) ?? [];
     if (newImages.length) {
@@ -271,7 +275,7 @@ export class OpenAIModel implements AgentAnswerModel {
     const started = performance.now();
     try {
       signal.throwIfAborted();
-      const terminalOnly = context.maxSteps !== undefined && step >= context.maxSteps;
+      const terminalOnly = context.maxSteps !== undefined && step > context.maxSteps;
       const result = streamText({
         telemetry: sdkTelemetry(), model: this.model, instructions: requestInstructions, messages: state.messages,
         tools: nativeToolsFor(context.toolPolicy, terminalOnly ? { terminalOnly: true } : undefined), toolChoice: 'required', ...MAIN_REQUEST_LIMITS, ...(this.config.maxOutputTokens !== undefined ? { maxOutputTokens: this.config.maxOutputTokens } : {}), ...STREAM_REQUEST_LIMITS,
@@ -287,6 +291,7 @@ export class OpenAIModel implements AgentAnswerModel {
       if (finishReason !== 'tool-calls' && finishReason !== 'stop') throw new ModelFailureError({ kind: 'request', code: 'stream' });
       const resolved = resolveNativeToolBatch(calls.map(c => ({ toolName: c.toolName, input: 'input' in c ? c.input : undefined, ...('invalid' in c && c.invalid ? { invalid: true, error: c.error } : {}) })), state.pending.length, evidence, context);
       state.rejectedBatch = resolved.mode === 'reject-batch';
+      state.rejectedMessages = resolved.mode === 'reject-batch' ? resolved.rejectedMessages : [];
       state.executedParallelCount = resolved.mode === 'parallel-batch' ? resolved.executedCount : resolved.mode === 'single' ? 1 : 0;
       state.invalidFeedback = resolved.mode === 'single' ? resolved.invalidFeedback : undefined;
       return resolved.action;
@@ -298,7 +303,10 @@ export class OpenAIModel implements AgentAnswerModel {
       if (APICallError.isInstance(error) && error.cause instanceof ModelFailureError) throw error.cause;
       if (APICallError.isInstance(error) && Number.isInteger(error.statusCode) && error.statusCode! >= 400 && error.statusCode! <= 599) throw new ModelFailureError({ kind: 'request', code: 'http', httpStatus: error.statusCode! });
       const format = classifyFormatFailure(error);
-      if (format) throw new ModelFailureError(format);
+      if (format) {
+        if (format.code === 'invalid-action') state.invalidFeedback = 'Call exactly one declared tool per step; do not reply with plain text.';
+        throw new ModelFailureError(format);
+      }
       const transport = classifyNetworkOrTimeoutFailure(error);
       if (transport) throw new ModelFailureError(transport);
       throw new ModelFailureError({ kind: 'request', code: 'request-failed' });
@@ -306,7 +314,7 @@ export class OpenAIModel implements AgentAnswerModel {
   }
 
   private async performRequestModel(question: string, evidence: readonly Evidence[], agent: boolean, step: number, context?: AgentContext, signal?: AbortSignal, nativeTurn?: NativeTurn): Promise<unknown> {
-    if (agent && this.config.toolMode === 'native') return await this.performNativeRequest(question, evidence, step, context!, signal!, nativeTurn ?? { messages: [], blocks: new Set(), pending: [], rejectedBatch: false, executedParallelCount: 0, attachedImageCount: 0 });
+    if (agent && this.config.toolMode === 'native') return await this.performNativeRequest(question, evidence, step, context!, signal!, nativeTurn ?? { messages: [], blocks: new Set(), pending: [], rejectedBatch: false, rejectedMessages: [], executedParallelCount: 0, attachedImageCount: 0 });
     const messages = groundedMessages(question, evidence, context ? { ...context, step } : undefined);
     const instructions = `${agent ? agentInstructions() : messages[0].content}\n将应答对象放在JSON对象的result字段中，例如 {"result":{"kind":"unknown"}}。`;
     const explicit = explicitPromptCache(this.config);

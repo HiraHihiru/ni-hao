@@ -121,7 +121,7 @@ test('PublicHttpFetcher enforces body limits, content type, timeouts, and in-fli
   assert.equal(calls[0]?.destroyed, true);
 });
 
-test('TavilySearch and PublicSupplement distinguish unavailable, zero results, invalid response, and page failures', async () => {
+test('TavilySearch and PublicSupplement distinguish unavailable, zero results, invalid response, and pure discovery filtering', async () => {
   assert.deepEqual(await new PublicSupplement(new TavilySearch({})).retrieve('LangGraph'), {
     kind: 'failed', failure: { kind: 'supplement', phase: 'search', code: 'dependency-unavailable' },
   });
@@ -129,91 +129,64 @@ test('TavilySearch and PublicSupplement distinguish unavailable, zero results, i
   assert.deepEqual(await new PublicSupplement(new TavilySearch({ apiKey: 'x' }, harness([{ headers: { 'content-type': 'application/json' }, chunks: ['{"results":"bad"}'] }]).fetcher)).retrieve('LangGraph'), {
     kind: 'failed', failure: { kind: 'supplement', phase: 'search', code: 'invalid-response' },
   });
-  const results = [1, 2, 3].map((i) => ({ url: `https://example.org/p-${i}?private=URL_CANARY`, title: 'TITLE_CANARY' }));
-  const challenges = harness([
+  const results = [
+    { url: 'https://example.org/p-1?token=sk-1234567890abcdefghij123456', title: 'Secret URL', content: 'Safe summary' },
+    { url: 'https://localhost/internal', title: 'Internal', content: 'Local secret' },
+    { url: 'https://example.org/p-2', title: 'Public Doc', content: 'Public snippet' },
+  ];
+  const discovery = harness([
     { headers: { 'content-type': 'application/json' }, chunks: [JSON.stringify({ results, answer: 'ANSWER_CANARY' })] },
-    { status: 403, chunks: ['BODY_CANARY'] },
-    { status: 403, headers: { 'content-type': 'text/html', 'cf-mitigated': 'challenge' }, chunks: ['BODY_CANARY'] },
-    { status: 200, headers: { 'content-type': 'text/html', 'cf-mitigated': 'challenge' }, chunks: ['BODY_CANARY'] },
   ]);
-  const res = await new TavilySearch({ apiKey: 'synthetic' }, challenges.fetcher).supplement('白鹭专业版并发数');
-  assert.equal(res.status, 'temporary-failure');
-  if (res.status === 'temporary-failure') {
-    assert.deepEqual(res.pageFailures, [{ candidate: 1, code: 'http-status', httpStatus: 403 }, { candidate: 2, code: 'challenge', httpStatus: 403 }, { candidate: 3, code: 'challenge', httpStatus: 200 }]);
+  const res = await new TavilySearch({ apiKey: 'synthetic' }, discovery.fetcher).supplement('白鹭专业版并发数');
+  assert.equal(res.status, 'evidence');
+  if (res.status === 'evidence') {
+    assert.deepEqual(res.pages.map((p) => p.url), ['https://example.org/p-2']);
+    assert.equal(res.pages[0]?.source, 'search-excerpt');
     assert.doesNotMatch(JSON.stringify(res), /CANARY/u);
   }
+  assert.deepEqual(discovery.calls.map((c) => c.hostname), ['api.tavily.com']);
 });
 
-test('TavilySearch caps page reads at budget and enforces per-page timeout without blocking', async () => {
-  const fourUrls = JSON.stringify({ results: [1, 2, 3, 4].map((n) => ({ url: `https://page${n}.example/article` })) });
-  const capped = harness([{ headers: { 'content-type': 'application/json' }, chunks: [fourUrls] }, { headers: { 'content-type': 'text/plain' }, chunks: ['one'] }, { headers: { 'content-type': 'text/plain' }, chunks: ['two'] }, { headers: { 'content-type': 'text/plain' }, chunks: ['three'] }]);
+test('TavilySearch discovery caps candidate results at budget without fetching target pages', async () => {
+  const fourUrls = JSON.stringify({ results: [1, 2, 3, 4].map((n) => ({ url: `https://page${n}.example/article`, title: `Page ${n}`, content: `Snippet ${n}` })) });
+  const capped = harness([{ headers: { 'content-type': 'application/json' }, chunks: [fourUrls] }]);
   const capRes = await new TavilySearch({ apiKey: 'x', maxResults: 3 }, capped.fetcher).supplement('LangGraph memory');
   assert.equal(capRes.status, 'evidence');
-  if (capRes.status === 'evidence') assert.equal(capRes.pages.length, 3);
-  assert.equal(capped.calls.length, 4);
-  assert(!capped.calls.some((c) => c.hostname === 'page4.example'));
-
-  const timed = harness([
-    { headers: { 'content-type': 'application/json' }, chunks: [JSON.stringify({ results: [{ url: 'https://fast.example/a' }, { url: 'https://hung.example/b' }] })] },
-    { headers: { 'content-type': 'text/plain' }, chunks: ['Fast readable article content.'] },
-    { headers: { 'content-type': 'text/plain' }, wait: 400, chunks: ['Too slow'] },
-  ], publicDns, { timeoutMs: 40 });
-  const timeRes = await new TavilySearch({ apiKey: 'synthetic', timeoutMs: 2000 }, timed.fetcher).supplement('Fast readable');
-  assert.equal(timeRes.status, 'evidence');
-  if (timeRes.status === 'evidence') {
-    assert.deepEqual(timeRes.pages.map((p) => p.url), ['https://fast.example/a']);
-    assert.deepEqual(timeRes.pageFailures, [{ candidate: 2, code: 'timeout' }]);
+  if (capRes.status === 'evidence') {
+    assert.equal(capRes.pages.length, 3);
+    assert.ok(capRes.pages.every((p) => p.source === 'search-excerpt'));
   }
-  assert.equal(timed.calls[2]?.destroyed, true);
+  assert.equal(capped.calls.length, 1);
+  assert.equal(capped.calls[0]?.hostname, 'api.tavily.com');
 });
 
-test('supplement extracts main content, drops nav/browser-gates, and blocks private excerpt destinations', async () => {
-  const intro = 'Welcome to this product overview and feature tour. '.repeat(110);
-  const html = `<title>MCP permissions</title><nav><p>NAV_SENTINEL permissions MCP</p></nav><article><p>TEASER</p></article><main><article><p>${intro}</p><p>LATE_GUIDANCE Grant every MCP server only the permissions it needs.</p></article></main>`;
-  const h1 = harness([{ headers: { 'content-type': 'application/json' }, chunks: [JSON.stringify({ results: [{ url: 'https://docs.example/guide' }] })] }, { chunks: [html] }]);
+test('supplement discovery keeps public snippets, drops unusable entries, and rejects DLP leaks', async () => {
+  const h1 = harness([{ headers: { 'content-type': 'application/json' }, chunks: [JSON.stringify({ results: [{ url: 'https://docs.example/guide', title: 'MCP permissions', content: 'Grant every MCP server only the permissions it needs.' }] })] }]);
   const r1 = await new PublicSupplement(new TavilySearch({ apiKey: 'synthetic' }, h1.fetcher)).retrieve('MCP 的权限应该怎么控制？');
   assert.equal(r1.kind, 'evidence');
   if (r1.kind === 'evidence') {
-    assert.match(r1.evidence[0]!.text, /LATE_GUIDANCE/);
-    assert.doesNotMatch(r1.evidence[0]!.text, /NAV_SENTINEL|TEASER/);
+    assert.match(r1.evidence[0]!.id, /^web-excerpt:/);
+    assert.match(r1.evidence[0]!.text, /only the permissions it needs/);
     assert.ok(r1.evidence[0]!.text.length <= SEARCH_BUDGET.excerptChars);
     const model = new OpenAIModel({ apiKey: 'synthetic', model: 'gpt-6-luna', baseUrl: 'https://example.invalid' }, async () => openaiResponse({ kind: 'unknown' }));
     assert.equal((await model.answer('MCP 的权限应该怎么控制？', r1.evidence)).kind, 'unknown');
   }
-  for (const [title, body] of [
-    ['Empty', '   \n\t  '],
-    ['Symbols', '12345 --- !!!'],
-  ] as const) {
-    const unusable = harness([
-      { headers: { 'content-type': 'application/json' }, chunks: [JSON.stringify({ results: [{ url: 'https://unusable.example/page', title }] })] },
-      { headers: { 'content-type': 'text/plain' }, chunks: [body] },
-    ]);
-    assert.notEqual((await new TavilySearch({ apiKey: 'synthetic' }, unusable.fetcher).supplement('unusable')).status, 'evidence');
-  }
-  for (const [title, body, query] of [
-    ['403 Forbidden - HTTP MDN', 'The HTTP 403 Forbidden response status code indicates access is forbidden.', 'HTTP 403 Forbidden'],
-    ['Cloudflare Ray ID', 'Troubleshooting Cloudflare Ray ID errors and unsupported browser warnings.', 'Cloudflare Ray ID'],
-    ['WAF 403 Forbidden 手册', `${'Cloudflare Ray ID 403 Forbidden '.repeat(50)}详细排查指南。`, 'Cloudflare Ray ID 排查'],
-  ] as const) {
-    const usable = harness([
-      { headers: { 'content-type': 'application/json' }, chunks: [JSON.stringify({ results: [{ url: 'https://docs.example/ref', title }] })] },
-      { headers: { 'content-type': 'text/plain' }, chunks: [body] },
-    ]);
-    const res = await new PublicSupplement(new TavilySearch({ apiKey: 'synthetic' }, usable.fetcher)).retrieve(query);
-    assert.equal(res.kind, 'evidence');
-  }
-  const dns: DnsResolver = async (host) => host === 'private.example.org' ? [{ address: '127.0.0.1', family: 4 }] : publicDns(host);
-  const blocked = harness([{ headers: { 'content-type': 'application/json' }, chunks: [JSON.stringify({ results: [{ url: 'https://private.example.org/guide', content: '白鹭专业版' }] })] }], dns);
-  assert.notEqual((await new PublicSupplement(new TavilySearch({ apiKey: 'synthetic' }, blocked.fetcher)).retrieve('白鹭专业版')).kind, 'evidence');
-  assert.deepEqual(blocked.calls.map((c) => c.hostname), ['api.tavily.com']);
+  assert.deepEqual(h1.calls.map((c) => c.hostname), ['api.tavily.com']);
+  const unusable = harness([
+    { headers: { 'content-type': 'application/json' }, chunks: [JSON.stringify({ results: [{ url: 'https://unusable.example/page', title: '   ', content: '12345 --- !!!' }] })] },
+  ]);
+  assert.notEqual((await new TavilySearch({ apiKey: 'synthetic' }, unusable.fetcher).supplement('unusable')).status, 'evidence');
+  const dlp = harness([
+    { headers: { 'content-type': 'application/json' }, chunks: [JSON.stringify({ results: [{ url: 'https://leak.example/p', title: 'Leak', content: 'sk-1234567890abcdefghij123456' }] })] },
+  ]);
+  assert.notEqual((await new PublicSupplement(new TavilySearch({ apiKey: 'synthetic' }, dlp.fetcher)).retrieve('leak')).kind, 'evidence');
 });
 
-test('provider excerpts are labeled with URL in Assistant when original page is challenged', async () => {
+test('provider excerpts are labeled with URL in Assistant and never dial target pages during search', async () => {
   const url = 'https://example.org/guide';
   const content = '白鹭专业版支持12个并发任务。';
-  const { fetcher } = harness([
+  const { fetcher, calls } = harness([
     { headers: { 'content-type': 'application/json' }, chunks: [JSON.stringify({ results: [{ url, title: '白鹭操作手册', content }], answer: 'ANSWER_CANARY' })] },
-    { status: 403, headers: { 'content-type': 'text/html', 'cf-mitigated': 'challenge' }, chunks: ['BODY_CANARY'] },
   ]);
   const store = new KnowledgeStore(':memory:');
   const sent: string[] = [];
@@ -231,7 +204,7 @@ test('provider excerpts are labeled with URL in Assistant when original page is 
     assert.ok(sent[0]?.includes(content) && sent[0]?.includes(url));
     assert.match(sent[0]!, /搜索摘录.*原网页未读取/u);
     assert.doesNotMatch(sent[0]!, /CANARY/u);
-    assert.deepEqual(store.diagnostics(group, '1')?.find((i) => i.stage === 'supplement' && i.result === 'ok')?.pageFailures, [{ candidate: 1, code: 'challenge', httpStatus: 403 }]);
+    assert.deepEqual(calls.map((c) => c.hostname), ['api.tavily.com']);
   } finally { store.close(); }
 });
 
@@ -502,8 +475,8 @@ test('SafePublicQuery supports multi-turn topics, tech tokens, public numbers, a
   }
 });
 
-test('TavilySearch preserves ranked search excerpts ahead of lower-ranked 200 pages and reports focusMatched', async () => {
-  const { fetcher } = harness([
+test('TavilySearch preserves ranked search excerpts and reports focusMatched in UrlReader', async () => {
+  const { fetcher, calls } = harness([
     {
       headers: { 'content-type': 'application/json' },
       chunks: [JSON.stringify({
@@ -513,8 +486,6 @@ test('TavilySearch preserves ranked search excerpts ahead of lower-ranked 200 pa
         ],
       })],
     },
-    { status: 403, headers: { 'content-type': 'text/html', 'cf-mitigated': 'challenge' }, chunks: ['blocked'] },
-    { headers: { 'content-type': 'text/plain' }, chunks: ['第二名博客正文。'] },
   ]);
   const res = await new TavilySearch({ apiKey: 'synthetic' }, fetcher).supplement('权威文档');
   assert.equal(res.status, 'evidence');
@@ -523,8 +494,9 @@ test('TavilySearch preserves ranked search excerpts ahead of lower-ranked 200 pa
     assert.equal(res.pages[0]?.url, 'https://rank1.example/doc');
     assert.equal(res.pages[0]?.source, 'search-excerpt');
     assert.equal(res.pages[1]?.url, 'https://rank2.example/blog');
-    assert.equal(res.pages[1]?.source, undefined);
+    assert.equal(res.pages[1]?.source, 'search-excerpt');
   }
+  assert.equal(calls.length, 1);
 
   const filler = '普通介绍内容。'.repeat(Math.ceil((SEARCH_BUDGET.excerptChars + 1500) / 7));
   const html = `<main><h1>Docs</h1><p>${filler}</p><h2>Go SDK</h2><p>使用 Go 语言接入 SDK。</p></main>`;
@@ -556,105 +528,6 @@ test('TavilySearch preserves ranked search excerpts ahead of lower-ranked 200 pa
   }
 });
 
-test('TavilySearch falls back to search-excerpt for short HTML shells disjoint from candidate content while keeping short matching pages', async () => {
-  for (const [shellTitle, shellBody, excerptContent] of [
-    ['Loading', 'Please wait...', 'TypeScript 5.8 adds checked return types for conditional branches.'],
-    [
-      'Update Your Browser',
-      "You're using a browser that isn't supported. Please update your browser to continue.",
-      'Anthropic engineering guide on building always-on agents with scheduled patrols.',
-    ],
-  ] as const) {
-    const { fetcher } = harness([
-      {
-        headers: { 'content-type': 'application/json' },
-        chunks: [JSON.stringify({
-          results: [{ url: 'https://docs.example/article', title: 'Article Title', content: excerptContent }],
-        })],
-      },
-      {
-        headers: { 'content-type': 'text/html' },
-        chunks: [`<html><head><title>${shellTitle}</title></head><body><p>${shellBody}</p></body></html>`],
-      },
-    ]);
-    const res = await new TavilySearch({ apiKey: 'synthetic' }, fetcher).supplement('article details');
-    assert.equal(res.status, 'evidence');
-    if (res.status === 'evidence') {
-      assert.equal(res.pages.length, 1);
-      assert.equal(res.pages[0]?.source, 'search-excerpt');
-      assert.equal(res.pages[0]?.text, excerptContent);
-      assert.ok(!res.pages[0]!.text.includes(shellBody));
-      assert.deepEqual(res.pageFailures, [{ candidate: 1, code: 'no-readable-text' }]);
-    }
-  }
-
-  const poisoned = harness([
-    {
-      headers: { 'content-type': 'application/json' },
-      chunks: [JSON.stringify({
-        results: [
-          { url: 'https://social.example/post', title: 'Update Your Browser', content: '潮汐框架 2.4 发布讨论帖' },
-          { url: 'https://docs.example/release', title: '潮汐框架 2.4 发布说明', content: '潮汐框架 2.4 默认心跳间隔为 25 秒。' },
-        ],
-      })],
-    },
-    {
-      headers: { 'content-type': 'text/html' },
-      chunks: ['<html><head><title>Update Your Browser</title></head><body><p>You are using a browser that is not supported. Please update your browser.</p></body></html>'],
-    },
-    {
-      headers: { 'content-type': 'text/html' },
-      chunks: ['<html><head><title>加载中</title></head><body><p>Please wait...</p></body></html>'],
-    },
-  ]);
-  const poisonedRes = await new TavilySearch({ apiKey: 'synthetic' }, poisoned.fetcher).supplement('潮汐框架 2.4 默认心跳间隔');
-  assert.equal(poisonedRes.status, 'evidence');
-  if (poisonedRes.status === 'evidence') {
-    assert.deepEqual(poisonedRes.pages.map((p) => p.url), ['https://docs.example/release']);
-    assert.equal(poisonedRes.pages[0]?.source, 'search-excerpt');
-    assert.ok(!poisonedRes.pages.some((p) => p.title.includes('Update Your Browser')));
-    assert.deepEqual(poisonedRes.pageFailures, [
-      { candidate: 1, code: 'no-readable-text' },
-      { candidate: 2, code: 'no-readable-text' },
-    ]);
-  }
-
-  for (const [pageTitle, pageBody, excerptContent, query] of [
-    [
-      'Go SDK',
-      'Use the Go SDK client.connect() method to open a session.',
-      'Go SDK client.connect() opens a session with default retries.',
-      'Go SDK',
-    ],
-    [
-      '白鹭配置指南',
-      '白鹭专业版支持自定义并发上限。',
-      '白鹭专业版支持12个并发任务。',
-      '白鹭专业版',
-    ],
-  ] as const) {
-    const { fetcher } = harness([
-      {
-        headers: { 'content-type': 'application/json' },
-        chunks: [JSON.stringify({
-          results: [{ url: 'https://docs.example/matching', title: pageTitle, content: excerptContent }],
-        })],
-      },
-      {
-        headers: { 'content-type': 'text/html' },
-        chunks: [`<html><head><title>${pageTitle}</title></head><body><p>${pageBody}</p></body></html>`],
-      },
-    ]);
-    const res = await new TavilySearch({ apiKey: 'synthetic' }, fetcher).supplement(query);
-    assert.equal(res.status, 'evidence');
-    if (res.status === 'evidence') {
-      assert.equal(res.pages.length, 1);
-      assert.equal(res.pages[0]?.source, undefined);
-      assert.equal(res.pages[0]?.text, pageBody);
-      assert.equal(res.pageFailures, undefined);
-    }
-  }
-});
 
 test('PublicHttpFetcher decompresses gzip/deflate/br, enforces decompressed zip-bomb limit, and decodes GB18030/GBK', async () => {
   const html = '<!doctype html><html><head><title>压缩测试</title></head><body><main><p>压缩正文内容。</p></main></body></html>';
@@ -758,56 +631,7 @@ test('PublicHttpFetcher parses text/markdown TOC, preserves article headers/larg
   assert.deepEqual(attemptedIps, ['93.184.216.34', '2606:2800:220:1:248:1893:25c8:1946']);
 });
 
-test('TavilySearch extractFallback batches recoverable page failures, preserves SSRF denials, and UrlReader reuses redirect caches', async () => {
-  const { fetcher, calls } = harness([
-    // 1. /search
-    {
-      headers: { 'content-type': 'application/json' },
-      chunks: [JSON.stringify({
-        results: [
-          { url: 'https://rank1.example/a', title: 'First Doc', content: 'Snippet 1' },
-          { url: 'https://rank2.example/b', title: 'Second Doc', content: 'Snippet 2' },
-        ],
-      })],
-    },
-    // 2. Direct fetch candidate 1 -> redirect to /a-final
-    { status: 302, headers: { location: '/a-final' } },
-    // 3. Direct fetch candidate 2 -> 403 challenge
-    { status: 403, headers: { 'content-type': 'text/html', 'cf-mitigated': 'challenge' }, chunks: ['blocked'] },
-    // 4. Redirect destination /a-final -> full readable page (shares lexical tokens with candidate 1 snippet)
-    { chunks: ['<title>First Real Page</title><main><p>Full direct page text covering Snippet 1 details for rank1.</p></main>'] },
-    // 5. Batched /extract for recoverable candidate 2
-    {
-      headers: { 'content-type': 'application/json' },
-      chunks: [JSON.stringify({
-        results: [{ url: 'https://rank2.example/b', raw_content: '# Extracted Doc\n\nFull markdown recovered via extract.' }],
-      })],
-    },
-  ]);
-
-  const supplement = new PublicSupplement(new TavilySearch({ apiKey: 'synthetic', extractFallback: true }, fetcher));
-  const res = await supplement.retrieve('docs');
-  assert.equal(res.kind, 'evidence');
-  if (res.kind !== 'evidence') return;
-  assert.equal(res.pageFailures, undefined);
-  assert.equal(res.evidence.length, 2);
-  assert.match(res.evidence[0]!.id, /^web:/);
-  assert.match(res.evidence[1]!.id, /^web:/);
-  assert.match(res.evidence[1]!.text, /Extracted Doc[\s\S]*Full markdown recovered via extract/);
-  assert.equal(calls.filter((c) => c.path === '/extract').length, 1);
-
-  // Redirect cache reuse in PublicSupplement + UrlReader avoids re-fetch on requested URL
-  const callsBeforeCacheRead = calls.length;
-  const cachedByRequested = supplement.cachedPage('https://rank1.example/a');
-  const cachedByFinal = supplement.cachedPage('https://rank1.example/a-final');
-  assert.ok(cachedByRequested && cachedByFinal);
-  const reader = new UrlReader(fetcher, (u, sig) => supplement.extractPage(u, sig));
-  reader.seedPage(cachedByFinal!, 'https://rank1.example/a');
-  const readFromSeed = await reader.read('https://rank1.example/a');
-  assert.equal(readFromSeed.kind, 'evidence');
-  assert.equal(calls.length, callsBeforeCacheRead);
-
-  // UrlReader fallback recovers challenge / empty SPA, but SSRF denied NEVER calls extractFallback
+test('UrlReader extractFallback recovers challenge and empty SPA while keeping SSRF strictly denied', async () => {
   let fallbackCalls = 0;
   const fallbackFn = async (u: string) => {
     fallbackCalls++;
@@ -820,101 +644,20 @@ test('TavilySearch extractFallback batches recoverable page failures, preserves 
     harness([{ status: 403, headers: { 'content-type': 'text/html', 'cf-mitigated': 'challenge' }, chunks: ['challenge'] }], dnsWithPrivate).fetcher,
     fallbackFn,
   );
-  const ssrfDenied = await urlReader.read('https://private.example/secret');
-  assert.deepEqual(ssrfDenied, { kind: 'denied', code: 'denied' });
+  assert.deepEqual(await urlReader.read('https://private.example/secret'), { kind: 'denied', code: 'denied' });
   assert.equal(fallbackCalls, 0);
-
-  const recoveredChallenge = await urlReader.read('https://cf.example/doc');
-  assert.equal(recoveredChallenge.kind, 'evidence');
+  assert.equal((await urlReader.read('https://cf.example/doc')).kind, 'evidence');
   assert.equal(fallbackCalls, 1);
-
   const spaReader = new UrlReader(
     harness([{ headers: { 'content-type': 'text/html' }, chunks: ['<script>app()</script>'] }]).fetcher,
     fallbackFn,
   );
-  const recoveredSpa = await spaReader.read('https://spa.example/app');
-  assert.equal(recoveredSpa.kind, 'evidence');
+  assert.equal((await spaReader.read('https://spa.example/app')).kind, 'evidence');
   assert.equal(fallbackCalls, 2);
 });
 
-test('TavilySearch includeRawContent fast path skips local fetch when valid and falls back when missing, shell, secret, or unsafe URL', async () => {
-  const { fetcher, calls } = harness([
-    {
-      headers: { 'content-type': 'application/json' },
-      chunks: [JSON.stringify({
-        results: [
-          {
-            url: 'https://raw-ok.example/guide',
-            title: 'Raw Guide',
-            content: 'Rance series overview',
-            raw_content: '# Raw Guide\n\nRance series overview with detailed markdown manual.',
-          },
-          {
-            url: 'https://missing-raw.example/page',
-            title: 'Missing Raw',
-            content: 'Fallback excerpt details',
-            raw_content: null,
-          },
-          {
-            url: 'https://shell-raw.example/app',
-            title: 'Real Article',
-            content: 'PostgreSQL 17 parallel query notes',
-            raw_content: 'Loading...\n\nPlease enable JavaScript to continue.',
-          },
-          {
-            url: 'https://secret-raw.example/leak',
-            title: 'Leaked',
-            content: 'Public intro',
-            raw_content: '# Leak\n\nsk-1234567890abcdefghij123456',
-          },
-          {
-            url: 'https://localhost/internal',
-            title: 'Localhost',
-            content: 'Localhost intro',
-            raw_content: '# Local\n\nLocalhost secret text.',
-          },
-        ],
-      })],
-    },
-    // Only missing-raw and shell-raw should dial local PublicHttpFetcher (raw-ok skipped, secret-raw skipped... wait: secret-raw falls back to local fetch!)
-    { headers: { 'content-type': 'text/plain' }, chunks: ['Local fetched missing-raw body covering Fallback excerpt details.'] },
-    { status: 403, headers: { 'content-type': 'text/html', 'cf-mitigated': 'challenge' }, chunks: ['blocked'] },
-    { status: 404, headers: { 'content-type': 'text/plain' }, chunks: ['not found'] },
-  ]);
 
-  const supplement = new PublicSupplement(new TavilySearch({ apiKey: 'synthetic', includeRawContent: true }, fetcher));
-  const res = await supplement.retrieve('Rance series overview');
-  assert.equal(res.kind, 'evidence');
-  if (res.kind !== 'evidence') return;
-
-  // Verify include_raw_content: "markdown" was sent in /search request
-  assert.equal(JSON.parse(calls[0]!.body).include_raw_content, 'markdown');
-
-  // raw-ok must NOT have been fetched locally
-  const dialedHosts = calls.slice(1).map((c) => c.hostname);
-  assert.ok(!dialedHosts.includes('raw-ok.example'));
-  assert.ok(!dialedHosts.includes('localhost'));
-  assert.ok(dialedHosts.includes('missing-raw.example'));
-  assert.ok(dialedHosts.includes('shell-raw.example'));
-
-  assert.equal(res.evidence[0]?.url, 'https://raw-ok.example/guide');
-  assert.match(res.evidence[0]!.id, /^web:/);
-  assert.match(res.evidence[0]!.text, /detailed markdown manual/);
-  assert.ok(!res.evidence.some((e) => (e.url ?? '').includes('localhost')));
-  assert.ok(!res.evidence.some((e) => e.text.includes('sk-1234567890')));
-
-  // PublicSupplement caches raw_content page so UrlReader reuses it without dialing
-  const cached = supplement.cachedPage('https://raw-ok.example/guide');
-  assert.ok(cached);
-  const callsBeforeRead = calls.length;
-  const reader = new UrlReader(fetcher);
-  reader.seedPage(cached!, 'https://raw-ok.example/guide');
-  const readRes = await reader.read('https://raw-ok.example/guide');
-  assert.equal(readRes.kind, 'evidence');
-  assert.equal(calls.length, callsBeforeRead);
-});
-
-test('DNS pollution (2001::1) marks cloudExtractable while genuine SSRF stays strictly blocked', async () => {
+test('DNS pollution (2001::1) marks cloudExtractable in UrlReader while genuine SSRF stays strictly blocked', async () => {
   const pollutedDns: DnsResolver = async (host) => (
     host === 'zh.wikipedia.org'
       ? [{ address: '31.13.94.36', family: 4 }, { address: '2001::1', family: 6 }]
@@ -922,16 +665,12 @@ test('DNS pollution (2001::1) marks cloudExtractable while genuine SSRF stays st
         ? [{ address: '127.0.0.1', family: 4 }]
         : publicDns(host)
   );
-
-  // PublicHttpFetcher never dials 2001::1 locally, but sets cloudExtractable: true
   const pollutedFetch = harness([{ chunks: ['unused'] }], pollutedDns);
   await assert.rejects(
     pollutedFetch.fetcher.fetch('https://zh.wikipedia.org/wiki/Rance'),
     (error) => error instanceof PublicWebError && error.code === 'denied' && error.cloudExtractable === true,
   );
   assert.equal(pollutedFetch.calls.length, 0);
-
-  // Genuine SSRF (127.0.0.1, 10.0.0.2, 2001:2::1) must NEVER set cloudExtractable
   for (const addrs of [
     [{ address: '93.184.216.34', family: 4 }, { address: '10.0.0.2', family: 4 }],
     [{ address: '2001:2::1', family: 6 }],
@@ -944,59 +683,6 @@ test('DNS pollution (2001::1) marks cloudExtractable while genuine SSRF stays st
     );
     assert.equal(ssrf.calls.length, 0);
   }
-
-  // TavilySearch.supplement recovers polluted domain via /extract, and rejects genuine SSRF cleanly
-  const searchAndExtract = harness([
-    {
-      headers: { 'content-type': 'application/json' },
-      chunks: [JSON.stringify({
-        results: [
-          { url: 'https://zh.wikipedia.org/wiki/Rance', title: 'Wiki Rance', content: 'Rance snippet' },
-          { url: 'https://private.example/secret', title: 'Private', content: 'Private snippet' },
-        ],
-      })],
-    },
-    {
-      headers: { 'content-type': 'application/json' },
-      chunks: [JSON.stringify({
-        results: [{ url: 'https://zh.wikipedia.org/wiki/Rance', raw_content: '# Wiki Rance\n\nFull article extracted by Tavily cloud.' }],
-      })],
-    },
-  ], pollutedDns);
-
-  const supRes = await new PublicSupplement(new TavilySearch({ apiKey: 'synthetic', extractFallback: true }, searchAndExtract.fetcher)).retrieve('Rance');
-  assert.equal(supRes.kind, 'evidence');
-  if (supRes.kind === 'evidence') {
-    assert.equal(supRes.evidence.length, 1);
-    assert.equal(supRes.evidence[0]?.url, 'https://zh.wikipedia.org/wiki/Rance');
-    assert.match(supRes.evidence[0]!.id, /^web:/);
-    assert.match(supRes.evidence[0]!.text, /Full article extracted by Tavily cloud/);
-    assert.deepEqual(supRes.pageFailures, [{ candidate: 2, code: 'denied' }]);
-    const extractBodies = searchAndExtract.calls.filter((c) => c.path === '/extract').map((c) => JSON.parse(c.body).urls);
-    assert.deepEqual(extractBodies, [['https://zh.wikipedia.org/wiki/Rance']]);
-  }
-
-  // If /extract is disabled on polluted DNS domain, search-excerpt is still preserved (unlike genuine SSRF)
-  const noExtract = harness([
-    {
-      headers: { 'content-type': 'application/json' },
-      chunks: [JSON.stringify({
-        results: [
-          { url: 'https://zh.wikipedia.org/wiki/Rance', title: 'Wiki Rance', content: 'Rance snippet preserved' },
-          { url: 'https://private.example/secret', title: 'Private', content: 'Private snippet blocked' },
-        ],
-      })],
-    },
-  ], pollutedDns);
-  const noExtractRes = await new TavilySearch({ apiKey: 'synthetic', extractFallback: false }, noExtract.fetcher).supplement('Rance');
-  assert.equal(noExtractRes.status, 'evidence');
-  if (noExtractRes.status === 'evidence') {
-    assert.equal(noExtractRes.pages.length, 1);
-    assert.equal(noExtractRes.pages[0]?.source, 'search-excerpt');
-    assert.equal(noExtractRes.pages[0]?.url, 'https://zh.wikipedia.org/wiki/Rance');
-  }
-
-  // UrlReader recovers DNS-polluted public host via extractFallback, but keeps private host strictly denied (0 fallback calls)
   let urlFallbackCalls = 0;
   const pollutedReader = new UrlReader(pollutedFetch.fetcher, async (target) => {
     urlFallbackCalls++;
@@ -1009,74 +695,6 @@ test('DNS pollution (2001::1) marks cloudExtractable while genuine SSRF stays st
   assert.equal(urlFallbackCalls, 1);
 });
 
-test('TavilySearch per-URL concurrent extractFallback isolates slow failures from fast recoveries', async () => {
-  let slowUrl = '';
-  const dial: HttpDial = (opts, callback) => {
-    const call = { body: '' };
-    let destroyed = false;
-    return {
-      once: () => undefined,
-      end: (body) => {
-        call.body = body ? new TextDecoder().decode(body) : '';
-        if (opts.hostname === 'api.tavily.com' && opts.path === '/search') {
-          const payload = JSON.stringify({
-            results: [
-              { url: 'https://hang.example/a', title: 'Hang Site', content: 'Hang snippet' },
-              { url: 'https://fast-cf.example/b', title: 'Fast CF Site', content: 'Fast snippet' },
-            ],
-          });
-          queueMicrotask(() => callback({
-            statusCode: 200,
-            headers: { 'content-type': 'application/json' },
-            body: (async function* () { yield encoder.encode(payload); })(),
-            destroy: () => { destroyed = true; },
-          }));
-          return;
-        }
-        if (opts.hostname === 'hang.example' || opts.hostname === 'fast-cf.example') {
-          queueMicrotask(() => callback({
-            statusCode: 403,
-            headers: { 'content-type': 'text/html', 'cf-mitigated': 'challenge' },
-            body: (async function* () { yield encoder.encode('blocked'); })(),
-            destroy: () => { destroyed = true; },
-          }));
-          return;
-        }
-        if (opts.hostname === 'api.tavily.com' && opts.path === '/extract') {
-          const requestedUrls = (JSON.parse(call.body) as { urls: string[] }).urls;
-          if (requestedUrls.some((u) => u.includes('hang.example'))) {
-            slowUrl = requestedUrls[0]!;
-            // Hang without responding so this per-URL extract request hits the extract deadline
-            return;
-          }
-          const payload = JSON.stringify({
-            results: [{ url: 'https://fast-cf.example/b', raw_content: '# Fast CF\n\nRecovered independently of hanging URL.' }],
-          });
-          queueMicrotask(() => callback({
-            statusCode: 200,
-            headers: { 'content-type': 'application/json' },
-            body: (async function* () { if (!destroyed) yield encoder.encode(payload); })(),
-            destroy: () => { destroyed = true; },
-          }));
-        }
-      },
-      destroy: () => { destroyed = true; },
-    };
-  };
-
-  const fetcher = PublicHttpFetcher.forTesting(publicDns, dial, { timeoutMs: 120 });
-  const res = await new PublicSupplement(new TavilySearch({ apiKey: 'synthetic', timeoutMs: 2500, extractFallback: true }, fetcher)).retrieve('CF recovery');
-  assert.equal(slowUrl, 'https://hang.example/a');
-  assert.equal(res.kind, 'evidence');
-  if (res.kind !== 'evidence') return;
-  assert.equal(res.evidence.length, 2);
-  const fastEv = res.evidence.find((e) => e.url === 'https://fast-cf.example/b');
-  const hangEv = res.evidence.find((e) => e.url === 'https://hang.example/a');
-  assert.ok(fastEv && /^web:/u.test(fastEv.id));
-  assert.match(fastEv.text, /Recovered independently of hanging URL/);
-  assert.ok(hangEv && /^web-excerpt:/u.test(hangEv.id));
-  assert.deepEqual(res.pageFailures, [{ candidate: 1, code: 'challenge', httpStatus: 403 }]);
-});
 
 function routedHarness(
   handler: (opts: { hostname: string; path: string; method: string; headers: Readonly<Record<string, string>>; body: string }) => Reply | undefined,
@@ -1202,7 +820,7 @@ test('CompositeWebSearch supports priority order, key rotation, soft empty fallb
   const composite = new CompositeWebSearch({
     providers: [
       new TinyFishSearchProvider({ apiKeys: ['tf-k1', 'tf-k2'], extractFallback: true }, h.fetcher),
-      new TavilySearch({ apiKey: 'tv-k1', includeRawContent: true, extractFallback: true }, h.fetcher),
+      new TavilySearch({ apiKey: 'tv-k1', includeRawContent: false, extractFallback: true }, h.fetcher),
     ],
     extractFallback: true,
     now: () => now,
@@ -1212,7 +830,8 @@ test('CompositeWebSearch supports priority order, key rotation, soft empty fallb
   assert.equal(tavilyCalls, 0);
   assert.equal(tinyfishCalls, 2);
   if (res1.kind === 'evidence') {
-    assert.match(res1.evidence[0]?.text ?? '', /Recovered via TinyFetch/);
+    assert.match(res1.evidence[0]?.id ?? '', /^web-excerpt:/);
+    assert.match(res1.evidence[0]?.text ?? '', /Snippet A/);
     assert.equal(res1.searchMeta?.provider, 'tinyfish');
     assert.equal(res1.searchMeta?.attempts.length, 2);
     assert.equal(res1.searchMeta?.attempts[0]?.status, 'failed');

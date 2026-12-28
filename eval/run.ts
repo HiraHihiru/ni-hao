@@ -1380,7 +1380,20 @@ export async function runSuite(input: unknown, options: RunOptions) {
       for (const [index, turn] of item.turns.entries()) {
         if (hasProgressError) break;
         if (turn.delayMinutes && currentNow !== undefined) currentNow += Math.round(turn.delayMinutes * 60_000);
-        turnUrlReader = new UrlReader(httpEnv.fetcher);
+        const cascadeFixture = item.fixture?.supplement?.kind === 'cascade-http' ? item.fixture.supplement : undefined;
+        const cascadeExtractFallback = cascadeFixture && cascadeFixture.tinyfish?.extract
+          ? new CompositeWebSearch({
+            providers: cascadeFixture.providers.map(providerId => providerId === 'tinyfish'
+              ? new TinyFishSearchProvider({ apiKey: 'eval-fixture', maxResults: 4, extractFallback: true }, httpEnv.fetcher)
+              : new TavilySearch({ apiKey: 'eval-fixture', maxResults: 4 }, httpEnv.fetcher)),
+            maxResults: 4,
+            extractFallback: true,
+          }, httpEnv.fetcher)
+          : undefined;
+        turnUrlReader = new UrlReader(
+          httpEnv.fetcher,
+          cascadeExtractFallback ? (u, sig) => cascadeExtractFallback.extractPage(u, sig) : undefined,
+        );
         turnConfirmedDelivery = undefined;
         const turnBefore = { calls: calls.length, sends: sends.length, tools: tools.length, toolEvents: turnToolEvents.length };
         const messageId = index + 1;

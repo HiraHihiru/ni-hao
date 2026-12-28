@@ -563,6 +563,7 @@ test('cascade-http fixture executes TinyFish->Tavily fallback and TinyFish cloud
               kind: 'all-of',
               checks: [
                 { kind: 'tool-called', tool: 'supplement', minCalls: 1, outcome: 'evidence' },
+                { kind: 'tool-called', tool: 'url-read', minCalls: 1, outcome: 'evidence' },
                 { kind: 'cited-chunk-contains', substrings: ['TF-EXTRACT-403'] },
               ],
             },
@@ -577,6 +578,7 @@ test('cascade-http fixture executes TinyFish->Tavily fallback and TinyFish cloud
         async answer() { return { kind: 'unknown' }; },
         async act(_q, evidence, step) {
           if (step === 1) return { kind: 'search', query: 'protected doc' };
+          if (step === 2) return { kind: 'read-url', url: 'https://example.org/protected-doc' };
           return { kind: 'answered', text: 'TF-EXTRACT-403', evidenceIds: evidence.map(e => e.id) };
         },
       }),

@@ -79,7 +79,7 @@ export async function runReadUrl(
   }
   const allowed = state.urls.includes(url)
     || state.contextualUrls.has(url)
-    || state.evidence.some(item => item.kind === 'web' && item.locator !== SEARCH_EXCERPT_LOCATOR && item.url?.split('#', 1)[0] === url)
+    || state.evidence.some(item => item.kind === 'web' && item.url?.split('#', 1)[0] === url)
     || hasAllowedSessionWebUrl(state.conversation.recentEvidence, url);
   const effectiveFocus = focus ?? action.focus;
   const effectiveFind = action.find;
@@ -93,7 +93,7 @@ export async function runReadUrl(
   }
   if (state.toolPolicy.publicWeb === 'forbidden' || !allowed || state.urlReads.has(key)) {
     const lastToolResult = 'denied' as const;
-    const feedback: AgentFeedback = { code: 'tool-result', message: '网页读取被拒绝：只允许本轮用户给出的链接、本轮已成功读取的公开检索链接或会话 recentSources 中未污染的公开链接，且不得重复同一段。' };
+    const feedback: AgentFeedback = { code: 'tool-result', message: '网页读取被拒绝：只允许本轮用户给出的链接、本轮公开检索返回的链接或会话 recentSources 中未污染的公开链接，且不得重复同一段。' };
     state.lastToolResult = lastToolResult;
     state.feedback = feedback;
     return { feedback, lastToolResult };

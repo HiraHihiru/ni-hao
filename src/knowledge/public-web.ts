@@ -37,8 +37,8 @@ export {
   type SearchProviderAttemptStatus,
 } from "./search-provider.ts";
 export {
+  buildDiscoveryPages,
   CompositeWebSearch,
-  runWebSupplementPages,
   type SupplementResultWithMeta,
 } from "./web-search-pipeline.ts";
 export { createConfiguredWebSearch } from "./web-search-config.ts";

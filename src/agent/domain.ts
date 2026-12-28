@@ -152,6 +152,7 @@ export interface AgentContext {
   step?: number;
   maxSteps?: number;
   remainingLocalSearches?: number;
+  remainingPublicSearches?: number;
   remainingHistorySearches?: number;
   remainingHistoryReads?: number;
   now?: number;

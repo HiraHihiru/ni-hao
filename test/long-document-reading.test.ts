@@ -168,10 +168,10 @@ test('Assistant seeds public_search full pages into UrlReader and supports find 
 
   assert.equal(result.kind, 'replied');
   assert.ok(sent[0]?.includes('4200 req/min'));
-  // Fetched only once during public_search; read_url hit the seeded cache!
+  // Discovery fetches 0 pages; read_url performs the single ingestion fetch with find!
   assert.equal(pageFetchCount, 1);
 
-  const searchFeedback = JSON.parse(feedbacks[0]!) as { pages?: Array<{ totalChars: number; sections: unknown[] }> };
-  assert.ok((searchFeedback.pages?.[0]?.totalChars ?? 0) > 60_000);
-  assert.ok((searchFeedback.pages?.[0]?.sections.length ?? 0) > 0);
+  const searchFeedback = JSON.parse(feedbacks[0]!) as { candidates?: Array<{ url: string; title: string }>; remainingPublicSearches?: number };
+  assert.equal(searchFeedback.candidates?.[0]?.url, 'https://example.org/long-article');
+  assert.equal(searchFeedback.remainingPublicSearches, 2);
 });

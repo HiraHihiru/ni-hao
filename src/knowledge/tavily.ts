@@ -10,7 +10,7 @@ import {
   type PageReadFailure,
   type SearchCandidate,
 } from "./tavily-helpers.ts";
-import { runWebSupplementPages, type SupplementResult } from "./web-search-pipeline.ts";
+import { buildDiscoveryPages, type SupplementResult } from "./web-search-pipeline.ts";
 
 export type { PageReadFailure, SupplementResult };
 
@@ -194,14 +194,6 @@ export class TavilySearch implements PublicSearchProvider {
       const { code, httpStatus } = asNetworkError(error);
       return { status: "temporary-failure", phase: "search", reason: code, ...(httpStatus === undefined ? {} : { httpStatus }) };
     }
-    return runWebSupplementPages({
-      candidates,
-      fetcher: this.#fetcher,
-      timeoutMs: this.#timeoutMs,
-      deadline,
-      seenCandidates,
-      ...(signal ? { signal } : {}),
-      ...(this.#extractFallback && this.isConfigured() ? { extractUrls: (urls, d, s) => this.extractUrls(urls, d, s) } : {}),
-    });
+    return buildDiscoveryPages(candidates, seenCandidates, signal);
   }
 }

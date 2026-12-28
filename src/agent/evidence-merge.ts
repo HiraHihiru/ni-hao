@@ -21,6 +21,7 @@ export function mergeEvidence(
   current: readonly Evidence[],
   added: readonly Evidence[],
   budget: { count: number; chars: number } = { count: SEARCH_BUDGET.evidenceCount, chars: SEARCH_BUDGET.evidenceChars },
+  onReplace?: (oldId: string, newId: string) => void,
 ): Evidence[] {
   const addedFullByUrl = new Map<string, Evidence[]>();
   for (const item of added) {
@@ -36,6 +37,7 @@ export function mergeEvidence(
 
   const list: Evidence[] = [];
   const seenIds = new Set<string>();
+  const replaced: Array<[string, string]> = [];
   let usedChars = 0;
 
   for (const item of current) {
@@ -43,13 +45,13 @@ export function mergeEvidence(
     if (isSearchExcerpt(item)) {
       const normalized = normalizeAllowedWebUrl(item.url);
       const candidates = normalized ? addedFullByUrl.get(normalized) : undefined;
-      if (
-        candidates?.some(
-          full =>
-            full.text.length >= item.text.length
-            && !isShortDisjointFromExcerpt({ title: full.title, text: full.text }, { text: item.text }),
-        )
-      ) {
+      const replacement = candidates?.find(
+        full =>
+          full.text.length >= item.text.length
+          && !isShortDisjointFromExcerpt({ title: full.title, text: full.text }, { text: item.text }),
+      );
+      if (replacement) {
+        replaced.push([item.id, replacement.id]);
         continue;
       }
     }
@@ -87,6 +89,12 @@ export function mergeEvidence(
         seenIds.add(item.id);
         usedChars += text.length;
       }
+    }
+  }
+
+  if (onReplace) {
+    for (const [oldId, newId] of replaced) {
+      if (seenIds.has(newId)) onReplace(oldId, newId);
     }
   }
 

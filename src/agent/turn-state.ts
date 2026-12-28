@@ -81,7 +81,7 @@ export interface TurnState {
   failure?: FailureDetail; failureNotice?: string; failureReason: 'model-error' | 'retrieval-error' | 'supplement-error';
   publicSearchFailed: boolean; publicPageIncomplete: boolean; publicSearchDenied: boolean; supplementUnavailable: boolean;
   consecutivePublicQueryDenials: number; consecutiveEmptyLocalSearches: number; publicSearchProviderFailures: number; urlReadFailure?: string; historySearchFailed: boolean;
-  evidence: Evidence[]; recalled: RecallHit[]; recalledTopics: SessionSummary[]; trustedSelfFacts: string[];
+  evidence: Evidence[]; evidenceAliases: Map<string, string>; recalled: RecallHit[]; recalledTopics: SessionSummary[]; trustedSelfFacts: string[];
   selfInfoFetched: boolean; capabilityHelpRepairSent: boolean; sourceListFetched: boolean;
   recentGroupContextFetched: boolean; recentGroupContextCalls: number; recentGroupHasMore: boolean; recentGroupNextCursor?: string;
   groupChatSearchFetched: boolean; groupChatSearchCalls: number; groupChatQueries: Set<string>; seenGroupMessageRowIds: Set<number>;
@@ -209,6 +209,7 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     publicSearchProviderFailures: 0,
     historySearchFailed: false,
     evidence: [],
+    evidenceAliases: new Map<string, string>(),
     recalled: [],
     recalledTopics: [],
     trustedSelfFacts: [],
@@ -324,7 +325,7 @@ export function addEvidence(state: TurnState, added: readonly Evidence[]): Evide
   return mergeEvidence(state.evidence, added, {
     count: SEARCH_BUDGET.evidenceCount - state.recalled.length,
     chars: SEARCH_BUDGET.evidenceChars - state.recalled.reduce((size, hit) => size + hit.question.length + hit.reply.length, 0),
-  });
+  }, (oldId, newId) => { state.evidenceAliases.set(oldId, newId); });
 }
 
 export function loadedPrivateContext(state: TurnState): boolean {

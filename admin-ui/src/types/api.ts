@@ -133,6 +133,9 @@ export interface StageFailureView {
   errorType?: string;
   errorCode?: string;
   errorParam?: string;
+  tool?: string;
+  reason?: string;
+  field?: string;
 }
 
 export interface PageReadFailureView {

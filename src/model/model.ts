@@ -304,7 +304,10 @@ export class OpenAIModel implements AgentAnswerModel {
       if (APICallError.isInstance(error) && Number.isInteger(error.statusCode) && error.statusCode! >= 400 && error.statusCode! <= 599) throw new ModelFailureError({ kind: 'request', code: 'http', httpStatus: error.statusCode! });
       const format = classifyFormatFailure(error);
       if (format) {
-        if (format.code === 'invalid-action') state.invalidFeedback = 'Call exactly one declared tool per step; do not reply with plain text.';
+        if (format.code === 'invalid-action') {
+          state.invalidFeedback = 'Call exactly one declared tool per step; do not reply with plain text.';
+          throw new ModelFailureError({ ...format, reason: 'plain-text' });
+        }
         throw new ModelFailureError(format);
       }
       const transport = classifyNetworkOrTimeoutFailure(error);

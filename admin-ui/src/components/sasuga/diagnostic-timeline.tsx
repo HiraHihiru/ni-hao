@@ -64,6 +64,18 @@ const FAILURE_PHASE_LABELS: Record<string, string> = {
   page: "网页读取",
 };
 
+const FORMAT_REASON_LABELS: Record<string, string> = {
+  "plain-text": "未调用工具（纯文本回复）",
+  "unknown-tool": "未知工具名",
+  "malformed-json": "参数 JSON 格式错误",
+  "schema-invalid": "参数校验不通过",
+  "batch-mixed": "终结/写工具不可并行",
+  "batch-invalid": "并行批次含无效参数",
+  "invalid-evidence-id": "引用了无效证据 ID",
+  "invalid-history-id": "引用了无效历史 ID",
+  "invalid-time-bound": "时间边界格式无效",
+};
+
 const SEND_REASON_LABELS: Record<string, string> = {
   acknowledged: "已回执",
   unavailable: "通道不可用",
@@ -586,6 +598,15 @@ export function StageTimeline({ stages, title = "处理阶段时间线" }: Stage
                     ) : null}
                     {failure.errorCode ? (
                       <span className="font-mono opacity-90">({failure.errorCode})</span>
+                    ) : null}
+                    {failure.tool ? (
+                      <span className="font-mono opacity-90">{failure.tool}</span>
+                    ) : null}
+                    {failure.reason ? (
+                      <span>{FORMAT_REASON_LABELS[failure.reason] ?? failure.reason}</span>
+                    ) : null}
+                    {failure.field ? (
+                      <span className="font-mono opacity-90">({failure.field})</span>
                     ) : null}
                   </div>
                 ) : null}

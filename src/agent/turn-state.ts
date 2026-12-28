@@ -42,7 +42,7 @@ export interface TurnState {
   readonly store: KnowledgeStore;
   readonly supplement?: Supplement;
   readonly media?: MediaPort;
-  readonly urlReader: Pick<UrlReader, 'read'> & { seedPage?: UrlReader['seedPage'] };
+  readonly urlReader: Pick<UrlReader, 'read'> & { seedPage?: UrlReader['seedPage']; seedExcerpt?: UrlReader['seedExcerpt'] };
   readonly timeZone?: string; readonly optionsPublicWeb?: 'allowed' | 'forbidden'; readonly webDirectivePublicWeb?: 'allowed' | 'forbidden';
   readonly question: Question; readonly effectiveText: string; readonly localQuestion: string; readonly publicOrigin: string;
   readonly scope: MemoryScope | undefined;
@@ -100,7 +100,7 @@ export interface CreateTurnStateInput {
   store: KnowledgeStore;
   supplement?: Supplement;
   media?: MediaPort;
-  urlReader?: Pick<UrlReader, 'read'> & { seedPage?: UrlReader['seedPage'] };
+  urlReader?: Pick<UrlReader, 'read'> & { seedPage?: UrlReader['seedPage']; seedExcerpt?: UrlReader['seedExcerpt'] };
   timeZone?: string;
   optionsPublicWeb?: 'allowed' | 'forbidden';
   webDirectivePublicWeb?: 'allowed' | 'forbidden';

@@ -268,3 +268,192 @@ test('after 3 searches fill 12 excerpt slots with 15 candidates, truncated candi
     assert.ok(sent[0]?.includes('已精读候选页正文并确认结果'));
   } finally { store.close(); }
 });
+
+test('UrlReader rejects short disjoint HTML shells against seeded excerpts and falls back cleanly', async () => {
+  const htmlByUrl = new Map<string, string>([
+    ['https://example.org/social/chaoxi-post', "<html><head><title>Update Your Browser</title></head><body><main>You're using a browser that isn't supported. Please update your browser to continue.</main></body></html>"],
+    ['https://example.com/juejin/chaoxi-2-4', '<html><head><title>加载中</title></head><body><main>Please wait...</main></body></html>'],
+  ]);
+  const dial: HttpDial = (opts, callback) => {
+    let destroyed = false;
+    const key = `https://${opts.hostname}${opts.path}`;
+    const html = htmlByUrl.get(key) ?? '';
+    return {
+      once: () => undefined,
+      end: () => {
+        queueMicrotask(() => callback({
+          statusCode: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+          body: (async function* () { if (!destroyed) yield encoder.encode(html); })(),
+          destroy: () => { destroyed = true; },
+        }));
+      },
+      destroy: () => { destroyed = true; },
+    };
+  };
+  const fetcher = PublicHttpFetcher.forTesting(publicDns, dial);
+
+  // Without extractFallback: both shells return empty/no-readable-text
+  const bareReader = new UrlReader(fetcher);
+  bareReader.seedExcerpt('https://example.org/social/chaoxi-post', { title: 'Update Your Browser', text: '潮汐框架 2.4 发布讨论帖' });
+  bareReader.seedExcerpt('https://example.com/juejin/chaoxi-2-4', { title: '潮汐框架 2.4 发布说明', text: '潮汐框架 2.4 支持流式连接复用，默认心跳间隔为 25 秒。' });
+  assert.deepEqual(await bareReader.read('https://example.org/social/chaoxi-post'), { kind: 'empty', code: 'no-readable-text' });
+  assert.deepEqual(await bareReader.read('https://example.com/juejin/chaoxi-2-4'), { kind: 'empty', code: 'no-readable-text' });
+
+  // With extractFallback returning another shell: still rejected
+  const shellFallbackCalls: string[] = [];
+  const shellFallbackReader = new UrlReader(fetcher, async (url) => {
+    shellFallbackCalls.push(url);
+    return { url, title: '加载中', text: 'Still loading, please wait...' };
+  });
+  shellFallbackReader.seedExcerpt('https://example.com/juejin/chaoxi-2-4', { title: '潮汐框架 2.4 发布说明', text: '潮汐框架 2.4 支持流式连接复用，默认心跳间隔为 25 秒。' });
+  assert.deepEqual(await shellFallbackReader.read('https://example.com/juejin/chaoxi-2-4'), { kind: 'empty', code: 'no-readable-text' });
+  assert.deepEqual(shellFallbackCalls, ['https://example.com/juejin/chaoxi-2-4']);
+
+  // With extractFallback returning real content matching the excerpt: recovered
+  const recoveringReader = new UrlReader(fetcher, async (url) => ({
+    url,
+    title: '潮汐框架 2.4 发布说明',
+    text: '潮汐框架 2.4 支持流式连接复用，默认心跳间隔为 25 秒，可通过 heartbeatInterval 调整。',
+  }));
+  recoveringReader.seedExcerpt('https://example.com/juejin/chaoxi-2-4', { title: '潮汐框架 2.4 发布说明', text: '潮汐框架 2.4 支持流式连接复用，默认心跳间隔为 25 秒。' });
+  const recovered = await recoveringReader.read('https://example.com/juejin/chaoxi-2-4');
+  assert.equal(recovered.kind, 'evidence');
+  if (recovered.kind === 'evidence') assert.match(recovered.evidence.text, /25 秒/u);
+});
+
+test('Assistant preserves valid search excerpt when read_url hits unusable HTML shells or returns a thin disjoint page', async () => {
+  const store = new KnowledgeStore(':memory:');
+  const group = groupScope('101');
+  const htmlByUrl = new Map<string, string>([
+    ['https://example.org/social/chaoxi-post', "<html><head><title>Update Your Browser</title></head><body><main>You're using a browser that isn't supported. Please update your browser to continue.</main></body></html>"],
+    ['https://example.com/juejin/chaoxi-2-4', '<html><head><title>加载中</title></head><body><main>Please wait...</main></body></html>'],
+  ]);
+  const dial: HttpDial = (opts, callback) => {
+    let destroyed = false;
+    return {
+      once: () => undefined,
+      end: () => {
+        if (opts.hostname === 'api.tavily.com' && opts.path === '/search') {
+          const payload = JSON.stringify({
+            results: [
+              { url: 'https://example.org/social/chaoxi-post', title: 'Update Your Browser', content: '潮汐框架 2.4 发布讨论帖' },
+              { url: 'https://example.com/juejin/chaoxi-2-4', title: '潮汐框架 2.4 发布说明', content: '潮汐框架 2.4 支持流式连接复用，默认心跳间隔为 25 秒。' },
+            ],
+          });
+          queueMicrotask(() => callback({
+            statusCode: 200,
+            headers: { 'content-type': 'application/json' },
+            body: (async function* () { if (!destroyed) yield encoder.encode(payload); })(),
+            destroy: () => { destroyed = true; },
+          }));
+          return;
+        }
+        const html = htmlByUrl.get(`https://${opts.hostname}${opts.path}`) ?? '';
+        queueMicrotask(() => callback({
+          statusCode: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+          body: (async function* () { if (!destroyed) yield encoder.encode(html); })(),
+          destroy: () => { destroyed = true; },
+        }));
+      },
+      destroy: () => { destroyed = true; },
+    };
+  };
+  const fetcher = PublicHttpFetcher.forTesting(publicDns, dial);
+  const supplement = new PublicSupplement(new TavilySearch({ apiKey: 'synthetic' }, fetcher));
+  const urlReader = new UrlReader(fetcher);
+  const sent: string[] = [];
+  const toolResultHistory: Array<readonly { result?: string; feedback: { message: string } }[]> = [];
+  let seenAtStep3: readonly Evidence[] = [];
+
+  const model: AnswerModel = {
+    async answer() { return { kind: 'unknown' }; },
+    async act(_q, evidence: readonly Evidence[], step: number, context: AgentContext): Promise<AgentAction> {
+      if (context.toolResults) toolResultHistory.push(context.toolResults);
+      if (step === 1) return { kind: 'search', query: '潮汐框架 2.4 心跳间隔' };
+      if (step === 2) {
+        return {
+          kind: 'tool-batch',
+          actions: [
+            { kind: 'read-url', url: 'https://example.org/social/chaoxi-post' },
+            { kind: 'read-url', url: 'https://example.com/juejin/chaoxi-2-4' },
+          ],
+        };
+      }
+      seenAtStep3 = evidence;
+      const excerpt = evidence.find(item => item.url === 'https://example.com/juejin/chaoxi-2-4');
+      assert.ok(excerpt);
+      assert.match(excerpt.text, /25 秒/u);
+      return { kind: 'answered', text: '根据搜索摘录，潮汐框架 2.4 的默认心跳间隔为 25秒。', evidenceIds: [excerpt.id] };
+    },
+  };
+
+  // Second check: custom urlReader returning a shorter disjoint page must not evict the richer excerpt
+  const thinSent: string[] = [];
+  let thinEvidenceAtStep3: readonly Evidence[] = [];
+  const thinModel: AnswerModel = {
+    async answer() { return { kind: 'unknown' }; },
+    async act(_q, evidence: readonly Evidence[], step: number): Promise<AgentAction> {
+      if (step === 1) return { kind: 'search', query: '潮汐框架 2.4 心跳间隔' };
+      if (step === 2) return { kind: 'read-url', url: 'https://example.com/juejin/chaoxi-2-4' };
+      thinEvidenceAtStep3 = evidence;
+      const excerpt = evidence.find(item => item.url === 'https://example.com/juejin/chaoxi-2-4' && item.text.includes('25 秒'));
+      assert.ok(excerpt);
+      return { kind: 'answered', text: '默认心跳间隔为 25秒。', evidenceIds: [excerpt.id] };
+    },
+  };
+  const thinUrlReader = {
+    async read(url: string) {
+      return {
+        kind: 'evidence' as const,
+        requestedUrl: url,
+        finalUrl: url,
+        offset: 0,
+        truncated: false,
+        textLength: 14,
+        evidence: {
+          id: 'url-thin-shell',
+          title: '加载中',
+          locator: '网页正文 [0:14]',
+          text: 'Please wait...',
+          kind: 'web' as const,
+          url,
+        },
+      };
+    },
+  };
+
+  const app = new Assistant({
+    store,
+    model,
+    groups: new Set([group]),
+    selfId: '42',
+    supplement,
+    urlReader,
+    transport: { async send(_q, reply) { sent.push(reply); return { kind: 'confirmed', messageId: 'm-5' }; } },
+  });
+  const thinApp = new Assistant({
+    store,
+    model: thinModel,
+    groups: new Set([group]),
+    selfId: '42',
+    supplement,
+    urlReader: thinUrlReader,
+    transport: { async send(_q, reply) { thinSent.push(reply); return { kind: 'confirmed', messageId: 'm-6' }; } },
+  });
+  try {
+    const res = await app.handle({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, group_id: 101, message_id: 5, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '查一下潮汐框架 2.4 心跳间隔' } }] });
+    assert.equal(res.kind, 'replied');
+    assert.equal(toolResultHistory[0]?.[0]?.result, 'empty');
+    assert.equal(toolResultHistory[0]?.[1]?.result, 'empty');
+    assert.match(toolResultHistory[0]?.[1]?.feedback.message ?? '', /搜索摘录仍保留在 evidence 中/u);
+    assert.equal(seenAtStep3.some(item => /Please wait|Update Your Browser/iu.test(item.text)), false);
+    assert.match(sent[0] ?? '', /25秒/u);
+
+    const thinRes = await thinApp.handle({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, group_id: 101, message_id: 6, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '查一下潮汐框架 2.4 心跳间隔' } }] });
+    assert.equal(thinRes.kind, 'replied');
+    assert.ok(thinEvidenceAtStep3.some(item => item.url === 'https://example.com/juejin/chaoxi-2-4' && item.text.includes('25 秒')));
+    assert.match(thinSent[0] ?? '', /25秒/u);
+  } finally { store.close(); }
+});

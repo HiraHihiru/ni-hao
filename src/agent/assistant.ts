@@ -34,7 +34,7 @@ interface AssistantOptions {
   supplement?: Supplement;
   turnTimeoutMs?: number;
   toolReserveMs?: number;
-  urlReader?: Pick<UrlReader, 'read'> & { seedPage?: UrlReader['seedPage'] };
+  urlReader?: Pick<UrlReader, 'read'> & { seedPage?: UrlReader['seedPage']; seedExcerpt?: UrlReader['seedExcerpt'] };
   now?: () => number;
   timeZone?: string;
   access?: AccessConfig;

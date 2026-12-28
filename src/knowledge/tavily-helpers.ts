@@ -43,6 +43,36 @@ export function isUnusableWebPage(_title: string, text: string, _url?: string): 
   return !trimmed || !/\p{L}/u.test(trimmed);
 }
 
+function lexicalTokens(value: string): Set<string> {
+  const normalized = value.normalize("NFKC").toLowerCase();
+  const tokens = new Set<string>();
+  for (const match of normalized.matchAll(/[a-z0-9]{2,}/gu)) {
+    tokens.add(match[0]);
+  }
+  for (const match of normalized.matchAll(/[\p{Script=Han}]+/gu)) {
+    const run = match[0];
+    if (run.length === 1) {
+      tokens.add(run);
+      continue;
+    }
+    for (let i = 0; i < run.length - 1; i++) {
+      tokens.add(run.slice(i, i + 2));
+    }
+  }
+  return tokens;
+}
+
+export function isShortDisjointFromExcerpt(
+  fetched: Pick<PageData, "title" | "text">,
+  excerpt: Readonly<{ text: string }>,
+): boolean {
+  if (fetched.text.length > 600) return false;
+  const excerptTokens = lexicalTokens(excerpt.text);
+  if (excerptTokens.size === 0) return false;
+  const fetchedTokens = lexicalTokens(`${fetched.title}\n${fetched.text}`);
+  return ![...excerptTokens].some(token => fetchedTokens.has(token));
+}
+
 export function searchExcerpt(candidate: SearchCandidate): SearchPage | undefined {
   const normalized = normalizePublicHttpsUrl(candidate.url);
   if (!normalized) return undefined;

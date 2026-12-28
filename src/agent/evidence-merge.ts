@@ -1,4 +1,5 @@
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
+import { isShortDisjointFromExcerpt } from '../knowledge/tavily-helpers.ts';
 import { SEARCH_EXCERPT_LOCATOR, type Evidence } from './domain.ts';
 
 export function normalizeAllowedWebUrl(raw: string | undefined): string | undefined {
@@ -21,11 +22,15 @@ export function mergeEvidence(
   added: readonly Evidence[],
   budget: { count: number; chars: number } = { count: SEARCH_BUDGET.evidenceCount, chars: SEARCH_BUDGET.evidenceChars },
 ): Evidence[] {
-  const supersededUrls = new Set<string>();
+  const addedFullByUrl = new Map<string, Evidence[]>();
   for (const item of added) {
     if (item.kind === 'web' && !isSearchExcerpt(item)) {
       const normalized = normalizeAllowedWebUrl(item.url);
-      if (normalized) supersededUrls.add(normalized);
+      if (normalized) {
+        const list = addedFullByUrl.get(normalized);
+        if (list) list.push(item);
+        else addedFullByUrl.set(normalized, [item]);
+      }
     }
   }
 
@@ -37,7 +42,16 @@ export function mergeEvidence(
     if (seenIds.has(item.id) || list.length >= budget.count) continue;
     if (isSearchExcerpt(item)) {
       const normalized = normalizeAllowedWebUrl(item.url);
-      if (normalized && supersededUrls.has(normalized)) continue;
+      const candidates = normalized ? addedFullByUrl.get(normalized) : undefined;
+      if (
+        candidates?.some(
+          full =>
+            full.text.length >= item.text.length
+            && !isShortDisjointFromExcerpt({ title: full.title, text: full.text }, { text: item.text }),
+        )
+      ) {
+        continue;
+      }
     }
     const room = budget.chars - usedChars;
     if (room <= 0) break;

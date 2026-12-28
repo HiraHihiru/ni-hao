@@ -48,7 +48,11 @@ export function prepareTurnGroupFiles(
 export function seedSupplementPages(state: TurnState, evidence: readonly Evidence[]) {
   const pages: Array<{ url: string; totalChars: number; excerptChars: number; sections: ReturnType<typeof compactToc> }> = [];
   for (const item of evidence) {
-    if (!item.url || item.locator === SEARCH_EXCERPT_LOCATOR) continue;
+    if (!item.url) continue;
+    if (item.locator === SEARCH_EXCERPT_LOCATOR) {
+      state.urlReader.seedExcerpt?.(item.url, { title: item.title, text: item.text });
+      continue;
+    }
     const cached = state.supplement?.cachedPage?.(item.url);
     if (!cached) continue;
     state.urlReader.seedPage?.(cached, item.url);
@@ -142,7 +146,13 @@ export async function runReadUrl(
     return { page: result, feedback, lastToolResult };
   }
   if (result.code !== 'offset-out-of-range') state.urlReadFailure = result.code;
-  const feedback: AgentFeedback = { code: 'tool-result', message: `网页读取结果：${result.kind}，原因：${result.code}。不能声称已经读到原文。` };
+  const hasExcerpt = state.evidence.some(item => item.kind === 'web' && item.locator === SEARCH_EXCERPT_LOCATOR && normalizeAllowedWebUrl(item.url) === url);
+  const feedback: AgentFeedback = {
+    code: 'tool-result',
+    message: hasExcerpt
+      ? `网页读取结果：${result.kind}，原因：${result.code}。未能读到该页有效正文，不得声称已读原文；但该来源的搜索摘录仍保留在 evidence 中，如摘录已足够回答请直接引用该摘录作答，否则请尝试其他候选链接或说明未知。`
+      : `网页读取结果：${result.kind}，原因：${result.code}。不能声称已经读到原文。`,
+  };
   state.feedback = feedback;
   return { feedback, lastToolResult };
 }

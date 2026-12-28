@@ -4,6 +4,7 @@ import { findDocumentMatches, pickFocusedPassage } from './document-reader.ts';
 import { NegativeUrlCache, type NegativeFailureCode, type NegativeUrlCacheOptions } from './http-transport.ts';
 import { PublicHttpFetcher, PublicWebError, type PageData } from './public-web.ts';
 import { SEARCH_BUDGET } from './search-budget.ts';
+import { isShortDisjointFromExcerpt, isUnusableWebPage } from './tavily-helpers.ts';
 
 const MAX_DOC_CHARS = SEARCH_BUDGET.documentMaxChars;
 const MAX_OFFSET = MAX_DOC_CHARS - 1;
@@ -92,6 +93,7 @@ export class UrlReader {
   readonly #extractFallback?: (url: string, signal?: AbortSignal) => Promise<PageData | undefined>;
   readonly #pages = new Map<string, Promise<PageResult>>();
   readonly #seededPages = new Map<string, StoredPage>();
+  readonly #referenceExcerpts = new Map<string, Readonly<{ title?: string; text: string }>>();
   readonly #negativeCache: NegativeUrlCache;
 
   constructor(
@@ -131,6 +133,16 @@ export class UrlReader {
     const key = normalizeSeedUrl(url);
     if (!key) return;
     this.#negativeCache.set(key, code, httpStatus === undefined ? undefined : { httpStatus });
+  }
+
+  seedExcerpt(url: string, excerpt: Readonly<{ title?: string; text: string }>): void {
+    const key = normalizeSeedUrl(url);
+    if (!key || !excerpt.text.trim()) return;
+    if (this.#referenceExcerpts.size >= 50 && !this.#referenceExcerpts.has(key)) {
+      const oldest = this.#referenceExcerpts.keys().next().value;
+      if (oldest !== undefined) this.#referenceExcerpts.delete(oldest);
+    }
+    this.#referenceExcerpts.set(key, excerpt);
   }
 
   async read(url: string, offset = 0, signal?: AbortSignal, focus?: string, find?: string): Promise<ReadUrlResult> {
@@ -198,14 +210,19 @@ export class UrlReader {
   async #fetch(url: string, signal?: AbortSignal): Promise<PageResult> {
     let directResult: PageResult;
     let cloudExtractable = false;
+    let directRejectedDisjoint = false;
+    const ref = this.#referenceExcerpts.get(url);
     try {
       const page = await this.#fetcher.fetchByDeadline(url, Date.now() + SEARCH_BUDGET.pageTimeoutMs, signal);
       if (!publicUrl.safeParse(page.url).success) {
         directResult = { kind: 'failed', code: 'invalid-response' };
-      } else if (page.text.trim().length > 0) {
-        return { kind: 'page', stored: storePageBounded(page) };
-      } else {
+      } else if (isUnusableWebPage(page.title, page.text, page.url)) {
         directResult = { kind: 'empty', code: 'no-readable-text' };
+      } else if (ref && isShortDisjointFromExcerpt(page, ref)) {
+        directRejectedDisjoint = true;
+        directResult = { kind: 'empty', code: 'no-readable-text' };
+      } else {
+        return { kind: 'page', stored: storePageBounded(page) };
       }
     } catch (error) {
       if (signal?.aborted) return { kind: 'failed', code: 'cancelled' };
@@ -229,7 +246,12 @@ export class UrlReader {
       try {
         const extracted = await this.#extractFallback(url, signal);
         if (signal?.aborted) return { kind: 'failed', code: 'cancelled' };
-        if (extracted && extracted.text.trim().length > 0 && publicUrl.safeParse(extracted.url).success) {
+        if (
+          extracted
+          && publicUrl.safeParse(extracted.url).success
+          && !isUnusableWebPage(extracted.title, extracted.text, extracted.url)
+          && !(directRejectedDisjoint && ref && isShortDisjointFromExcerpt(extracted, ref))
+        ) {
           return { kind: 'page', stored: storePageBounded(extracted) };
         }
       } catch {

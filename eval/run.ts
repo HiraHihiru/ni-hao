@@ -1354,24 +1354,28 @@ export async function runSuite(input: unknown, options: RunOptions) {
             turnToolEvents.push({ tool: 'supplement', outcome: mapToolOutcome(output.kind) });
             return output;
           } },
-          urlReader: { async read(url, offset = 0, signal, focus) {
+          urlReader: {
+            seedExcerpt(url, excerpt) {
+              turnUrlReader.seedExcerpt(url, excerpt);
+            },
+            async read(url, offset = 0, signal, focus, find) {
             const legacyMatches = (item.fixture?.urls ?? []).filter((entry): entry is Extract<z.infer<typeof urlFixtureSchema>, { result: unknown }> => 'result' in entry && entry.url === url);
             if (legacyMatches.length) {
               const result = legacyMatches.find(fixture => urlFixtureOffset(fixture) === offset)?.result
                 ?? legacyMatches.find(fixture => fixture.result.kind !== 'evidence')?.result;
               const output = readUrlResultSchema.parse(structuredClone(result ?? { kind: 'empty', code: 'offset-out-of-range' }));
-              tools.push({ kind: 'url-read', input: { url, offset, ...(focus ? { focus } : {}) }, output });
+              tools.push({ kind: 'url-read', input: { url, offset, ...(focus ? { focus } : {}), ...(find ? { find } : {}) }, output });
               turnToolEvents.push({ tool: 'url-read', outcome: mapToolOutcome(output.kind), offset: output.kind === 'evidence' ? output.offset : offset });
               return output;
             }
             if (httpEnv.hasHttpUrl(url)) {
-              const output = await turnUrlReader.read(url, offset, signal, focus);
-              tools.push({ kind: 'url-read', input: { url, offset, ...(focus ? { focus } : {}) }, output });
+              const output = await turnUrlReader.read(url, offset, signal, focus, find);
+              tools.push({ kind: 'url-read', input: { url, offset, ...(focus ? { focus } : {}), ...(find ? { find } : {}) }, output });
               turnToolEvents.push({ tool: 'url-read', outcome: mapToolOutcome(output.kind), offset: output.kind === 'evidence' ? output.offset : offset });
               return output;
             }
             const output = readUrlResultSchema.parse({ kind: 'denied', code: 'denied' });
-            tools.push({ kind: 'url-read', input: { url, offset, ...(focus ? { focus } : {}) }, output });
+            tools.push({ kind: 'url-read', input: { url, offset, ...(focus ? { focus } : {}), ...(find ? { find } : {}) }, output });
             turnToolEvents.push({ tool: 'url-read', outcome: mapToolOutcome(output.kind), offset });
             return output;
           } },

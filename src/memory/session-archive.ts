@@ -296,16 +296,13 @@ export class SessionArchiveStore {
 }
 
 function parseRecallTargets(evidenceIdsJson: SQLOutputValue | undefined): string[] {
-  try {
-    const parsed = JSON.parse(String(evidenceIdsJson ?? '[]'));
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((item): item is string => typeof item === 'string' && item.startsWith('recall:'))
-      .map(item => item.slice('recall:'.length))
-      .filter(Boolean);
-  } catch {
-    return [];
-  }
+  const parseTargets = (raw: SQLOutputValue | undefined) => {
+    try {
+      const parsed = JSON.parse(String(raw ?? '[]'));
+      return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string' && item.startsWith('recall:')).map(item => item.slice('recall:'.length)).filter(Boolean) : [];
+    } catch { return []; }
+  };
+  return parseTargets(evidenceIdsJson);
 }
 
 function dedupeByRecallLineage(rows: readonly Record<string, SQLOutputValue>[], limit: number): Record<string, SQLOutputValue>[] {
@@ -336,19 +333,13 @@ function dedupeByRecallLineage(rows: readonly Record<string, SQLOutputValue>[], 
   const overflow: Array<{ key: string; row: Record<string, SQLOutputValue> }> = [];
   for (const row of rows) {
     const key = lineageKey(row);
-    if (!seenPrimary.has(key)) {
-      seenPrimary.add(key);
-      selected.push(row);
-      if (selected.length >= limit) return selected;
-    } else {
-      overflow.push({ key, row });
-    }
+    if (!seenPrimary.has(key)) { seenPrimary.add(key); selected.push(row); if (selected.length >= limit) return selected; }
+    else overflow.push({ key, row });
   }
   const backfilled = new Set<string>();
   for (const item of overflow) {
     if (backfilled.has(item.key)) continue;
-    backfilled.add(item.key);
-    selected.push(item.row);
+    backfilled.add(item.key); selected.push(item.row);
     if (selected.length >= limit) break;
   }
   return selected;
@@ -369,7 +360,12 @@ export function hybridSearchHistoryRows(
   const baseCond = hasHistory ? `i.asked_at>${now - MEMORY_TTL_MS} AND i.state='confirmed-answer' AND ` : '';
   const whereCond = hasHistory ? `asked_at>${now - MEMORY_TTL_MS} AND state='confirmed-answer' AND ` : '';
   if (!normalized) {
-    return db.prepare(`SELECT * FROM ${table} WHERE ${whereCond}scope=? AND confirmed_at>=? AND confirmed_at<=? ORDER BY confirmed_at DESC,id DESC LIMIT ?`).all(scopeKeyValue, after, before, limit);
+    const excludeCount = excludeIds?.length ?? 0;
+    const rows = db.prepare(`SELECT * FROM ${table} WHERE ${whereCond}scope=? AND confirmed_at>=? AND confirmed_at<=? ORDER BY confirmed_at DESC,id DESC LIMIT ?`).all(scopeKeyValue, after, before, limit + excludeCount);
+    if (!excludeCount) return rows;
+    const excluded = new Set(excludeIds);
+    const unseen = rows.filter(row => !excluded.has(String(row.id)));
+    return (unseen.length > 0 ? unseen : rows).slice(0, limit);
   }
   const byId = new Map<string, Record<string, SQLOutputValue>>();
   const ftsRanks = new Map<string, number>();
@@ -384,10 +380,7 @@ export function hybridSearchHistoryRows(
     }
   }
   const recentRows = db.prepare(`SELECT * FROM ${table} WHERE ${whereCond}scope=? AND confirmed_at>=? AND confirmed_at<=? ORDER BY confirmed_at DESC,id DESC LIMIT ?`).all(scopeKeyValue, after, before, Math.max(ARCHIVE_SCOPE_CAP, limit + excludeCount));
-  for (const row of recentRows) {
-    const id = String(row.id);
-    if (!byId.has(id)) byId.set(id, row);
-  }
+  for (const row of recentRows) { const id = String(row.id); if (!byId.has(id)) byId.set(id, row); }
   const ranked = hybridRankCandidates([...byId.values()], normalized, row => `${String(row.question ?? '')}\n${String(row.reply ?? '')}`, row => ftsRanks.get(String(row.id)), row => Number(row.confirmed_at ?? 0), row => (parseRecallTargets(row.evidence_ids).length > 0 ? 0.75 : 1));
   if (excludeCount > 0) {
     const excluded = new Set(excludeIds);

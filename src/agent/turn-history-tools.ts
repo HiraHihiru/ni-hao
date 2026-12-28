@@ -1,4 +1,5 @@
 import { captureRetrieve } from '../ops/turn-capture.ts';
+import { formatLocalDateTime } from '../boundary/time-bound.ts';
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
 import type { UrlReadEvidence } from '../knowledge/url-reader.ts';
 import type { RecallHit } from '../memory/memory.ts';
@@ -50,6 +51,7 @@ export function runHistoryRead(state: TurnState, action: Extract<AgentToolAction
           ...previous,
           question: detail.question.slice(0, 1000),
           reply: (detail.reply ?? '').slice(0, 2000),
+          confirmedTime: previous.confirmedTime ?? formatLocalDateTime(detail.confirmedAt, state.timeZone),
           questionOffset: detail.questionOffset,
           replyOffset: detail.replyOffset,
         }
@@ -58,6 +60,7 @@ export function runHistoryRead(state: TurnState, action: Extract<AgentToolAction
           question: detail.question.slice(0, 1000),
           reply: (detail.reply ?? '').slice(0, 2000),
           confirmedAt: detail.confirmedAt,
+          confirmedTime: formatLocalDateTime(detail.confirmedAt, state.timeZone),
           messageId: detail.messageId,
           replyMessageId: detail.replyMessageId,
           evidenceIds: [],
@@ -99,10 +102,12 @@ export function runHistorySearch(state: TurnState, action: Extract<AgentToolActi
   state.trace('retrieval', 'started', toolStarted);
   const scope = state.scope;
   try {
-    const hits = captureRetrieve(
+    const limit = action.query.trim() ? SEARCH_BUDGET.historySearchLimit : SEARCH_BUDGET.historyEmptyQueryLimit;
+    const rawHits = captureRetrieve(
       { target: 'history', scope, query: action.query, ...(action.after !== undefined ? { after: action.after } : {}), ...(action.before !== undefined ? { before: action.before } : {}) },
-      () => state.store.memory.search(scope, action.query, { after: action.after, before: action.before, limit: SEARCH_BUDGET.historySearchLimit, excludeIds: state.recalled.map(item => item.id) }, state.memoryNow),
+      () => state.store.memory.search(scope, action.query, { after: action.after, before: action.before, limit, excludeIds: state.recalled.map(item => item.id) }, state.memoryNow),
     );
+    const hits = rawHits.map(hit => ({ ...hit, confirmedTime: hit.confirmedTime ?? formatLocalDateTime(hit.confirmedAt, state.timeZone) }));
     const topics = state.store.memory.searchArchivedTopics(scope, action.query, { after: action.after, before: action.before, limit: 3 }, state.memoryNow);
     const seenTopicIds = new Set(state.recalledTopics.map(topic => topic.id));
     for (const topic of topics) if (!seenTopicIds.has(topic.id)) state.recalledTopics.push(topic);

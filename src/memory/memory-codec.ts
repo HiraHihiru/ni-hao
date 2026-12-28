@@ -64,6 +64,7 @@ export const recallHitSchema = z.object({
   question: z.string().max(1000),
   reply: z.string().max(2000),
   confirmedAt: z.number().int().nonnegative(),
+  confirmedTime: z.string().max(40).optional(),
   messageId: z.string().max(200),
   replyMessageId: z.string().max(200),
   evidenceIds: z.array(z.string().max(200)).max(32),

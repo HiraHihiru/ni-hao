@@ -53,6 +53,8 @@ export function runRecentGroupContext(
     }
   }
 
+  const toolStarted = performance.now();
+  state.trace('retrieval', 'started', toolStarted, ['recent_group_context']);
   const page = captureRetrieve(
     {
       target: 'recent-group-context',
@@ -78,6 +80,7 @@ export function runRecentGroupContext(
       },
     ),
   );
+  state.trace('retrieval', page.messages.length ? 'ok' : 'empty', toolStarted, ['recent_group_context', ...page.messages.map(item => item.ref).slice(0, 11)]);
 
   state.recentGroupContextCalls++;
   state.recentGroupContextFetched = true;
@@ -149,6 +152,8 @@ export function runGroupChatSearch(
     state.feedback = { code: 'tool-result', message: '该群聊检索条件已执行，不得重复完全相同的查询。请换用更具体的关键词、指定 speaker 或调整 after/before 时间范围，或依据已有群聊片段作答。' };
     return {};
   }
+  const toolStarted = performance.now();
+  state.trace('retrieval', 'started', toolStarted, ['group_chat_search']);
   const res = captureRetrieve(
     {
       target: 'group-chat-search',
@@ -176,6 +181,7 @@ export function runGroupChatSearch(
       },
     ),
   );
+  state.trace('retrieval', res.segments.length ? 'ok' : 'empty', toolStarted, ['group_chat_search', ...res.segments.flatMap(seg => seg.hitRefs).slice(0, 11)]);
   state.groupChatQueries.add(queryKey);
   state.groupChatSearchCalls++;
   state.groupChatSearchFetched = true;

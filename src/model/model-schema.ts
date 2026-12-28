@@ -36,7 +36,7 @@ export const replyUnknownInputSchema = z.object({
 
 export const replyRecalledInputSchema = z.object({
   text: z.string().trim().min(1).max(6000).describe('Summary of confirmed prior discussion grounded in cited history.'),
-  historyIds: z.array(z.string().max(100)).min(1).max(4).describe('Turn-prefixed IDs from control.historyIds.'),
+  historyIds: z.array(z.string().max(100)).min(1).max(SEARCH_BUDGET.recalledCount).describe('Turn-prefixed IDs from control.historyIds.'),
   format: replyFormatSchema,
 }).strict();
 

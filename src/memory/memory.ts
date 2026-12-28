@@ -173,7 +173,7 @@ export class SessionMemory {
 
   search(scope: MemoryScope, query: string, options: { after?: number; before?: number; limit?: number; excludeIds?: readonly string[] } = {}, now = Date.now()): RecallHit[] {
     const limit = options.limit ?? 4;
-    if (query.length > 500 || !Number.isInteger(limit) || limit < 1 || limit > 4 || (options.after !== undefined && !Number.isFinite(options.after)) || (options.before !== undefined && !Number.isFinite(options.before))) throw new Error('Invalid memory query');
+    if (query.length > 500 || !Number.isInteger(limit) || limit < 1 || limit > 8 || (options.after !== undefined && !Number.isFinite(options.after)) || (options.before !== undefined && !Number.isFinite(options.before))) throw new Error('Invalid memory query');
     if (!this.available) return [];
     const hasHistory = this.hasHistory();
     if (hasHistory) this.maybePrune(now);

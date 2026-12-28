@@ -1,0 +1,217 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Assistant } from '../src/agent/assistant.ts';
+import { groupScope, type AgentAction, type AgentContext, type AnswerModel, type Evidence, type Supplement } from '../src/agent/domain.ts';
+import { parseAccessConfig, parseGroupMessageRetentionDays, resolveGroupAccess } from '../src/boundary/access.ts';
+import { SEARCH_BUDGET } from '../src/knowledge/search-budget.ts';
+import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { memoryScope } from '../src/memory/memory.ts';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const NOW = Date.UTC(2026, 11, 28, 12, 0, 0);
+
+function makeGroupEvent(groupId: number, messageId: number, userId: number, text: string) {
+  return {
+    post_type: 'message',
+    message_type: 'group',
+    group_id: groupId,
+    user_id: userId,
+    self_id: 42,
+    message_id: messageId,
+    message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text } }],
+  };
+}
+
+test('group_chat_search supports FTS5 CJK/ASCII/numeric search, reply_to + ±2 window merging, speaker/time filters, and cross-group isolation', () => {
+  const store = new KnowledgeStore(':memory:');
+  const g1 = groupScope('101');
+  const g2 = groupScope('102');
+  try {
+    const tBase = NOW - 10 * DAY_MS;
+    store.groupMessages.record({ group: g1, messageId: 'm1', senderId: '10001', senderName: 'Alice', text: '大家看下 2026 预算方案' }, tBase);
+    store.groupMessages.record({ group: g1, messageId: 'm2', senderId: '10002', senderName: 'Bob', text: '收到，部署端口改成 8443 了', replyToId: 'm1' }, tBase + 60_000);
+    store.groupMessages.record({ group: g1, messageId: 'm3', senderId: '10001', senderName: 'Alice', text: '好的，周五灰度发布' }, tBase + 120_000);
+    store.groupMessages.record({ group: g1, messageId: 'm4', senderId: '10003', senderName: 'Carol', text: '记得顺便核对监控告警' }, tBase + 180_000);
+    store.groupMessages.record({ group: g1, messageId: 'm5', senderId: '10002', senderName: 'Bob', text: '上周已经确认过压测数据' }, NOW - 5 * DAY_MS);
+    store.groupMessages.record({ group: g2, messageId: 'o1', senderId: '99999', senderName: 'Mallory', text: '跨群保密 8443 预算方案' }, tBase + 60_000);
+
+    const summary = store.groupMessages.historySummary(g1, NOW);
+    assert.ok(summary);
+    assert.equal(summary.totalMessages, 5);
+
+    const numeric = store.groupMessages.searchHistory(g1, 'curr', '7', NOW, { query: '8443', timeZone: 'UTC' });
+    assert.equal(numeric.segments.length, 1);
+    const texts = numeric.segments[0]!.messages.map(m => m.text).join('\n');
+    assert.ok(texts.includes('部署端口改成 8443 了'));
+    assert.ok(texts.includes('2026 预算方案'));
+    assert.ok(texts.includes('周五灰度发布'));
+    assert.ok(!texts.includes('跨群保密'));
+    const serialized = JSON.stringify(numeric);
+    assert.ok(!serialized.includes('10001') && !serialized.includes('10002') && !serialized.includes('99999'));
+    assert.match(numeric.segments[0]!.messages[0]!.time, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/u);
+
+    const merged = store.groupMessages.searchHistory(g1, 'curr', '7', NOW, { query: '预算 灰度', timeZone: 'UTC' });
+    assert.equal(merged.segments.length, 1);
+    assert.ok(merged.segments[0]!.hitRefs.length >= 1);
+
+    const bySpeaker = store.groupMessages.searchHistory(g1, 'curr', '7', NOW, { query: '', speaker: 'Bob', after: NOW - 6 * DAY_MS, timeZone: 'UTC' });
+    assert.equal(bySpeaker.segments.length, 1);
+    assert.ok(bySpeaker.segments[0]!.messages.some(m => m.text.includes('压测数据')));
+    assert.ok(!bySpeaker.segments[0]!.messages.some(m => m.text.includes('8443')));
+  } finally {
+    store.close();
+  }
+});
+
+test('group_chat_search rejects all-empty calls, rejects exact duplicates, deduplicates follow-ups, and enforces budget=3', async () => {
+  const store = new KnowledgeStore(':memory:');
+  const g1 = groupScope('101');
+  const feedbacks: Array<{ result?: string; message: string }> = [];
+  let seenHistory: AgentContext['groupChatHistory'];
+  try {
+    for (let i = 1; i <= 6; i++) {
+      store.groupMessages.record({
+        group: g1,
+        messageId: `msg-${i}`,
+        senderId: '2001',
+        senderName: 'Alice',
+        text: `第 ${i} 条关于项目 alpha 的进度同步`,
+      }, NOW - (10 - i) * DAY_MS);
+    }
+
+    const model: AnswerModel = {
+      async answer() { return { kind: 'unknown' }; },
+      async act(_q, _ev, step, context): Promise<AgentAction> {
+        if (step === 1) seenHistory = context.groupChatHistory;
+        if (context.feedback) feedbacks.push({ result: context.lastToolResult, message: context.feedback.message });
+        if (step === 1) return { kind: 'group-chat-search', query: '   ' };
+        if (step === 2) return { kind: 'group-chat-search', query: 'alpha' };
+        if (step === 3) return { kind: 'group-chat-search', query: 'ALPHA' };
+        if (step === 4) return { kind: 'group-chat-search', query: 'alpha', limit: 2, speaker: 'Alice' };
+        if (step === 5) return { kind: 'group-chat-search', query: '进度' };
+        if (step === 6) return { kind: 'group-chat-search', query: '同步' };
+        return { kind: 'contextual', basis: 'user-text', text: '据群友 Alice 的发言，已核实项目 alpha 进度。' };
+      },
+    };
+
+    const app = new Assistant({
+      store, model, groups: new Set([g1]), selfId: '42', now: () => NOW, timeZone: 'UTC',
+      transport: { async send() { return { kind: 'confirmed', messageId: 'reply-1' }; } },
+    });
+    const res = await app.handle(makeGroupEvent(101, 500, 7, 'alpha 之前聊过什么'));
+    assert.equal(res.kind, 'replied');
+    assert.equal(seenHistory?.totalMessages, 6);
+    assert.equal(feedbacks[0]?.result, 'denied');
+    assert.match(feedbacks[0]?.message ?? '', /recent_group_context/u);
+    assert.equal(feedbacks[1]?.result, 'evidence');
+    assert.equal(feedbacks[2]?.result, 'denied');
+    assert.match(feedbacks[2]?.message ?? '', /不得重复完全相同/u);
+    assert.equal(feedbacks[3]?.result, 'evidence');
+    const step4Payload = JSON.parse(feedbacks[3]!.message) as { remainingGroupChatSearches: number; segments: unknown[] };
+    assert.equal(step4Payload.remainingGroupChatSearches, 1);
+    assert.equal(feedbacks[4]?.result, 'evidence');
+    assert.equal(SEARCH_BUDGET.groupChatSearches, 3);
+    assert.equal(feedbacks[5]?.result, 'budget-exhausted');
+  } finally {
+    store.close();
+  }
+});
+
+test('GroupAccess groupChatSearch=forbidden hides tool and blocks calls; retention days config prunes expired rows', async () => {
+  assert.equal(parseGroupMessageRetentionDays(undefined), 30);
+  assert.equal(parseGroupMessageRetentionDays('7'), 7);
+  assert.throws(() => parseGroupMessageRetentionDays('0'));
+  assert.throws(() => parseGroupMessageRetentionDays('400'));
+
+  const access = parseAccessConfig({
+    QQBOT_GROUP_POLICIES: JSON.stringify({ '101': { groupChatSearch: 'forbidden' } }),
+  });
+  assert.equal(resolveGroupAccess('101', access).groupChatSearch, 'forbidden');
+  assert.equal(resolveGroupAccess('102', access).groupChatSearch, 'allowed');
+
+  const store = new KnowledgeStore(':memory:', { groupMessageRetentionDays: 7 });
+  const g1 = groupScope('101');
+  const feedbacks: string[] = [];
+  let sawHistory: AgentContext['groupChatHistory'];
+  let sawPolicy: AgentContext['toolPolicy'] | undefined;
+  try {
+    store.groupMessages.record({ group: g1, messageId: 'old', senderId: '1', senderName: 'Old', text: '十天前的旧记录' }, NOW - 10 * DAY_MS);
+    store.groupMessages.record({ group: g1, messageId: 'recent', senderId: '2', senderName: 'New', text: '五天前的新记录' }, NOW - 5 * DAY_MS);
+    assert.equal(store.groupMessages.historySummary(g1, NOW)?.totalMessages, 1);
+
+    const model: AnswerModel = {
+      async answer() { return { kind: 'unknown' }; },
+      async act(_q, _ev, step, context): Promise<AgentAction> {
+        if (step === 1) { sawHistory = context.groupChatHistory; sawPolicy = context.toolPolicy; }
+        if (context.feedback) feedbacks.push(context.feedback.message);
+        if (step === 1) return { kind: 'group-chat-search', query: '新记录' };
+        return { kind: 'unknown' };
+      },
+    };
+    const app = new Assistant({
+      store, model, groups: new Set([g1]), selfId: '42', access, now: () => NOW,
+      transport: { async send() { return { kind: 'confirmed', messageId: 'reply-2' }; } },
+    });
+    await app.handle(makeGroupEvent(101, 501, 7, '查一下五天前的新记录'));
+    assert.equal(sawHistory, undefined);
+    assert.equal(sawPolicy?.groupChatSearch, 'forbidden');
+    assert.match(feedbacks[0] ?? '', /已禁用长期群聊历史检索/u);
+  } finally {
+    store.close();
+  }
+});
+
+test('group_chat_search marks turn ephemeral, does NOT add old URLs to contextualUrls, and blocks leaking secrets to public_search', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qqbot-gchat-sec-'));
+  const dbPath = join(dir, 'knowledge.sqlite');
+  const store = new KnowledgeStore(dbPath);
+  const g1 = groupScope('101');
+  const qScope = memoryScope('42', { key: 'k', group: g1, messageId: '600', senderId: '7', text: 'x' })!;
+  const feedbacks: Array<{ result?: string; message: string }> = [];
+  let webCalled = false;
+  const supplement: Supplement = {
+    async retrieve() {
+      webCalled = true;
+      return { kind: 'empty' };
+    },
+  };
+  try {
+    store.groupMessages.record({
+      group: g1,
+      messageId: 'sec-1',
+      senderId: '3001',
+      senderName: 'Dave',
+      text: '上周提到的参考链接 https://old.example/untrusted-link 以及内部代号 SECRET_PHOENIX_KEY',
+    }, NOW - 8 * DAY_MS);
+
+    const model: AnswerModel = {
+      async answer() { return { kind: 'unknown' }; },
+      async act(_q, _ev: readonly Evidence[], step, context): Promise<AgentAction> {
+        if (context.feedback) feedbacks.push({ result: context.lastToolResult, message: context.feedback.message });
+        if (step === 1) return { kind: 'group-chat-search', query: '参考链接' };
+        if (step === 2) return { kind: 'read-url', url: 'https://old.example/untrusted-link' };
+        if (step === 3) return { kind: 'search', query: 'SECRET_PHOENIX_KEY' };
+        return { kind: 'contextual', basis: 'user-text', text: '据 Dave 在历史消息中的发言，提到过该参考信息。' };
+      },
+    };
+    const app = new Assistant({
+      store, model, groups: new Set([g1]), selfId: '42', supplement, now: () => NOW,
+      access: { recentGroupTaintMode: 'strict' },
+      transport: { async send() { return { kind: 'confirmed', messageId: 'reply-3' }; } },
+    });
+    const res = await app.handle(makeGroupEvent(101, 600, 7, '上周谁发过参考链接'));
+    assert.equal(res.kind, 'replied');
+    assert.equal(feedbacks[0]?.result, 'evidence');
+    assert.equal(feedbacks[1]?.result, 'denied');
+    assert.match(feedbacks[1]?.message ?? '', /网页读取被拒绝/u);
+    assert.equal(feedbacks[2]?.result, 'denied');
+    assert.equal(webCalled, false);
+    assert.equal(store.memory.search(qScope, 'Dave', { limit: 4 }, NOW).length, 0);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

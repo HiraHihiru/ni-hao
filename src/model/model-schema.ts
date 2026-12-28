@@ -103,6 +103,7 @@ const agentToolActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('self-info'), topic: z.enum(['runtime', 'preferences', 'capabilities']) }).strict(),
   z.object({ kind: z.literal('source-list') }).strict(),
   z.object({ kind: z.literal('recent-group-context'), minutes: z.number().int().min(1).max(1440).optional(), limit: z.number().int().min(1).max(20).optional(), cursor: z.string().regex(/^\d{1,16}:\d{1,16}$/u).optional() }).strict(),
+  z.object({ kind: z.literal('group-chat-search'), query: z.string().max(300), speaker: z.string().trim().min(1).max(64).optional(), after: z.number().int().nonnegative().optional(), before: z.number().int().nonnegative().optional(), limit: z.number().int().min(1).max(6).optional() }).strict(),
 ]);
 
 export const agentActionSchema = z.discriminatedUnion('kind', [

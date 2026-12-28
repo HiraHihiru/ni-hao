@@ -68,6 +68,7 @@ type PromptExecution = Pick<
   | 'remainingPublicSearches'
   | 'remainingHistorySearches'
   | 'remainingHistoryReads'
+  | 'remainingGroupChatSearches'
   | 'now'
   | 'timeZone'
   | 'toolsUsed'
@@ -77,6 +78,7 @@ type PromptExecution = Pick<
   | 'recalledTopics'
   | 'replies'
   | 'recentGroupActivity'
+  | 'groupChatHistory'
   | 'sourceCatalog'
 >;
 
@@ -172,6 +174,7 @@ export class PromptTurn {
       ...(execution.remainingPublicSearches !== undefined ? { remainingPublicSearches: execution.remainingPublicSearches } : {}),
       ...(execution.remainingHistorySearches !== undefined ? { remainingHistorySearches: execution.remainingHistorySearches } : {}),
       ...(execution.remainingHistoryReads !== undefined ? { remainingHistoryReads: execution.remainingHistoryReads } : {}),
+      ...(execution.remainingGroupChatSearches !== undefined ? { remainingGroupChatSearches: execution.remainingGroupChatSearches } : {}),
       ...timing,
       toolsUsed: [...execution.toolsUsed],
       lastToolResult: execution.lastToolResult,
@@ -216,6 +219,7 @@ export class PromptTurn {
       ...(recentSources.length ? { recentSources } : {}),
       ...(archivedTopics?.length ? { archivedTopics } : {}),
       ...(includeTurnStatic && execution.recentGroupActivity ? { recentGroupActivity: execution.recentGroupActivity } : {}),
+      ...(includeTurnStatic && execution.groupChatHistory ? { groupChatHistory: execution.groupChatHistory } : {}),
       ...(includeTurnStatic && execution.sourceCatalog ? { sourceCatalog: execution.sourceCatalog.total > 0 ? execution.sourceCatalog : { total: 0 } } : {}),
       ...(includeTurnStatic && this.input.groupPreferences?.hardPolicy ? { activeGroupPolicy: this.input.groupPreferences.hardPolicy } : {}),
       ...(includeTurnStatic && this.input.groupPreferences?.defaultPersona ? { activeGroupPersona: this.input.groupPreferences.defaultPersona } : {}),

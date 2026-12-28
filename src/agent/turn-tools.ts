@@ -10,7 +10,7 @@ import type { AgentFeedback, AgentToolAction, Evidence, ToolCallResult } from '.
 import { renderCapabilities, renderPreferences, renderPublicInfo } from './task-context.ts';
 import { runReadGroupFile, runReadUrl, seedSupplementPages } from './turn-doc-tools.ts';
 import { runReadForwardMsg } from './turn-forward-tools.ts';
-import { runRecentGroupContext } from './turn-group-context.ts';
+import { runGroupChatSearch, runRecentGroupContext } from './turn-group-context.ts';
 import { runHistoryRead, runHistorySearch } from './turn-history-tools.ts';
 import { collectNeighborLinks, runReadLocalSource } from './turn-local-source.ts';
 import { runReadRecentImage } from './turn-media.ts';
@@ -345,6 +345,7 @@ export async function executeToolAction(state: TurnState, action: AgentToolActio
     case 'history-search': return finishSync(state, runHistorySearch(state, action));
     case 'search': return runPublicSearch(state, action);
     case 'recent-group-context': return finishSync(state, runRecentGroupContext(state, action));
+    case 'group-chat-search': return finishSync(state, runGroupChatSearch(state, action));
   }
 }
 

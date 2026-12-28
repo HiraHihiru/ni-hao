@@ -125,7 +125,8 @@ export type AgentToolAction =
   | { kind: 'read-recent-image'; imageRef: string }
   | { kind: 'self-info'; topic: 'runtime' | 'preferences' | 'capabilities' }
   | { kind: 'source-list' }
-  | { kind: 'recent-group-context'; minutes?: number; limit?: number; cursor?: string };
+  | { kind: 'recent-group-context'; minutes?: number; limit?: number; cursor?: string }
+  | { kind: 'group-chat-search'; query: string; speaker?: string; after?: number; before?: number; limit?: number };
 
 export type AgentAction =
   | AgentTerminal
@@ -139,7 +140,7 @@ export interface PublicModelInfo { provider: string; configuredModel: string }
 export interface ConversationReply { id: string; text: string; taint?: 'private' }
 export interface AgentFeedback { code: 'invalid-action' | 'invalid-citation' | 'acquisition-required' | 'tool-result'; message: string }
 export type ToolCallResult = Readonly<{ feedback: AgentFeedback; result?: AgentContext['lastToolResult'] }>;
-export interface AgentToolPolicy { publicWeb: 'allowed' | 'forbidden' }
+export interface AgentToolPolicy { publicWeb: 'allowed' | 'forbidden'; groupChatSearch?: 'allowed' | 'forbidden' }
 export interface AgentContext {
   toolPolicy: AgentToolPolicy;
   conversation?: import('../memory/conversation.ts').ConversationState;
@@ -155,6 +156,7 @@ export interface AgentContext {
   remainingPublicSearches?: number;
   remainingHistorySearches?: number;
   remainingHistoryReads?: number;
+  remainingGroupChatSearches?: number;
   now?: number;
   timeZone?: string;
   prompt?: import('./prompt-context.ts').PromptRequest;
@@ -162,6 +164,7 @@ export interface AgentContext {
   toolResults?: readonly ToolCallResult[];
   replies?: readonly ConversationReply[];
   recentGroupActivity?: import('../memory/group-messages.ts').RecentGroupActivity;
+  groupChatHistory?: Readonly<{ totalMessages: number; earliestDate: string; latestDate: string }>;
   replyContext?: ResolvedReplyContext;
   images?: readonly ResolvedImage[];
   sourceCatalog?: SourceCatalogSummary;

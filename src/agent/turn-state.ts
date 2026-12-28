@@ -66,6 +66,7 @@ export interface TurnState {
   readonly recentGroupMaxMinutes: number;
   readonly recentGroupTaintMode: RecentGroupTaintMode;
   readonly recentGroupActivity?: import('../memory/group-messages.ts').RecentGroupActivity;
+  readonly groupChatHistory?: Readonly<{ totalMessages: number; earliestDate: string; latestDate: string }>;
   readonly sourceCatalog?: SourceCatalogSummary;
   readonly privateCatalogTitles: readonly string[];
   readonly supportsVision: boolean;
@@ -83,6 +84,7 @@ export interface TurnState {
   evidence: Evidence[]; recalled: RecallHit[]; recalledTopics: SessionSummary[]; trustedSelfFacts: string[];
   selfInfoFetched: boolean; capabilityHelpRepairSent: boolean; sourceListFetched: boolean;
   recentGroupContextFetched: boolean; recentGroupContextCalls: number; recentGroupHasMore: boolean; recentGroupNextCursor?: string;
+  groupChatSearchFetched: boolean; groupChatSearchCalls: number; groupChatQueries: Set<string>; seenGroupMessageRowIds: Set<number>;
   recentGroupAliases: Map<string, string>; recentGroupContext: string[]; toolsUsed: string[]; urlCoverage: UrlCoverage;
   localQueries: Set<string>; publicQueries: Set<string>; allowedSearchUrls: Set<string>; seenPublicCandidates: Set<string>; historyQueries: Set<string>; historyReads: Set<string>;
   selfInfoQueries: Set<string>; urlReads: Set<string>; urlReadCount: number; seenUrlTocs: Set<string>;
@@ -126,7 +128,9 @@ export interface CreateTurnStateInput {
   channelClearance?: ChannelClearance;
   recentGroupMaxMinutes?: number;
   recentGroupTaintMode?: RecentGroupTaintMode;
+  groupChatSearchPolicy?: 'allowed' | 'forbidden';
   recentGroupActivity?: import('../memory/group-messages.ts').RecentGroupActivity;
+  groupChatHistory?: Readonly<{ totalMessages: number; earliestDate: string; latestDate: string }>;
   sourceCatalog?: SourceCatalogSummary;
   privateCatalogTitles?: readonly string[];
   supportsVision?: boolean;
@@ -163,7 +167,7 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     preferences: input.preferences,
     carriedPendingTaint: input.conversation.pending?.taint === 'private',
     publicWebForbidden,
-    toolPolicy: { publicWeb: publicWebForbidden ? 'forbidden' : 'allowed' },
+    toolPolicy: { publicWeb: publicWebForbidden ? 'forbidden' : 'allowed', groupChatSearch: input.groupChatSearchPolicy ?? 'allowed' },
     memoryNow: input.memoryNow,
     signal: input.signal,
     deadlineSignal: input.deadlineSignal,
@@ -177,7 +181,7 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     channelClearance: input.channelClearance ?? 'private',
     recentGroupMaxMinutes: input.recentGroupMaxMinutes ?? DEFAULT_RECENT_GROUP_MAX_MINUTES,
     recentGroupTaintMode: input.recentGroupTaintMode ?? 'balanced',
-    recentGroupActivity: input.recentGroupActivity,
+    recentGroupActivity: input.recentGroupActivity, groupChatHistory: input.groupChatHistory,
     sourceCatalog: input.sourceCatalog,
     privateCatalogTitles: input.privateCatalogTitles ?? [],
     supportsVision: input.supportsVision ?? true,
@@ -211,9 +215,8 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     selfInfoFetched: false,
     capabilityHelpRepairSent: false,
     sourceListFetched: false,
-    recentGroupContextFetched: false,
-    recentGroupContextCalls: 0,
-    recentGroupHasMore: false,
+    recentGroupContextFetched: false, recentGroupContextCalls: 0, recentGroupHasMore: false,
+    groupChatSearchFetched: false, groupChatSearchCalls: 0, groupChatQueries: new Set<string>(), seenGroupMessageRowIds: new Set<number>(),
     recentGroupAliases: new Map<string, string>(),
     recentGroupContext: [],
     toolsUsed: [],

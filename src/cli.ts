@@ -1,4 +1,4 @@
-import { parseAccessConfig, parseSourceVisibility } from './boundary/access.ts';
+import { parseAccessConfig, parseGroupMessageRetentionDays, parseSourceVisibility } from './boundary/access.ts';
 import { inspectCapture } from './ops/trace-inspect.ts';
 import { servicesPreflight } from './ops/services-preflight.ts';
 import { configureCapture } from './ops/turn-capture.ts';
@@ -280,7 +280,7 @@ async function main(): Promise<void> {
     return;
   }
   mkdirSync(dirname(filename), { recursive: true });
-  const store = new KnowledgeStore(filename);
+  const store = new KnowledgeStore(filename, { groupMessageRetentionDays: parseGroupMessageRetentionDays(process.env.QQBOT_GROUP_MESSAGE_RETENTION_DAYS) });
   let tracing;
   try {
     if (command === 'run' || command === 'replay') {

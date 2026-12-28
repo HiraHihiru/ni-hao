@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { GroupScope, IncomingFileRef, IncomingForwardRef, IncomingImageRef } from '../agent/domain.ts';
-import { DEFAULT_RECENT_GROUP_MAX_MINUTES } from '../boundary/access.ts';
+import { DEFAULT_GROUP_MESSAGE_RETENTION_DAYS, DEFAULT_RECENT_GROUP_MAX_MINUTES } from '../boundary/access.ts';
 import { sanitizeGroupDisplayName } from '../boundary/display-name.ts';
 import { requestedUrls } from '../boundary/urls.ts';
 import {
@@ -27,10 +27,19 @@ import {
   type GroupMessageWindowOptions,
   type StoredGroupMessage,
 } from './group-message-window.ts';
+import {
+  backfillGroupMessagesFts,
+  getGroupChatHistorySummary,
+  indexGroupMessageFts,
+  searchGroupMessages,
+  type GroupChatHistorySummary,
+  type GroupChatSearchOptions,
+  type GroupChatSearchResult,
+} from './group-message-search.ts';
 import { PruneThrottle } from './prune-throttle.ts';
-export type { StoredGroupMessage };
+export type { StoredGroupMessage, GroupChatHistorySummary, GroupChatSearchOptions, GroupChatSearchResult };
 
-const GROUP_MESSAGE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 const GROUP_MESSAGE_MAX_ROWS = 50_000;
 const RECENT_GROUP_MAX_MINUTES_CAP = 1440;
 const RECENT_GROUP_DEFAULT_LIMIT = 20;
@@ -87,12 +96,18 @@ export interface RecentGroupPage {
 export class GroupMessageStore {
   private db: DatabaseSync;
   private readonlyMode: boolean;
+  private retentionMs: number;
   private readonly pruneThrottle = new PruneThrottle(60_000, 50);
 
-  constructor(db: DatabaseSync, options: { readonly?: boolean } = {}) {
+  constructor(db: DatabaseSync, options: { readonly?: boolean; groupMessageRetentionDays?: number } = {}) {
     this.db = db;
     this.readonlyMode = options.readonly ?? false;
-    if (!this.readonlyMode) ensureGroupMessagesSchema(this.db);
+    const days = clampInt(options.groupMessageRetentionDays, DEFAULT_GROUP_MESSAGE_RETENTION_DAYS, 1, 365);
+    this.retentionMs = days * DAY_MS;
+    if (!this.readonlyMode) {
+      ensureGroupMessagesSchema(this.db);
+      backfillGroupMessagesFts(this.db);
+    }
   }
 
   private hasTable(): boolean {
@@ -121,12 +136,15 @@ export class GroupMessageStore {
         if (dedup.skip) return;
         fileMetaJson = dedup.fileMetaJson;
       }
-      this.db.prepare(
+      const inserted = this.db.prepare(
         'INSERT OR IGNORE INTO group_messages(scope,message_id,sender_id,sender_name,is_bot,reply_to_id,text,media_summary,file_meta_json,image_meta_json,forward_meta_json,received_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
       ).run(entry.group, entry.messageId, entry.senderId, senderName, isBot, entry.replyToId ?? null, text, mediaSummary, fileMetaJson, imageMetaJson, forwardMetaJson, now);
+      if (inserted.changes > 0) {
+        indexGroupMessageFts(this.db, inserted.lastInsertRowid, senderName, text, mediaSummary);
+      }
       this.pruneThrottle.recordWrite();
       if (this.pruneThrottle.shouldRun(now)) {
-        this.db.prepare('DELETE FROM group_messages WHERE received_at<=?').run(now - GROUP_MESSAGE_TTL_MS);
+        this.db.prepare('DELETE FROM group_messages WHERE received_at<=?').run(now - this.retentionMs);
         this.db.prepare(
           'DELETE FROM group_messages WHERE rowid NOT IN (SELECT rowid FROM group_messages ORDER BY received_at DESC, rowid DESC LIMIT ?)',
         ).run(GROUP_MESSAGE_MAX_ROWS);
@@ -250,6 +268,22 @@ export class GroupMessageStore {
 
   countWindow(group: GroupScope, options: GroupMessageCountOptions): number {
     return countGroupMessagesAfter(this.db, this.hasTable(), this.columns(), group, options);
+  }
+
+  historySummary(group: GroupScope, now = Date.now(), excludeMessageId?: string): GroupChatHistorySummary | undefined {
+    return getGroupChatHistorySummary(this.db, this.hasTable(), group, now, this.retentionMs, excludeMessageId);
+  }
+
+  searchHistory(
+    group: GroupScope,
+    currentMessageId: string,
+    currentSenderId: string | undefined,
+    now = Date.now(),
+    options: GroupChatSearchOptions,
+  ): GroupChatSearchResult {
+    return searchGroupMessages(this.db, this.hasTable(), this.columns(), {
+      group, currentMessageId, currentSenderId, now, retentionMs: this.retentionMs, options,
+    });
   }
 
   recentActivity(

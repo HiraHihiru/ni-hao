@@ -43,7 +43,7 @@ export class KnowledgeStore {
   readonly gaps: KnowledgeGapStore;
   readonly groupPreferences: GroupPreferenceStore;
 
-  constructor(filename: string, options: { readonly?: boolean; messageLedgerCap?: number; admissionCap?: number; operationCap?: number } = {}) {
+  constructor(filename: string, options: { readonly?: boolean; messageLedgerCap?: number; admissionCap?: number; operationCap?: number; groupMessageRetentionDays?: number } = {}) {
     this.filename = filename;
     this.readonlyMode = options.readonly ?? false;
     this.messageLedgerCap = Math.max(1, Math.trunc(options.messageLedgerCap ?? 20_000));

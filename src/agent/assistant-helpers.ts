@@ -60,6 +60,7 @@ async function requestAgentAction(state: TurnState, model: AnswerModel, promptTu
       ...(state.toolPolicy.publicWeb === 'allowed' && state.supplement ? { remainingPublicSearches: Math.max(0, SEARCH_BUDGET.publicSearches - state.publicQueries.size) } : {}),
       remainingHistorySearches: Math.max(0, SEARCH_BUDGET.historySearches - state.historyQueries.size),
       remainingHistoryReads: Math.max(0, SEARCH_BUDGET.historyReads - state.historyReads.size),
+      ...(state.toolPolicy.groupChatSearch !== 'forbidden' && state.groupChatHistory ? { remainingGroupChatSearches: Math.max(0, SEARCH_BUDGET.groupChatSearches - state.groupChatSearchCalls), groupChatHistory: state.groupChatHistory } : {}),
       conversation: structuredClone(state.conversation),
       ...(state.preferences.length ? { preferences: structuredClone(state.preferences) } : {}),
       ...(state.recalled.length ? { recalled: structuredClone(state.recalled) } : {}),
@@ -180,7 +181,7 @@ export async function deliverReply(state: TurnState, transport: Transport, clock
     if (result.kind === 'confirmed') {
       state.trace('send', 'confirmed', sendStarted, [], undefined, undefined, result.diagnostic);
       const recentEvidence = state.semantic ? buildNextRecentEvidence({ previous: state.conversation.recentEvidence, evidence: state.evidence, usedEvidenceIds: state.usedEvidenceIds, urlSnapshots: state.urlCoverage.readSnapshots(), turnTainted: state.turnTainted, publicWebForbidden: state.publicWebForbidden, now: commitTime }) : state.conversation.recentEvidence;
-      const ephemeralGroupTurn = state.recentGroupContextFetched || state.groupFileReadCount > 0 || state.recentImageReadCount > 0;
+      const ephemeralGroupTurn = state.recentGroupContextFetched || state.groupChatSearchFetched || state.groupFileReadCount > 0 || state.recentImageReadCount > 0;
       const ephemeralHistoryTurn = ephemeralGroupTurn || ephemeralCommand;
       const nextConversation = historyReply
         ? boundedConversation({

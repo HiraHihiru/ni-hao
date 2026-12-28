@@ -29,6 +29,7 @@ const EXPECTED_TOOLS = [
   'self_info',
   'source_list',
   'recent_group_context',
+  'group_chat_search',
   'remember_preference',
   'update_preference',
   'forget_preference',
@@ -49,7 +50,7 @@ function hasKeyRecursive(value: unknown, targetKey: string): boolean {
   return false;
 }
 
-test('all 21 native wire schemas omit $schema, stay flat, and preserve field descriptions', async () => {
+test('all 22 native wire schemas omit $schema, stay flat, and preserve field descriptions', async () => {
   const requests: Array<{ tools?: Array<{ name: string; description?: string; parameters?: Record<string, unknown> }> }> = [];
   const model = new OpenAIModel(config, async (_input, init) => {
     requests.push(JSON.parse(String(init?.body)));
@@ -60,7 +61,7 @@ test('all 21 native wire schemas omit $schema, stay flat, and preserve field des
   assert.deepEqual(result, { kind: 'chat', text: '你好。' });
 
   const tools = requests[0]?.tools ?? [];
-  assert.equal(tools.length, 21);
+  assert.equal(tools.length, 22);
   assert.deepEqual(tools.map(t => t.name).sort(), [...EXPECTED_TOOLS].sort());
 
   for (const tool of tools) {

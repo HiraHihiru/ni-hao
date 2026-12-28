@@ -4,13 +4,16 @@ export type SourceStatus = 'draft' | 'verified' | 'rejected';
 export type SourceType = 'document' | 'qa' | 'web' | 'notion' | 'pdf' | 'group-distilled';
 export type ChannelClearance = 'public' | 'private';
 export type RecentGroupTaintMode = 'balanced' | 'strict';
+export type GroupChatSearchPolicy = 'allowed' | 'forbidden';
 export const DEFAULT_RECENT_GROUP_MAX_MINUTES = 120;
+export const DEFAULT_GROUP_MESSAGE_RETENTION_DAYS = 30;
 
 export interface GroupAccessOverride {
   readonly channelClearance?: ChannelClearance;
   readonly publicWeb?: 'allowed' | 'forbidden';
   readonly recentGroupMaxMinutes?: number;
   readonly recentGroupTaintMode?: RecentGroupTaintMode;
+  readonly groupChatSearch?: GroupChatSearchPolicy;
 }
 
 export interface AccessConfig {
@@ -20,6 +23,7 @@ export interface AccessConfig {
   readonly publicWeb?: 'allowed' | 'forbidden';
   readonly recentGroupMaxMinutes?: number;
   readonly recentGroupTaintMode?: RecentGroupTaintMode;
+  readonly groupChatSearch?: GroupChatSearchPolicy;
   readonly groupOverrides?: Readonly<Record<string, GroupAccessOverride>>;
 }
 
@@ -79,7 +83,27 @@ function parsePublicWebPolicy(raw: string | undefined): 'allowed' | 'forbidden' 
   throw new Error('QQBOT_PUBLIC_WEB must be allowed or forbidden');
 }
 
-const ALLOWED_OVERRIDE_KEYS = new Set(['channelClearance', 'publicWeb', 'recentGroupMaxMinutes', 'recentGroupTaintMode']);
+function parseGroupChatSearchPolicy(raw: string | undefined): GroupChatSearchPolicy | undefined {
+  const normalized = raw?.trim().toLowerCase();
+  if (!normalized) return undefined;
+  if (normalized === 'allowed' || normalized === 'forbidden') return normalized;
+  throw new Error('QQBOT_GROUP_CHAT_SEARCH must be allowed or forbidden');
+}
+
+export function parseGroupMessageRetentionDays(raw: string | undefined): number {
+  const normalized = raw?.trim();
+  if (!normalized) return DEFAULT_GROUP_MESSAGE_RETENTION_DAYS;
+  if (!/^\d{1,3}$/u.test(normalized)) {
+    throw new Error('QQBOT_GROUP_MESSAGE_RETENTION_DAYS must be an integer between 1 and 365');
+  }
+  const value = Number(normalized);
+  if (!Number.isInteger(value) || value < 1 || value > 365) {
+    throw new Error('QQBOT_GROUP_MESSAGE_RETENTION_DAYS must be an integer between 1 and 365');
+  }
+  return value;
+}
+
+const ALLOWED_OVERRIDE_KEYS = new Set(['channelClearance', 'publicWeb', 'recentGroupMaxMinutes', 'recentGroupTaintMode', 'groupChatSearch']);
 
 function parseGroupPolicies(raw: string | undefined): Readonly<Record<string, GroupAccessOverride>> | undefined {
   const trimmed = raw?.trim();
@@ -127,11 +151,17 @@ function parseGroupPolicies(raw: string | undefined): Readonly<Record<string, Gr
       : typeof record.recentGroupTaintMode === 'string' && record.recentGroupTaintMode.trim()
         ? parseRecentGroupTaintMode(record.recentGroupTaintMode)
         : (() => { throw new Error('recentGroupTaintMode must be balanced or strict'); })();
+    const groupChatSearch = record.groupChatSearch === undefined
+      ? undefined
+      : typeof record.groupChatSearch === 'string' && record.groupChatSearch.trim()
+        ? parseGroupChatSearchPolicy(record.groupChatSearch)
+        : (() => { throw new Error('groupChatSearch must be allowed or forbidden'); })();
     overrides[scope] = {
       ...(channelClearance !== undefined ? { channelClearance } : {}),
       ...(publicWeb !== undefined ? { publicWeb } : {}),
       ...(recentGroupMaxMinutes !== undefined ? { recentGroupMaxMinutes } : {}),
       ...(recentGroupTaintMode !== undefined ? { recentGroupTaintMode } : {}),
+      ...(groupChatSearch !== undefined ? { groupChatSearch } : {}),
     };
   }
   return Object.keys(overrides).length ? overrides : undefined;
@@ -142,6 +172,7 @@ export function resolveGroupAccess(group: string, config?: AccessConfig): {
   publicWeb?: 'allowed' | 'forbidden';
   recentGroupMaxMinutes: number;
   recentGroupTaintMode: RecentGroupTaintMode;
+  groupChatSearch: GroupChatSearchPolicy;
 } {
   const override = config?.groupOverrides?.[group];
   const publicWeb = override?.publicWeb ?? config?.publicWeb;
@@ -150,6 +181,7 @@ export function resolveGroupAccess(group: string, config?: AccessConfig): {
     ...(publicWeb !== undefined ? { publicWeb } : {}),
     recentGroupMaxMinutes: override?.recentGroupMaxMinutes ?? config?.recentGroupMaxMinutes ?? DEFAULT_RECENT_GROUP_MAX_MINUTES,
     recentGroupTaintMode: override?.recentGroupTaintMode ?? config?.recentGroupTaintMode ?? 'balanced',
+    groupChatSearch: override?.groupChatSearch ?? config?.groupChatSearch ?? 'allowed',
   };
 }
 
@@ -160,6 +192,7 @@ export function parseAccessConfig(env: NodeJS.ProcessEnv): AccessConfig {
   const publicWeb = parsePublicWebPolicy(env.QQBOT_PUBLIC_WEB);
   const recentGroupMaxMinutes = parseRecentGroupMaxMinutes(env.QQBOT_RECENT_GROUP_MAX_MINUTES);
   const recentGroupTaintMode = parseRecentGroupTaintMode(env.QQBOT_RECENT_GROUP_TAINT);
+  const groupChatSearch = parseGroupChatSearchPolicy(env.QQBOT_GROUP_CHAT_SEARCH);
   const groupOverrides = parseGroupPolicies(env.QQBOT_GROUP_POLICIES);
   return {
     ...(adminIds.size ? { adminIds } : {}),
@@ -168,6 +201,7 @@ export function parseAccessConfig(env: NodeJS.ProcessEnv): AccessConfig {
     ...(publicWeb !== undefined ? { publicWeb } : {}),
     recentGroupMaxMinutes,
     recentGroupTaintMode,
+    ...(groupChatSearch !== undefined ? { groupChatSearch } : {}),
     ...(groupOverrides ? { groupOverrides } : {}),
   };
 }

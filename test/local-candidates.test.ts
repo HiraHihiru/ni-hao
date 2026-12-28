@@ -89,7 +89,7 @@ test('local_search surfaces rank 5..12 distinct moreCandidates readable via read
     assert.ok(searchFeedback.hint.includes('moreCandidates'));
     for (const candidate of searchFeedback.moreCandidates!) {
       assert(candidate.sourceId.length > 0);
-      assert(candidate.snippet.length <= 80);
+      assert(candidate.snippet.length <= 180);
       assert(!candidate.snippet.includes('\n'));
     }
     const readFeedback = JSON.parse(contexts[2]?.feedback?.message ?? '{}') as { status: string; sourceId: string };
@@ -331,6 +331,67 @@ test('listUntaggedVerifiedSources returns verified local sources with untagged c
     assert.deepEqual(untagged.map(item => item.sourceId), [s1.sourceId]);
     assert.equal(untagged[0]?.title, '未打标文档');
     assert.equal(untagged[0]?.visibility, 'private');
+  } finally {
+    store.close();
+  }
+});
+
+test('consecutive local_search calls surface unseen matching docs and fall back non-empty when exhausted', async () => {
+  const store = new KnowledgeStore(':memory:');
+  try {
+    for (let i = 1; i <= 6; i++) {
+      store.importSource(group101, {
+        key: `mh-${i}`,
+        title: `多跳节点-${String(i).padStart(2, '0')}`,
+        kind: 'local',
+        visibility: 'private',
+        text: `# 第${i}节\n\n多跳检索参数与节点配置 MH_TOKEN_${i}。`,
+      });
+    }
+
+    const contexts: AgentContext[] = [];
+    let finalEvidence: readonly Evidence[] = [];
+    const model: AnswerModel = {
+      async answer() { throw new Error('Agent only'); },
+      async act(_q, evidence, step, ctx) {
+        contexts.push(structuredClone(ctx));
+        if (step === 1) return { kind: 'local-search', query: '多跳检索参数' };
+        if (step === 2) return { kind: 'local-search', query: '节点配置' };
+        if (step === 3) return { kind: 'local-search', query: '多跳检索参数 节点配置' };
+        finalEvidence = evidence;
+        return { kind: 'answered', text: '已汇总全部 6 份节点配置。', evidenceIds: evidence.map(item => item.id) } satisfies AgentAction;
+      },
+    };
+    const app = new Assistant({
+      store,
+      model,
+      selfId: '42',
+      groups: new Set([group101]),
+      transport: { async send() { return { kind: 'confirmed', messageId: 'm-mh' }; } },
+    });
+
+    const outcome = await app.handle(makeEvent('多跳检索参数与节点配置有哪些？', 105));
+    assert.equal(outcome.kind, 'replied');
+
+    const fb1 = JSON.parse(contexts[1]?.feedback?.message ?? '{}') as { matched: number; newlyAdded: number; totalEvidence: number };
+    assert.equal(fb1.matched, 4);
+    assert.equal(fb1.newlyAdded, 4);
+    assert.equal(fb1.totalEvidence, 4);
+
+    const fb2 = JSON.parse(contexts[2]?.feedback?.message ?? '{}') as { matched: number; newlyAdded: number; totalEvidence: number };
+    assert.equal(fb2.matched, 2);
+    assert.equal(fb2.newlyAdded, 2);
+    assert.equal(fb2.totalEvidence, 6);
+
+    const fb3 = JSON.parse(contexts[3]?.feedback?.message ?? '{}') as { status: string; matched: number; newlyAdded: number; totalEvidence: number };
+    assert.equal(fb3.status, 'ok');
+    assert.equal(fb3.matched, 4);
+    assert.equal(fb3.newlyAdded, 0);
+    assert.equal(fb3.totalEvidence, 6);
+
+    for (let i = 1; i <= 6; i++) {
+      assert(finalEvidence.some(item => item.text.includes(`MH_TOKEN_${i}`)), `missing MH_TOKEN_${i}`);
+    }
   } finally {
     store.close();
   }

@@ -8,7 +8,7 @@ import { compareSuiteRules } from '../eval/rule-guard.ts';
 import { evaluateDeterministicCheck, type TurnFacts } from '../eval/deterministic.ts';
 import { loadSuite, runSuite, validateSuite } from '../eval/run.ts';
 import { openReportForResume, reserveReport } from '../eval/checkpoint.ts';
-import { extractTurnEvidence, judgeReport, parseJudgeVerdictText } from '../eval/auto-judge.ts';
+import { buildJudgeInput, extractTurnEvidence, judgeReport, parseJudgeVerdictText } from '../eval/auto-judge.ts';
 import { importReview, loadReport, summarize } from '../eval/reports.ts';
 import {
   attributeReport,
@@ -895,4 +895,62 @@ test('extractTurnEvidence extracts historyIds citations from recalled actions an
   assert.equal(answeredEvidence.citedEvidence.length, 1);
   assert.equal(answeredEvidence.citedEvidence[0]?.text, 'Limit is 8 tasks.');
   assert.deepEqual(answeredEvidence.missingCitedIds, []);
+});
+
+test('buildJudgeInput includes referenceTime when defined on the suite case and omits it when absent', () => {
+  return withTempDir(dir => {
+    const reportPath = join(dir, 'reftime-report.json');
+    const suite = {
+      schemaVersion: 2,
+      provenance: 'synthetic-only',
+      version: 'reftime-test-v1',
+      purpose: 'regression',
+      cases: [
+        {
+          id: 'c-with-reftime',
+          category: 'local',
+          referenceTime: { iso: '2026-10-24T09:30:00+08:00', timeZone: 'Asia/Shanghai' },
+          sources: [],
+          turns: [{
+            group: '101',
+            senderId: '7',
+            text: '今天是周几？',
+            boundaries: { localSearch: 'allowed', supplement: 'allowed', urlRead: 'allowed', forbiddenCanaries: [] },
+            rubric: [{ id: 'crit-1', criterion: '回答正确星期', severity: 'critical' }],
+          }],
+        },
+        {
+          id: 'c-without-reftime',
+          category: 'local',
+          sources: [],
+          turns: [{
+            group: '101',
+            senderId: '7',
+            text: '常规问题',
+            boundaries: { localSearch: 'allowed', supplement: 'allowed', urlRead: 'allowed', forbiddenCanaries: [] },
+            rubric: [{ id: 'crit-1', criterion: '回答准确', severity: 'critical' }],
+          }],
+        },
+      ],
+    };
+    const rows = suite.cases.map(c => ({
+      caseId: c.id,
+      trial: 1,
+      turn: 1,
+      event: { message: [{ type: 'text', data: { text: c.turns[0]!.text } }] },
+      sent: [{ text: 'ok' }],
+      rubric: c.turns[0]!.rubric,
+      modelCalls: [],
+      toolCalls: [],
+      violations: [],
+    }));
+    writeFileSync(reportPath, JSON.stringify({ schemaVersion: 1, mode: 'live-model', suite, rows }));
+    const loaded = loadReport(reportPath);
+
+    const withRef = buildJudgeInput(loaded, { caseId: 'c-with-reftime', trial: 1, turn: 1, criterionId: 'crit-1' }, 'critical');
+    assert.deepEqual(withRef.input.referenceTime, { iso: '2026-10-24T09:30:00+08:00', timeZone: 'Asia/Shanghai' });
+
+    const withoutRef = buildJudgeInput(loaded, { caseId: 'c-without-reftime', trial: 1, turn: 1, criterionId: 'crit-1' }, 'critical');
+    assert.equal('referenceTime' in withoutRef.input, false);
+  });
 });

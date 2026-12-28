@@ -197,23 +197,24 @@ export function normalizeAgentAction(value: unknown, evidence: readonly Evidence
   return normalizeAgentActionDetailed(value, evidence, context).action;
 }
 
-const READ_ONLY_TOOL_KINDS = new Set<AgentAction['kind']>([
-  'search',
-  'local-search',
-  'read-local-source',
-  'history-search',
-  'history-read',
-  'read-url',
-  'read-group-file',
-  'read-forward-msg',
-  'read-recent-image',
-  'self-info',
-  'source-list',
-  'recent-group-context',
-]);
+const READ_ONLY_TOOL_MAP: Record<AgentToolAction['kind'], true> = {
+  search: true,
+  'local-search': true,
+  'read-local-source': true,
+  'history-search': true,
+  'history-read': true,
+  'read-url': true,
+  'read-group-file': true,
+  'read-forward-msg': true,
+  'read-recent-image': true,
+  'self-info': true,
+  'source-list': true,
+  'recent-group-context': true,
+  'group-chat-search': true,
+};
 
-function isReadOnlyToolAction(action: AgentAction): boolean {
-  return READ_ONLY_TOOL_KINDS.has(action.kind);
+function isReadOnlyToolAction(action: AgentAction): action is AgentToolAction {
+  return Object.hasOwn(READ_ONLY_TOOL_MAP, action.kind);
 }
 
 const MAX_PARALLEL_READ_CALLS = 4;

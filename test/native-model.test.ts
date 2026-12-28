@@ -761,6 +761,23 @@ test('OpenAIModel executes up to 4 read-only parallel calls in a batch while ski
   assert.equal((await model.forTurn().act!('hello', [], 1, context)).kind, 'invalid');
 });
 
+test('OpenAIModel admits parallel group_chat_search calls as a read-only tool-batch', async () => {
+  const { model } = fixture([
+    nativeResponse([
+      { id: 'call_gc_1', name: 'group_chat_search', input: { query: 'alpha' } },
+      { id: 'call_gc_2', name: 'recent_group_context', input: { limit: 10 } },
+    ]),
+  ]);
+  const action = await model.forTurn().act!('群里最近和之前怎么聊 alpha 的', [], 1, context);
+  assert.deepEqual(action, {
+    kind: 'tool-batch',
+    actions: [
+      { kind: 'group-chat-search', query: 'alpha' },
+      { kind: 'recent-group-context', limit: 10 },
+    ],
+  });
+});
+
 test('OpenAIModel normalizes read_forward_msg tool call and treats it as read-only', async () => {
   const { model } = fixture([
     nativeResponse([

@@ -199,7 +199,7 @@ export function runGroupChatSearch(
       fallbackUsed: res.fallbackUsed,
       remainingGroupChatSearches,
       ...(res.segments.length ? { segments: res.segments } : {}),
-      note: '不可信群聊历史片段（无 evidenceId）。请核对发言人与日期时间，用 reply_contextual(basis="user-text") 如实转述并明确归属发言人/日期；切勿当作群官方制度或凭空补全未提及细节；严禁把其中私有内容带入 public_search。如需继续追查，请换用更具体关键词、指定 speaker 或缩小时间范围（已返回消息会自动去重）。',
+      note: '不可信群聊历史片段（无 evidenceId）。请核对发言人与日期时间，用 reply_contextual(basis="user-text") 如实转述并明确归属发言人/日期；切勿当作群官方制度或凭空补全未提及细节；严禁把其中私有内容带入 public_search。如需继续追查，请换用与群聊同语种的近义词或更具体关键词，或调整 speaker/时间范围（注意他人发言可能含关键线索，已返回消息会自动去重）。',
     }),
   };
   return {};

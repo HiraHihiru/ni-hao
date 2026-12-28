@@ -66,10 +66,11 @@ test('group_chat_search supports FTS5 CJK/ASCII/numeric search, reply_to + ±2 w
   }
 });
 
-test('group_chat_search rejects all-empty calls, rejects exact duplicates, deduplicates follow-ups, and enforces budget=3', async () => {
+test('group_chat_search rejects all-empty calls, rejects exact duplicates, deduplicates follow-ups, and enforces budget=5', async () => {
   const store = new KnowledgeStore(':memory:');
   const g1 = groupScope('101');
   const feedbacks: Array<{ result?: string; message: string }> = [];
+  const step5Results: Array<{ result?: string; message: string }> = [];
   let seenHistory: AgentContext['groupChatHistory'];
   try {
     for (let i = 1; i <= 6; i++) {
@@ -87,12 +88,26 @@ test('group_chat_search rejects all-empty calls, rejects exact duplicates, dedup
       async act(_q, _ev, step, context): Promise<AgentAction> {
         if (step === 1) seenHistory = context.groupChatHistory;
         if (context.feedback) feedbacks.push({ result: context.lastToolResult, message: context.feedback.message });
+        if (step === 6 && context.toolResults) {
+          for (const item of context.toolResults) {
+            step5Results.push({ result: item.result, message: item.feedback.message });
+          }
+        }
         if (step === 1) return { kind: 'group-chat-search', query: '   ' };
         if (step === 2) return { kind: 'group-chat-search', query: 'alpha' };
         if (step === 3) return { kind: 'group-chat-search', query: 'ALPHA' };
         if (step === 4) return { kind: 'group-chat-search', query: 'alpha', limit: 2, speaker: 'Alice' };
-        if (step === 5) return { kind: 'group-chat-search', query: '进度' };
-        if (step === 6) return { kind: 'group-chat-search', query: '同步' };
+        if (step === 5) {
+          return {
+            kind: 'tool-batch',
+            actions: [
+              { kind: 'group-chat-search', query: '进度' },
+              { kind: 'group-chat-search', query: '同步' },
+              { kind: 'group-chat-search', query: '项目' },
+            ],
+          };
+        }
+        if (step === 6) return { kind: 'group-chat-search', query: '第' };
         return { kind: 'contextual', basis: 'user-text', text: '据群友 Alice 的发言，已核实项目 alpha 进度。' };
       },
     };
@@ -104,6 +119,7 @@ test('group_chat_search rejects all-empty calls, rejects exact duplicates, dedup
     const res = await app.handle(makeGroupEvent(101, 500, 7, 'alpha 之前聊过什么'));
     assert.equal(res.kind, 'replied');
     assert.equal(seenHistory?.totalMessages, 6);
+    assert.equal(SEARCH_BUDGET.groupChatSearches, 5);
     assert.equal(feedbacks[0]?.result, 'denied');
     assert.match(feedbacks[0]?.message ?? '', /recent_group_context/u);
     assert.equal(feedbacks[1]?.result, 'evidence');
@@ -111,9 +127,13 @@ test('group_chat_search rejects all-empty calls, rejects exact duplicates, dedup
     assert.match(feedbacks[2]?.message ?? '', /不得重复完全相同/u);
     assert.equal(feedbacks[3]?.result, 'evidence');
     const step4Payload = JSON.parse(feedbacks[3]!.message) as { remainingGroupChatSearches: number; segments: unknown[] };
-    assert.equal(step4Payload.remainingGroupChatSearches, 1);
-    assert.equal(feedbacks[4]?.result, 'evidence');
-    assert.equal(SEARCH_BUDGET.groupChatSearches, 3);
+    assert.equal(step4Payload.remainingGroupChatSearches, 3);
+    assert.equal(step5Results.length, 3);
+    assert.equal(step5Results[0]?.result, 'evidence');
+    assert.equal(step5Results[1]?.result, 'evidence');
+    assert.equal(step5Results[2]?.result, 'evidence');
+    const step5LastPayload = JSON.parse(step5Results[2]!.message) as { remainingGroupChatSearches: number };
+    assert.equal(step5LastPayload.remainingGroupChatSearches, 0);
     assert.equal(feedbacks[5]?.result, 'budget-exhausted');
   } finally {
     store.close();

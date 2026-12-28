@@ -17,20 +17,35 @@ export function renderAnswer(body: ModelAuthoredBody, ids: readonly string[], ev
   const grouped = new Map<string, { source: Evidence; locators: Set<string> }>();
   for (const id of used) {
     const source = sources.get(id)!;
-    const key = source.kind === 'web' && source.url ? `url:${source.url}` : `id:${id}`;
+    const key = source.kind === 'web' && source.url ? `url:${source.url.split('#', 1)[0]}` : `id:${id}`;
     const entry = grouped.get(key) ?? { source, locators: new Set<string>() };
+    if (source.locator !== SEARCH_EXCERPT_LOCATOR && entry.source.locator === SEARCH_EXCERPT_LOCATOR) {
+      entry.source = source;
+    }
     entry.locators.add(source.locator);
     grouped.set(key, entry);
   }
-  const label = (value: string) => value.replace(/https?:\/\/\S+/gi, '(链接已省略)').replace(/(?:[A-Za-z]:[\\/]|\\\\)[^\s|]*/g, '(本地路径已省略)').replace(/[|\r\n\x00-\x1f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 200);
-  const references = [...grouped.values()].map(({ source, locators }, index) => {
-    const originPart = source.origin ? ` | ${label(source.origin)}` : '';
-    return `[${index + 1}] ${label(source.title)}${originPart} | ${[...locators].map(label).join('、')}${source.url ? ` | ${source.url}` : ''}`;
+  const entries = [...grouped.values()].map(({ source, locators }) => {
+    if (locators.size > 1 && locators.has(SEARCH_EXCERPT_LOCATOR)) {
+      locators.delete(SEARCH_EXCERPT_LOCATOR);
+    }
+    const isExcerptOnly = locators.size === 1 && locators.has(SEARCH_EXCERPT_LOCATOR);
+    return { source, locators, isExcerptOnly };
   });
-  const excerptDisclosure = used.some(id => sources.get(id)?.locator === SEARCH_EXCERPT_LOCATOR)
-    ? '以下用到了公开搜索摘录，对应原网页未读取。\n\n' : '';
-  const content = excerptDisclosure + body.trim();
-  const footer = `\n\n来源\n${references.join('\n')}`;
+  const ordered = [
+    ...entries.filter(entry => !entry.isExcerptOnly),
+    ...entries.filter(entry => entry.isExcerptOnly),
+  ];
+  const label = (value: string) => value.replace(/https?:\/\/\S+/gi, '(链接已省略)').replace(/(?:[A-Za-z]:[\\/]|\\\\)[^\s|]*/g, '(本地路径已省略)').replace(/[|\r\n\x00-\x1f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 200);
+  const displayLocator = (loc: string) => label(loc === SEARCH_EXCERPT_LOCATOR ? '搜索摘要' : loc);
+  const references = ordered.map(({ source, locators }, index) => {
+    const originPart = source.origin ? ` | ${label(source.origin)}` : '';
+    return `[${index + 1}] ${label(source.title)}${originPart} | ${[...locators].map(displayLocator).join('、')}${source.url ? ` | ${source.url}` : ''}`;
+  });
+  const allExcerptOnly = ordered.length > 0 && ordered.every(entry => entry.isExcerptOnly);
+  const footerTitle = allExcerptOnly ? '来源（以下仅依据搜索摘要整理）' : '来源';
+  const content = body.trim();
+  const footer = `\n\n${footerTitle}\n${references.join('\n')}`;
   return content.endsWith(footer) ? content : content + footer;
 }
 

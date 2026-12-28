@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync } from 'node:zlib';
 import { Assistant } from '../src/agent/assistant.ts';
-import { groupScope } from '../src/agent/domain.ts';
+import { SEARCH_EXCERPT_LOCATOR, groupScope } from '../src/agent/domain.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
 import {
   CompositeWebSearch,
@@ -202,9 +202,57 @@ test('provider excerpts are labeled with URL in Assistant and never dial target 
   try {
     await app.handle({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, group_id: 101, message_id: 1, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '请搜索白鹭专业版并发数' } }] });
     assert.ok(sent[0]?.includes(content) && sent[0]?.includes(url));
-    assert.match(sent[0]!, /搜索摘录.*原网页未读取/u);
+    assert.match(sent[0]!, /来源（以下仅依据搜索摘要整理）\n\[1\].*搜索摘要/u);
+    assert.doesNotMatch(sent[0]!, /原网页未读取/u);
     assert.doesNotMatch(sent[0]!, /CANARY/u);
     assert.deepEqual(calls.map((c) => c.hostname), ['api.tavily.com']);
+  } finally { store.close(); }
+});
+
+test('Assistant orders read web sources before search excerpts, dedups same URL, and omits top warning banner', async () => {
+  const fullUrl = 'https://official.example/docs';
+  const excerptUrl = 'https://blog.example/summary';
+  const answerText = '白鹭专业版支持12个并发任务。';
+  const evidence = [
+    { id: 'ex-1', kind: 'web' as const, title: '博客汇总', locator: SEARCH_EXCERPT_LOCATOR, url: excerptUrl, text: answerText },
+    { id: 'ex-dup', kind: 'web' as const, title: '官方旧摘要', locator: SEARCH_EXCERPT_LOCATOR, url: fullUrl, text: answerText },
+    { id: 'full-1', kind: 'web' as const, title: '官方文档', locator: '网页正文 [0:200]', url: fullUrl, text: answerText },
+  ];
+  const store = new KnowledgeStore(':memory:');
+  const sent: string[] = [];
+  const group = groupScope('101');
+  let mode: 'mixed' | 'pure' = 'mixed';
+  const app = new Assistant({
+    store,
+    selfId: '42',
+    groups: new Set([group]),
+    supplement: {
+      async retrieve() { return { kind: 'evidence', evidence }; },
+    },
+    model: {
+      async answer() { throw new Error('Agent only'); },
+      async act(_q, current, step) {
+        if (step === 1) return { kind: 'search', query: '白鹭专业版并发数' };
+        const ids = mode === 'mixed'
+          ? current.map(item => item.id)
+          : current.filter(item => item.url === excerptUrl).map(item => item.id);
+        return { kind: 'answered', text: answerText, evidenceIds: ids };
+      },
+    },
+    transport: { async send(_q, reply) { sent.push(reply); return { kind: 'confirmed', messageId: `r-${sent.length}` }; } },
+  });
+  try {
+    // Mixed full-read + excerpt-only (with excerpt listed first and same-URL duplicate)
+    await app.handle({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, group_id: 101, message_id: 1, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '请查白鹭专业版并发数' } }] });
+    assert.doesNotMatch(sent[0]!, /以下用到了|原网页未读取/u);
+    assert.match(sent[0]!, /\n\n来源\n\[1\] 官方文档 \| 网页正文 \[0:200\] \| https:\/\/official\.example\/docs\n\[2\] 博客汇总 \| 搜索摘要 \| https:\/\/blog\.example\/summary$/u);
+
+    // Pure excerpt-only
+    mode = 'pure';
+    await app.handle({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 8, group_id: 101, message_id: 2, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '请查白鹭专业版并发数' } }] });
+    assert.equal(sent[1]!.startsWith(answerText), true);
+    assert.match(sent[1]!, /\n\n来源（以下仅依据搜索摘要整理）\n\[1\] 博客汇总 \| 搜索摘要 \| https:\/\/blog\.example\/summary$/u);
+    assert.doesNotMatch(sent[1]!, /原网页未读取/u);
   } finally { store.close(); }
 });
 

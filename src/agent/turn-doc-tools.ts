@@ -118,7 +118,10 @@ export async function runReadUrl(
   const lastToolResult = result.kind;
   state.lastToolResult = lastToolResult;
   if (result.kind === 'evidence') {
-    state.evidence = addEvidence(state, [result.evidence]);
+    const urlAliases = result.requestedUrl && result.requestedUrl !== result.evidence.url
+      ? new Map([[result.evidence.id, [result.requestedUrl]]])
+      : undefined;
+    state.evidence = addEvidence(state, [result.evidence], urlAliases);
     state.urlCoverage.record(result);
     const partial = state.urlCoverage.partial(state.evidence);
     const tocKeys = [result.finalUrl, result.requestedUrl].filter((item): item is string => Boolean(item));

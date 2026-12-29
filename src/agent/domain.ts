@@ -169,6 +169,7 @@ export interface AgentContext {
   images?: readonly ResolvedImage[];
   sourceCatalog?: SourceCatalogSummary;
   evidenceAliases?: Readonly<Record<string, string>>;
+  evictedEvidenceIds?: readonly string[];
 }
 
 interface ModelInfo {

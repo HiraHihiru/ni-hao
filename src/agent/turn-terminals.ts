@@ -101,13 +101,14 @@ function handleAnswered(
   action: Extract<AgentTerminalAction, { kind: 'answered' }>,
 ): { done: boolean } {
   const repair = createRepairHelper(state);
-  const valid = hasValidAnswerEvidence(action.text, action.evidenceIds, state.evidence);
+  const citableEvidence = state.evictedEvidence.size ? [...state.evidence, ...state.evictedEvidence.values()] : state.evidence;
+  const valid = hasValidAnswerEvidence(action.text, action.evidenceIds, citableEvidence);
   if (!valid && repair('invalid-citation', '答案引用不合法。只通过evidenceIds引用本轮来源，正文不要写未在已引用来源中出现的链接、cite标记或内部handle；讨论先前回复用contextual conversation及当前replyId。外部事实仍须检索。')) {
     return { done: false };
   }
   state.terminalOutcome = valid ? 'answered' : 'failed';
   outcome({ semantic: valid ? 'answered' : 'failed', delivery: 'not-attempted', reason: valid ? 'complete' : 'citation' });
-  state.text = renderAnswer(formatModelBody(action.text, action.format), action.evidenceIds, state.evidence);
+  state.text = renderAnswer(formatModelBody(action.text, action.format), action.evidenceIds, citableEvidence);
   state.semantic = valid;
   if (valid) {
     state.usedEvidenceIds = [...action.evidenceIds];
@@ -121,7 +122,7 @@ function handleAnswered(
       || state.groupFileTexts.length > 0
       || state.forwardTexts.length > 0
       || state.usedEvidenceIds.some(id => {
-        const found = state.evidence.find(item => item.id === id);
+        const found = citableEvidence.find(item => item.id === id);
         return found ? isPrivateEvidence(found) : false;
       });
   }

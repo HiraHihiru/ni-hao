@@ -13,7 +13,7 @@ import type { MemoryScope, RecallHit, SessionSummary } from '../memory/memory.ts
 import { failureReply, ModelFailureError, sanitizePageFailures } from '../model/model-failure.ts';
 import type { FailureDetail } from '../model/model-failure.ts';
 import { extractUngroundedEmails, extractUrls } from './answer-evidence.ts';
-import { mergeEvidence, normalizeAllowedWebUrl } from './evidence-merge.ts';
+import { mergeEvidence, normalizeAllowedWebUrl, reconcileEvictedEvidence } from './evidence-merge.ts';
 export { mergeEvidence, normalizeAllowedWebUrl };
 import type { AgentFeedback, AgentToolPolicy, Evidence, ForwardLoadResult, IncomingFileRef, IncomingForwardRef, IncomingImageRef, MediaPort, PublicModelInfo, Question, ResolvedImage, ResolvedReplyContext, SourceCatalogSummary, Supplement, ToolCallResult, TraceEvent } from './domain.ts';
 import type { ParsedGroupDocument } from '../knowledge/file-parser.ts';
@@ -81,7 +81,7 @@ export interface TurnState {
   failure?: FailureDetail; failureNotice?: string; failureReason: 'model-error' | 'retrieval-error' | 'supplement-error';
   publicSearchFailed: boolean; publicPageIncomplete: boolean; publicSearchDenied: boolean; supplementUnavailable: boolean;
   consecutivePublicQueryDenials: number; consecutiveEmptyLocalSearches: number; publicSearchProviderFailures: number; urlReadFailure?: string; historySearchFailed: boolean;
-  evidence: Evidence[]; evidenceAliases: Map<string, string>; recalled: RecallHit[]; recalledTopics: SessionSummary[]; trustedSelfFacts: string[];
+  evidence: Evidence[]; evidenceAliases: Map<string, string>; evictedEvidence: Map<string, Evidence>; recalled: RecallHit[]; recalledTopics: SessionSummary[]; trustedSelfFacts: string[];
   selfInfoFetched: boolean; capabilityHelpRepairSent: boolean; sourceListFetched: boolean;
   recentGroupContextFetched: boolean; recentGroupContextCalls: number; recentGroupHasMore: boolean; recentGroupNextCursor?: string;
   groupChatSearchFetched: boolean; groupChatSearchCalls: number; groupChatQueries: Set<string>; seenGroupMessageRowIds: Set<number>;
@@ -210,6 +210,7 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     historySearchFailed: false,
     evidence: [],
     evidenceAliases: new Map<string, string>(),
+    evictedEvidence: new Map<string, Evidence>(),
     recalled: [],
     recalledTopics: [],
     trustedSelfFacts: [],
@@ -321,11 +322,17 @@ export function describeUrlReadFailure(code?: string): string {
   }
 }
 
-export function addEvidence(state: TurnState, added: readonly Evidence[]): Evidence[] {
-  return mergeEvidence(state.evidence, added, {
+export function addEvidence(state: TurnState, added: readonly Evidence[], aliasUrlsById?: ReadonlyMap<string, readonly string[]>): Evidence[] {
+  const next = mergeEvidence(state.evidence, added, {
     count: SEARCH_BUDGET.evidenceCount - state.recalled.length,
     chars: SEARCH_BUDGET.evidenceChars - state.recalled.reduce((size, hit) => size + hit.question.length + hit.reply.length, 0),
-  }, (oldId, newId) => { state.evidenceAliases.set(oldId, newId); });
+  }, {
+    aliasUrlsById,
+    onReplace: (oldId, newId) => { state.evidenceAliases.set(oldId, newId); state.evictedEvidence.delete(oldId); },
+    onEvict: item => { if (state.evictedEvidence.size < 32) state.evictedEvidence.set(item.id, item); },
+  });
+  reconcileEvictedEvidence(state.evictedEvidence, next, state.evidenceAliases, aliasUrlsById);
+  return next;
 }
 
 export function loadedPrivateContext(state: TurnState): boolean {

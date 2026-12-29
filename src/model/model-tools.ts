@@ -205,14 +205,20 @@ function normalizeAgentActionDetailed(value: unknown, evidence: readonly Evidenc
   const aliasByHandle = answer.kind === 'answered'
     ? resolveAliasHandleMap(turn, new Set(evidence.map(item => item.id)), context.evidenceAliases)
     : undefined;
+  const evictedByHandle = answer.kind === 'answered' && context.evictedEvidenceIds?.length
+    ? new Map(context.evictedEvidenceIds.map(id => [promptHandle(turn, id), id]))
+    : undefined;
   const ids = answer.kind === 'answered' ? answer.evidenceIds : answer.historyIds;
-  const resolveId = (id: string) => byHandle.get(id) ?? aliasByHandle?.get(id);
+  const resolveId = (id: string) => byHandle.get(id) ?? aliasByHandle?.get(id) ?? evictedByHandle?.get(id);
   const invalidIndices = ids.flatMap((id, idx) => (resolveId(id) === undefined ? [idx] : []));
   if (invalidIndices.length > 0) {
-    const desc = describeInvalidHandles(ids, invalidIndices, turn);
+    const wrongKindHandles = answer.kind === 'answered'
+      ? new Set((context.recalled ?? []).map(hit => promptHandle(turn, hit.id)))
+      : new Set(evidence.map(item => promptHandle(turn, item.id)));
+    const desc = describeInvalidHandles(ids, invalidIndices, turn, wrongKindHandles, answer.kind === 'answered' ? 'historyId' : 'evidenceId');
     return answer.kind === 'answered'
-      ? invalid(`Invalid reply_answer evidenceIds ${desc}: every ID must match a current-turn handle from control.evidenceIds (keep turn prefix "${turn}/").`, { tool: 'reply_answer', reason: 'invalid-evidence-id', field: 'evidenceIds' })
-      : invalid(`Invalid reply_recalled historyIds ${desc}: every ID must match a current-turn handle from control.historyIds (keep turn prefix "${turn}/").`, { tool: 'reply_recalled', reason: 'invalid-history-id', field: 'historyIds' });
+      ? invalid(`Invalid reply_answer evidenceIds ${desc}: copy exact handles from the latest evidenceIds list in this tool result (keep turn prefix "${turn}/"; do not put historyIds here).`, { tool: 'reply_answer', reason: 'invalid-evidence-id', field: 'evidenceIds' })
+      : invalid(`Invalid reply_recalled historyIds ${desc}: copy exact handles from the latest historyIds list in this tool result (keep turn prefix "${turn}/"; do not put evidenceIds here).`, { tool: 'reply_recalled', reason: 'invalid-history-id', field: 'historyIds' });
   }
   const resolved = [...new Set(ids.map(id => resolveId(id)!))];
   return { action: answer.kind === 'answered' ? { ...answer, evidenceIds: resolved } : { ...answer, historyIds: resolved } };

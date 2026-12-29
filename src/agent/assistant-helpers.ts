@@ -70,6 +70,7 @@ async function requestAgentAction(state: TurnState, model: AnswerModel, promptTu
       ...(state.recentGroupActivity && !state.recentGroupContextFetched ? { recentGroupActivity: state.recentGroupActivity } : {}),
       ...(state.sourceCatalog ? { sourceCatalog: state.sourceCatalog } : {}),
       ...(state.evidenceAliases.size ? { evidenceAliases: Object.fromEntries(state.evidenceAliases) } : {}),
+      ...(state.evictedEvidence.size ? { evictedEvidenceIds: [...state.evictedEvidence.keys()] } : {}),
       ...(state.replyContext ? { replyContext: state.replyContext } : {}),
       ...(state.images.length ? { images: state.images } : {}),
       ...(state.feedback ? { feedback: state.feedback } : {}),
@@ -182,7 +183,7 @@ export async function deliverReply(state: TurnState, transport: Transport, clock
     if (capture) capture.body.commitTime = commitTime;
     if (result.kind === 'confirmed') {
       state.trace('send', 'confirmed', sendStarted, [], undefined, undefined, result.diagnostic);
-      const recentEvidence = state.semantic ? buildNextRecentEvidence({ previous: state.conversation.recentEvidence, evidence: state.evidence, usedEvidenceIds: state.usedEvidenceIds, urlSnapshots: state.urlCoverage.readSnapshots(), turnTainted: state.turnTainted, publicWebForbidden: state.publicWebForbidden, now: commitTime }) : state.conversation.recentEvidence;
+      const recentEvidence = state.semantic ? buildNextRecentEvidence({ previous: state.conversation.recentEvidence, evidence: state.evictedEvidence.size ? [...state.evidence, ...state.evictedEvidence.values()] : state.evidence, usedEvidenceIds: state.usedEvidenceIds, urlSnapshots: state.urlCoverage.readSnapshots(), turnTainted: state.turnTainted, publicWebForbidden: state.publicWebForbidden, now: commitTime }) : state.conversation.recentEvidence;
       const ephemeralGroupTurn = state.recentGroupContextFetched || state.groupChatSearchFetched || state.groupFileReadCount > 0 || state.recentImageReadCount > 0;
       const ephemeralHistoryTurn = ephemeralGroupTurn || ephemeralCommand;
       const nextConversation = historyReply

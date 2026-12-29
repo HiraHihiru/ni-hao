@@ -27,15 +27,26 @@ export function formatZodIssues(issues: readonly z.core.$ZodIssue[]): string {
   return (parts.join('; ') || 'schema mismatch').slice(0, 200);
 }
 
-export function describeInvalidHandles(ids: readonly string[], invalidIndices: readonly number[], turn: string): string {
+export function describeInvalidHandles(
+  ids: readonly string[],
+  invalidIndices: readonly number[],
+  turn: string,
+  wrongKindHandles?: ReadonlySet<string>,
+  wrongKindLabel = 'wrong-kind',
+): string {
   const prefix = `${turn}/`;
+  const hasWrongKind = Boolean(wrongKindHandles && invalidIndices.some(idx => wrongKindHandles.has(ids[idx] ?? '')));
   const hasBadPrefix = invalidIndices.some(idx => !ids[idx]?.startsWith(prefix));
   const label = invalidIndices.length === 1 ? 'index' : 'indices';
   const shown = invalidIndices.slice(0, 4).join(', ');
   const suffix = invalidIndices.length > 4 ? `, +${invalidIndices.length - 4}` : '';
-  const reason = hasBadPrefix
-    ? `missing/wrong turn prefix; expected "${prefix}"`
-    : 'not in current-turn list';
+  const reason = hasWrongKind
+    ? hasBadPrefix
+      ? `contains ${wrongKindLabel} handle(s), not valid here; missing/wrong turn prefix; expected "${prefix}"`
+      : `contains ${wrongKindLabel} handle(s), not valid here`
+    : hasBadPrefix
+      ? `missing/wrong turn prefix; expected "${prefix}"`
+      : 'not in current-turn list';
   return `at ${label} [${shown}${suffix}] (${reason})`;
 }
 

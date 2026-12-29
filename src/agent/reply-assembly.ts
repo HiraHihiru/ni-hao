@@ -1,6 +1,7 @@
 import { formatReplyText } from './reply-text.ts';
 import { hasValidAnswerEvidence } from './answer-evidence.ts';
 import { SEARCH_EXCERPT_LOCATOR } from './domain.ts';
+import { canonicalMatchWebUrl } from './evidence-merge.ts';
 import type { Evidence, ReplyFormat } from './domain.ts';
 import type { RecallHit } from '../memory/memory.ts';
 
@@ -17,7 +18,7 @@ export function renderAnswer(body: ModelAuthoredBody, ids: readonly string[], ev
   const grouped = new Map<string, { source: Evidence; locators: Set<string> }>();
   for (const id of used) {
     const source = sources.get(id)!;
-    const key = source.kind === 'web' && source.url ? `url:${source.url.split('#', 1)[0]}` : `id:${id}`;
+    const key = source.kind === 'web' && source.url ? `url:${canonicalMatchWebUrl(source.url) ?? source.url.split('#', 1)[0]}` : `id:${id}`;
     const entry = grouped.get(key) ?? { source, locators: new Set<string>() };
     if (source.locator !== SEARCH_EXCERPT_LOCATOR && entry.source.locator === SEARCH_EXCERPT_LOCATOR) {
       entry.source = source;

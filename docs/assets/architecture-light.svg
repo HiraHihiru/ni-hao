@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="764" viewBox="0 0 1280 764" font-family='"Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif' role="img" aria-labelledby="t d">
+<title id="t">QQBot 系统架构</title>
+<desc id="d">QQ 群经 OneBot v11 / NapCat 接入 Agent 运行时，运行时读写本地 SQLite；Web 运维台、本地 MCP Server、离线 Dreaming CLI 与可观测性评测作为独立平面与运行时解耦。</desc>
+<defs>
+  <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ffffff"/><stop offset="100%" stop-color="#f8fafc"/></linearGradient>
+  <marker id="arrow-end" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M1 1.5L8.5 5L1 8.5Z" fill="#64748b"/></marker>
+  <marker id="arrow-start" viewBox="0 0 10 10" refX="2" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M9 1.5L1.5 5L9 8.5Z" fill="#64748b"/></marker>
+  <marker id="arrow-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M1 1.5L8.5 5L1 8.5Z" fill="#7c3aed"/></marker>
+</defs>
+<rect x="0.75" y="0.75" width="1278.5" height="762.5" rx="24" fill="url(#bg)" stroke="#e2e8f0" stroke-width="1.5"/>
+<text x="40" y="52" font-size="20" font-weight="700" fill="#0f172a">QQBot 系统架构</text>
+<text x="40" y="76" font-size="13" fill="#64748b">Bot 运行时与四个解耦平面：运维台、MCP、Dreaming 经本地 SQLite 协作，运行时单独上报遥测</text>
+<line x1="1000" y1="48" x2="1032" y2="48" stroke="#64748b" stroke-width="1.75" marker-end="url(#arrow-end)"/>
+<text x="1042" y="52" font-size="12" fill="#64748b">数据流</text>
+<line x1="1100" y1="48" x2="1132" y2="48" stroke="#7c3aed" stroke-width="1.75" stroke-dasharray="5 4" marker-end="url(#arrow-violet)"/>
+<text x="1142" y="52" font-size="12" fill="#64748b">OpenTelemetry</text>
+<g transform="translate(0 24)">
+<rect x="40" y="264" width="130" height="96" rx="12" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.25"/>
+<circle cx="60" cy="288" r="4" fill="#2563eb"/>
+<text x="74" y="293" font-size="14" font-weight="600" fill="#1d4ed8">QQ 群</text>
+<text x="60" y="316" font-size="12" fill="#475569">白名单群</text>
+<text x="60" y="335" font-size="12" fill="#475569">多群数据隔离</text>
+<rect x="230" y="252" width="200" height="120" rx="12" fill="#f0f9ff" stroke="#bae6fd" stroke-width="1.25"/>
+<circle cx="250" cy="276" r="4" fill="#0ea5e9"/>
+<text x="264" y="281" font-size="14" font-weight="600" fill="#0369a1">OneBot v11 / NapCat</text>
+<text x="250" y="304" font-size="12" fill="#475569">WebSocket 协议端</text>
+<text x="250" y="323" font-size="12" fill="#475569">群消息、图片、转发、文件</text>
+<line x1="172" y1="312" x2="228" y2="312" stroke="#64748b" stroke-width="1.75" marker-start="url(#arrow-start)" marker-end="url(#arrow-end)"/>
+<line x1="432" y1="312" x2="488" y2="312" stroke="#64748b" stroke-width="1.75" marker-start="url(#arrow-start)" marker-end="url(#arrow-end)"/>
+<line x1="892" y1="312" x2="953" y2="312" stroke="#64748b" stroke-width="1.75" marker-start="url(#arrow-start)" marker-end="url(#arrow-end)"/>
+<rect x="490" y="100" width="400" height="424" rx="16" fill="#f8fafc" stroke="#bfdbfe" stroke-width="1.5"/>
+<rect x="490" y="100" width="400" height="46" rx="16" fill="#eff6ff"/>
+<rect x="490" y="130" width="400" height="16" fill="#eff6ff"/>
+<line x1="491" y1="146" x2="889" y2="146" stroke="#bfdbfe" stroke-width="1"/>
+<circle cx="514" cy="124" r="5" fill="#2563eb"/>
+<text x="530" y="129" font-size="16" font-weight="700" fill="#1d4ed8">Agent 运行时</text>
+<text x="870" y="129" font-size="11" text-anchor="end" fill="#64748b" font-family='ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace'>src/agent · src/model</text>
+<rect x="510" y="156" width="360" height="80" rx="12" fill="#ffffff" stroke="#bfdbfe" stroke-width="1.25"/>
+<circle cx="530" cy="180" r="4" fill="#2563eb"/>
+<text x="544" y="185" font-size="14" font-weight="600" fill="#1d4ed8">AI SDK 工具循环</text>
+<text x="530" y="208" font-size="12" fill="#475569">每轮最多 8 步：本地 / 历史 / 群聊检索</text>
+<text x="530" y="227" font-size="12" fill="#475569">超长会话自动压缩 · Observation Masking</text>
+<rect x="510" y="246" width="360" height="80" rx="12" fill="#ffffff" stroke="#ddd6fe" stroke-width="1.25"/>
+<circle cx="530" cy="270" r="4" fill="#7c3aed"/>
+<text x="544" y="275" font-size="14" font-weight="600" fill="#6d28d9">提示词缓存 · 只读并行工具</text>
+<text x="530" y="298" font-size="12" fill="#475569">qqbot-context-v9 · 不可变分块 + 缓存断点</text>
+<text x="530" y="317" font-size="12" fill="#475569">同一步最多并行 4 个只读调用</text>
+<rect x="510" y="336" width="360" height="80" rx="12" fill="#ffffff" stroke="#abefc6" stroke-width="1.25"/>
+<circle cx="530" cy="360" r="4" fill="#16a34a"/>
+<text x="544" y="365" font-size="14" font-weight="600" fill="#067647">硬边界 · DLP · 引用核验</text>
+<text x="530" y="388" font-size="12" fill="#475569">代码守底线：边界检查与出站脱敏</text>
+<text x="530" y="407" font-size="12" fill="#475569">回答引用 ID 与原文逐条核验</text>
+<rect x="510" y="426" width="360" height="80" rx="12" fill="#ffffff" stroke="#fedf89" stroke-width="1.25"/>
+<circle cx="530" cy="450" r="4" fill="#d97706"/>
+<text x="544" y="455" font-size="14" font-weight="600" fill="#b54708">两阶段公网漏斗</text>
+<text x="530" y="478" font-size="12" fill="#475569">public_search 发现候选 → read_url 精读</text>
+<text x="530" y="497" font-size="12" fill="#475569">Tavily / TinyFish 多引擎级联与抓取兜底</text>
+<rect x="955" y="100" width="285" height="424" rx="16" fill="#f8fafc" stroke="#a5f3fc" stroke-width="1.5"/>
+<rect x="955" y="100" width="285" height="46" rx="16" fill="#ecfeff"/>
+<rect x="955" y="130" width="285" height="16" fill="#ecfeff"/>
+<line x1="956" y1="146" x2="1239" y2="146" stroke="#a5f3fc" stroke-width="1"/>
+<circle cx="979" cy="124" r="5" fill="#0891b2"/>
+<text x="995" y="129" font-size="16" font-weight="700" fill="#0e7490">本地 SQLite</text>
+<text x="1220" y="129" font-size="11" text-anchor="end" fill="#64748b" font-family='ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace'>knowledge.sqlite</text>
+<rect x="975" y="156" width="245" height="80" rx="12" fill="#ffffff" stroke="#a5f3fc" stroke-width="1.25"/>
+<circle cx="995" cy="180" r="4" fill="#0891b2"/>
+<text x="1009" y="185" font-size="14" font-weight="600" fill="#0e7490">FTS5 知识库</text>
+<text x="995" y="208" font-size="12" fill="#475569">仅检索 verified 的分段索引</text>
+<text x="995" y="227" font-size="12" fill="#475569">标签 · source_links 来源关系</text>
+<rect x="975" y="246" width="245" height="80" rx="12" fill="#ffffff" stroke="#a5f3fc" stroke-width="1.25"/>
+<circle cx="995" cy="270" r="4" fill="#0891b2"/>
+<text x="1009" y="275" font-size="14" font-weight="600" fill="#0e7490">长期群聊</text>
+<text x="995" y="298" font-size="12" fill="#475569">group_chat_search 数据源</text>
+<text x="995" y="317" font-size="12" fill="#475569">保留 1–365 天，默认 30 天</text>
+<rect x="975" y="336" width="245" height="80" rx="12" fill="#ffffff" stroke="#a5f3fc" stroke-width="1.25"/>
+<circle cx="995" cy="360" r="4" fill="#0891b2"/>
+<text x="1009" y="365" font-size="14" font-weight="600" fill="#0e7490">会话 · 记忆</text>
+<text x="995" y="388" font-size="12" fill="#475569">短会话 · 历史回忆 · 明确偏好</text>
+<text x="995" y="407" font-size="12" fill="#475569">供应商原始 usage 落库</text>
+<rect x="975" y="426" width="245" height="80" rx="12" fill="#ffffff" stroke="#a5f3fc" stroke-width="1.25"/>
+<circle cx="995" cy="450" r="4" fill="#0891b2"/>
+<text x="1009" y="455" font-size="14" font-weight="600" fill="#0e7490">盲区 · Dream 队列</text>
+<text x="995" y="478" font-size="12" fill="#475569">4 类盲区信号，不增加模型调用</text>
+<text x="995" y="497" font-size="12" fill="#475569">draft → verified 人工审阅</text>
+<path d="M1097.5 524 V556 H487.5" fill="none" stroke="#94a3b8" stroke-width="1.75" stroke-linejoin="round"/>
+<text x="792" y="548" font-size="11" text-anchor="middle" fill="#64748b">共享本地 SQLite</text>
+<line x1="487.5" y1="556" x2="487.5" y2="588" stroke="#94a3b8" stroke-width="1.75" marker-end="url(#arrow-end)"/>
+<line x1="792.5" y1="556" x2="792.5" y2="588" stroke="#94a3b8" stroke-width="1.75" marker-end="url(#arrow-end)"/>
+<line x1="1097.5" y1="556" x2="1097.5" y2="588" stroke="#94a3b8" stroke-width="1.75" marker-end="url(#arrow-end)"/>
+<path d="M530 524 V544 H182.5 V588" fill="none" stroke="#7c3aed" stroke-width="1.75" stroke-dasharray="5 4" stroke-linejoin="round" marker-end="url(#arrow-violet)"/>
+<rect x="40" y="590" width="285" height="112" rx="12" fill="#ffffff" stroke="#ddd6fe" stroke-width="1.25"/>
+<circle cx="60" cy="614" r="4" fill="#7c3aed"/>
+<text x="74" y="619" font-size="14" font-weight="600" fill="#6d28d9">可观测性与评测</text>
+<text x="60" y="642" font-size="12" fill="#475569">本地 Phoenix · OTel 私有轨迹离线回放</text>
+<text x="60" y="661" font-size="12" fill="#475569">eval/ · 6 套题集 · schema v2</text>
+<text x="60" y="680" font-size="12" fill="#475569">离线 HTTP 夹具 · 确定性断言</text>
+<rect x="345" y="590" width="285" height="112" rx="12" fill="#ffffff" stroke="#bfdbfe" stroke-width="1.25"/>
+<circle cx="365" cy="614" r="4" fill="#2563eb"/>
+<text x="379" y="619" font-size="14" font-weight="600" fill="#1d4ed8">Web 运维台</text>
+<text x="365" y="642" font-size="12" fill="#475569">admin-ui · 默认监听 127.0.0.1</text>
+<text x="365" y="661" font-size="12" fill="#475569">总览 · 知识库 · Dream · 诊断 · 设置</text>
+<text x="365" y="680" font-size="12" fill="#475569">浅色 / 深色主题 · DPAPI 加密密钥</text>
+<rect x="650" y="590" width="285" height="112" rx="12" fill="#ffffff" stroke="#abefc6" stroke-width="1.25"/>
+<circle cx="670" cy="614" r="4" fill="#16a34a"/>
+<text x="684" y="619" font-size="14" font-weight="600" fill="#067647">本地 MCP Server</text>
+<text x="670" y="642" font-size="12" fill="#475569">stdio · 11 Tools / 3 Resources</text>
+<text x="670" y="661" font-size="12" fill="#475569">kb_* · dream_* · ops_*</text>
+<text x="670" y="680" font-size="12" fill="#475569">不发群消息 · 不启停进程</text>
+<rect x="955" y="590" width="285" height="112" rx="12" fill="#ffffff" stroke="#fedf89" stroke-width="1.25"/>
+<circle cx="975" cy="614" r="4" fill="#d97706"/>
+<text x="989" y="619" font-size="14" font-weight="600" fill="#b54708">离线 Dreaming CLI</text>
+<text x="975" y="642" font-size="12" fill="#475569">node src/cli.ts dream</text>
+<text x="975" y="661" font-size="12" fill="#475569">先脱敏再聚类，生成知识与用例草稿</text>
+<text x="975" y="680" font-size="12" fill="#475569">人工 draft → verified 审阅入库</text>
+</g>
+</svg>

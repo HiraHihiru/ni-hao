@@ -1,8 +1,8 @@
 <svg width="120" height="120" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
   <defs>
     <linearGradient id="qb-bg" x1="4" y1="2" x2="32" y2="34" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1e2433" />
-      <stop offset="100%" stop-color="#0f1219" />
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#eef4ff" />
     </linearGradient>
     <radialGradient
       id="qb-glow"
@@ -10,43 +10,40 @@
       cy="0"
       r="1"
       gradientUnits="userSpaceOnUse"
-      gradientTransform="translate(9 8) rotate(45) scale(24)"
+      gradientTransform="translate(17.5 17.5) rotate(45) scale(17)"
     >
-      <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.32" />
-      <stop offset="100%" stop-color="#3b82f6" stop-opacity="0" />
+      <stop offset="0%" stop-color="#7dd3fc" stop-opacity="0.38" />
+      <stop offset="60%" stop-color="#93c5fd" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#bfdbfe" stop-opacity="0" />
     </radialGradient>
-    <linearGradient id="qb-tail" x1="20" y1="20" x2="27.5" y2="27.5" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#60a5fa" />
-      <stop offset="100%" stop-color="#818cf8" />
+    <linearGradient id="qb-ring" x1="9.6" y1="9.6" x2="24.8" y2="24.8" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563eb" />
+      <stop offset="100%" stop-color="#4f46e5" />
     </linearGradient>
-    <linearGradient id="qb-star" x1="14" y1="14" x2="21" y2="21" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#bfdbfe" />
-      <stop offset="100%" stop-color="#60a5fa" />
+    <linearGradient id="qb-tail" x1="20.6" y1="20.6" x2="27" y2="27" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563eb" />
+      <stop offset="100%" stop-color="#4f46e5" />
     </linearGradient>
+    <linearGradient id="qb-star" x1="13" y1="13" x2="21.4" y2="21.4" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#06b6d4" />
+    </linearGradient>
+    <radialGradient id="qb-star-halo" cx="17.2" cy="17.2" r="5.2" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7dd3fc" stop-opacity="0.55" />
+      <stop offset="100%" stop-color="#7dd3fc" stop-opacity="0" />
+    </radialGradient>
   </defs>
 
   <rect x="0.75" y="0.75" width="34.5" height="34.5" rx="9.5" fill="url(#qb-bg)" />
   <rect x="0.75" y="0.75" width="34.5" height="34.5" rx="9.5" fill="url(#qb-glow)" />
-  <rect
-    x="0.75"
-    y="0.75"
-    width="34.5"
-    height="34.5"
-    rx="9.5"
-    stroke="rgba(255,255,255,0.14)"
-    stroke-width="1"
-  />
+  <rect x="0.75" y="0.75" width="34.5" height="34.5" rx="9.5" stroke="#bfdbfe" stroke-width="1" />
+  <rect x="1.55" y="1.55" width="32.9" height="32.9" rx="8.7" stroke="#dbeafe" stroke-width="0.7" />
 
-  <circle cx="17.2" cy="17.2" r="7.6" stroke="#f8fafc" stroke-width="2.7" />
-
-  <path
-    d="M17.2 13.4C17.45 15.75 18.65 16.95 21 17.2C18.65 17.45 17.45 18.65 17.2 21C16.95 18.65 15.75 17.45 13.4 17.2C15.75 16.95 16.95 15.75 17.2 13.4Z"
-    fill="url(#qb-star)"
-  />
+  <circle cx="17.2" cy="17.2" r="7.6" stroke="url(#qb-ring)" stroke-width="2.7" />
 
   <path
     d="M20.6 20.6L26.8 26.8"
-    stroke="#0f1219"
+    stroke="#f4f8ff"
     stroke-width="5"
     stroke-linecap="round"
   />
@@ -55,5 +52,11 @@
     stroke="url(#qb-tail)"
     stroke-width="2.9"
     stroke-linecap="round"
+  />
+
+  <circle cx="17.2" cy="17.2" r="5.2" fill="url(#qb-star-halo)" />
+  <path
+    d="M17.2 12.6C17.5 15.45 18.95 16.9 21.8 17.2C18.95 17.5 17.5 18.95 17.2 21.8C16.9 18.95 15.45 17.5 12.6 17.2C15.45 16.9 16.9 15.45 17.2 12.6Z"
+    fill="url(#qb-star)"
   />
 </svg>

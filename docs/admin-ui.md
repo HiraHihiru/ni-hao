@@ -1,6 +1,50 @@
 # QQBot 本地管理运维台 (`admin-ui`)
 
-独立的深色极客 / 战术 HUD 风格 Web 运维后台，运行在独立 Node.js HTTP 进程中，与 QQBot 主运行时解耦：即使 Bot 正在停止、重启或异常退出，运维台依然在线，支持零命令行首次引导向导、DPAPI 加密设置中心、标准 OneBot v11 WebSocket 探活、知识库管理、Dream 审核与排障诊断。
+浅色优先、可切换深色主题的 Web 运维后台（React 19 + Tailwind v4），运行在独立 Node.js HTTP 进程中，与 QQBot 主运行时解耦：即使 Bot 正在停止、重启或异常退出，运维台依然在线，支持零命令行首次引导向导、DPAPI 加密设置中心、标准 OneBot v11 WebSocket 探活、知识库管理、Dream 审核与排障诊断。
+
+![运行总览](assets/admin-ops-light.png)
+
+## 视图与主题
+
+默认使用浅色主题，界面内可一键切换深色模式，选择保存在浏览器本地（`localStorage` 键 `qqbot_ui_theme`）。共有 5 个视图：
+
+| 视图 | 主要能力 |
+| --- | --- |
+| 运行总览 | 进程与运行控制（启动 / 停止 / 重启 Bot）、QQ 在线状态、存储与备份、外部服务与协议端矩阵，以及协议端 WebUI 快捷入口 |
+| 知识库 | 知识源索引（状态、可见范围、下线与清理）、混合检索测试、文件 / Markdown / 网页 / 问答对导入 |
+| Dream 整理 | 提案审核队列、手动执行 Dream 周期、按群定时自动执行策略（本群独立或继承全局）、匿名化群聊日报 |
+| 消息诊断 | 最近消息排障与脱敏 Trace 查看，见下文 |
+| 系统设置 | 模型路由、OneBot、联网与权限、群 Bot 偏好、目录与观测，见下文 |
+
+### 消息诊断
+
+![消息诊断](assets/admin-diag-light.png)
+
+- **最近消息列表**：读取当前群的消息账本，可按 `sent`、`failed`、`uncertain`、`processing`、`sending` 状态筛选并分页，点击任意记录即可加载诊断；也可直接输入 OneBot 数字 `messageId` 查询。
+- **四项 KPI 指标**：账本状态、运行态、心跳延迟（含尝试次数）和 OneBot 连接状态。
+- **模型遥测与 Prompt Cache**：逐次模型调用的输入 token、缓存命中 token 与命中占比，以及整轮的缓存总占比，用来判断提示词前缀缓存是否生效。
+- **阶段时间线**：按处理阶段展示本地与记忆检索、模型推理决策等步骤的耗时与结果；原始状态 JSON（`stages` / `ledgerState` / `attempts` / `modelUsage`）默认折叠。
+- **脱敏 Trace 抽屉**：「脱敏 Trace 文件」标签页可按「仅当前群 / 全部群」列出 Trace 文件，点击后在右侧抽屉查看脱敏后的链路 JSON；需用 `--capture-dir` 启用。配置 Phoenix UI 地址后，页头会出现「打开 Phoenix UI」入口。
+
+### 系统设置
+
+设置页分为 5 个分区：
+
+| 分区 | 内容 |
+| --- | --- |
+| 模型路由 | 主力、备用与 Dream 模型方案，内置 OpenAI / DeepSeek / 自定义 OpenAI 兼容预设，可测试连通性 |
+| OneBot 与群聊 | 协议端连接、群号与群别名 |
+| 联网与权限 | 公网搜索引擎、长期群聊检索、管理员白名单与默认资料密级、按群策略覆盖 |
+| 群 Bot 偏好 | 群人设与硬性规范 |
+| 目录与观测 | 工作区路径与 Phoenix |
+
+![设置：联网与权限](assets/admin-settings-access.png)
+
+「联网与权限」分区包含：
+
+- **搜索引擎级联**：Tavily 与 TinyFish 两个引擎可调整优先级，第一项为主引擎，其余为备用回退；每个引擎的 API Key 每行填写一个，支持多 Key 轮换。
+- **长期群聊检索（`group_chat_search`）**：全局开关控制模型是否可按关键词、发言人或时间回查群聊记录；群聊历史保留天数为 1–365 天，默认 30 天，仅作用于群聊历史（个人历史固定 30 天）。
+- **按群策略覆盖（`QQBOT_GROUP_POLICIES`）**：每个群可单独覆写联网、资料密级、长期群聊检索等项，未覆写的项显示「继承全局」，也可一键恢复继承。
 
 ## 1. 零命令行开箱使用（新用户推荐）
 
@@ -42,7 +86,7 @@ npm run admin -- --manifest C:\qqbot-ops\deployment.json --backup-dir C:\qqbot-o
 
 - `--state-file <path>`：覆盖默认 `admin-state.json` 路径
 - `--inventory C:\qqbot-ops\services.json`：显示本地外部服务静态路径与 TCP 预检状态
-- `--onebot-webui-url http://127.0.0.1:6099/webui`：在 Ops HUD 与掉线告警条提供一键打开协议端 WebUI 快捷入口
+- `--onebot-webui-url http://127.0.0.1:6099/webui`：在运行总览与掉线告警条提供一键打开协议端 WebUI 快捷入口
 - `--onebot-ws-url ws://127.0.0.1:3001`（配合环境变量 `QQBOT_ADMIN_ONEBOT_TOKEN` / `ONEBOT_TOKEN`）：开启 QQ 账号实时在线状态检测（OneBot v11 `get_status`）
 - `--capture-dir C:\qqbot-ops\captures`：在排障页查看脱敏后的 Trace 摘要
 - `--eval-drafts-dir C:\qqbot-ops\eval-drafts`：批准 `gap-promote-eval` 时同步落盘评测草稿
@@ -76,7 +120,7 @@ npm --prefix apps/qqbot run admin:dev
 
 ## 4. 密钥安全与设置中心机制
 
-- **Windows DPAPI 加密落盘**：网页填写的 Model API Key、OneBot Token 与 Tavily Key 由后端通过 `stdin` 调用当前 Windows 用户凭据 DPAPI（`DataProtectionScope::CurrentUser`）加密保存至 `<workspaceDir>/secrets/*.dpapi`。
+- **Windows DPAPI 加密落盘**：网页填写的 Model API Key、OneBot Token、Tavily Key 与 TinyFish Key 由后端通过 `stdin` 调用当前 Windows 用户凭据 DPAPI（`DataProtectionScope::CurrentUser`）加密保存至 `<workspaceDir>/secrets/*.dpapi`。
 - **前端永不回传明文密钥**：`admin-config.json` 与 `GET /api/settings` 仅返回掩码提示（如 `sk-****3f9a`）；修改设置时表单留空即保留原 DPAPI 密钥。
 - **非破坏性接管**：导入已有 `deployment.json` 时保留原有外部 `.ps1` 脚本不改写；仅当用户在网页主动保存「模型 / OneBot / 权限」设置时，才生成受管的 `managed-settings.ps1`（运行时从 `.dpapi` 解密环境变量）并切换 `deployment.json` 指向。
 - **默认只绑定本机回环地址**：未显式指定 `--host` 时仅监听 `127.0.0.1`。

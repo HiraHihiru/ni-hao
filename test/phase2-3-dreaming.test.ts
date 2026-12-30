@@ -1074,3 +1074,113 @@ test('OpenAIDreamModel aborts cleanly when caller signal cancels', async () => {
     (err: unknown) => err instanceof Error && err.name === 'AbortError',
   );
 });
+
+test('runDream redacts and anonymizes mediaSummary while preserving normal file names and media labels', async t => {
+  const { store, dreamStore } = fixture(t);
+  let clock = baseNow - 60_000;
+
+  const assistant = new Assistant({
+    store,
+    groups: new Set([group]),
+    selfId: '42',
+    now: () => clock,
+    transport: { async send() { return { kind: 'confirmed', messageId: 'bot-1' }; } },
+    model: scriptedAgent(() => ({ kind: 'unknown' })),
+  });
+
+  // 1) group_upload notice with email and phone number in file name
+  await assistant.handle({
+    post_type: 'notice',
+    notice_type: 'group_upload',
+    self_id: 42,
+    group_id: 101,
+    user_id: 10001,
+    file: { id: 'file-upload-1', name: 'alice@example.com_13800138000.pdf', size: 1024 },
+  });
+
+  // 2) group message with file segment containing secret token and [@at:<qq>] marker
+  clock += 1000;
+  await assistant.handle({
+    post_type: 'message',
+    message_type: 'group',
+    self_id: 42,
+    group_id: 101,
+    user_id: 10002,
+    message_id: 2001,
+    message: [
+      { type: 'text', data: { text: 'Uploaded alice@example.com 13800138000 sk-inert000000000000 [@at:999888777]' } },
+      { type: 'file', data: { file_id: 'file-msg-2', file_name: 'sk-inert000000000000_[@at:999888777].txt' } },
+    ],
+  });
+
+  // 3) [@at:<qq>] in file name maps to consistent User_<X> alias before numeric DLP runs
+  clock += 1000;
+  await assistant.handle({
+    post_type: 'notice',
+    notice_type: 'group_upload',
+    self_id: 42,
+    group_id: 101,
+    user_id: 10002,
+    file: { id: 'file-upload-mention', name: '[@at:999888777]_notes.txt', size: 256 },
+  });
+
+  // 4) normal file name and standard media labels remain intact
+  clock += 1000;
+  await assistant.handle({
+    post_type: 'message',
+    message_type: 'group',
+    self_id: 42,
+    group_id: 101,
+    user_id: 10003,
+    message_id: 2002,
+    message: [
+      { type: 'image', data: { file: 'diagram.png', url: 'https://example.invalid/diagram.png' } },
+      { type: 'file', data: { file_id: 'file-msg-3', file_name: 'guide.pdf' } },
+      { type: 'forward', data: { id: 'fwd-1' } },
+    ],
+  });
+
+  // 5) control-character-only mediaSummary is omitted after redaction
+  clock += 1000;
+  store.groupMessages.record({
+    group,
+    messageId: 'ctrl-only-media',
+    senderId: '10004',
+    text: '普通消息',
+    mediaSummary: '\u0007\u202e',
+  }, clock);
+
+  let capturedInput: Parameters<DreamModel['distillGroupChat']>[0] | undefined;
+  const spyModel: DreamModel = {
+    async triageGaps(input) {
+      return new DemoDreamModel().triageGaps(input);
+    },
+    async distillGroupChat(input) {
+      capturedInput = input;
+      return { distillations: [], reportSummary: { hotTopics: [], resolvedHighlights: [] } };
+    },
+  };
+
+  await runDream({ store, dreamStore, model: spyModel, group, mode: 'group', now: baseNow, dryRun: true });
+
+  assert.ok(capturedInput);
+  assert.equal(capturedInput.messages.length, 5);
+
+  const [uploadMsg, fileMsg, mentionUploadMsg, normalMsg, ctrlOnlyMsg] = capturedInput.messages;
+  assert.ok(uploadMsg?.mediaSummary);
+  assert.equal(uploadMsg.mediaSummary.includes('alice@example.com'), false);
+  assert.equal(uploadMsg.mediaSummary.includes('13800138000'), false);
+
+  assert.ok(fileMsg?.mediaSummary);
+  assert.equal(fileMsg.mediaSummary.includes('sk-inert000000000000'), false);
+  assert.equal(fileMsg.mediaSummary.includes('999888777'), false);
+
+  const mentionAlias = fileMsg.text.match(/@(User_[A-Z0-9]+)/u)?.[1];
+  assert.ok(mentionAlias);
+  assert.equal(mentionUploadMsg?.mediaSummary, `[文件: @${mentionAlias}_notes.txt]`);
+
+  assert.equal(normalMsg?.mediaSummary, '[图片x1] [文件: guide.pdf] [合并转发]');
+
+  assert.ok(ctrlOnlyMsg);
+  assert.equal('mediaSummary' in ctrlOnlyMsg, false);
+});

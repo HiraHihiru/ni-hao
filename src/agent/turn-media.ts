@@ -113,34 +113,61 @@ export interface TurnMediaResolution {
   readonly fatal?: boolean;
 }
 
+type ImageBatchOutcome =
+  | { readonly ok: true; readonly images: readonly ResolvedImage[]; readonly warnings: readonly string[] }
+  | { readonly ok: false };
+
+async function resolveReplySafe(
+  media: MediaPort,
+  question: Question,
+  signal?: AbortSignal,
+) {
+  try {
+    return await media.resolveReply!(question.replyToId!, question.senderId, signal, question.group);
+  } catch {
+    return undefined;
+  }
+}
+
+async function loadImageBatch(
+  media: MediaPort,
+  refs: readonly (IncomingImageRef & { source: 'current' | 'reply' })[],
+  signal?: AbortSignal,
+): Promise<ImageBatchOutcome> {
+  try {
+    const loaded = await media.loadImages!(refs, signal);
+    return { ok: true, images: loaded.images, warnings: loaded.warnings };
+  } catch {
+    return { ok: false };
+  }
+}
+
 export async function resolveTurnMedia(input: {
   question: Question;
   media?: MediaPort;
   supportsVision: boolean;
   signal?: AbortSignal;
 }): Promise<TurnMediaResolution> {
-  let replyContext: ResolvedReplyContext | undefined;
-  let replyImages: readonly IncomingImageRef[] = [];
-  let replyFiles: readonly IncomingFileRef[] = [];
-  let replyForwards: readonly IncomingForwardRef[] = [];
-  if (input.question.replyToId && input.media?.resolveReply) {
-    try {
-      const resolved = await input.media.resolveReply(input.question.replyToId, input.question.senderId, input.signal, input.question.group);
-      replyContext = resolved.reply;
-      replyImages = resolved.images;
-      replyFiles = resolved.files ?? [];
-      replyForwards = resolved.forwards ?? [];
-    } catch {
-      replyContext = undefined;
-      replyImages = [];
-      replyFiles = [];
-      replyForwards = [];
-    }
-  }
-  const combined: Array<IncomingImageRef & { source: 'current' | 'reply' }> = [
-    ...(input.question.images ?? []).map(ref => ({ ...ref, source: 'current' as const })),
-    ...replyImages.map(ref => ({ ...ref, source: 'reply' as const })),
-  ].slice(0, MAX_TURN_IMAGES);
+  const currentImages: Array<IncomingImageRef & { source: 'current' }> = (input.question.images ?? [])
+    .slice(0, MAX_TURN_IMAGES)
+    .map(ref => ({ ...ref, source: 'current' as const }));
+  const replyPromise = input.question.replyToId && input.media?.resolveReply
+    ? resolveReplySafe(input.media, input.question, input.signal)
+    : Promise.resolve(undefined);
+  const currentLoadPromise = input.supportsVision && input.media?.loadImages && currentImages.length > 0
+    ? loadImageBatch(input.media, currentImages, input.signal)
+    : Promise.resolve<ImageBatchOutcome | undefined>(undefined);
+
+  const [resolved, currentLoaded] = await Promise.all([replyPromise, currentLoadPromise]);
+  const replyContext = resolved?.reply;
+  const replyImages = resolved?.images ?? [];
+  const replyFiles = resolved?.files ?? [];
+  const replyForwards = resolved?.forwards ?? [];
+  const remainingSlots = Math.max(0, MAX_TURN_IMAGES - currentImages.length);
+  const replyToLoad: Array<IncomingImageRef & { source: 'reply' }> = replyImages
+    .slice(0, remainingSlots)
+    .map(ref => ({ ...ref, source: 'reply' as const }));
+  const totalImageRefs = currentImages.length + replyToLoad.length;
 
   const imageOnlyFailure = (warnings?: readonly string[]) => ({
     replyContext,
@@ -152,7 +179,7 @@ export async function resolveTurnMedia(input: {
   });
   const missingUserText = input.question.hasUserText === false;
 
-  if (combined.length > 0 && !input.supportsVision) {
+  if (totalImageRefs > 0 && !input.supportsVision) {
     return {
       replyContext,
       images: [],
@@ -160,27 +187,36 @@ export async function resolveTurnMedia(input: {
       notice: '当前配置的模型不支持图片读取，请改用文字描述或切换支持视觉的模型。',
     };
   }
-  if (combined.length > 0) {
+  if (totalImageRefs > 0) {
     if (!input.media?.loadImages) {
       if (missingUserText && !replyContext?.text) return imageOnlyFailure();
       return { replyContext, images: [], warnings: ['当前未启用图片读取通道。'] };
     }
-    try {
-      const loaded = await input.media.loadImages(combined, input.signal);
-      if (loaded.images.length === 0 && missingUserText && !replyContext?.text) {
-        return imageOnlyFailure(loaded.warnings);
-      }
-      return {
-        replyContext,
-        images: loaded.images,
-        ...(replyFiles.length ? { replyFiles } : {}),
-        ...(replyForwards.length ? { replyForwards } : {}),
-        ...(loaded.warnings.length ? { warnings: loaded.warnings } : {}),
-      };
-    } catch {
-      if (missingUserText && !replyContext?.text) return imageOnlyFailure();
-      return { replyContext, images: [], ...(replyFiles.length ? { replyFiles } : {}), ...(replyForwards.length ? { replyForwards } : {}), warnings: ['未能读取附带图片（仅支持 4 MiB 以内的 PNG/JPEG/WebP/GIF 图片）。'] };
+    const replyLoaded = replyToLoad.length > 0 && !input.signal?.aborted
+      ? await loadImageBatch(input.media, replyToLoad, input.signal)
+      : undefined;
+    const images: ResolvedImage[] = [
+      ...(currentLoaded?.ok ? currentLoaded.images : []),
+      ...(replyLoaded?.ok ? replyLoaded.images : []),
+    ];
+    const rawWarnings: string[] = [
+      ...(currentLoaded?.ok ? currentLoaded.warnings : []),
+      ...(replyLoaded?.ok ? replyLoaded.warnings : []),
+    ];
+    const threw = (currentLoaded !== undefined && !currentLoaded.ok) || (replyLoaded !== undefined && !replyLoaded.ok);
+    if (images.length === 0 && missingUserText && !replyContext?.text) {
+      return rawWarnings.length ? imageOnlyFailure(rawWarnings) : imageOnlyFailure();
     }
+    const warnings = threw
+      ? [...rawWarnings, '未能读取附带图片（仅支持 4 MiB 以内的 PNG/JPEG/WebP/GIF 图片）。']
+      : rawWarnings;
+    return {
+      replyContext,
+      images,
+      ...(replyFiles.length ? { replyFiles } : {}),
+      ...(replyForwards.length ? { replyForwards } : {}),
+      ...(warnings.length ? { warnings } : {}),
+    };
   }
   return { replyContext, images: [], ...(replyFiles.length ? { replyFiles } : {}), ...(replyForwards.length ? { replyForwards } : {}) };
 }

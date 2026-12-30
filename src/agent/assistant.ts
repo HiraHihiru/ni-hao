@@ -18,7 +18,7 @@ import { conversationReplies, publicCapabilities, resolveCommandIngress } from '
 import { createTurnState, recordFailureNotice } from './turn-state.ts';
 import { prepareTurnGroupFiles, registerGroupFile } from './turn-doc-tools.ts';
 import { prepareTurnGroupForwards, registerGroupForward } from './turn-forward-tools.ts';
-import { registerGroupImage, resolveTurnMedia } from './turn-media.ts';
+import { registerGroupImage, resolveTurnMedia, type TurnMediaResolution } from './turn-media.ts';
 import { classifyAndRecordGap } from './turn-gap.ts';
 import { runSinglePassTurn } from './turn-terminals.ts';
 import { TurnRateLimiter, type RateLimitWindow } from './rate-limit.ts';
@@ -171,20 +171,27 @@ export class Assistant {
     if (capture) { capture.body.conversation = structuredClone(sessionKey ? store.readConversation(sessionKey, memoryNow) : { history: [] }); }
     const ingress = resolveCommandIngress(store, this.options.selfId, question, scope, memoryNow);
     if (capture && sessionKey) capture.body.conversationSeqBefore = store.conversationSeq(sessionKey);
-    const conversation = !ingress.commandHandled && scope && sessionKey
-      ? await this.compaction.maybeCompactBeforeTurn({ key: sessionKey, scope, conversation: ingress.conversation, memoryRevision: ingress.memoryRevision, historyRevision: store.memory.historyRevision(scope), conversationSeq: store.conversationSeq(sessionKey), model, store, now: memoryNow, timeZone: this.options.timeZone, signal })
-      : ingress.conversation;
-    const { resolvedConversation, effectiveText, historyReply, webDirective } = ingress;
-    const archiveHint = conversation.history.length === 0 && !conversation.compaction && scope ? store.memory.archiveHint(scope, memoryNow) : undefined;
-    if (capture && archiveHint) capture.body.archiveHint = archiveHint;
     const turnTimeoutMs = this.options.turnTimeoutMs ?? SEARCH_BUDGET.turnMs;
     const deadlineSignal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(turnTimeoutMs)]);
     const turnDeadlineAt = Date.now() + turnTimeoutMs;
     const toolReserveMs = this.options.toolReserveMs ?? Math.min(SEARCH_BUDGET.toolReserveMs, Math.floor(turnTimeoutMs / 4));
     const supportsVision = model.supportsVision !== false;
-    const mediaRes = !ingress.commandHandled
-      ? await resolveTurnMedia({ question, media: this.options.media, supportsVision, signal: deadlineSignal })
-      : { images: [] };
+    const [compactionSettled, mediaSettled] = await Promise.allSettled([
+      !ingress.commandHandled && scope && sessionKey
+        ? this.compaction.maybeCompactBeforeTurn({ key: sessionKey, scope, conversation: ingress.conversation, memoryRevision: ingress.memoryRevision, historyRevision: store.memory.historyRevision(scope), conversationSeq: store.conversationSeq(sessionKey), model, store, now: memoryNow, timeZone: this.options.timeZone, signal: deadlineSignal })
+        : Promise.resolve(ingress.conversation),
+      !ingress.commandHandled
+        ? resolveTurnMedia({ question, media: this.options.media, supportsVision, signal: deadlineSignal })
+        : Promise.resolve<TurnMediaResolution>({ images: [] }),
+    ]);
+    if (compactionSettled.status === 'rejected') throw compactionSettled.reason;
+    if (mediaSettled.status === 'rejected') throw mediaSettled.reason;
+    const conversation = compactionSettled.value;
+    const mediaRes = mediaSettled.value;
+    if (signal?.aborted) { outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'cancel' }); return { kind: 'failed' }; }
+    const { resolvedConversation, effectiveText, historyReply, webDirective } = ingress;
+    const archiveHint = conversation.history.length === 0 && !conversation.compaction && scope ? store.memory.archiveHint(scope, memoryNow) : undefined;
+    if (capture && archiveHint) capture.body.archiveHint = archiveHint;
     const groupAccess = resolveGroupAccess(question.group, this.options.access);
     const filePrep = !ingress.commandHandled ? prepareTurnGroupFiles(question.files, mediaRes.replyContext, mediaRes.replyFiles) : undefined;
     const fwPrep = !ingress.commandHandled ? prepareTurnGroupForwards(question.forwards, filePrep?.replyContext ?? mediaRes.replyContext, mediaRes.replyForwards) : undefined;

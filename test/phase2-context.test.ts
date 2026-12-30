@@ -15,8 +15,15 @@ import { KnowledgeStore } from '../src/knowledge/store.ts';
 import { PublicHttpFetcher, type DnsResolver, type HttpDial } from '../src/knowledge/public-web.ts';
 import { UrlReader } from '../src/knowledge/url-reader.ts';
 import type { CompactionRequest } from '../src/memory/compaction.ts';
+import type { PromptBlock } from '../src/memory/conversation.ts';
 import { OpenAIModel } from '../src/model/model.ts';
-import { blockDedupKey, maskNativeMessages, NATIVE_MASK_THRESHOLD_BYTES } from '../src/model/observation-masking.ts';
+import {
+  blockDedupKey,
+  maskNativeMessages,
+  maskPromptBlocks,
+  messageTextBytes,
+  NATIVE_MASK_THRESHOLD_BYTES,
+} from '../src/model/observation-masking.ts';
 import { nativeResponse } from './fixtures/openai-native-response.ts';
 
 const group = groupScope('101');
@@ -625,4 +632,130 @@ test('P2.2: read_local_source reads sections with focus/find/offset, injects cit
     assert.match(res.text ?? '', /系统架构白皮书/);
   }
   store.close();
+});
+
+test('Phase 2: maskNativeMessages enforces exact byte boundaries across empty, single-item, image-redacted, and overflow-drop cases', () => {
+  const emptyAtExact = maskNativeMessages([], 2);
+  assert.deepEqual(emptyAtExact, { messages: [], masked: false, stagesApplied: 0 });
+  const emptyBelow = maskNativeMessages([], 1);
+  assert.deepEqual(emptyBelow, { messages: [], masked: false, stagesApplied: 0 });
+
+  const singleDroppable: ModelMessage[] = [{ role: 'user', content: 'plain-user-note-that-can-drop' }];
+  const singleBytes = messageTextBytes(singleDroppable);
+  assert.equal(maskNativeMessages(singleDroppable, singleBytes).masked, false);
+  const droppedToEmpty = maskNativeMessages(singleDroppable, singleBytes - 1);
+  assert.equal(droppedToEmpty.masked, true);
+  assert.equal(droppedToEmpty.stagesApplied, 3);
+  assert.deepEqual(droppedToEmpty.messages, []);
+  assert.equal(messageTextBytes(droppedToEmpty.messages), 2);
+
+  const bigA = '甲'.repeat(450);
+  const bigB = '乙'.repeat(450);
+  const imageMsg: ModelMessage = {
+    role: 'user',
+    content: [
+      { type: 'text', text: '附带截图' },
+      { type: 'image', image: new Uint8Array(20_000), mediaType: 'image/png' },
+      { type: 'file', data: new Uint8Array(20_000), mediaType: 'image/jpeg' },
+    ],
+  };
+  const imageOnlyBytes = messageTextBytes([imageMsg]);
+  assert.ok(imageOnlyBytes < 500, 'image/file binary payloads should be counted by redacted metadata size');
+  assert.equal(maskNativeMessages([imageMsg], imageOnlyBytes).masked, false);
+
+  const staged: ModelMessage[] = [
+    { role: 'user', content: [{ type: 'text', text: JSON.stringify({ kind: 'base', conversation: { history: [] } }) }] },
+    { role: 'user', content: [{ type: 'text', text: JSON.stringify({ kind: 'evidence', turn: 't1', items: [{ id: 't1/e1', text: bigA }] }) }] },
+    { role: 'user', content: [{ type: 'text', text: JSON.stringify({ kind: 'context', turn: 't1', feedback: 'ctx-1' }) }] },
+    { role: 'user', content: [{ type: 'text', text: JSON.stringify({ kind: 'control', turn: 't1', execution: { step: 1 } }) }] },
+    { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'c1', toolName: 'read_url', input: { url: 'https://example.com/1' } }] },
+    { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'c1', toolName: 'read_url', output: { type: 'text', value: bigB } }] },
+    { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'c2', toolName: 'read_url', input: { url: 'https://example.com/2' } }] },
+    { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'c2', toolName: 'read_url', output: { type: 'text', value: 'ok-2' } }] },
+    { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'c3', toolName: 'read_url', input: { url: 'https://example.com/3' } }] },
+    { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'c3', toolName: 'read_url', output: { type: 'text', value: 'ok-3' } }] },
+    { role: 'user', content: [{ type: 'text', text: JSON.stringify({ kind: 'evidence', turn: 't1', items: [{ id: 't1/e2', text: bigA }] }) }] },
+    { role: 'user', content: [{ type: 'text', text: JSON.stringify({ kind: 'control', turn: 't1', execution: { step: 2 } }) }] },
+    imageMsg,
+  ];
+
+  const initialBytes = messageTextBytes(staged);
+  assert.equal(maskNativeMessages(staged, initialBytes).masked, false);
+
+  const stage1 = maskNativeMessages(staged, initialBytes - 1);
+  assert.equal(stage1.stagesApplied, 1);
+  const stage1Bytes = messageTextBytes(stage1.messages);
+  assert.equal(maskNativeMessages(staged, stage1Bytes).stagesApplied, 1);
+
+  const stage2 = maskNativeMessages(staged, stage1Bytes - 1);
+  assert.equal(stage2.stagesApplied, 2);
+  const stage2Bytes = messageTextBytes(stage2.messages);
+  assert.equal(maskNativeMessages(staged, stage2Bytes).stagesApplied, 2);
+
+  const stage3Mask = maskNativeMessages(staged, stage2Bytes - 1);
+  assert.equal(stage3Mask.stagesApplied, 3);
+  assert.equal(stage3Mask.messages.length, staged.length);
+  const stage3MaskBytes = messageTextBytes(stage3Mask.messages);
+
+  const stage3Drop = maskNativeMessages(staged, stage3MaskBytes - 1);
+  assert.equal(stage3Drop.stagesApplied, 3);
+  assert.ok(stage3Drop.messages.length < staged.length);
+  assert.ok(messageTextBytes(stage3Drop.messages) <= stage3MaskBytes - 1);
+
+  const extremeDrop = maskNativeMessages(staged, 600);
+  assert.equal(extremeDrop.stagesApplied, 3);
+  assert.ok(extremeDrop.messages.includes(imageMsg), 'image messages must not be dropped during overflow');
+  const assistantCount = extremeDrop.messages.filter(m => m.role === 'assistant').length;
+  const toolCount = extremeDrop.messages.filter(m => m.role === 'tool').length;
+  assert.equal(assistantCount, toolCount);
+  assert.equal(assistantCount, 2, 'last 2 assistant-tool pairs must be retained');
+});
+
+test('Phase 2: maskPromptBlocks matches exact character and UTF-8 byte limits and masking order', () => {
+  assert.deepEqual(maskPromptBlocks([], 10, 10), { blocks: [], masked: false });
+
+  const makeBlock = (checkpoint: boolean, payload: Record<string, unknown>): PromptBlock => ({
+    json: JSON.stringify(payload),
+    checkpoint,
+  });
+  const longCjk = '中'.repeat(450);
+  const blocks: PromptBlock[] = [
+    makeBlock(true, { kind: 'base', conversation: { history: [] } }),
+    makeBlock(true, { kind: 'evidence', turn: 't1', items: [{ id: 't1/e1', text: longCjk }] }),
+    makeBlock(true, { kind: 'recalled', turn: 't1', items: [{ id: 'r1', question: 'q', reply: longCjk }] }),
+    makeBlock(true, { kind: 'evidence', turn: 't1', items: [{ id: 't1/e2', text: longCjk }] }),
+  ];
+
+  // Mask only b1 (older evidence), keeping b2 (lastRecalled) and b3 (lastEvidence) intact
+  const firstStep = maskPromptBlocks(blocks, 10_000, Buffer.byteLength(JSON.stringify(blocks)) - 1);
+  assert.equal(firstStep.masked, true);
+  assert.equal(JSON.parse(firstStep.blocks[1]!.json).items[0].masked, true);
+  assert.equal(JSON.parse(firstStep.blocks[2]!.json).items[0].masked, undefined);
+  assert.equal(JSON.parse(firstStep.blocks[3]!.json).items[0].masked, undefined);
+
+  const afterFirstSerialized = JSON.stringify(firstStep.blocks);
+  const afterFirstChars = afterFirstSerialized.length;
+  const afterFirstBytes = Buffer.byteLength(afterFirstSerialized);
+  assert.ok(afterFirstBytes > afterFirstChars, 'multi-byte CJK payload should distinguish char vs byte limits');
+
+  // Exact byte boundary keeps b2/b3 unmasked; 1 byte tighter masks b2 (lastRecalled) while keeping b3 (lastEvidence)
+  const atExactBytes = maskPromptBlocks(blocks, 100_000, afterFirstBytes);
+  assert.equal(JSON.parse(atExactBytes.blocks[2]!.json).items[0].masked, undefined);
+  const oneByteTighter = maskPromptBlocks(blocks, 100_000, afterFirstBytes - 1);
+  assert.equal(JSON.parse(oneByteTighter.blocks[2]!.json).items[0].masked, true);
+  assert.equal(JSON.parse(oneByteTighter.blocks[3]!.json).items[0].masked, undefined);
+
+  // Exact char boundary keeps b2/b3 unmasked; 1 char tighter masks b2 (lastRecalled)
+  const atExactChars = maskPromptBlocks(blocks, afterFirstChars, 100_000);
+  assert.equal(JSON.parse(atExactChars.blocks[2]!.json).items[0].masked, undefined);
+  const oneCharTighter = maskPromptBlocks(blocks, afterFirstChars - 1, 100_000);
+  assert.equal(JSON.parse(oneCharTighter.blocks[2]!.json).items[0].masked, true);
+  assert.equal(JSON.parse(oneCharTighter.blocks[3]!.json).items[0].masked, undefined);
+
+  // Tight enough to require masking lastEvidence as well
+  const allMasked = maskPromptBlocks(blocks, 100, 100);
+  assert.equal(allMasked.masked, true);
+  assert.equal(JSON.parse(allMasked.blocks[1]!.json).items[0].masked, true);
+  assert.equal(JSON.parse(allMasked.blocks[2]!.json).items[0].masked, true);
+  assert.equal(JSON.parse(allMasked.blocks[3]!.json).items[0].masked, true);
 });

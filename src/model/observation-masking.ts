@@ -101,9 +101,9 @@ function maskBlockJson(json: string, textThreshold = EVIDENCE_TEXT_THRESHOLD): {
   return { json: JSON.stringify({ ...obj, items: maskedItems }), changed: true };
 }
 
-function fitsPromptLimit(blocks: readonly PromptBlock[], maxChars: number, maxBytes: number): boolean {
-  const serialized = JSON.stringify(blocks);
-  return serialized.length <= maxChars && Buffer.byteLength(serialized) <= maxBytes;
+function serializedBlockSize(block: PromptBlock): { chars: number; bytes: number } {
+  const serialized = JSON.stringify(block);
+  return { chars: serialized.length, bytes: Buffer.byteLength(serialized) };
 }
 
 export function maskPromptBlocks(
@@ -112,6 +112,14 @@ export function maskPromptBlocks(
   maxBytes: number,
 ): { blocks: PromptBlock[]; masked: boolean } {
   const next = blocks.map(block => ({ ...block }));
+  const itemSizes = next.map(serializedBlockSize);
+  const framing = 2 + Math.max(0, next.length - 1);
+  let totalChars = framing;
+  let totalBytes = framing;
+  for (const size of itemSizes) {
+    totalChars += size.chars;
+    totalBytes += size.bytes;
+  }
   let lastEvidence = -1;
   let lastRecalled = -1;
   const maskable: Array<{ index: number; kind: string }> = [];
@@ -121,21 +129,26 @@ export function maskPromptBlocks(
     else if (parsed?.kind === 'recalled') { lastRecalled = i; maskable.push({ index: i, kind: 'recalled' }); }
   }
   let masked = false;
+  const fits = () => totalChars <= maxChars && totalBytes <= maxBytes;
   const applyAt = (index: number) => {
     const res = maskBlockJson(next[index]!.json);
     if (!res.changed) return;
     next[index] = { ...next[index]!, json: res.json };
+    const updated = serializedBlockSize(next[index]!);
+    totalChars += updated.chars - itemSizes[index]!.chars;
+    totalBytes += updated.bytes - itemSizes[index]!.bytes;
+    itemSizes[index] = updated;
     masked = true;
   };
   for (const item of maskable) {
     if (item.index === lastEvidence || item.index === lastRecalled) continue;
     applyAt(item.index);
-    if (fitsPromptLimit(next, maxChars, maxBytes)) return { blocks: next, masked };
+    if (fits()) return { blocks: next, masked };
   }
   for (const idx of [lastRecalled, lastEvidence]) {
     if (idx >= 0) {
       applyAt(idx);
-      if (fitsPromptLimit(next, maxChars, maxBytes)) return { blocks: next, masked };
+      if (fits()) return { blocks: next, masked };
     }
   }
   return { blocks: next, masked };
@@ -145,23 +158,29 @@ function hasImagePart(message: ModelMessage): boolean {
   return message.role === 'user' && Array.isArray(message.content) && message.content.some(part => part.type === 'image' || part.type === 'file');
 }
 
+function redactMessageForObserve(message: ModelMessage): unknown {
+  if (message.role !== 'user' || !Array.isArray(message.content)) return message;
+  return {
+    ...message,
+    content: message.content.map(part => {
+      if (part.type !== 'image' && part.type !== 'file') return part;
+      const payload = part.type === 'image' ? part.image : part.data;
+      const byteLength = payload instanceof Uint8Array
+        ? payload.byteLength
+        : typeof payload === 'string'
+          ? payload.length
+          : 0;
+      return { type: 'image', ...(part.mediaType ? { mediaType: part.mediaType } : {}), byteLength };
+    }),
+  };
+}
+
 export function redactImagesForObserve(messages: readonly ModelMessage[]): unknown[] {
-  return messages.map(message => {
-    if (message.role !== 'user' || !Array.isArray(message.content)) return message;
-    return {
-      ...message,
-      content: message.content.map(part => {
-        if (part.type !== 'image' && part.type !== 'file') return part;
-        const payload = part.type === 'image' ? part.image : part.data;
-        const byteLength = payload instanceof Uint8Array
-          ? payload.byteLength
-          : typeof payload === 'string'
-            ? payload.length
-            : 0;
-        return { type: 'image', ...(part.mediaType ? { mediaType: part.mediaType } : {}), byteLength };
-      }),
-    };
-  });
+  return messages.map(redactMessageForObserve);
+}
+
+function serializedMessageBytes(message: ModelMessage): number {
+  return Buffer.byteLength(JSON.stringify(redactMessageForObserve(message)));
 }
 
 export function messageTextBytes(messages: readonly ModelMessage[]): number {
@@ -205,7 +224,12 @@ function maskToolMessage(message: ModelMessage): { message: ModelMessage; change
   return changed ? { message: { ...message, content }, changed: true } : { message, changed: false };
 }
 
-function dropExtremeOverflow(messages: ModelMessage[], budgetBytes: number): ModelMessage[] {
+function dropExtremeOverflow(
+  messages: ModelMessage[],
+  itemBytes: readonly number[],
+  initialBytes: number,
+  budgetBytes: number,
+): ModelMessage[] {
   const meta = messages.map(msg => {
     const raw = userTextMessageJson(msg);
     const kind = raw ? parseBlock(raw)?.kind : undefined;
@@ -220,24 +244,32 @@ function dropExtremeOverflow(messages: ModelMessage[], budgetBytes: number): Mod
     }
   }
   const dropped = new Set<number>();
+  let remaining = messages.length;
+  let totalBytes = initialBytes;
+  const dropIndex = (index: number) => {
+    if (dropped.has(index)) return;
+    dropped.add(index);
+    remaining--;
+    totalBytes -= itemBytes[index]! + (remaining > 0 ? 1 : 0);
+  };
   const current = () => messages.filter((_, index) => !dropped.has(index));
   for (let i = 0; i < meta.length; i++) {
     if ((meta[i]!.kind === 'control' && i !== lastControl) || meta[i]!.kind === 'context') {
-      dropped.add(i);
-      if (messageTextBytes(current()) <= budgetBytes) return current();
+      dropIndex(i);
+      if (totalBytes <= budgetBytes) return current();
     }
   }
   const keepFromPair = Math.max(0, pairs.length - 2);
   for (let p = 0; p < keepFromPair; p++) {
-    dropped.add(pairs[p]!.assistant);
-    dropped.add(pairs[p]!.tool);
-    if (messageTextBytes(current()) <= budgetBytes) return current();
+    dropIndex(pairs[p]!.assistant);
+    dropIndex(pairs[p]!.tool);
+    if (totalBytes <= budgetBytes) return current();
   }
   for (let i = 0; i < meta.length; i++) {
     if (dropped.has(i) || i === lastControl || hasImagePart(messages[i]!)) continue;
     if (meta[i]!.role === 'user' && (!meta[i]!.kind || !DIALOGUE_BLOCK_KINDS.has(meta[i]!.kind!))) {
-      dropped.add(i);
-      if (messageTextBytes(current()) <= budgetBytes) return current();
+      dropIndex(i);
+      if (totalBytes <= budgetBytes) return current();
     }
   }
   return current();
@@ -247,7 +279,10 @@ export function maskNativeMessages(
   messages: readonly ModelMessage[],
   budgetBytes = NATIVE_MASK_THRESHOLD_BYTES,
 ): { messages: ModelMessage[]; masked: boolean; stagesApplied: number } {
-  if (messageTextBytes(messages) <= budgetBytes) return { messages: [...messages], masked: false, stagesApplied: 0 };
+  const itemBytes = messages.map(serializedMessageBytes);
+  let totalBytes = 2 + Math.max(0, itemBytes.length - 1);
+  for (const bytes of itemBytes) totalBytes += bytes;
+  if (totalBytes <= budgetBytes) return { messages: [...messages], masked: false, stagesApplied: 0 };
 
   let next: ModelMessage[] = [...messages];
   let masked = false;
@@ -265,6 +300,12 @@ export function maskNativeMessages(
     else if (kind === 'recalled') { lastRecalled = i; evidenceIndices.push(i); }
   }
 
+  const updateItemBytes = (index: number) => {
+    const updated = serializedMessageBytes(next[index]!);
+    totalBytes += updated - itemBytes[index]!;
+    itemBytes[index] = updated;
+  };
+
   for (const idx of evidenceIndices) {
     if (idx === lastEvidence || idx === lastRecalled) continue;
     const raw = userTextMessageJson(next[idx]!);
@@ -272,9 +313,10 @@ export function maskNativeMessages(
     const res = maskBlockJson(raw);
     if (res.changed) {
       next[idx] = withReplacedUserText(next[idx]!, res.json);
+      updateItemBytes(idx);
       masked = true;
       stagesApplied = 1;
-      if (messageTextBytes(next) <= budgetBytes) return { messages: next, masked, stagesApplied };
+      if (totalBytes <= budgetBytes) return { messages: next, masked, stagesApplied };
     }
   }
 
@@ -283,9 +325,10 @@ export function maskNativeMessages(
     const res = maskToolMessage(next[i]!);
     if (res.changed) {
       next[i] = res.message;
+      updateItemBytes(i);
       masked = true;
       stagesApplied = 2;
-      if (messageTextBytes(next) <= budgetBytes) return { messages: next, masked, stagesApplied };
+      if (totalBytes <= budgetBytes) return { messages: next, masked, stagesApplied };
     }
   }
 
@@ -296,13 +339,14 @@ export function maskNativeMessages(
     const res = maskBlockJson(raw);
     if (res.changed) {
       next[idx] = withReplacedUserText(next[idx]!, res.json);
+      updateItemBytes(idx);
       masked = true;
       stagesApplied = 3;
-      if (messageTextBytes(next) <= budgetBytes) return { messages: next, masked, stagesApplied };
+      if (totalBytes <= budgetBytes) return { messages: next, masked, stagesApplied };
     }
   }
 
-  const shrunk = dropExtremeOverflow(next, budgetBytes);
+  const shrunk = dropExtremeOverflow(next, itemBytes, totalBytes, budgetBytes);
   if (shrunk.length < next.length) {
     next = shrunk;
     masked = true;

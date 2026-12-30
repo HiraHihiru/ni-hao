@@ -190,6 +190,13 @@ function AdminShell() {
 
   return (
     <div className="min-h-screen bg-canvas text-primary">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-3 focus:z-50 focus:inline-flex focus:items-center focus:rounded-lg focus:bg-accent-hover focus:px-3.5 focus:py-2 focus:text-xs focus:font-medium focus:text-white focus:shadow-[var(--shadow-popover)]"
+      >
+        跳到主要内容
+      </a>
+
       {/* 桌面侧栏 */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-60 flex-col border-r border-default bg-surface md:flex">
         <div className="flex h-14 items-center gap-2.5 border-b border-default px-4">
@@ -319,7 +326,7 @@ function AdminShell() {
           </div>
         </header>
 
-        <main className="mx-auto w-full min-w-0 max-w-7xl flex-1 p-4 md:p-6">
+        <main id="main-content" tabIndex={-1} className="mx-auto w-full min-w-0 max-w-7xl flex-1 p-4 md:p-6">
           {meta?.readonly ? (
             <div className="mb-4 sm:hidden">
               <Badge variant="amber">
@@ -372,7 +379,7 @@ function AdminShell() {
               onClick={() => setSection(item.id)}
               aria-current={active ? "page" : undefined}
               className={cn(
-                "flex min-h-[52px] min-w-0 cursor-pointer flex-col items-center justify-center gap-1 px-0.5 py-1.5 text-[11px] transition-colors",
+                "flex min-h-[52px] min-w-0 cursor-pointer flex-col items-center justify-center gap-1 px-0.5 py-1.5 text-[11px] transition-colors focus-visible:-outline-offset-2",
                 active ? "bg-accent-soft font-medium text-accent-fg" : "text-muted"
               )}
             >

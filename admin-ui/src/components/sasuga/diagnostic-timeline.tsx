@@ -311,7 +311,7 @@ export function ModelTelemetryStrip({
 
       {rows.length > 0 ? (
         <details className="group rounded-lg border border-default bg-subtle/40">
-          <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 px-3 py-2 text-[11px] font-medium text-secondary hover:text-primary">
+          <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-[11px] font-medium text-secondary hover:text-primary">
             <span className="flex flex-wrap items-center gap-2">
               <span>展开 {rows.length} 次模型调用缓存明细</span>
               {cliffRow && cliffRow.stepIndex !== null ? (

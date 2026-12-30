@@ -14,7 +14,7 @@ export function SelectTrigger({
   return (
     <SelectPrimitive.Trigger
       className={cn(
-        "inline-flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-control-border bg-surface px-3 text-[13px] text-primary shadow-xs hover:bg-subtle focus:outline-none focus:border-accent focus:ring-2 focus:ring-focus-ring disabled:opacity-50 cursor-pointer",
+        "inline-flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-control-border bg-surface px-3 text-[13px] text-primary shadow-xs hover:bg-subtle focus-visible:outline-hidden focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-canvas disabled:opacity-50 cursor-pointer",
         className
       )}
       {...props}
@@ -57,7 +57,7 @@ export function SelectItem({
   return (
     <SelectPrimitive.Item
       className={cn(
-        "group relative flex w-full select-none items-center rounded-md px-2.5 py-1.5 pr-7 text-[13px] text-primary outline-none data-[highlighted]:bg-accent data-[highlighted]:text-white data-[state=checked]:font-medium data-[disabled]:opacity-50 cursor-pointer",
+        "group relative flex w-full select-none items-center rounded-md px-2.5 py-1.5 pr-7 text-[13px] text-primary outline-hidden data-[highlighted]:bg-accent data-[highlighted]:text-white data-[highlighted]:ring-2 data-[highlighted]:ring-inset data-[highlighted]:ring-focus-ring data-[state=checked]:font-medium data-[disabled]:opacity-50 cursor-pointer",
         className
       )}
       {...props}

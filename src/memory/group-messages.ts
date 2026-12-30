@@ -13,6 +13,7 @@ import {
 } from './group-file-meta.ts';
 import {
   clampInt,
+  createBatchedSenderNameLookup,
   formatSpeakerLabel,
   parseGroupContextCursor,
   resolveGroupFileDedup,
@@ -212,21 +213,25 @@ export class GroupMessageStore {
     const rows = pageDesc.reverse();
 
     const aliases = options?.aliases ?? new Map<string, string>();
-    const lookupStmt = hasSenderName
-      ? this.db.prepare('SELECT sender_name FROM group_messages WHERE scope=? AND sender_id=? AND sender_name IS NOT NULL ORDER BY received_at DESC, rowid DESC LIMIT 1')
-      : undefined;
-    const lookupName = (id: string): string | undefined => {
-      const found = lookupStmt?.get(group, id);
-      return found && typeof found.sender_name === 'string' ? sanitizeGroupDisplayName(found.sender_name) : undefined;
-    };
+    const lookupName = createBatchedSenderNameLookup(
+      this.db,
+      group,
+      hasSenderName,
+      rows.map(row => ({
+        senderId: String(row.sender_id),
+        senderName: typeof row.sender_name === 'string' ? row.sender_name : undefined,
+        isBot: Number(row.is_bot) === 1,
+        text: String(row.text),
+      })),
+    );
 
     const messages = rows.map(row => {
       const senderId = String(row.sender_id);
       const rawName = typeof row.sender_name === 'string' ? row.sender_name : undefined;
       const isBot = Number(row.is_bot) === 1;
-      const base = resolveSpeakerBase(senderId, rawName, isBot, currentSenderId, aliases, lookupName);
-      const hasDisplayName = Boolean(sanitizeGroupDisplayName(rawName) ?? lookupName(senderId));
-      const speaker = formatSpeakerLabel(base, senderId, isBot, currentSenderId, hasDisplayName);
+      const displayName = isBot ? undefined : (sanitizeGroupDisplayName(rawName) ?? lookupName(senderId));
+      const base = resolveSpeakerBase(senderId, displayName, isBot, currentSenderId, aliases, lookupName);
+      const speaker = formatSpeakerLabel(base, senderId, isBot, currentSenderId, Boolean(displayName));
       const text = resolveMentionPlaceholders(String(row.text), currentSenderId, aliases, lookupName);
       const media = typeof row.media_summary === 'string' && row.media_summary ? row.media_summary : undefined;
       const minutesAgo = Math.max(0, Math.round((now - Number(row.received_at)) / 60_000));

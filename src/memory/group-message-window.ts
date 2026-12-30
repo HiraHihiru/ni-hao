@@ -125,6 +125,9 @@ export function ensureGroupMessagesSchema(db: DatabaseSync): void {
   if (!cols.has('image_meta_json')) db.exec('ALTER TABLE group_messages ADD COLUMN image_meta_json TEXT');
   if (!cols.has('forward_meta_json')) db.exec('ALTER TABLE group_messages ADD COLUMN forward_meta_json TEXT');
   db.exec(`
+    CREATE INDEX IF NOT EXISTS group_messages_scope_sender_name
+      ON group_messages(scope, sender_id, received_at DESC, sender_name)
+      WHERE sender_name IS NOT NULL;
     CREATE VIRTUAL TABLE IF NOT EXISTS group_messages_fts USING fts5(tokens, tokenize='unicode61');
     CREATE TRIGGER IF NOT EXISTS group_messages_ad AFTER DELETE ON group_messages BEGIN
       DELETE FROM group_messages_fts WHERE rowid=old.rowid;

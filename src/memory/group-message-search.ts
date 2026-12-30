@@ -1,7 +1,7 @@
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import type { GroupScope } from '../agent/domain.ts';
 import { sanitizeGroupDisplayName } from '../boundary/display-name.ts';
-import { formatSpeakerLabel, resolveMentionPlaceholders, resolveSpeakerBase } from './group-message-dedup.ts';
+import { createBatchedSenderNameLookup, formatSpeakerLabel, resolveMentionPlaceholders, resolveSpeakerBase } from './group-message-dedup.ts';
 
 const WINDOW_NEIGHBORS = 2;
 const WINDOW_GAP_MS = 2 * 60 * 60 * 1000;
@@ -276,30 +276,35 @@ function formatMsgTime(ms: number, timeZone?: string): string {
   return `${parts.get('year')}-${parts.get('month')}-${parts.get('day')} ${parts.get('hour')}:${parts.get('minute')}`;
 }
 
+function prepareAnchorWindowStatements(db: DatabaseSync, columns: ReadonlySet<string>) {
+  const fromJoin = `SELECT ${selectColsSql(columns)} FROM group_messages g LEFT JOIN group_messages p ON p.scope=g.scope AND p.message_id=g.reply_to_id`;
+  return {
+    beforeStmt: db.prepare(`${fromJoin} WHERE g.scope=? AND g.message_id<>? AND g.received_at>=? AND (g.received_at<? OR (g.received_at=? AND g.rowid<?)) ORDER BY g.received_at DESC, g.rowid DESC LIMIT ?`),
+    afterStmt: db.prepare(`${fromJoin} WHERE g.scope=? AND g.message_id<>? AND g.received_at<=? AND (g.received_at>? OR (g.received_at=? AND g.rowid>?)) ORDER BY g.received_at ASC, g.rowid ASC LIMIT ?`),
+    parentStmt: db.prepare(`${fromJoin} WHERE g.scope=? AND g.message_id=? LIMIT 1`),
+    parentCache: new Map<string, RawMsgRow | null>(),
+  };
+}
+
 function expandAnchorWindow(
-  db: DatabaseSync,
-  columns: ReadonlySet<string>,
+  stmts: ReturnType<typeof prepareAnchorWindowStatements>,
   group: GroupScope,
   currentMessageId: string,
   anchor: RawMsgRow,
 ): RawMsgRow[] {
-  const colsSql = selectColsSql(columns);
-  const before = db.prepare(
-    `SELECT ${colsSql} FROM group_messages g LEFT JOIN group_messages p ON p.scope=g.scope AND p.message_id=g.reply_to_id WHERE g.scope=? AND g.message_id<>? AND g.received_at>=? AND (g.received_at<? OR (g.received_at=? AND g.rowid<?)) ORDER BY g.received_at DESC, g.rowid DESC LIMIT ?`,
-  ).all(group, currentMessageId, Math.max(0, anchor.receivedAt - WINDOW_GAP_MS), anchor.receivedAt, anchor.receivedAt, anchor.rowId, WINDOW_NEIGHBORS).map(mapRawRow).reverse();
-  const after = db.prepare(
-    `SELECT ${colsSql} FROM group_messages g LEFT JOIN group_messages p ON p.scope=g.scope AND p.message_id=g.reply_to_id WHERE g.scope=? AND g.message_id<>? AND g.received_at<=? AND (g.received_at>? OR (g.received_at=? AND g.rowid>?)) ORDER BY g.received_at ASC, g.rowid ASC LIMIT ?`,
-  ).all(group, currentMessageId, anchor.receivedAt + WINDOW_GAP_MS, anchor.receivedAt, anchor.receivedAt, anchor.rowId, WINDOW_NEIGHBORS).map(mapRawRow);
+  const before = stmts.beforeStmt.all(group, currentMessageId, Math.max(0, anchor.receivedAt - WINDOW_GAP_MS), anchor.receivedAt, anchor.receivedAt, anchor.rowId, WINDOW_NEIGHBORS).map(mapRawRow).reverse();
+  const after = stmts.afterStmt.all(group, currentMessageId, anchor.receivedAt + WINDOW_GAP_MS, anchor.receivedAt, anchor.receivedAt, anchor.rowId, WINDOW_NEIGHBORS).map(mapRawRow);
   const byRowId = new Map<number, RawMsgRow>();
   for (const r of [...before, anchor, ...after]) byRowId.set(r.rowId, r);
   if (anchor.replyToId) {
-    const parent = db.prepare(
-      `SELECT ${colsSql} FROM group_messages g LEFT JOIN group_messages p ON p.scope=g.scope AND p.message_id=g.reply_to_id WHERE g.scope=? AND g.message_id=? LIMIT 1`,
-    ).get(group, anchor.replyToId);
-    if (parent) {
-      const mapped = mapRawRow(parent);
-      byRowId.set(mapped.rowId, mapped);
+    let parent = stmts.parentCache.get(anchor.replyToId);
+    if (parent === undefined) {
+      const inWindow = [...byRowId.values()].find(r => r.messageId === anchor.replyToId);
+      const row = inWindow ? undefined : stmts.parentStmt.get(group, anchor.replyToId);
+      parent = inWindow ?? (row ? mapRawRow(row) : null);
+      stmts.parentCache.set(anchor.replyToId, parent);
     }
+    if (parent) byRowId.set(parent.rowId, parent);
   }
   return [...byRowId.values()].sort((a, b) => a.receivedAt - b.receivedAt || a.rowId - b.rowId);
 }
@@ -324,8 +329,9 @@ export function searchGroupMessages(
 
   const hitSet = new Set(anchors.map(a => a.rowId));
   const rawClusters: Array<{ rank: number; rows: Map<number, RawMsgRow> }> = [];
+  const windowStmts = prepareAnchorWindowStatements(db, columns);
   for (let i = 0; i < anchors.length; i++) {
-    const win = expandAnchorWindow(db, columns, group, currentMessageId, anchors[i]!);
+    const win = expandAnchorWindow(windowStmts, group, currentMessageId, anchors[i]!);
     const winIds = new Set(win.map(r => r.rowId));
     const existing = rawClusters.find(c => [...winIds].some(id => c.rows.has(id)));
     if (existing) {
@@ -336,14 +342,10 @@ export function searchGroupMessages(
   }
 
   const aliases = options.aliases ?? new Map<string, string>();
-  const hasSenderName = columns.has('sender_name');
-  const lookupStmt = hasSenderName
-    ? db.prepare('SELECT sender_name FROM group_messages WHERE scope=? AND sender_id=? AND sender_name IS NOT NULL ORDER BY received_at DESC, rowid DESC LIMIT 1')
-    : undefined;
-  const lookupName = (id: string): string | undefined => {
-    const found = lookupStmt?.get(group, id);
-    return found && typeof found.sender_name === 'string' ? sanitizeGroupDisplayName(found.sender_name) : undefined;
-  };
+  const clusterRows = rawClusters.flatMap(cluster =>
+    [...cluster.rows.values()].map(row => ({ senderId: row.senderId, senderName: row.senderName, isBot: row.isBot === 1, text: row.text })),
+  );
+  const lookupName = createBatchedSenderNameLookup(db, group, columns.has('sender_name'), clusterRows);
 
   const segments: GroupChatSearchSegment[] = [];
   const returnedRowIds: number[] = [];
@@ -352,9 +354,9 @@ export function searchGroupMessages(
     const ordered = [...cluster.rows.values()].sort((a, b) => a.receivedAt - b.receivedAt || a.rowId - b.rowId);
     const messages: GroupChatSearchMessage[] = ordered.map(row => {
       const isBot = row.isBot === 1;
-      const base = resolveSpeakerBase(row.senderId, row.senderName ?? undefined, isBot, currentSenderId, aliases, lookupName);
-      const hasDisplayName = Boolean(sanitizeGroupDisplayName(row.senderName ?? undefined) ?? lookupName(row.senderId));
-      const speaker = formatSpeakerLabel(base, row.senderId, isBot, currentSenderId, hasDisplayName);
+      const displayName = isBot ? undefined : (sanitizeGroupDisplayName(row.senderName ?? undefined) ?? lookupName(row.senderId));
+      const base = resolveSpeakerBase(row.senderId, displayName, isBot, currentSenderId, aliases, lookupName);
+      const speaker = formatSpeakerLabel(base, row.senderId, isBot, currentSenderId, Boolean(displayName));
       const text = resolveMentionPlaceholders(row.text, currentSenderId, aliases, lookupName);
       return {
         ref: `g${row.rowId}`,

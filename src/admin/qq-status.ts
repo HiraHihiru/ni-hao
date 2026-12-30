@@ -1,4 +1,7 @@
 import WebSocket from 'ws';
+import { safeErrorMessage } from '../mcp/shared.ts';
+import { HttpError } from './http-utils.ts';
+import { assertProbeTargetPublic, type DnsLookupFn } from './workspace-store-helpers.ts';
 
 export type QqOnlineState =
   | 'online'
@@ -74,13 +77,27 @@ function closeSocketSafely(socket: WebSocket): void {
   }
 }
 
-export function probeOneBotQqStatus(
+export async function probeOneBotQqStatus(
   wsUrl: string,
   token?: string,
-  options?: { readonly timeoutMs?: number; readonly now?: () => number },
+  options?: {
+    readonly timeoutMs?: number;
+    readonly now?: () => number;
+    readonly allowLoopback?: boolean;
+    readonly lookup?: DnsLookupFn;
+  },
 ): Promise<QqOnlineStatus> {
   const checkedAt = new Date((options?.now ?? Date.now)()).toISOString();
   const timeoutMs = options?.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+
+  try {
+    await assertProbeTargetPublic(wsUrl, 'wsUrl', {
+      allowLoopback: options?.allowLoopback ?? true,
+      lookup: options?.lookup,
+    });
+  } catch (error) {
+    throw new HttpError(400, 'VALIDATION_ERROR', safeErrorMessage(error));
+  }
 
   return new Promise(resolvePromise => {
     let settled = false;

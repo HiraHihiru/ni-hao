@@ -14,7 +14,9 @@ import { KnowledgeStore } from '../src/knowledge/store.ts';
 import { DemoModel } from '../src/model/model.ts';
 import { parseAdminArgs, type QqbotAdminConfig } from '../src/admin/config.ts';
 import { createDreamScheduler, resolveDreamModelSelection } from '../src/admin/dream-runtime.ts';
-import { createWindowsDpapiCipher, type SecretCipher } from '../src/admin/secret-store.ts';
+import { probeModelConnectivity } from '../src/admin/model-probe.ts';
+import { probeOneBotQqStatus } from '../src/admin/qq-status.ts';
+import { createWindowsDpapiCipher, writeEncryptedSecret, type SecretCipher } from '../src/admin/secret-store.ts';
 import { createAdminServer, type QqbotAdminDeps } from '../src/admin/server.ts';
 import { configureCapture } from '../src/ops/turn-capture.ts';
 
@@ -2326,4 +2328,244 @@ test('non-loopback admin server preserves token auth and same-origin checks for 
   });
   assert.equal(crossOriginPost.status, 403);
   assert.equal((JSON.parse(crossOriginPost.body) as { code?: string }).code, 'ORIGIN_MISMATCH');
+});
+
+test('readonly mode blocks test-model and test-onebot without leaking stored secrets', async t => {
+  const { dir, dbPath, uiDir } = makeTempFixture(t);
+  const workspaceDir = join(dir, 'ws');
+  const cipher = createTestCipher();
+  await writeEncryptedSecret(workspaceDir, 'model-primary', 'canary-model-secret-value', cipher);
+
+  let modelListenerAuth = '';
+  const modelListener = createHttpServer((req, res) => {
+    modelListenerAuth = String(req.headers.authorization ?? '');
+    res.writeHead(200);
+    res.end('{}');
+  });
+  await new Promise<void>(resolve => modelListener.listen(0, '127.0.0.1', () => resolve()));
+  t.after(() => new Promise<void>(resolve => modelListener.close(() => resolve())));
+  const modelPort = (modelListener.address() as AddressInfo).port;
+
+  let onebotListenerAuth = '';
+  const onebotListener = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  onebotListener.on('connection', (socket, req) => {
+    onebotListenerAuth = String(req.headers.authorization ?? '');
+    socket.close();
+  });
+  await new Promise<void>(resolve => onebotListener.once('listening', () => resolve()));
+  t.after(() => new Promise<void>(resolve => onebotListener.close(() => resolve())));
+  const onebotPort = (onebotListener.address() as AddressInfo).port;
+
+  const { baseUrl } = await startTestServer(t, {
+    database: dbPath,
+    group,
+    readonly: true,
+    host: '127.0.0.1',
+    port: 0,
+    uiDir,
+    workspaceDir,
+    onebotWsUrl: 'ws://127.0.0.1:19991',
+    onebotToken: 'canary-onebot-secret-value',
+  }, { cipher });
+
+  const onebotRes = await fetch(`${baseUrl}/api/settings/test-onebot`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ wsUrl: `ws://127.0.0.1:${onebotPort}` }),
+  });
+  assert.equal(onebotRes.status, 403);
+  assert.equal(((await onebotRes.json()) as { code?: string }).code, 'READONLY');
+  assert.equal(onebotListenerAuth, '');
+
+  const modelRes = await fetch(`${baseUrl}/api/settings/test-model`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      profileId: 'primary',
+      baseUrl: `https://127.0.0.1:${modelPort}/v1`,
+      model: 'gpt-4o-mini',
+    }),
+  });
+  assert.equal(modelRes.status, 403);
+  assert.equal(((await modelRes.json()) as { code?: string }).code, 'READONLY');
+  assert.equal(modelListenerAuth, '');
+});
+
+test('test-model binds stored secrets to saved profile origin/path and rejects SSRF targets', async t => {
+  const { dir, uiDir } = makeTempFixture(t);
+  const workspaceDir = join(dir, 'ws');
+  const cipher = createTestCipher();
+  const probedCalls: Array<{ baseUrl: string; apiKey: string }> = [];
+
+  const { baseUrl } = await startTestServer(t, {
+    setupRequired: true,
+    stateFilePath: join(dir, 'admin-state.json'),
+    defaultWorkspaceDir: dir,
+    readonly: false,
+    host: '127.0.0.1',
+    port: 0,
+    uiDir,
+  }, {
+    cipher,
+    probeModel: async input => {
+      probedCalls.push({ baseUrl: input.baseUrl, apiKey: input.apiKey });
+      return { reachable: true, latencyMs: 5, provider: 'openai', code: 'ok', message: 'ok' };
+    },
+  });
+
+  const initRes = await fetch(`${baseUrl}/api/setup/initialize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      workspaceDir,
+      model: {
+        id: 'primary',
+        label: 'Primary',
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'gpt-4o-mini',
+        apiKey: 'canary-model-secret-value',
+      },
+      onebot: { enabled: false },
+    }),
+  });
+  assert.equal(initRes.status, 200);
+
+  for (const payload of [
+    { profileId: 'primary', baseUrl: 'https://evil.example/v1', model: 'gpt-4o-mini' },
+    { profileId: 'primary', baseUrl: 'https://api.openai.com/v2', model: 'gpt-4o-mini' },
+    { profileId: 'unknown', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+    { baseUrl: 'https://127.0.0.1:8443/v1', model: 'gpt-4o-mini', apiKey: 'sk-explicit' },
+    { baseUrl: 'https://169.254.169.254/v1', model: 'gpt-4o-mini', apiKey: 'sk-explicit' },
+    { baseUrl: 'https://10.0.0.1/v1', model: 'gpt-4o-mini', apiKey: 'sk-explicit' },
+    { baseUrl: 'https://localhost/v1', model: 'gpt-4o-mini', apiKey: 'sk-explicit' },
+  ]) {
+    const res = await fetch(`${baseUrl}/api/settings/test-model`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    assert.equal(res.status, 400);
+    assert.equal(((await res.json()) as { code?: string }).code, 'VALIDATION_ERROR');
+  }
+  assert.equal(probedCalls.length, 0);
+
+  const normalizedRes = await fetch(`${baseUrl}/api/settings/test-model`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      profileId: 'primary',
+      baseUrl: 'https://API.OPENAI.COM:443/v1/',
+      model: 'gpt-4o-mini',
+    }),
+  });
+  assert.equal(normalizedRes.status, 200);
+  assert.equal(probedCalls.length, 1);
+  assert.equal(probedCalls[0]!.apiKey, 'canary-model-secret-value');
+
+  let fetchCalled = false;
+  await assert.rejects(
+    () => probeModelConnectivity(
+      { baseUrl: 'https://rebind.example/v1', model: 'gpt-4o-mini', apiKey: 'sk-explicit' },
+      {
+        lookup: async () => [{ address: '10.0.0.1', family: 4 }],
+        fetch: (async () => {
+          fetchCalled = true;
+          return new Response('{}', { status: 200 });
+        }) as typeof fetch,
+      },
+    ),
+  );
+  assert.equal(fetchCalled, false);
+});
+
+test('test-onebot binds stored token to saved wsUrl, allows explicit-token loopback, and rejects non-public wss targets', async t => {
+  const { dbPath, uiDir } = makeTempFixture(t);
+
+  const savedAuthHeaders: string[] = [];
+  const savedWss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  savedWss.on('connection', (socket, req) => {
+    savedAuthHeaders.push(String(req.headers.authorization ?? ''));
+    socket.on('message', () => {
+      socket.send(JSON.stringify({
+        status: 'ok',
+        echo: 'qqbot-admin-status',
+        data: { online: true, good: true },
+      }));
+    });
+  });
+  await new Promise<void>(resolve => savedWss.once('listening', () => resolve()));
+  t.after(() => new Promise<void>(resolve => savedWss.close(() => resolve())));
+  const savedPort = (savedWss.address() as AddressInfo).port;
+
+  const otherAuthHeaders: string[] = [];
+  const otherWss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  otherWss.on('connection', (socket, req) => {
+    otherAuthHeaders.push(String(req.headers.authorization ?? ''));
+    socket.on('message', () => {
+      socket.send(JSON.stringify({
+        status: 'ok',
+        echo: 'qqbot-admin-status',
+        data: { online: true, good: true },
+      }));
+    });
+  });
+  await new Promise<void>(resolve => otherWss.once('listening', () => resolve()));
+  t.after(() => new Promise<void>(resolve => otherWss.close(() => resolve())));
+  const otherPort = (otherWss.address() as AddressInfo).port;
+
+  const { baseUrl } = await startTestServer(t, {
+    database: dbPath,
+    group,
+    readonly: false,
+    host: '127.0.0.1',
+    port: 0,
+    uiDir,
+    onebotWsUrl: `ws://127.0.0.1:${savedPort}`,
+    onebotToken: 'canary-onebot-secret-value',
+  });
+
+  const mismatchRes = await fetch(`${baseUrl}/api/settings/test-onebot`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ wsUrl: `ws://127.0.0.1:${otherPort}` }),
+  });
+  assert.equal(mismatchRes.status, 400);
+  assert.equal(((await mismatchRes.json()) as { code?: string }).code, 'VALIDATION_ERROR');
+  assert.deepEqual(otherAuthHeaders, []);
+
+  const savedMatchRes = await fetch(`${baseUrl}/api/settings/test-onebot`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ wsUrl: `ws://127.0.0.1:${savedPort}/` }),
+  });
+  assert.equal(savedMatchRes.status, 200);
+  const savedMatchJson = await savedMatchRes.json() as { ok: boolean; data: { state: string } };
+  assert.equal(savedMatchJson.ok, true);
+  assert.equal(savedMatchJson.data.state, 'online');
+  assert.deepEqual(savedAuthHeaders, ['Bearer canary-onebot-secret-value']);
+
+  const explicitLoopbackRes = await fetch(`${baseUrl}/api/settings/test-onebot`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ wsUrl: `ws://127.0.0.1:${otherPort}`, token: 'explicit-user-token' }),
+  });
+  assert.equal(explicitLoopbackRes.status, 200);
+  assert.deepEqual(otherAuthHeaders, ['Bearer explicit-user-token']);
+
+  for (const blockedWsUrl of ['wss://169.254.169.254/ws', 'wss://10.0.0.1/ws', 'wss://192.168.1.10/ws']) {
+    const blockedRes = await fetch(`${baseUrl}/api/settings/test-onebot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ wsUrl: blockedWsUrl, token: 'explicit-user-token' }),
+    });
+    assert.equal(blockedRes.status, 400);
+    assert.equal(((await blockedRes.json()) as { code?: string }).code, 'VALIDATION_ERROR');
+  }
+
+  await assert.rejects(
+    () => probeOneBotQqStatus('wss://rebind.example/ws', 'explicit-user-token', {
+      allowLoopback: true,
+      lookup: async () => [{ address: '127.0.0.1', family: 4 }],
+    }),
+  );
 });

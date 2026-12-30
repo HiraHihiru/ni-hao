@@ -1,4 +1,4 @@
-import { observe, sdkTelemetry } from '../ops/turn-capture.ts';
+import { isCaptureActive, observe, sdkTelemetry } from '../ops/turn-capture.ts';
 import { createHash } from 'node:crypto';
 import type { ModelMessage, SystemModelMessage } from 'ai';
 import type { AgentAction, AgentAnswerModel, AgentContext, Evidence, LegacyAnswerModel, ModelResult } from '../agent/domain.ts';
@@ -17,8 +17,8 @@ import type { PromptBlock } from '../memory/conversation.ts';
 import { runOpenAICompaction } from './model-compaction.ts';
 import { activeModelRequest, ModelRequestProgress, validateRequestDeadlines } from './model-progress.ts';
 import { DEFAULT_MODEL_TIMEOUT_MS, MAIN_REQUEST_LIMITS, STREAM_REQUEST_LIMITS, NATIVE_REQUEST_OPTIONS, isReasoningEffort, resolveOpenAIDeadlines, responsesCompatibility, type ModelConfig } from './model-settings.ts';
-import { classifyFormatFailure, classifyNetworkOrTimeoutFailure, groundedMessages, readSafeErrorBody } from './model-helpers.ts';
-import { blockDedupKey, maskNativeMessages, messageTextBytes, NATIVE_MASK_THRESHOLD_BYTES, redactImagesForObserve } from './observation-masking.ts';
+import { classifyFormatFailure, classifyNetworkOrTimeoutFailure, groundedMessages, readSafeErrorBody, validateModelRequestContext } from './model-helpers.ts';
+import { blockDedupKeyFromObject, maskNativeMessages, messageTextBytes, NATIVE_MASK_THRESHOLD_BYTES, redactImagesForObserve } from './observation-masking.ts';
 import { sanitizeOpenAIResponsesSse } from './sse-sanitize.ts';
 export type { ModelConfig } from './model-settings.ts';
 export { CommandCodeModel } from './commandcode-model.ts';
@@ -79,29 +79,31 @@ function waitRetryDelay(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-function normalizeNativePromptBlock(block: PromptBlock, deliveredToolFeedback: boolean, overrideInvalidFeedback?: string): { block?: PromptBlock; consumedOverride?: boolean } {
+function normalizeNativePromptBlock(block: PromptBlock, deliveredToolFeedback: boolean, overrideInvalidFeedback?: string): { block?: PromptBlock; parsed?: Record<string, unknown>; consumedOverride?: boolean } {
   let parsed: unknown;
   try { parsed = JSON.parse(block.json); } catch { return { block }; }
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return { block };
   const record = parsed as Record<string, unknown>;
   if (!deliveredToolFeedback) {
     if (overrideInvalidFeedback && record.kind === 'context' && typeof record.feedback === 'object' && record.feedback !== null && (record.feedback as Record<string, unknown>).code === 'invalid-action') {
-      return { block: { ...block, json: JSON.stringify({ ...record, feedback: { ...(record.feedback as Record<string, unknown>), message: overrideInvalidFeedback } }) }, consumedOverride: true };
+      const nextRecord = { ...record, feedback: { ...(record.feedback as Record<string, unknown>), message: overrideInvalidFeedback } };
+      return { block: { ...block, json: JSON.stringify(nextRecord) }, parsed: nextRecord, consumedOverride: true };
     }
-    return { block };
+    return { block, parsed: record };
   }
   if (record.kind === 'context' && 'feedback' in record) {
     const { feedback: _omitted, ...rest } = record;
     if ('replies' in rest && (!Array.isArray(rest.replies) || rest.replies.length === 0)) delete rest.replies;
     if (Object.keys(rest).every(key => key === 'kind' || key === 'turn')) return {};
-    return { block: { ...block, json: JSON.stringify(rest) } };
+    return { block: { ...block, json: JSON.stringify(rest) }, parsed: rest };
   }
   if (record.kind === 'control' && typeof record.execution === 'object' && record.execution !== null && !Array.isArray(record.execution) && typeof (record.execution as Record<string, unknown>).step === 'number' && ((record.execution as Record<string, unknown>).step as number) >= 2) {
     const { evidenceIds: _ev, historyIds: _hi, execution, ...rest } = record;
     const { toolsUsed: _tu, lastToolResult: _ltr, ...execRest } = execution as Record<string, unknown>;
-    return { block: { ...block, json: JSON.stringify({ ...rest, execution: execRest }) } };
+    const nextRecord = { ...rest, execution: execRest };
+    return { block: { ...block, json: JSON.stringify(nextRecord) }, parsed: nextRecord };
   }
-  return { block };
+  return { block, parsed: record };
 }
 
 interface NativeTurn {
@@ -214,7 +216,10 @@ export class OpenAIModel implements AgentAnswerModel {
   }
 
   private async performNativeRequest(question: string, evidence: readonly Evidence[], step: number, context: AgentContext, signal: AbortSignal, state: NativeTurn): Promise<AgentAction> {
-    const grounded = groundedMessages(question, evidence, { ...context, step });
+    const requestContext = { ...context, step };
+    const blocks = context.prompt?.blocks
+      ? (validateModelRequestContext(question, evidence, requestContext), context.prompt.blocks)
+      : [{ json: groundedMessages(question, evidence, requestContext)[1].content, checkpoint: false }];
     const scoped = (id: string) => context.prompt ? promptHandle(context.prompt.turn, id) : id;
     const deliveredToolFeedback = state.pending.length > 0;
     let pendingInvalidOverride = !deliveredToolFeedback ? state.invalidFeedback : undefined;
@@ -239,12 +244,12 @@ export class OpenAIModel implements AgentAnswerModel {
     }
     state.invalidFeedback = undefined;
     const explicit = explicitPromptCache(this.config);
-    const blocks = context.prompt?.blocks ?? [{ json: grounded[1].content, checkpoint: false }];
     for (const block of blocks) {
+      if (!deliveredToolFeedback && !pendingInvalidOverride && state.blocks.has(block.json)) continue;
       const normalized = normalizeNativePromptBlock(block, deliveredToolFeedback, pendingInvalidOverride);
       if (normalized.consumedOverride) pendingInvalidOverride = undefined;
       if (!normalized.block) continue;
-      const dedupKey = blockDedupKey(normalized.block.json);
+      const dedupKey = blockDedupKeyFromObject(normalized.block.json, normalized.parsed);
       if (!state.blocks.has(dedupKey)) {
         state.messages.push({ role: 'user', content: [{ type: 'text', text: normalized.block.json, ...(explicit && normalized.block.checkpoint ? { providerOptions: { openai: { promptCacheBreakpoint: { mode: 'explicit' } } } } : {}) }] });
         state.blocks.add(dedupKey);
@@ -264,13 +269,18 @@ export class OpenAIModel implements AgentAnswerModel {
       });
       state.attachedImageCount = context.images!.length;
     }
-    if (messageTextBytes(state.messages) > NATIVE_MASK_THRESHOLD_BYTES) {
-      state.messages = maskNativeMessages(state.messages, NATIVE_MASK_THRESHOLD_BYTES).messages;
+    let textBytes = messageTextBytes(state.messages);
+    if (textBytes > NATIVE_MASK_THRESHOLD_BYTES) {
+      const masked = maskNativeMessages(state.messages, NATIVE_MASK_THRESHOLD_BYTES);
+      if (masked.masked) {
+        state.messages = masked.messages;
+        textBytes = messageTextBytes(state.messages);
+      }
     }
-    if (messageTextBytes(state.messages) > 512 * 1024) throw new ModelFailureError({ kind: 'format', code: 'output-limit' });
+    if (textBytes > 512 * 1024) throw new ModelFailureError({ kind: 'format', code: 'output-limit' });
     const instructions = nativeAgentInstructions();
     const requestInstructions: SystemModelMessage = { role: 'system', content: instructions, ...(explicit ? { providerOptions: { openai: { promptCacheBreakpoint: { mode: 'explicit' } } } } : {}) };
-    observe({ type: 'model-input', provider: this.model.provider, model: this.model.modelId, system: instructions, prompt: JSON.stringify([requestInstructions, ...redactImagesForObserve(state.messages)]) });
+    if (isCaptureActive()) observe({ type: 'model-input', provider: this.model.provider, model: this.model.modelId, system: instructions, prompt: JSON.stringify([requestInstructions, ...redactImagesForObserve(state.messages)]) });
     let streamError: unknown;
     const started = performance.now();
     try {
@@ -318,13 +328,23 @@ export class OpenAIModel implements AgentAnswerModel {
 
   private async performRequestModel(question: string, evidence: readonly Evidence[], agent: boolean, step: number, context?: AgentContext, signal?: AbortSignal, nativeTurn?: NativeTurn): Promise<unknown> {
     if (agent && this.config.toolMode === 'native') return await this.performNativeRequest(question, evidence, step, context!, signal!, nativeTurn ?? { messages: [], blocks: new Set(), pending: [], rejectedBatch: false, rejectedMessages: [], executedParallelCount: 0, attachedImageCount: 0 });
-    const messages = groundedMessages(question, evidence, context ? { ...context, step } : undefined);
-    const instructions = `${agent ? agentInstructions() : messages[0].content}\n将应答对象放在JSON对象的result字段中，例如 {"result":{"kind":"unknown"}}。`;
+    const requestContext = context ? { ...context, step } : undefined;
     const explicit = explicitPromptCache(this.config);
     const checkpoint = { openai: { promptCacheBreakpoint: { mode: 'explicit' } } } as const;
+    let instructions: string;
+    let promptMessages: ModelMessage[];
+    if (agent && context?.prompt?.blocks) {
+      validateModelRequestContext(question, evidence, requestContext);
+      instructions = `${agentInstructions()}\n将应答对象放在JSON对象的result字段中，例如 {"result":{"kind":"unknown"}}。`;
+      promptMessages = context.prompt.blocks.map(block => ({ role: 'user' as const, content: [{ type: 'text' as const, text: block.json, ...(explicit && block.checkpoint ? { providerOptions: checkpoint } : {}) }] }));
+    } else {
+      const messages = groundedMessages(question, evidence, requestContext);
+      instructions = `${agent ? agentInstructions() : messages[0].content}\n将应答对象放在JSON对象的result字段中，例如 {"result":{"kind":"unknown"}}。`;
+      promptMessages = [{ role: 'user' as const, content: messages[1].content }];
+    }
     const requestInstructions: SystemModelMessage = { role: 'system', content: instructions, ...(explicit ? { providerOptions: checkpoint } : {}) };
     const requestMessages: ModelMessage[] = [
-      ...(agent && context?.prompt ? context.prompt.blocks.map(block => ({ role: 'user' as const, content: [{ type: 'text' as const, text: block.json, ...(explicit && block.checkpoint ? { providerOptions: checkpoint } : {}) }] })) : [{ role: 'user' as const, content: messages[1].content }]),
+      ...promptMessages,
       ...(agent && context?.images?.length ? [{
         role: 'user' as const,
         content: [
@@ -333,7 +353,7 @@ export class OpenAIModel implements AgentAnswerModel {
         ],
       }] : []),
     ];
-    observe({ type: 'model-input', provider: this.model.provider, model: this.model.modelId, system: instructions, prompt: JSON.stringify([requestInstructions, ...redactImagesForObserve(requestMessages)]) });
+    if (isCaptureActive()) observe({ type: 'model-input', provider: this.model.provider, model: this.model.modelId, system: instructions, prompt: JSON.stringify([requestInstructions, ...redactImagesForObserve(requestMessages)]) });
     const output = agent ? agentActionSchema : modelResultSchema;
     const structuredOutput = Output.object({ schema: z.object({ result: output }) });
     let streamError: unknown;

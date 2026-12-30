@@ -104,6 +104,10 @@ export class TurnCapture {
 }
 
 export const turnContext = new AsyncLocalStorage<TurnCapture>();
+export function isCaptureActive(): boolean {
+  const capture = turnContext.getStore();
+  return Boolean(capture && !capture.finalized);
+}
 export function observe(value: unknown): void {
   const capture = turnContext.getStore();
   capture?.append('observations', value);

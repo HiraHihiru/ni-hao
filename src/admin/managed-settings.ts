@@ -40,12 +40,40 @@ interface ManagedSettingsConfig {
   readonly tracing?: { readonly enabled: boolean; readonly endpoint: string };
 }
 
-function escPs(value: string): string {
-  return value.split("'").join("''");
+interface ManagedSettingsSecretEntry {
+  readonly env: string;
+  readonly path: string;
+  readonly clearIfMissing: boolean;
 }
 
-export function writeManagedSettingsPs1(config: ManagedSettingsConfig): void {
-  const settingsPath = join(config.workspaceDir, 'managed-settings.ps1');
+interface ManagedSettingsJsonPayload {
+  readonly schemaVersion: 1;
+  readonly env: Record<string, string>;
+  readonly clearEnv: readonly string[];
+  readonly secrets: readonly ManagedSettingsSecretEntry[];
+}
+
+function escPs(value: string): string {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      throw new Error('Control characters are not allowed in PowerShell string literals');
+    }
+  }
+  let out = '';
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i]!;
+    const code = value.charCodeAt(i);
+    if (code === 0x27 || (code >= 0x2018 && code <= 0x201b)) {
+      out += ch + ch;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function buildManagedSettingsPayload(config: ManagedSettingsConfig): ManagedSettingsJsonPayload {
   const active = config.models.profiles.find(p => p.id === config.models.activeProfileId) ?? config.models.profiles[0];
   const fallback = config.models.fallbackProfileId && config.models.fallbackProfileId !== active?.id
     ? config.models.profiles.find(p => p.id === config.models.fallbackProfileId)
@@ -56,6 +84,103 @@ export function writeManagedSettingsPs1(config: ManagedSettingsConfig): void {
   const enabledCsv = config.webAndAccess.searchProviders
     ? config.webAndAccess.searchProviders.filter(p => p.enabled).map(p => p.id).join(',')
     : 'tavily,tinyfish';
+
+  const env: Record<string, string> = {};
+  const clearEnv: string[] = [];
+  const secrets: ManagedSettingsSecretEntry[] = [];
+
+  if (active) {
+    env.OPENAI_BASE_URL = active.baseUrl;
+    env.OPENAI_MODEL = active.model;
+    env.QQBOT_MODEL_TOOL_MODE = active.toolMode;
+    env.QQBOT_MODEL_REASONING_EFFORT = active.reasoningEffort;
+    env.QQBOT_MODEL_MAX_OUTPUT_TOKENS = String(active.maxOutputTokens);
+    env.QQBOT_MODEL_VISION = active.supportsVision ? 'on' : 'off';
+    env.QQBOT_MODEL_TIMEOUT_MS = String(active.timeoutMs);
+    secrets.push({
+      env: 'OPENAI_API_KEY',
+      path: secretFilePath(config.workspaceDir, `model-${active.id}`),
+      clearIfMissing: false,
+    });
+  }
+  if (fallback) {
+    env.QQBOT_FALLBACK_OPENAI_BASE_URL = fallback.baseUrl;
+    env.QQBOT_FALLBACK_OPENAI_MODEL = fallback.model;
+    env.QQBOT_FALLBACK_MODEL_TOOL_MODE = fallback.toolMode;
+    env.QQBOT_FALLBACK_MODEL_REASONING_EFFORT = fallback.reasoningEffort;
+    env.QQBOT_FALLBACK_MODEL_MAX_OUTPUT_TOKENS = String(fallback.maxOutputTokens);
+    env.QQBOT_FALLBACK_MODEL_VISION = fallback.supportsVision ? 'on' : 'off';
+    env.QQBOT_FALLBACK_MODEL_TIMEOUT_MS = String(fallback.timeoutMs);
+    secrets.push({
+      env: 'QQBOT_FALLBACK_OPENAI_API_KEY',
+      path: secretFilePath(config.workspaceDir, `model-${fallback.id}`),
+      clearIfMissing: true,
+    });
+  } else {
+    clearEnv.push(
+      'QQBOT_FALLBACK_OPENAI_API_KEY',
+      'QQBOT_FALLBACK_OPENAI_BASE_URL',
+      'QQBOT_FALLBACK_OPENAI_MODEL',
+      'QQBOT_FALLBACK_MODEL_TOOL_MODE',
+      'QQBOT_FALLBACK_MODEL_REASONING_EFFORT',
+      'QQBOT_FALLBACK_MODEL_MAX_OUTPUT_TOKENS',
+      'QQBOT_FALLBACK_MODEL_VISION',
+      'QQBOT_FALLBACK_MODEL_TIMEOUT_MS',
+    );
+  }
+  if (dream) {
+    env.QQBOT_DREAM_BASE_URL = dream.baseUrl;
+    env.QQBOT_DREAM_MODEL = dream.model;
+    secrets.push({
+      env: 'QQBOT_DREAM_API_KEY',
+      path: secretFilePath(config.workspaceDir, `model-${dream.id}`),
+      clearIfMissing: false,
+    });
+  } else {
+    clearEnv.push('QQBOT_DREAM_API_KEY', 'QQBOT_DREAM_BASE_URL', 'QQBOT_DREAM_MODEL');
+  }
+  if (config.onebot.enabled && config.onebot.wsUrl) {
+    env.ONEBOT_WS_URL = config.onebot.wsUrl;
+    secrets.push({
+      env: 'ONEBOT_TOKEN',
+      path: secretFilePath(config.workspaceDir, 'onebot-token'),
+      clearIfMissing: false,
+    });
+  } else {
+    clearEnv.push('ONEBOT_WS_URL', 'ONEBOT_TOKEN');
+  }
+  env.QQBOT_LONG_REPLY_FORWARD = config.onebot.longReplyForwardEnabled ? 'on' : 'off';
+  env.QQBOT_LONG_REPLY_FORWARD_THRESHOLD = String(config.onebot.longReplyForwardThreshold ?? 1500);
+
+  env.QQBOT_PUBLIC_WEB = config.webAndAccess.publicWebEnabled ? 'allowed' : 'forbidden';
+  secrets.push(
+    { env: 'TAVILY_API_KEY', path: secretFilePath(config.workspaceDir, 'tavily-api-key'), clearIfMissing: true },
+    { env: 'TINYFISH_API_KEY', path: secretFilePath(config.workspaceDir, 'tinyfish-api-key'), clearIfMissing: true },
+  );
+  env.QQBOT_WEB_SEARCH_PROVIDERS = enabledCsv;
+  env.QQBOT_ADMIN_IDS = config.webAndAccess.adminIds.join(',');
+  env.QQBOT_CHANNEL_CLEARANCE = config.webAndAccess.channelClearance;
+  env.QQBOT_GROUP_CHAT_SEARCH = config.webAndAccess.groupChatSearch ?? 'allowed';
+  env.QQBOT_GROUP_MESSAGE_RETENTION_DAYS = String(config.webAndAccess.groupMessageRetentionDays ?? DEFAULT_GROUP_MESSAGE_RETENTION_DAYS);
+  if (config.webAndAccess.groupPolicies && Object.keys(config.webAndAccess.groupPolicies).length > 0) {
+    env.QQBOT_GROUP_POLICIES = JSON.stringify(config.webAndAccess.groupPolicies);
+  } else {
+    clearEnv.push('QQBOT_GROUP_POLICIES');
+  }
+  if (config.tracing?.enabled && config.tracing.endpoint && config.directories.captureDir) {
+    env.QQBOT_TRACE_CAPTURE_DIR = config.directories.captureDir;
+    env.QQBOT_TRACE_ENDPOINT = config.tracing.endpoint;
+  } else {
+    clearEnv.push('QQBOT_TRACE_CAPTURE_DIR', 'QQBOT_TRACE_ENDPOINT');
+  }
+  return { schemaVersion: 1, env, clearEnv, secrets };
+}
+
+export function writeManagedSettingsPs1(config: ManagedSettingsConfig): void {
+  const settingsPath = join(config.workspaceDir, 'managed-settings.ps1');
+  const jsonFileName = 'managed-settings.json';
+  const jsonPath = join(config.workspaceDir, jsonFileName);
+  const payload = buildManagedSettingsPayload(config);
   const lines: string[] = [
     '# Managed by QQBot Admin Console (Windows DPAPI)',
     'Add-Type -AssemblyName System.Security',
@@ -65,81 +190,35 @@ export function writeManagedSettingsPs1(config: ManagedSettingsConfig): void {
     '    if ([string]::IsNullOrWhiteSpace($raw)) { return $null }',
     '    return [Text.Encoding]::UTF8.GetString([System.Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($raw), $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser))',
     '}',
+    `$qqSettingsPath = Join-Path $PSScriptRoot '${escPs(jsonFileName)}'`,
+    'if (-not [IO.File]::Exists($qqSettingsPath)) { throw "Managed settings file not found: $qqSettingsPath" }',
+    '$qqSettings = Get-Content -LiteralPath $qqSettingsPath -Raw -Encoding UTF8 | ConvertFrom-Json',
+    'if ($null -ne $qqSettings.env) {',
+    '    foreach ($qqProp in $qqSettings.env.PSObject.Properties) {',
+    '        if ($null -ne $qqProp.Value) {',
+    "            Set-Item -Path ('Env:' + $qqProp.Name) -Value ([string]$qqProp.Value)",
+    '        }',
+    '    }',
+    '}',
+    'if ($null -ne $qqSettings.clearEnv) {',
+    '    foreach ($qqEnvName in @($qqSettings.clearEnv)) {',
+    '        if (-not [string]::IsNullOrWhiteSpace([string]$qqEnvName)) {',
+    "            Remove-Item -Path ('Env:' + [string]$qqEnvName) -ErrorAction SilentlyContinue",
+    '        }',
+    '    }',
+    '}',
+    'if ($null -ne $qqSettings.secrets) {',
+    '    foreach ($qqSecret in @($qqSettings.secrets)) {',
+    '        $qqSecretValue = Read-QqbotDpapiSecret ([string]$qqSecret.path)',
+    '        if (-not [string]::IsNullOrWhiteSpace($qqSecretValue)) {',
+    "            Set-Item -Path ('Env:' + [string]$qqSecret.env) -Value $qqSecretValue",
+    '        } elseif ($qqSecret.clearIfMissing) {',
+    "            Remove-Item -Path ('Env:' + [string]$qqSecret.env) -ErrorAction SilentlyContinue",
+    '        }',
+    '    }',
+    '}',
   ];
-  if (active) {
-    lines.push(
-      `$env:OPENAI_BASE_URL = '${escPs(active.baseUrl)}'`,
-      `$env:OPENAI_MODEL = '${escPs(active.model)}'`,
-      `$env:QQBOT_MODEL_TOOL_MODE = '${escPs(active.toolMode)}'`,
-      `$env:QQBOT_MODEL_REASONING_EFFORT = '${escPs(active.reasoningEffort)}'`,
-      `$env:QQBOT_MODEL_MAX_OUTPUT_TOKENS = '${active.maxOutputTokens}'`,
-      `$env:QQBOT_MODEL_VISION = '${active.supportsVision ? 'on' : 'off'}'`,
-      `$env:QQBOT_MODEL_TIMEOUT_MS = '${active.timeoutMs}'`,
-      `$qqModelKey = Read-QqbotDpapiSecret '${escPs(secretFilePath(config.workspaceDir, `model-${active.id}`))}'`,
-      'if (-not [string]::IsNullOrWhiteSpace($qqModelKey)) { $env:OPENAI_API_KEY = $qqModelKey }',
-    );
-  }
-  if (fallback) {
-    lines.push(
-      `$env:QQBOT_FALLBACK_OPENAI_BASE_URL = '${escPs(fallback.baseUrl)}'`,
-      `$env:QQBOT_FALLBACK_OPENAI_MODEL = '${escPs(fallback.model)}'`,
-      `$env:QQBOT_FALLBACK_MODEL_TOOL_MODE = '${escPs(fallback.toolMode)}'`,
-      `$env:QQBOT_FALLBACK_MODEL_REASONING_EFFORT = '${escPs(fallback.reasoningEffort)}'`,
-      `$env:QQBOT_FALLBACK_MODEL_MAX_OUTPUT_TOKENS = '${fallback.maxOutputTokens}'`,
-      `$env:QQBOT_FALLBACK_MODEL_VISION = '${fallback.supportsVision ? 'on' : 'off'}'`,
-      `$env:QQBOT_FALLBACK_MODEL_TIMEOUT_MS = '${fallback.timeoutMs}'`,
-      `$qqFallbackKey = Read-QqbotDpapiSecret '${escPs(secretFilePath(config.workspaceDir, `model-${fallback.id}`))}'`,
-      'if (-not [string]::IsNullOrWhiteSpace($qqFallbackKey)) { $env:QQBOT_FALLBACK_OPENAI_API_KEY = $qqFallbackKey } else { Remove-Item Env:\\QQBOT_FALLBACK_OPENAI_API_KEY -ErrorAction SilentlyContinue }',
-    );
-  } else {
-    lines.push('Remove-Item Env:\\QQBOT_FALLBACK_OPENAI_API_KEY,Env:\\QQBOT_FALLBACK_OPENAI_BASE_URL,Env:\\QQBOT_FALLBACK_OPENAI_MODEL,Env:\\QQBOT_FALLBACK_MODEL_TOOL_MODE,Env:\\QQBOT_FALLBACK_MODEL_REASONING_EFFORT,Env:\\QQBOT_FALLBACK_MODEL_MAX_OUTPUT_TOKENS,Env:\\QQBOT_FALLBACK_MODEL_VISION,Env:\\QQBOT_FALLBACK_MODEL_TIMEOUT_MS -ErrorAction SilentlyContinue');
-  }
-  if (dream) {
-    lines.push(
-      `$env:QQBOT_DREAM_BASE_URL = '${escPs(dream.baseUrl)}'`,
-      `$env:QQBOT_DREAM_MODEL = '${escPs(dream.model)}'`,
-      `$qqDreamKey = Read-QqbotDpapiSecret '${escPs(secretFilePath(config.workspaceDir, `model-${dream.id}`))}'`,
-      'if (-not [string]::IsNullOrWhiteSpace($qqDreamKey)) { $env:QQBOT_DREAM_API_KEY = $qqDreamKey }',
-    );
-  } else {
-    lines.push('Remove-Item Env:\\QQBOT_DREAM_API_KEY,Env:\\QQBOT_DREAM_BASE_URL,Env:\\QQBOT_DREAM_MODEL -ErrorAction SilentlyContinue');
-  }
-  if (config.onebot.enabled && config.onebot.wsUrl) {
-    lines.push(
-      `$env:ONEBOT_WS_URL = '${escPs(config.onebot.wsUrl)}'`,
-      `$qqObToken = Read-QqbotDpapiSecret '${escPs(secretFilePath(config.workspaceDir, 'onebot-token'))}'`,
-      'if (-not [string]::IsNullOrWhiteSpace($qqObToken)) { $env:ONEBOT_TOKEN = $qqObToken }',
-    );
-  } else {
-    lines.push('Remove-Item Env:\\ONEBOT_WS_URL,Env:\\ONEBOT_TOKEN -ErrorAction SilentlyContinue');
-  }
-  lines.push(
-    `$env:QQBOT_LONG_REPLY_FORWARD = '${config.onebot.longReplyForwardEnabled ? 'on' : 'off'}'`,
-    `$env:QQBOT_LONG_REPLY_FORWARD_THRESHOLD = '${config.onebot.longReplyForwardThreshold ?? 1500}'`,
-  );
-  lines.push(
-    `$env:QQBOT_PUBLIC_WEB = '${config.webAndAccess.publicWebEnabled ? 'allowed' : 'forbidden'}'`,
-    `$qqTavilyKey = Read-QqbotDpapiSecret '${escPs(secretFilePath(config.workspaceDir, 'tavily-api-key'))}'`,
-    'if (-not [string]::IsNullOrWhiteSpace($qqTavilyKey)) { $env:TAVILY_API_KEY = $qqTavilyKey } else { Remove-Item Env:\\TAVILY_API_KEY -ErrorAction SilentlyContinue }',
-    `$qqTinyfishKey = Read-QqbotDpapiSecret '${escPs(secretFilePath(config.workspaceDir, 'tinyfish-api-key'))}'`,
-    'if (-not [string]::IsNullOrWhiteSpace($qqTinyfishKey)) { $env:TINYFISH_API_KEY = $qqTinyfishKey } else { Remove-Item Env:\\TINYFISH_API_KEY -ErrorAction SilentlyContinue }',
-    `$env:QQBOT_WEB_SEARCH_PROVIDERS = '${escPs(enabledCsv)}'`,
-    `$env:QQBOT_ADMIN_IDS = '${escPs(config.webAndAccess.adminIds.join(','))}'`,
-    `$env:QQBOT_CHANNEL_CLEARANCE = '${escPs(config.webAndAccess.channelClearance)}'`,
-    `$env:QQBOT_GROUP_CHAT_SEARCH = '${escPs(config.webAndAccess.groupChatSearch ?? 'allowed')}'`,
-    `$env:QQBOT_GROUP_MESSAGE_RETENTION_DAYS = '${config.webAndAccess.groupMessageRetentionDays ?? DEFAULT_GROUP_MESSAGE_RETENTION_DAYS}'`,
-    config.webAndAccess.groupPolicies && Object.keys(config.webAndAccess.groupPolicies).length > 0
-      ? `$env:QQBOT_GROUP_POLICIES = '${escPs(JSON.stringify(config.webAndAccess.groupPolicies))}'`
-      : 'Remove-Item Env:\\QQBOT_GROUP_POLICIES -ErrorAction SilentlyContinue',
-  );
-  if (config.tracing?.enabled && config.tracing.endpoint && config.directories.captureDir) {
-    lines.push(
-      `$env:QQBOT_TRACE_CAPTURE_DIR = '${escPs(config.directories.captureDir)}'`,
-      `$env:QQBOT_TRACE_ENDPOINT = '${escPs(config.tracing.endpoint)}'`,
-    );
-  } else {
-    lines.push('Remove-Item Env:\\QQBOT_TRACE_CAPTURE_DIR,Env:\\QQBOT_TRACE_ENDPOINT -ErrorAction SilentlyContinue');
-  }
   mkdirSync(dirname(settingsPath), { recursive: true });
+  writeFileSync(jsonPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
   writeFileSync(settingsPath, `${lines.join('\n')}\n`, 'utf8');
 }

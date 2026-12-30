@@ -994,18 +994,22 @@ test('import-manifest is non-destructive until settings are saved and preserves 
     { id: 'tavily', enabled: true },
   ]);
 
-  const parseManagedEnv = (ps1: string): Record<string, string> => {
-    const env: Record<string, string> = {};
-    for (const line of ps1.split(/\r?\n/)) {
-      const m = /^\$env:([A-Z0-9_]+)\s*=\s*'([^']*)'$/u.exec(line.trim());
-      if (m) env[m[1]!] = m[2]!;
-    }
-    return env;
+  interface ManagedSettingsSnapshot {
+    readonly schemaVersion: 1;
+    readonly env: Record<string, string>;
+    readonly clearEnv: readonly string[];
+    readonly secrets: readonly { readonly env: string; readonly path: string; readonly clearIfMissing: boolean }[];
+  }
+  const readManagedSettings = (wsDir: string): ManagedSettingsSnapshot => {
+    const ps1 = readFileSync(join(wsDir, 'managed-settings.ps1'), 'utf8');
+    assert.match(ps1, /ConvertFrom-Json/u);
+    assert.match(ps1, /Read-QqbotDpapiSecret/u);
+    return JSON.parse(readFileSync(join(wsDir, 'managed-settings.json'), 'utf8')) as ManagedSettingsSnapshot;
   };
-  const ps1Allowed = readFileSync(join(existingWs, 'managed-settings.ps1'), 'utf8');
-  const envAllowed = parseManagedEnv(ps1Allowed);
+  const managedAllowed = readManagedSettings(existingWs);
+  const envAllowed = managedAllowed.env;
   assert.equal(envAllowed.QQBOT_WEB_SEARCH_PROVIDERS, 'tinyfish,tavily');
-  assert.match(ps1Allowed, /tinyfish-api-key\.dpapi/u);
+  assert.ok(managedAllowed.secrets.some(s => s.env === 'TINYFISH_API_KEY' && s.path.endsWith('tinyfish-api-key.dpapi')));
   const accessAllowed = parseAccessConfig(envAllowed);
   assert.equal(accessAllowed.publicWeb, 'allowed');
   assert.equal(accessAllowed.channelClearance, 'public');
@@ -1031,7 +1035,7 @@ test('import-manifest is non-destructive until settings are saved and preserves 
   assert.equal(savedAccessCleared.ok, true);
   assert.equal(savedAccessCleared.data.settings.webAndAccess.hasTinyfishKey, false);
   assert.equal(savedAccessCleared.data.settings.webAndAccess.tinyfishKeyCount, 0);
-  const envCleared = parseManagedEnv(readFileSync(join(existingWs, 'managed-settings.ps1'), 'utf8'));
+  const envCleared = readManagedSettings(existingWs).env;
   assert.equal(envCleared.QQBOT_WEB_SEARCH_PROVIDERS, 'tavily');
 
   const testSearchMissing = await (await fetch(`${baseUrl}/api/settings/test-search`, {
@@ -1070,7 +1074,7 @@ test('import-manifest is non-destructive until settings are saved and preserves 
     }),
   })).json() as { ok: boolean };
   assert.equal(savedAccessDisabled.ok, true);
-  const accessForbidden = parseAccessConfig(parseManagedEnv(readFileSync(join(existingWs, 'managed-settings.ps1'), 'utf8')));
+  const accessForbidden = parseAccessConfig(readManagedSettings(existingWs).env);
   assert.equal(accessForbidden.publicWeb, 'forbidden');
   assert.equal(accessForbidden.channelClearance, 'private');
 
@@ -1332,9 +1336,12 @@ test('dream DPAPI key resolution, scheduled auto-run, cursor reset, Phoenix sett
     }),
   });
   assert.equal(withFallback.status, 200);
-  const ps1WithFallback = readFileSync(join(workspaceDir, 'managed-settings.ps1'), 'utf8');
-  assert.match(ps1WithFallback, /QQBOT_FALLBACK_OPENAI_BASE_URL = 'https:\/\/api\.deepseek\.com\/v1'/);
-  assert.match(ps1WithFallback, /QQBOT_FALLBACK_OPENAI_MODEL = 'deepseek-chat'/);
+  const jsonWithFallback = JSON.parse(readFileSync(join(workspaceDir, 'managed-settings.json'), 'utf8')) as {
+    env: Record<string, string>;
+    clearEnv: string[];
+  };
+  assert.equal(jsonWithFallback.env.QQBOT_FALLBACK_OPENAI_BASE_URL, 'https://api.deepseek.com/v1');
+  assert.equal(jsonWithFallback.env.QQBOT_FALLBACK_OPENAI_MODEL, 'deepseek-chat');
 
   // 2. Rejects fallbackProfileId === activeProfileId or unknown profile
   const sameFallback = await fetch(`${baseUrl}/api/settings/models`, {
@@ -1351,7 +1358,7 @@ test('dream DPAPI key resolution, scheduled auto-run, cursor reset, Phoenix sett
   });
   assert.equal(sameFallback.status, 400);
 
-  // 3. Clearing fallbackProfileId removes QQBOT_FALLBACK env vars from managed-settings.ps1
+  // 3. Clearing fallbackProfileId removes QQBOT_FALLBACK env vars from managed-settings.json
   const withoutFallback = await fetch(`${baseUrl}/api/settings/models`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -1365,8 +1372,12 @@ test('dream DPAPI key resolution, scheduled auto-run, cursor reset, Phoenix sett
     }),
   });
   assert.equal(withoutFallback.status, 200);
-  const ps1Cleared = readFileSync(join(workspaceDir, 'managed-settings.ps1'), 'utf8');
-  assert.match(ps1Cleared, /Remove-Item Env:\\QQBOT_FALLBACK_OPENAI_API_KEY/);
+  const jsonCleared = JSON.parse(readFileSync(join(workspaceDir, 'managed-settings.json'), 'utf8')) as {
+    env: Record<string, string>;
+    clearEnv: string[];
+  };
+  assert.equal(jsonCleared.env.QQBOT_FALLBACK_OPENAI_MODEL, undefined);
+  assert.ok(jsonCleared.clearEnv.includes('QQBOT_FALLBACK_OPENAI_API_KEY'));
 
   // Configure dedicated Dream profile and verify DPAPI selection
   const saveModelsRes = await fetch(`${baseUrl}/api/settings/models`, {
@@ -1518,9 +1529,12 @@ test('dream DPAPI key resolution, scheduled auto-run, cursor reset, Phoenix sett
     body: JSON.stringify({ enabled: true, endpoint: 'http://127.0.0.1:16006/v1/traces' }),
   });
   assert.equal(enableTrace.status, 200);
-  const ps1Enabled = readFileSync(join(workspaceDir, 'managed-settings.ps1'), 'utf8');
-  assert.ok(ps1Enabled.includes("$env:QQBOT_TRACE_ENDPOINT = 'http://127.0.0.1:16006/v1/traces'"));
-  assert.ok(ps1Enabled.includes('$env:QQBOT_TRACE_CAPTURE_DIR ='));
+  const jsonTraceEnabled = JSON.parse(readFileSync(join(workspaceDir, 'managed-settings.json'), 'utf8')) as {
+    env: Record<string, string>;
+    clearEnv: string[];
+  };
+  assert.equal(jsonTraceEnabled.env.QQBOT_TRACE_ENDPOINT, 'http://127.0.0.1:16006/v1/traces');
+  assert.ok(jsonTraceEnabled.env.QQBOT_TRACE_CAPTURE_DIR);
 
   const metaWithPhoenix = await (await fetch(`${baseUrl}/api/meta`)).json() as {
     ok: boolean;
@@ -1547,8 +1561,13 @@ test('dream DPAPI key resolution, scheduled auto-run, cursor reset, Phoenix sett
     body: JSON.stringify({ enabled: false, endpoint: 'http://127.0.0.1:16006/v1/traces' }),
   });
   assert.equal(disableTrace.status, 200);
-  const ps1Disabled = readFileSync(join(workspaceDir, 'managed-settings.ps1'), 'utf8');
-  assert.ok(ps1Disabled.includes('Remove-Item Env:\\QQBOT_TRACE_CAPTURE_DIR,Env:\\QQBOT_TRACE_ENDPOINT'));
+  const jsonTraceDisabled = JSON.parse(readFileSync(join(workspaceDir, 'managed-settings.json'), 'utf8')) as {
+    env: Record<string, string>;
+    clearEnv: string[];
+  };
+  assert.equal(jsonTraceDisabled.env.QQBOT_TRACE_ENDPOINT, undefined);
+  assert.ok(jsonTraceDisabled.clearEnv.includes('QQBOT_TRACE_CAPTURE_DIR'));
+  assert.ok(jsonTraceDisabled.clearEnv.includes('QQBOT_TRACE_ENDPOINT'));
   const metaWithoutPhoenix = await (await fetch(`${baseUrl}/api/meta`)).json() as {
     ok: boolean;
     data: { links: { phoenixUiUrl?: string } };
@@ -1913,6 +1932,136 @@ test('OneBot settings persist longReplyForwardEnabled and threshold to managed-s
   assert.equal(putRes.data.settings.onebot.longReplyForwardThreshold, 1200);
 
   const ps1 = readFileSync(join(workspaceDir, 'managed-settings.ps1'), 'utf8');
-  assert.match(ps1, /\$env:QQBOT_LONG_REPLY_FORWARD = 'on'/);
-  assert.match(ps1, /\$env:QQBOT_LONG_REPLY_FORWARD_THRESHOLD = '1200'/);
+  assert.match(ps1, /ConvertFrom-Json/u);
+  const managedJson = JSON.parse(readFileSync(join(workspaceDir, 'managed-settings.json'), 'utf8')) as {
+    env: Record<string, string>;
+  };
+  assert.equal(managedJson.env.QQBOT_LONG_REPLY_FORWARD, 'on');
+  assert.equal(managedJson.env.QQBOT_LONG_REPLY_FORWARD_THRESHOLD, '1200');
+});
+
+test('admin settings reject PowerShell Unicode single-quote injection and serialize managed settings via JSON', async t => {
+  const { dir, uiDir } = makeTempFixture(t);
+  const stateFilePath = join(dir, 'admin-state.json');
+  const workspaceDir = join(dir, 'ws-hardened');
+  const { baseUrl } = await startTestServer(
+    t,
+    { setupRequired: true, stateFilePath, defaultWorkspaceDir: dir, readonly: false, host: '127.0.0.1', port: 0, uiDir },
+    { cipher: createTestCipher() },
+  );
+
+  const badInitCombined = await fetch(`${baseUrl}/api/setup/initialize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      workspaceDir,
+      model: {
+        id: 'main',
+        label: 'Main',
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'gpt-4o\u2019; # model-marker',
+        apiKey: 'sk-test-key-123456',
+      },
+      webAndAccess: {
+        adminIds: ['10001\u2019; # init-marker'],
+      },
+    }),
+  });
+  assert.equal(badInitCombined.status, 400);
+
+  for (const badModel of ['gpt-4o\u2018x', 'gpt-4o\u2019x', 'gpt-4o\u201Ax', 'gpt-4o\u201Bx', 'gpt-4o\ninjected']) {
+    const badInitModel = await fetch(`${baseUrl}/api/setup/initialize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        workspaceDir,
+        model: {
+          id: 'main',
+          label: 'Main',
+          baseUrl: 'https://api.openai.com/v1',
+          model: badModel,
+          apiKey: 'sk-test-key-123456',
+        },
+      }),
+    });
+    assert.equal(badInitModel.status, 400, `Expected 400 for model=${JSON.stringify(badModel)}`);
+  }
+
+  const validInit = await fetch(`${baseUrl}/api/setup/initialize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      workspaceDir,
+      model: {
+        id: 'main',
+        label: 'Main',
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'openai/gpt-4.1-mini:2026_01',
+        apiKey: 'sk-test-key-123456',
+      },
+      webAndAccess: {
+        adminIds: ['10001', '20002'],
+      },
+    }),
+  });
+  assert.equal(validInit.status, 200);
+
+  for (const badAdminId of ['10001\u2019; # access-marker', 'abc', "10001'", '1'.repeat(33)]) {
+    const badAccess = await fetch(`${baseUrl}/api/settings/access`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        publicWebEnabled: false,
+        adminIds: [badAdminId],
+        channelClearance: 'private',
+      }),
+    });
+    assert.equal(badAccess.status, 400, `Expected 400 for adminId=${JSON.stringify(badAdminId)}`);
+  }
+
+  for (const badModel of ['gpt-4o\u2018x', 'gpt-4o\u2019; # model-marker', 'gpt-4o\u201Ax', 'gpt-4o\u201Bx', 'gpt-4o\rx']) {
+    const badModelsPut = await fetch(`${baseUrl}/api/settings/models`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        activeProfileId: 'main',
+        profiles: [{
+          id: 'main',
+          label: 'Main',
+          baseUrl: 'https://api.openai.com/v1',
+          model: badModel,
+        }],
+      }),
+    });
+    assert.equal(badModelsPut.status, 400, `Expected 400 for PUT /api/settings/models model=${JSON.stringify(badModel)}`);
+  }
+
+  const validModelsPut = await fetch(`${baseUrl}/api/settings/models`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      activeProfileId: 'main',
+      profiles: [{
+        id: 'main',
+        label: 'Main',
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'org/model-v2.5:latest_1',
+      }],
+    }),
+  });
+  assert.equal(validModelsPut.status, 200);
+
+  const ps1 = readFileSync(join(workspaceDir, 'managed-settings.ps1'), 'utf8');
+  assert.match(ps1, /Get-Content -LiteralPath \$qqSettingsPath -Raw -Encoding UTF8 \| ConvertFrom-Json/u);
+  assert.doesNotMatch(ps1, /[\u2018\u2019\u201A\u201B]/u);
+  assert.ok(!ps1.includes('org/model-v2.5:latest_1'));
+  assert.ok(!ps1.includes('10001,20002'));
+
+  const managedJson = JSON.parse(readFileSync(join(workspaceDir, 'managed-settings.json'), 'utf8')) as {
+    schemaVersion: number;
+    env: Record<string, string>;
+  };
+  assert.equal(managedJson.schemaVersion, 1);
+  assert.equal(managedJson.env.OPENAI_MODEL, 'org/model-v2.5:latest_1');
+  assert.equal(managedJson.env.QQBOT_ADMIN_IDS, '10001,20002');
 });

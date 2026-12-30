@@ -15,6 +15,11 @@ $qqApp = [IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot)).TrimEnd('\')
 
 function Write-Result($Value) { [Console]::Out.WriteLine(($Value | ConvertTo-Json -Depth 12 -Compress)) }
 function Quote-Argument([string]$Value) { return '"' + [regex]::Replace([regex]::Replace($Value, '(\\*)"', '$1$1\"'), '(\\+)$', '$1$1') + '"' }
+function Escape-PsSingleQuoted([string]$Value) {
+    if ($null -eq $Value) { return '' }
+    if ($Value -match '[\x00-\x1f\x7f]') { throw 'control characters are not allowed in PowerShell literals' }
+    return [regex]::Replace($Value, "['\u2018\u2019\u201A\u201B]", '$&$&')
+}
 function Invoke-Node([string[]]$Arguments) {
     $info = New-Object Diagnostics.ProcessStartInfo
     $info.FileName = $script:qqNode
@@ -90,10 +95,10 @@ function Start-Owned {
     $nonce = [guid]::NewGuid().ToString()
     $script:qqCode = 'START_FAILED'
     $startPath = Join-Path $qqApp 'scripts/start.ps1'
-    $command = '& ' + ("'" + $startPath.Replace("'", "''") + "'")
+    $command = '& ' + ("'" + (Escape-PsSingleQuoted $startPath) + "'")
     $groupArgPair = if ($script:qqGroups.Count -gt 1) { @('Groups', ($script:qqGroups -join ',')) } else { @('Group', $script:qqPrimaryGroup) }
     foreach ($pair in @(@('ConfigPath', $qqManifest.configPath), @('Database', $qqManifest.database), $groupArgPair, @('Self', $qqManifest.selfId), @('LogDirectory', $qqManifest.logDirectory))) {
-        $command += ' -' + $pair[0] + " '" + $pair[1].Replace("'", "''") + "'"
+        $command += ' -' + $pair[0] + " '" + (Escape-PsSingleQuoted $pair[1]) + "'"
     }
     $command += ' *> $null'
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
@@ -275,9 +280,9 @@ namespace QqOps {
         $qqCode = 'MODEL_CHECK_FAILED'
         if (-not $qqManifest.acceptanceCasePath) { throw 'case required' }
         $resultPath = Join-Path $qqManifest.stateDirectory ([guid]::NewGuid().ToString() + '.model-result.json')
-        $modelCommand = ". '" + $qqManifest.configPath.Replace("'", "''") + "' | Out-Null; "
-        $modelCommand += '$report = & ' + "'" + $qqNode.Replace("'", "''") + "' '" + (Join-Path $qqApp 'src/cli.ts').Replace("'", "''") + "' model-check --db '" + $qqManifest.database.Replace("'", "''") + "' --group '" + $script:qqPrimaryGroup + "' '" + $qqManifest.acceptanceCasePath.Replace("'", "''") + "' 2>" + '$null | ConvertFrom-Json; '
-        $modelCommand += 'if ($LASTEXITCODE -in @(0,1) -and $report.schemaVersion -eq 1 -and $report.status -in @("passed","failed")) { [IO.File]::WriteAllText(' + "'" + $resultPath.Replace("'", "''") + "', (" + '$report | ConvertTo-Json -Depth 8 -Compress)) }; exit 0'
+        $modelCommand = ". '" + (Escape-PsSingleQuoted $qqManifest.configPath) + "' | Out-Null; "
+        $modelCommand += '$report = & ' + "'" + (Escape-PsSingleQuoted $qqNode) + "' '" + (Escape-PsSingleQuoted (Join-Path $qqApp 'src/cli.ts')) + "' model-check --db '" + (Escape-PsSingleQuoted $qqManifest.database) + "' --group '" + (Escape-PsSingleQuoted $script:qqPrimaryGroup) + "' '" + (Escape-PsSingleQuoted $qqManifest.acceptanceCasePath) + "' 2>" + '$null | ConvertFrom-Json; '
+        $modelCommand += 'if ($LASTEXITCODE -in @(0,1) -and $report.schemaVersion -eq 1 -and $report.status -in @("passed","failed")) { [IO.File]::WriteAllText(' + "'" + (Escape-PsSingleQuoted $resultPath) + "', (" + '$report | ConvertTo-Json -Depth 8 -Compress)) }; exit 0'
         $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($modelCommand))
         try {
             $qqTicket = [QqOps.StartupJob]::Launch($qqPowerShell, ('"' + $qqPowerShell + '" -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' + $encoded), $qqApp)

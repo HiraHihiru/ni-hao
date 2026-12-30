@@ -71,6 +71,14 @@ export function hasControlChars(value: string): boolean {
   return false;
 }
 
+export function hasUnicodeSingleQuotes(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code >= 0x2018 && code <= 0x201b) return true;
+  }
+  return false;
+}
+
 export function isValidToken(value: string, digitsOnly: boolean, maxLen: number): boolean {
   if (value.length < 1 || value.length > maxLen) return false;
   for (let i = 0; i < value.length; i++) {

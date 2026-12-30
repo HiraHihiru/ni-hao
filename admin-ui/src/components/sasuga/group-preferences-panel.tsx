@@ -22,6 +22,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { StatusBanner } from "@/components/ui/status-banner";
 import { useToast } from "@/components/ui/toast";
 
 interface GroupPreferencesPanelProps {
@@ -409,16 +410,15 @@ export function GroupPreferencesPanel({
         </div>
 
         {loadError ? (
-          <div className="min-w-0 break-words rounded-lg border border-danger-border bg-danger-bg px-3.5 py-2.5 text-xs text-danger-text">
+          <StatusBanner tone="error" className="min-w-0 break-words">
             {loadError}
-          </div>
+          </StatusBanner>
         ) : null}
 
         {loading && !prefView ? (
-          <div className="flex items-center gap-2 rounded-xl border border-default bg-subtle p-4 text-xs text-secondary">
-            <Loader2 className="h-4 w-4 animate-spin text-accent-fg" />
+          <StatusBanner tone="loading" className="items-center rounded-xl bg-subtle p-4">
             正在读取群 Bot 偏好...
-          </div>
+          </StatusBanner>
         ) : (
           <div className="min-w-0 space-y-4">
             {/* Field 1: defaultPersona */}
@@ -449,10 +449,12 @@ export function GroupPreferencesPanel({
                 value={defaultPersona}
                 onChange={(e) => setDefaultPersona(e.target.value)}
                 placeholder="例如：保持简洁直接的技术交流语气，优先给出命令与代码结论，少用寒暄..."
+                aria-invalid={personaOverLimit}
+                aria-describedby={personaOverLimit ? "group-default-persona-error" : undefined}
                 className="min-w-0 break-words bg-surface text-xs leading-relaxed"
               />
               {personaOverLimit ? (
-                <p className="text-xs text-danger-text">
+                <p id="group-default-persona-error" role="alert" className="text-xs text-danger-text">
                   已超出最大长度限制（{limits.defaultPersonaMaxChars} 字），请精简后再保存。
                 </p>
               ) : null}
@@ -487,10 +489,12 @@ export function GroupPreferencesPanel({
                 value={hardPolicy}
                 onChange={(e) => setHardPolicy(e.target.value)}
                 placeholder="例如：禁止编造未验证的配置路径；涉及线上运维操作必须附带回滚说明..."
+                aria-invalid={policyOverLimit}
+                aria-describedby={policyOverLimit ? "group-hard-policy-error" : undefined}
                 className="min-w-0 break-words bg-surface text-xs leading-relaxed focus-visible:border-warn-dot"
               />
               {policyOverLimit ? (
-                <p className="text-xs text-danger-text">
+                <p id="group-hard-policy-error" role="alert" className="text-xs text-danger-text">
                   已超出最大长度限制（{limits.hardPolicyMaxChars} 字），请精简后再保存。
                 </p>
               ) : null}

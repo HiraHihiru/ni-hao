@@ -3,6 +3,7 @@ import { KeyRound, Loader2, ShieldAlert } from "lucide-react";
 import { TactileButton } from "@/components/sasuga/tactile-button";
 import { BrandMark } from "@/components/ui/brand-mark";
 import { Input } from "@/components/ui/input";
+import { StatusBanner } from "@/components/ui/status-banner";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -10,17 +11,53 @@ interface AuthGateProps {
   onAuthenticated: () => void;
 }
 
+const SHAKE_FALLBACK_MS = 450;
+
 export function AuthGate({ onAuthenticated }: AuthGateProps) {
   const [token, setToken] = React.useState("");
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const [shakeKey, setShakeKey] = React.useState(0);
+  const [shaking, setShaking] = React.useState(false);
+  const shakeTimerRef = React.useRef<number | null>(null);
+  const shakeRafRef = React.useRef<number | null>(null);
+
+  const clearShakeTimers = React.useCallback(() => {
+    if (shakeTimerRef.current !== null) {
+      window.clearTimeout(shakeTimerRef.current);
+      shakeTimerRef.current = null;
+    }
+    if (shakeRafRef.current !== null) {
+      window.cancelAnimationFrame(shakeRafRef.current);
+      shakeRafRef.current = null;
+    }
+  }, []);
+
+  const triggerShake = React.useCallback(() => {
+    clearShakeTimers();
+    setShaking(false);
+    shakeRafRef.current = window.requestAnimationFrame(() => {
+      shakeRafRef.current = null;
+      setShaking(true);
+      shakeTimerRef.current = window.setTimeout(() => {
+        shakeTimerRef.current = null;
+        setShaking(false);
+      }, SHAKE_FALLBACK_MS);
+    });
+  }, [clearShakeTimers]);
+
+  React.useEffect(() => clearShakeTimers, [clearShakeTimers]);
+
+  const handleAnimationEnd = (e: React.AnimationEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    clearShakeTimers();
+    setShaking(false);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token.trim()) {
       setError("请输入管理员访问口令。");
-      setShakeKey((k) => k + 1);
+      triggerShake();
       return;
     }
     setSubmitting(true);
@@ -30,7 +67,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
       onAuthenticated();
     } catch (err) {
       setError(err instanceof Error ? err.message : "身份验证失败");
-      setShakeKey((k) => k + 1);
+      triggerShake();
     } finally {
       setSubmitting(false);
     }
@@ -39,8 +76,8 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
   return (
     <main className="flex min-h-screen items-center justify-center bg-canvas px-4 py-8 text-primary">
       <div
-        key={shakeKey}
-        className={cn("w-full max-w-md", error && "animate-hud-shake")}
+        onAnimationEnd={handleAnimationEnd}
+        className={cn("w-full max-w-md", shaking && "animate-hud-shake")}
       >
         <div className="rounded-xl border border-default bg-surface p-6 shadow-[var(--shadow-card)] sm:p-7">
           <div className="flex items-center gap-3">
@@ -55,7 +92,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
             输入管理员访问口令，解锁运行总览、知识库管理与 Dream 记忆审核功能。
           </p>
 
-          <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+          <form onSubmit={handleSubmit} noValidate className="mt-5 space-y-4">
             <div className="space-y-1.5">
               <label
                 htmlFor="ops-token-input"
@@ -66,35 +103,40 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
               <Input
                 id="ops-token-input"
                 type="password"
+                required
                 autoFocus
                 autoComplete="current-password"
                 placeholder="请输入访问口令"
                 value={token}
                 onChange={(e) => setToken(e.target.value)}
-                disabled={submitting}
-                className="h-10 font-mono"
+                readOnly={submitting}
+                aria-invalid={Boolean(error)}
+                aria-describedby={error ? "ops-token-error" : undefined}
+                className={cn("h-10 font-mono", submitting && "opacity-60")}
               />
             </div>
 
             {error ? (
-              <div
-                role="alert"
-                className="flex items-center gap-2 rounded-lg border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger-text"
+              <StatusBanner
+                id="ops-token-error"
+                tone="error"
+                icon={<ShieldAlert className="h-4 w-4 shrink-0" />}
+                className="items-center px-3 py-2"
               >
-                <ShieldAlert className="h-4 w-4 shrink-0" />
-                <span>{error}</span>
-              </div>
+                {error}
+              </StatusBanner>
             ) : null}
 
             <TactileButton
               type="submit"
               className="h-10 w-full"
               disabled={submitting}
+              aria-busy={submitting}
             >
               {submitting ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
               ) : (
-                <KeyRound className="h-4 w-4" />
+                <KeyRound aria-hidden="true" className="h-4 w-4" />
               )}
               {submitting ? "正在验证..." : "登录控制台"}
             </TactileButton>

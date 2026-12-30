@@ -383,7 +383,7 @@ export function DailyReportCard({
                     type="button"
                     onClick={() => setSelectedKey(entry.key)}
                     className={cn(
-                      "w-full min-w-0 cursor-pointer rounded-xl border px-3 py-2.5 text-left transition-colors",
+                      "w-full min-w-0 cursor-pointer rounded-xl border px-3 py-2.5 text-left transition-colors focus-visible:-outline-offset-2",
                       isSelected
                         ? "border-accent-border bg-accent-soft"
                         : "border-default bg-subtle/50 hover:border-strong hover:bg-hover"

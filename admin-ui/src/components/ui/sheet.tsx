@@ -49,3 +49,15 @@ export function SheetTitle({
     />
   );
 }
+
+export function SheetDescription({
+  className,
+  ...props
+}: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Description>) {
+  return (
+    <DialogPrimitive.Description
+      className={cn("text-[13px] leading-relaxed text-secondary", className)}
+      {...props}
+    />
+  );
+}

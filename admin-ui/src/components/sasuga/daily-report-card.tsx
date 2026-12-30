@@ -4,6 +4,7 @@ import type { DreamReportItem } from "@/types/api";
 import { HudFrame } from "@/components/sasuga/hud-frame";
 import { TactileButton } from "@/components/sasuga/tactile-button";
 import { Badge } from "@/components/ui/badge";
+import { SegmentedControl } from "@/components/ui/toggle-button";
 import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
 
@@ -309,34 +310,23 @@ export function DailyReportCard({
       status={activeEntry ? "online" : "neutral"}
       rightSlot={
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-default bg-subtle p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => setViewMode("formatted")}
-              className={cn(
-                "flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors",
-                viewMode === "formatted"
-                  ? "bg-surface text-primary shadow-xs"
-                  : "text-secondary hover:text-primary"
-              )}
-            >
-              <Eye className="h-3.5 w-3.5" />
-              排版视图
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode("raw")}
-              className={cn(
-                "flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors",
-                viewMode === "raw"
-                  ? "bg-surface text-primary shadow-xs"
-                  : "text-secondary hover:text-primary"
-              )}
-            >
-              <Code2 className="h-3.5 w-3.5" />
-              原文 Markdown
-            </button>
-          </div>
+          <SegmentedControl
+            aria-label="日报视图模式"
+            value={viewMode}
+            onValueChange={setViewMode}
+            options={[
+              {
+                value: "formatted",
+                label: "排版视图",
+                icon: <Eye aria-hidden="true" className="h-3.5 w-3.5" />,
+              },
+              {
+                value: "raw",
+                label: "原文 Markdown",
+                icon: <Code2 aria-hidden="true" className="h-3.5 w-3.5" />,
+              },
+            ]}
+          />
           <TactileButton
             type="button"
             size="sm"
@@ -381,16 +371,23 @@ export function DailyReportCard({
                   <button
                     key={entry.key}
                     type="button"
+                    aria-current={isSelected ? "true" : undefined}
                     onClick={() => setSelectedKey(entry.key)}
                     className={cn(
-                      "w-full min-w-0 cursor-pointer rounded-xl border px-3 py-2.5 text-left transition-colors focus-visible:-outline-offset-2",
+                      "w-full min-w-0 cursor-pointer rounded-xl border px-3 py-2.5 text-left transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:-outline-offset-2",
                       isSelected
-                        ? "border-accent-border bg-accent-soft"
+                        ? "border-accent-border border-l-[3px] border-l-accent bg-accent-soft forced-colors:border-[Highlight]"
                         : "border-default bg-subtle/50 hover:border-strong hover:bg-hover"
                     )}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-1.5">
                       <div className="flex min-w-0 items-center gap-1.5 font-mono text-xs font-semibold tabular-nums text-primary">
+                        {isSelected ? (
+                          <Check
+                            aria-hidden="true"
+                            className="h-3.5 w-3.5 shrink-0 text-accent-fg"
+                          />
+                        ) : null}
                         {entry.isLive ? (
                           <Sparkles className="h-3.5 w-3.5 shrink-0 text-violet-text" />
                         ) : null}

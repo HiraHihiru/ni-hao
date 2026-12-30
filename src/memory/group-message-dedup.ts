@@ -13,6 +13,69 @@ import {
 
 const CURSOR_PATTERN = /^(\d{1,16}):(\d{1,16})$/u;
 const MENTION_PLACEHOLDER_RE = /\[@at:(\d{1,20})\]/gu;
+const SENDER_LOOKUP_BATCH_SIZE = 500;
+
+export interface SenderLookupRow {
+  readonly senderId: string;
+  readonly senderName?: string | null;
+  readonly isBot?: boolean;
+  readonly text: string;
+}
+
+export function buildBatchedSenderLookupSql(batchSize: number): string {
+  const valuesSql = Array.from({ length: batchSize }, () => '(?)').join(',');
+  return `WITH target_ids(sender_id) AS (VALUES ${valuesSql}) SELECT t.sender_id, (SELECT g.sender_name FROM group_messages g WHERE g.scope=? AND g.sender_id=t.sender_id AND g.sender_name IS NOT NULL ORDER BY g.received_at DESC LIMIT 1) AS sender_name FROM target_ids t`;
+}
+
+export function createBatchedSenderNameLookup(
+  db: DatabaseSync,
+  group: GroupScope,
+  hasSenderName: boolean,
+  rows: readonly SenderLookupRow[],
+): (id: string) => string | undefined {
+  if (!hasSenderName) return () => undefined;
+  const neededIds = new Set<string>();
+  for (const row of rows) {
+    if (!row.isBot && !sanitizeGroupDisplayName(row.senderName ?? undefined)) {
+      neededIds.add(row.senderId);
+    }
+    if (row.text.includes('[@at:')) {
+      for (const match of row.text.matchAll(MENTION_PLACEHOLDER_RE)) {
+        if (match[1]) neededIds.add(match[1]);
+      }
+    }
+  }
+
+  const cache = new Map<string, string | undefined>();
+  if (neededIds.size > 0) {
+    const ids = [...neededIds];
+    for (let i = 0; i < ids.length; i += SENDER_LOOKUP_BATCH_SIZE) {
+      const batch = ids.slice(i, i + SENDER_LOOKUP_BATCH_SIZE);
+      const foundRows = db.prepare(buildBatchedSenderLookupSql(batch.length)).all(...batch, group);
+      for (const row of foundRows) {
+        const id = String(row.sender_id);
+        const name = typeof row.sender_name === 'string'
+          ? sanitizeGroupDisplayName(row.sender_name)
+          : undefined;
+        cache.set(id, name);
+      }
+    }
+  }
+
+  let fallbackStmt: ReturnType<DatabaseSync['prepare']> | undefined;
+  return (id: string): string | undefined => {
+    if (cache.has(id)) return cache.get(id);
+    fallbackStmt ??= db.prepare(
+      'SELECT sender_name FROM group_messages WHERE scope=? AND sender_id=? AND sender_name IS NOT NULL ORDER BY received_at DESC LIMIT 1',
+    );
+    const found = fallbackStmt.get(group, id);
+    const resolved = found && typeof found.sender_name === 'string'
+      ? sanitizeGroupDisplayName(found.sender_name)
+      : undefined;
+    cache.set(id, resolved);
+    return resolved;
+  };
+}
 
 export function clampInt(value: number | undefined, fallback: number, min: number, max: number): number {
   if (value === undefined || !Number.isFinite(value)) return fallback;

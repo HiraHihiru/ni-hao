@@ -235,3 +235,85 @@ test('group_chat_search marks turn ephemeral, does NOT add old URLs to contextua
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('searchHistory and recentContextPage resolve missing sender_name, mentions, currentSenderId, shared parents, and work in readonly mode', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qqbot-gchat-sender-'));
+  const dbPath = join(dir, 'knowledge.sqlite');
+  const store = new KnowledgeStore(dbPath);
+  const g1 = groupScope('101');
+  try {
+    const tBase = NOW - 2 * DAY_MS;
+    // Earlier messages establish display names for 1001 (Alice) and 1002 (Bob); 1003 and 1004 never have display names.
+    store.groupMessages.record({ group: g1, messageId: 'seed-1', senderId: '1001', senderName: 'Alice', text: '大家好' }, tBase);
+    store.groupMessages.record({ group: g1, messageId: 'seed-2', senderId: '1002', senderName: 'Bob', text: '在的' }, tBase + 1_000);
+    store.groupMessages.record({ group: g1, messageId: 'parent-1', senderId: '1001', text: '原始方案讨论' }, tBase + 2_000);
+
+    // Later messages omit senderName, include [@at:...] mentions (hit + miss), and share replyToId=parent-1 across distant anchors.
+    const tAnchor1 = NOW - 12 * 60 * 60_000;
+    const tAnchor2 = NOW - 30 * 60_000;
+    store.groupMessages.record({
+      group: g1,
+      messageId: 'hit-1',
+      senderId: '1001',
+      replyToId: 'parent-1',
+      text: '确认 9527 发布窗口 [@at:1002] [@at:1003]',
+    }, tAnchor1);
+    store.groupMessages.record({
+      group: g1,
+      messageId: 'hit-2',
+      senderId: '1004',
+      replyToId: 'parent-1',
+      text: '同步 9527 灰度回滚步骤 [@at:1001] [@at:1003]',
+    }, tAnchor2);
+    store.groupMessages.record({
+      group: g1,
+      messageId: 'recent-1',
+      senderId: '1001',
+      text: '刚刚确认完 [@at:1002] [@at:1003]',
+    }, NOW - 60_000);
+    store.groupMessages.record({
+      group: g1,
+      messageId: 'recent-2',
+      senderId: '1004',
+      text: '我也看完了 [@at:1001]',
+    }, NOW - 30_000);
+
+    const searchWithNamedCurrent = store.groupMessages.searchHistory(g1, 'curr', '1001', NOW, { query: '9527', timeZone: 'UTC' });
+    const allSearchMsgs = searchWithNamedCurrent.segments.flatMap(s => s.messages);
+    const hit1 = allSearchMsgs.find(m => m.text.includes('发布窗口'));
+    const hit2 = allSearchMsgs.find(m => m.text.includes('灰度回滚步骤'));
+    assert.ok(hit1 && hit2);
+    assert.equal(hit1.speaker, 'Alice(当前提问者)');
+    assert.match(hit1.text, /@Bob @群友A/u);
+    assert.equal(hit2.speaker, '群友B');
+    assert.match(hit2.text, /@Alice @群友A/u);
+    assert.ok(allSearchMsgs.some(m => m.text === '原始方案讨论'));
+
+    const searchWithAnonCurrent = store.groupMessages.searchHistory(g1, 'curr', '1004', NOW, { query: '9527', timeZone: 'UTC' });
+    const anonHit2 = searchWithAnonCurrent.segments.flatMap(s => s.messages).find(m => m.text.includes('灰度回滚步骤'));
+    assert.equal(anonHit2?.speaker, '当前提问者');
+
+    const recentNamed = store.groupMessages.recentContextPage(g1, 'curr', '1001', NOW, { minutes: 10, limit: 10 });
+    assert.equal(recentNamed.messages.length, 2);
+    assert.equal(recentNamed.messages[0]?.speaker, 'Alice(当前提问者)');
+    assert.match(recentNamed.messages[0]?.text ?? '', /@Bob @群友A/u);
+    assert.equal(recentNamed.messages[1]?.speaker, '群友B');
+    assert.match(recentNamed.messages[1]?.text ?? '', /@Alice/u);
+
+    const recentAnon = store.groupMessages.recentContextPage(g1, 'curr', '1004', NOW, { minutes: 10, limit: 10 });
+    assert.equal(recentAnon.messages[1]?.speaker, '当前提问者');
+  } finally {
+    store.close();
+  }
+
+  const roStore = new KnowledgeStore(dbPath, { readonly: true });
+  try {
+    const roSearch = roStore.groupMessages.searchHistory(g1, 'curr', '1001', NOW, { query: '9527', timeZone: 'UTC' });
+    const roRecent = roStore.groupMessages.recentContextPage(g1, 'curr', '1001', NOW, { minutes: 10, limit: 10 });
+    assert.equal(roSearch.segments.flatMap(s => s.messages).find(m => m.text.includes('发布窗口'))?.speaker, 'Alice(当前提问者)');
+    assert.equal(roRecent.messages[0]?.speaker, 'Alice(当前提问者)');
+  } finally {
+    roStore.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

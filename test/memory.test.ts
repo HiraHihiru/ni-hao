@@ -11,6 +11,8 @@ import type { AgentContext, AnswerModel, Question, SendResult } from '../src/age
 import { asSlashCommand } from '../src/boundary/slash-command.ts';
 import { MEMORY_TTL_MS, memoryScope, memorySnapshotSchema, parseMemoryCommand, type MemoryScope } from '../src/memory/memory.ts';
 import { CONVERSATION_TTL_MS, PENDING_TTL_MS, conversationKey } from '../src/memory/conversation.ts';
+import { buildBatchedSenderLookupSql } from '../src/memory/group-message-dedup.ts';
+import { GroupMessageStore } from '../src/memory/group-messages.ts';
 import { historyDetailSchema, historyPageSchema } from '../src/memory/history-types.ts';
 import { SEARCH_BUDGET } from '../src/knowledge/search-budget.ts';
 import { OpenAIModel } from '../src/model/model.ts';
@@ -639,4 +641,79 @@ test('SessionMemory.search excludeIds surfaces unseen hits and falls back when a
   const allIds = [...firstIds, ...second.map(hit => hit.id)];
   const fallback = f.store.memory.search(owner, 'SHARED_CANARY', { limit: 4, excludeIds: allIds }, now);
   assert.equal(fallback.length, 4);
+});
+
+test('group_messages sender lookup uses covering partial index without temp B-tree, batches per call, and prepares window queries once', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    const store = new GroupMessageStore(db);
+    const g = groupScope('888');
+    const t0 = now - 1_061 * 60_000;
+
+    // Seed named senders once, followed by 1,000 messages omitting senderName with mentions and shared reply parents.
+    for (let i = 0; i < 20; i++) {
+      store.record({ group: g, messageId: `name-${i}`, senderId: String(2000 + i), senderName: `Member${i}`, text: `hello ${i}` }, t0 + i * 1_000);
+    }
+    store.record({ group: g, messageId: 'shared-parent', senderId: '2000', text: '共享父消息内容' }, t0 + 30_000);
+    for (let i = 0; i < 1_000; i++) {
+      const senderId = String(2000 + (i % 20));
+      const isHit = i === 100 || i === 450 || i === 800;
+      store.record({
+        group: g,
+        messageId: `msg-${i}`,
+        senderId,
+        ...(isHit ? { replyToId: 'shared-parent' } : {}),
+        text: isHit ? `索引回归锚点 BATCH_CANARY_${i} [@at:2001] [@at:2002] [@at:9999]` : `普通聊天消息 ${i} [@at:2003]`,
+      }, t0 + (i + 60) * 60_000);
+    }
+
+    // 1) Verify EXPLAIN QUERY PLAN uses the composite partial covering index with no temp B-tree or scope-time scan.
+    const planDetails = db.prepare(`EXPLAIN QUERY PLAN ${buildBatchedSenderLookupSql(3)}`).all().map(r => String(r.detail));
+    const planText = planDetails.join('\n');
+    assert.match(planText, /COVERING INDEX group_messages_scope_sender_name \(scope=\? AND sender_id=\?\)/u);
+    assert.doesNotMatch(planText, /TEMP B-TREE/u);
+    assert.doesNotMatch(planText, /group_messages_scope_time/u);
+
+    // 2) Instrument db.prepare to verify batching, single-prepare window statements, and parent deduplication.
+    const origPrepare = db.prepare.bind(db);
+    let preparedSenderLookups = 0;
+    let preparedWindowBefore = 0;
+    let preparedWindowAfter = 0;
+    let preparedParent = 0;
+    let executedParentGets = 0;
+    db.prepare = ((sql: string) => {
+      const stmt = origPrepare(sql);
+      if (sql.includes('sender_name IS NOT NULL')) preparedSenderLookups++;
+      if (sql.includes('g.received_at>=? AND (g.received_at<?')) preparedWindowBefore++;
+      if (sql.includes('g.received_at<=? AND (g.received_at>?')) preparedWindowAfter++;
+      if (sql.includes('WHERE g.scope=? AND g.message_id=? LIMIT 1')) {
+        preparedParent++;
+        const origGet = stmt.get.bind(stmt);
+        stmt.get = ((...args: Parameters<typeof origGet>) => {
+          executedParentGets++;
+          return origGet(...args);
+        }) as typeof stmt.get;
+      }
+      return stmt;
+    }) as typeof db.prepare;
+
+    const searchRes = store.searchHistory(g, 'curr', '2000', now, { query: 'BATCH_CANARY', limit: 6 });
+    assert.equal(searchRes.hitRowIds.length, 3);
+    assert.equal(preparedSenderLookups, 1, 'searchHistory should issue exactly one batched sender lookup');
+    assert.equal(preparedWindowBefore, 1, 'before window statement should be prepared once outside anchor loop');
+    assert.equal(preparedWindowAfter, 1, 'after window statement should be prepared once outside anchor loop');
+    assert.equal(preparedParent, 1, 'parent statement should be prepared once outside anchor loop');
+    assert.equal(executedParentGets, 1, 'shared replyToId parent should be fetched once across all 3 anchors');
+    const allTexts = searchRes.segments.flatMap(s => s.messages).map(m => m.text).join('\n');
+    assert.match(allTexts, /@Member1 @Member2 @群友A/u);
+
+    preparedSenderLookups = 0;
+    const recentRes = store.recentContextPage(g, 'curr', '2000', now, { minutes: 1440, limit: 20 });
+    assert.equal(recentRes.messages.length, 20);
+    assert.equal(preparedSenderLookups, 1, 'recentContextPage should issue exactly one batched sender lookup');
+    assert.ok(recentRes.messages.some(m => m.speaker === 'Member0(当前提问者)'));
+    assert.ok(recentRes.messages.every(m => m.text.includes('@Member3')));
+  } finally {
+    db.close();
+  }
 });

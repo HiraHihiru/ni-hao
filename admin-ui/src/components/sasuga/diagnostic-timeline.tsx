@@ -19,6 +19,15 @@ import type {
 } from "@/types/api";
 import { cn, formatDurationMs } from "@/lib/utils";
 import { Badge, type BadgeProps } from "@/components/ui/badge";
+import {
+  DataTable,
+  DataTableBody,
+  DataTableCaption,
+  DataTableCell,
+  DataTableHead,
+  DataTableHeader,
+  DataTableRow,
+} from "@/components/ui/data-table";
 
 interface StageMeta {
   label: string;
@@ -328,29 +337,30 @@ export function ModelTelemetryStrip({
             <ChevronDown className="h-3.5 w-3.5 text-muted transition-transform group-open:rotate-180" />
           </summary>
           <div className="overflow-x-auto border-t border-default bg-surface/60">
-            <table className="w-full min-w-[460px] text-left text-[11px]">
-              <thead className="border-b border-default bg-subtle/60 text-[10px] text-muted">
-                <tr>
-                  <th className="py-1.5 pl-3 pr-2 font-medium">#</th>
-                  <th className="py-1.5 px-2 font-medium">类型</th>
-                  <th className="py-1.5 px-2 text-right font-medium">输入</th>
-                  <th className="py-1.5 px-2 text-right font-medium">命中缓存</th>
-                  <th className="py-1.5 px-2 text-right font-medium">总占比</th>
-                  <th className="py-1.5 px-2 text-right font-medium">步间复用</th>
-                  <th className="py-1.5 px-2 text-right font-medium">输出</th>
-                  <th className="py-1.5 pl-2 pr-3 text-right font-medium">耗时</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border-default)] font-mono tabular-nums">
+            <DataTable className="min-w-[460px] text-[11px]">
+              <DataTableCaption srOnly>模型调用缓存明细</DataTableCaption>
+              <DataTableHeader className="border-b border-default bg-subtle/60 text-[10px] text-muted">
+                <DataTableRow>
+                  <DataTableHead className="py-1.5 pl-3 pr-2 font-medium">#</DataTableHead>
+                  <DataTableHead className="py-1.5 px-2 font-medium">类型</DataTableHead>
+                  <DataTableHead className="py-1.5 px-2 text-right font-medium">输入</DataTableHead>
+                  <DataTableHead className="py-1.5 px-2 text-right font-medium">命中缓存</DataTableHead>
+                  <DataTableHead className="py-1.5 px-2 text-right font-medium">总占比</DataTableHead>
+                  <DataTableHead className="py-1.5 px-2 text-right font-medium">步间复用</DataTableHead>
+                  <DataTableHead className="py-1.5 px-2 text-right font-medium">输出</DataTableHead>
+                  <DataTableHead className="py-1.5 pl-2 pr-3 text-right font-medium">耗时</DataTableHead>
+                </DataTableRow>
+              </DataTableHeader>
+              <DataTableBody className="divide-y divide-[var(--border-default)] font-mono tabular-nums">
                 {rows.map((row) => (
-                  <tr
+                  <DataTableRow
                     key={row.idx}
                     className={cn(
                       row.prefixPct !== null && row.prefixPct < 60 && "bg-danger-bg/40"
                     )}
                   >
-                    <td className="py-1.5 pl-3 pr-2 text-muted">{row.idx + 1}</td>
-                    <td className="py-1.5 px-2 font-sans">
+                    <DataTableCell className="py-1.5 pl-3 pr-2 text-muted">{row.idx + 1}</DataTableCell>
+                    <DataTableCell className="py-1.5 px-2 font-sans">
                       {row.isCompaction ? (
                         <Badge variant="neutral" className="px-1.5 py-0 text-[10px]">
                           压缩
@@ -358,33 +368,33 @@ export function ModelTelemetryStrip({
                       ) : (
                         <span className="text-secondary">主对话 #{row.stepIndex}</span>
                       )}
-                    </td>
-                    <td className="py-1.5 px-2 text-right text-primary">
+                    </DataTableCell>
+                    <DataTableCell className="py-1.5 px-2 text-right text-primary">
                       {row.inTok > 0 ? row.inTok.toLocaleString("en-US") : "—"}
-                    </td>
-                    <td className="py-1.5 px-2 text-right text-secondary">
+                    </DataTableCell>
+                    <DataTableCell className="py-1.5 px-2 text-right text-secondary">
                       {row.item.cachedInputTokens !== undefined
                         ? row.cachedTok.toLocaleString("en-US")
                         : "—"}
-                    </td>
-                    <td className={cn("py-1.5 px-2 text-right", pctColor(row.rawPct))}>
+                    </DataTableCell>
+                    <DataTableCell className={cn("py-1.5 px-2 text-right", pctColor(row.rawPct))}>
                       {row.rawPct !== null ? `${row.rawPct}%` : "—"}
-                    </td>
-                    <td className={cn("py-1.5 px-2 text-right", pctColor(row.prefixPct))}>
+                    </DataTableCell>
+                    <DataTableCell className={cn("py-1.5 px-2 text-right", pctColor(row.prefixPct))}>
                       {row.prefixPct !== null ? `${row.prefixPct}%` : "—"}
-                    </td>
-                    <td className="py-1.5 px-2 text-right text-secondary">
+                    </DataTableCell>
+                    <DataTableCell className="py-1.5 px-2 text-right text-secondary">
                       {row.item.outputTokens !== undefined
                         ? row.item.outputTokens.toLocaleString("en-US")
                         : "—"}
-                    </td>
-                    <td className="py-1.5 pl-2 pr-3 text-right text-muted">
+                    </DataTableCell>
+                    <DataTableCell className="py-1.5 pl-2 pr-3 text-right text-muted">
                       {formatDurationMs(row.item.durationMs)}
-                    </td>
-                  </tr>
+                    </DataTableCell>
+                  </DataTableRow>
                 ))}
-              </tbody>
-            </table>
+              </DataTableBody>
+            </DataTable>
           </div>
         </details>
       ) : null}
@@ -656,6 +666,8 @@ export interface TraceDetailPanelProps {
 
 export function TraceDetailPanel({ detail }: TraceDetailPanelProps) {
   const [copied, setCopied] = React.useState(false);
+  const [rawJsonOpen, setRawJsonOpen] = React.useState(false);
+  const rawJsonPanelId = React.useId();
 
   if (!detail) {
     return <div className="py-8 text-center text-xs text-muted">暂无 Trace 摘要数据</div>;
@@ -770,29 +782,45 @@ export function TraceDetailPanel({ detail }: TraceDetailPanelProps) {
       {stages.length > 0 ? <StageTimeline stages={stages} title="Trace 阶段时间线" /> : null}
 
       {/* 折叠原始 JSON */}
-      <details className="group rounded-lg border border-default bg-subtle/40">
-        <summary className="flex cursor-pointer list-none items-center justify-between px-3.5 py-2.5 text-xs font-medium text-secondary hover:text-primary">
-          <span>脱敏原始摘要 JSON</span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                void handleCopy();
-              }}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-default bg-surface px-2 py-0.5 text-[11px] font-medium text-secondary transition-colors hover:bg-hover hover:text-primary"
-            >
-              {copied ? <Check className="h-3 w-3 text-success-text" /> : <Copy className="h-3 w-3" />}
-              {copied ? "已复制" : "复制 JSON"}
-            </button>
-            <ChevronDown className="h-4 w-4 text-muted transition-transform group-open:rotate-180" />
-          </div>
-        </summary>
-        <pre className="max-h-96 overflow-auto whitespace-pre-wrap border-t border-default bg-canvas p-3 font-mono text-[11px] leading-relaxed text-secondary">
+      <div className="rounded-lg border border-default bg-subtle/40">
+        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+          <button
+            type="button"
+            aria-expanded={rawJsonOpen}
+            aria-controls={rawJsonPanelId}
+            onClick={() => setRawJsonOpen((prev) => !prev)}
+            className="flex flex-1 cursor-pointer items-center gap-1.5 rounded-md text-left text-xs font-medium text-secondary transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-1 focus-visible:ring-offset-canvas"
+          >
+            <ChevronDown
+              className={cn(
+                "h-4 w-4 shrink-0 text-muted transition-transform",
+                rawJsonOpen && "rotate-180"
+              )}
+              aria-hidden="true"
+            />
+            <span>脱敏原始摘要 JSON</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleCopy()}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-default bg-surface px-2 py-0.5 text-[11px] font-medium text-secondary transition-colors hover:bg-hover hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-1 focus-visible:ring-offset-canvas"
+          >
+            {copied ? (
+              <Check className="h-3 w-3 text-success-text" aria-hidden="true" />
+            ) : (
+              <Copy className="h-3 w-3" aria-hidden="true" />
+            )}
+            {copied ? "已复制" : "复制 JSON"}
+          </button>
+        </div>
+        <pre
+          id={rawJsonPanelId}
+          hidden={!rawJsonOpen}
+          className="max-h-96 overflow-auto whitespace-pre-wrap border-t border-default bg-canvas p-3 font-mono text-[11px] leading-relaxed text-secondary"
+        >
           {rawJson}
         </pre>
-      </details>
+      </div>
     </div>
   );
 }

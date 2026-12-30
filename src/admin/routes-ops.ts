@@ -1,13 +1,17 @@
-import { readFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
 import type { GroupScope } from '../agent/domain.ts';
 import type { QqbotMcpConfig } from '../mcp/config.ts';
 import { resolveConfinedFilename, resolveMcpGroup } from '../mcp/config.ts';
 import { buildOpsHealthReport, type QqbotMcpDeps } from '../mcp/shared.ts';
-import { CAPTURE_IO_CONCURRENCY, listCaptureFileStats, mapWithConcurrency } from '../ops/capture-list.ts';
+import {
+  CAPTURE_IO_CONCURRENCY,
+  listCaptureFileStats,
+  mapWithConcurrency,
+  readCaptureMetaCached,
+} from '../ops/capture-list.ts';
 import { diagnose, listRecentMessages } from '../ops/diagnostics.ts';
-import { inspectCaptureAsync } from '../ops/trace-inspect.ts';
+import { inspectCaptureReportAsync } from '../ops/trace-inspect.ts';
 import type { QqbotAdminConfig } from './config.ts';
 import { decodeRouteParam, HttpError, readJsonBody, sendOk } from './http-utils.ts';
 import { createDatabaseBackup, defaultRunOpsLifecycle, type OpsLifecycleRunner } from './ops-runner.ts';
@@ -37,7 +41,6 @@ function isSignedMessageId(value: string): boolean {
 }
 
 const MAX_CAPTURE_INSPECT_FILES = 200;
-const MAX_CAPTURE_PARSE_BYTES = 2 * 1024 * 1024;
 
 interface CaptureListItem {
   readonly name: string;
@@ -45,27 +48,6 @@ interface CaptureListItem {
   readonly updatedAt: string;
   readonly group?: string;
   readonly messageId?: string;
-}
-
-function nonEmptyString(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
-}
-
-async function readCaptureMeta(filePath: string, size: number): Promise<{ group?: string; messageId?: string }> {
-  if (size > MAX_CAPTURE_PARSE_BYTES) return {};
-  try {
-    const raw = JSON.parse(await readFile(filePath, 'utf8')) as {
-      capture?: { question?: { group?: unknown; messageId?: unknown } };
-    };
-    return {
-      group: nonEmptyString(raw?.capture?.question?.group),
-      messageId: nonEmptyString(raw?.capture?.question?.messageId),
-    };
-  } catch {
-    return {};
-  }
 }
 
 function toCaptureListItem(entry: {
@@ -93,7 +75,7 @@ async function listCaptureFiles(captureDir: string, targetGroup?: GroupScope) {
       CAPTURE_IO_CONCURRENCY,
       async entry => ({
         ...entry,
-        ...await readCaptureMeta(entry.filePath, entry.bytes),
+        ...await readCaptureMetaCached(entry),
       }),
     );
     const filtered = inspected.filter(entry => entry.group === targetGroup);
@@ -110,7 +92,7 @@ async function listCaptureFiles(captureDir: string, targetGroup?: GroupScope) {
     CAPTURE_IO_CONCURRENCY,
     async entry => ({
       ...entry,
-      ...await readCaptureMeta(entry.filePath, entry.bytes),
+      ...await readCaptureMetaCached(entry),
     }),
   );
   return {
@@ -213,7 +195,7 @@ async function handleTraceGet(config: ReadyAdminConfig, rawFile: string, res: Se
   } catch (error) {
     throw new HttpError(404, 'TRACE_NOT_FOUND', error instanceof Error ? error.message : 'Trace file not found');
   }
-  const summary = JSON.parse(await inspectCaptureAsync(resolved, { content: false })) as unknown;
+  const summary = await inspectCaptureReportAsync(resolved, { content: false });
   sendOk(res, summary);
 }
 

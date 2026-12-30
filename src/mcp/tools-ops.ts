@@ -2,7 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { listCaptureFileStats } from '../ops/capture-list.ts';
 import { diagnose } from '../ops/diagnostics.ts';
-import { inspectCaptureAsync } from '../ops/trace-inspect.ts';
+import { inspectCaptureReportAsync } from '../ops/trace-inspect.ts';
 import { type QqbotMcpConfig, resolveConfinedFilename, resolveMcpGroup } from './config.ts';
 import { buildOpsHealthReport, type QqbotMcpDeps, runToolSafely } from './shared.ts';
 
@@ -58,6 +58,6 @@ export function registerOpsTools(server: McpServer, config: QqbotMcpConfig, deps
       return await listCaptureFiles(config.captureDir);
     }
     const resolved = resolveConfinedFilename(config.captureDir, input.file, '.json');
-    return JSON.parse(await inspectCaptureAsync(resolved, { content: false })) as unknown;
+    return await inspectCaptureReportAsync(resolved, { content: false });
   }));
 }

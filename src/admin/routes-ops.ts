@@ -173,13 +173,13 @@ function resolveOptionalGroupParam(config: ReadyAdminConfig, url: URL): GroupSco
   return requestedGroup ? resolveGroupParam(config, requestedGroup) : undefined;
 }
 
-function handleDiagnose(config: ReadyAdminConfig, deps: QqbotMcpDeps, url: URL, res: ServerResponse): void {
+async function handleDiagnose(config: ReadyAdminConfig, deps: QqbotMcpDeps, url: URL, res: ServerResponse): Promise<void> {
   const messageId = url.searchParams.get('messageId')?.trim() ?? '';
   if (!isSignedMessageId(messageId)) {
     throw new HttpError(400, 'VALIDATION_ERROR', 'messageId must be a signed numeric OneBot message ID');
   }
   const targetGroup = resolveGroupParam(config, url.searchParams.get('group') ?? undefined);
-  sendOk(res, diagnose(config.database, targetGroup, messageId, deps.runtimeDeps));
+  sendOk(res, await diagnose(config.database, targetGroup, messageId, deps.runtimeDeps));
 }
 
 function handleRecentMessages(config: ReadyAdminConfig, url: URL, res: ServerResponse): void {
@@ -272,7 +272,7 @@ export function createOpsRouter(ctx: OpsRouteContext) {
       return true;
     }
     if (method === 'GET' && pathname === '/api/ops/diagnose') {
-      handleDiagnose(requireReadyConfig(ctx.state), ctx.deps, url, res);
+      await handleDiagnose(requireReadyConfig(ctx.state), ctx.deps, url, res);
       return true;
     }
     if (method === 'GET' && pathname === '/api/ops/messages') {

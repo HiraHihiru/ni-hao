@@ -42,7 +42,7 @@ export async function startRuntime(options: RuntimeOptions): Promise<{ close(): 
   if (options.managedStartupId !== undefined && !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(options.managedStartupId)) throw new Error('Invalid managed startup identity');
   const allowedGroups = new Set<GroupScope>([...(options.groups ?? []), ...(options.group ? [options.group] : [])]);
   if (allowedGroups.size === 0) throw new Error('At least one group scope is required');
-  const observation = observeProcessIdentity(process.pid);
+  const observation = await observeProcessIdentity(process.pid);
   if (observation.kind !== 'observed') console.error(JSON.stringify({ type: 'process-identity', observation }));
   const now = Date.now();
   const snapshot: RuntimeDiagnosticSnapshot = {

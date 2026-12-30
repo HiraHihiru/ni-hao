@@ -238,9 +238,10 @@ export class DreamStore {
     };
   }
 
-  lastRun(group: GroupScope): DreamRunRecord | undefined {
+  lastRun(group: GroupScope, options: { includeReport?: boolean } = {}): DreamRunRecord | undefined {
     if (!this.hasRunsTable()) return undefined;
-    const cols = this.hasReportColumn()
+    const includeReport = options.includeReport ?? true;
+    const cols = includeReport && this.hasReportColumn()
       ? 'run_id, scope, mode, started_at, finished_at, gaps_processed, messages_processed, llm_calls, report_path, report_markdown'
       : 'run_id, scope, mode, started_at, finished_at, gaps_processed, messages_processed, llm_calls, report_path';
     const row = this.db.prepare(

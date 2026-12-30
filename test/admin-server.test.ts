@@ -2604,3 +2604,72 @@ test('probeModelConnectivity allows TUN FakeIP DNS results for hostnames while s
   );
   assert.equal(literalFetchCalled, false);
 });
+
+test('GET /api/dream/queue omits lastRun.reportMarkdown while preserving queue metadata and reports endpoint', async t => {
+  const { dbPath, uiDir } = makeTempFixture(t);
+  const store = new KnowledgeStore(dbPath);
+  store.gaps.record({
+    group,
+    messageKey: 'm-report-omit-1',
+    messageId: '9501',
+    senderId: '7',
+    signal: 'unknown',
+    question: '如何配置离线备份？',
+    evidenceCount: 0,
+  }, baseNow - 60_000);
+  store.close();
+
+  const { baseUrl } = await startTestServer(
+    t,
+    { database: dbPath, group, readonly: false, host: '127.0.0.1', port: 0, uiDir },
+    { now: () => baseNow },
+  );
+
+  const runRes = await (await fetch(`${baseUrl}/api/dream/run`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ demo: true, dryRun: false, includeReport: true }),
+  })).json() as { ok: boolean; data: { runId: string; reportMarkdown?: string } };
+  assert.equal(runRes.ok, true);
+  assert.ok(typeof runRes.data.reportMarkdown === 'string' && runRes.data.reportMarkdown.length > 0);
+
+  const queueHttpRes = await fetch(`${baseUrl}/api/dream/queue?status=pending`);
+  assert.equal(queueHttpRes.status, 200);
+  const queueRes = await queueHttpRes.json() as {
+    ok: boolean;
+    data: {
+      group: string;
+      status: string;
+      count: number;
+      openGaps: { totalOpen: number };
+      items: Array<{ id: string }>;
+      cursor: unknown;
+      modelInfo?: { source: string };
+      lastRun: Record<string, unknown> | null;
+    };
+  };
+  assert.equal(queueRes.ok, true);
+  assert.equal(queueRes.data.group, group);
+  assert.equal(queueRes.data.status, 'pending');
+  assert.ok(queueRes.data.count >= 1);
+  assert.equal(queueRes.data.items.length, queueRes.data.count);
+  assert.equal(typeof queueRes.data.openGaps.totalOpen, 'number');
+  assert.ok('cursor' in queueRes.data);
+  assert.ok(typeof queueRes.data.modelInfo?.source === 'string');
+  assert.ok(queueRes.data.lastRun !== null);
+  assert.equal(queueRes.data.lastRun.runId, runRes.data.runId);
+  assert.equal(queueRes.data.lastRun.group, group);
+  assert.equal('reportMarkdown' in queueRes.data.lastRun, false);
+
+  const reportsRes = await (await fetch(`${baseUrl}/api/dream/reports?limit=15`)).json() as {
+    ok: boolean;
+    data: { items: Array<{ runId: string; reportMarkdown: string }> };
+  };
+  assert.equal(reportsRes.ok, true);
+  assert.ok(
+    reportsRes.data.items.some(
+      item => item.runId === runRes.data.runId && item.reportMarkdown === runRes.data.reportMarkdown,
+    ),
+  );
+});
+

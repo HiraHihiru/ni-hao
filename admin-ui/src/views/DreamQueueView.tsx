@@ -656,7 +656,7 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
               </div>
 
               <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-secondary">
-                <label className="flex cursor-pointer items-center gap-2">
+                <label className="flex min-h-6 cursor-pointer items-center gap-2 py-1">
                   <input
                     type="checkbox"
                     checked={dryRun}
@@ -666,7 +666,7 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
                   />
                   仅预览不入库 (dryRun)
                 </label>
-                <label className="flex cursor-pointer items-center gap-2">
+                <label className="flex min-h-6 cursor-pointer items-center gap-2 py-1">
                   <input
                     type="checkbox"
                     checked={demo}
@@ -676,7 +676,7 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
                   />
                   演示模式 (demo)
                 </label>
-                <label className="flex cursor-pointer items-center gap-2">
+                <label className="flex min-h-6 cursor-pointer items-center gap-2 py-1">
                   <input
                     type="checkbox"
                     checked={includeReport}
@@ -686,7 +686,7 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
                   />
                   生成日报 (includeReport)
                 </label>
-                <label className="flex cursor-pointer items-center gap-2">
+                <label className="flex min-h-6 cursor-pointer items-center gap-2 py-1">
                   <input
                     type="checkbox"
                     checked={useCursor}
@@ -870,7 +870,7 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
           >
             <form onSubmit={handleSaveSchedule} className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-default bg-subtle px-3 py-2.5">
-                <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-primary">
+                <label className="flex min-h-6 cursor-pointer items-center gap-2 py-1 text-xs font-medium text-primary">
                   <input
                     type="checkbox"
                     checked={schedEnabled}
@@ -881,7 +881,7 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
                   启用定时自动运行
                 </label>
                 <div className="flex flex-wrap items-center gap-4">
-                  <label className="flex cursor-pointer items-center gap-2 text-xs text-secondary">
+                  <label className="flex min-h-6 cursor-pointer items-center gap-2 py-1 text-xs text-secondary">
                     <input
                       type="checkbox"
                       checked={schedIncludeReport}
@@ -891,7 +891,7 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
                     />
                     自动生成群聊日报 (includeReport)
                   </label>
-                  <label className="flex cursor-pointer items-center gap-2 text-xs text-secondary">
+                  <label className="flex min-h-6 cursor-pointer items-center gap-2 py-1 text-xs text-secondary">
                     <input
                       type="checkbox"
                       checked={schedDemo}

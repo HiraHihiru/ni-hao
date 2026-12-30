@@ -1,6 +1,7 @@
 import * as React from "react";
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
 
 export type ToastTone = "info" | "success" | "warn" | "error";
 
@@ -65,14 +66,16 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                   <div className="mt-0.5 break-words text-xs text-secondary">{item.detail}</div>
                 ) : null}
               </div>
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon-sm"
                 onClick={() => dismiss(item.id)}
-                className="rounded-md p-0.5 text-muted hover:bg-hover hover:text-primary cursor-pointer"
+                className="shrink-0 rounded-md text-muted hover:text-primary"
                 aria-label="关闭通知"
               >
                 <X className="h-3.5 w-3.5" />
-              </button>
+              </Button>
             </div>
           );
         })}

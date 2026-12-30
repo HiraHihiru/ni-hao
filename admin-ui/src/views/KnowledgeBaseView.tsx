@@ -20,6 +20,7 @@ import { arrayBufferToBase64, cn } from "@/lib/utils";
 import { HudFrame } from "@/components/sasuga/hud-frame";
 import { TactileButton } from "@/components/sasuga/tactile-button";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -1063,16 +1064,18 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                               问答组 #{idx + 1}
                             </span>
                             {qaRecords.length > 1 ? (
-                              <button
+                              <Button
                                 type="button"
+                                variant="ghost"
+                                size="icon-sm"
                                 onClick={() =>
                                   setQaRecords((prev) => prev.filter((_, i) => i !== idx))
                                 }
-                                className="cursor-pointer rounded p-1 text-danger-text transition-colors hover:bg-danger-bg"
+                                className="shrink-0 text-danger-text hover:bg-danger-bg hover:text-danger-text"
                                 aria-label="删除问答组"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
-                              </button>
+                              </Button>
                             ) : null}
                           </div>
                           <Input

@@ -2330,11 +2330,21 @@ test('non-loopback admin server preserves token auth and same-origin checks for 
   assert.equal((JSON.parse(crossOriginPost.body) as { code?: string }).code, 'ORIGIN_MISMATCH');
 });
 
-test('readonly mode blocks test-model and test-onebot without leaking stored secrets', async t => {
+test('readonly mode blocks test-model, test-onebot, and test-search without leaking stored secrets', async t => {
   const { dir, dbPath, uiDir } = makeTempFixture(t);
   const workspaceDir = join(dir, 'ws');
-  const cipher = createTestCipher();
+  const baseCipher = createTestCipher();
+  let decryptCalls = 0;
+  const cipher: SecretCipher = {
+    encrypt: plaintext => baseCipher.encrypt(plaintext),
+    async decrypt(ciphertext: string): Promise<string> {
+      decryptCalls += 1;
+      return baseCipher.decrypt(ciphertext);
+    },
+  };
   await writeEncryptedSecret(workspaceDir, 'model-primary', 'canary-model-secret-value', cipher);
+  await writeEncryptedSecret(workspaceDir, 'tavily-api-key', 'canary-tavily-secret-value', cipher);
+  await writeEncryptedSecret(workspaceDir, 'tinyfish-api-key', 'canary-tinyfish-secret-value', cipher);
 
   let modelListenerAuth = '';
   const modelListener = createHttpServer((req, res) => {
@@ -2356,6 +2366,7 @@ test('readonly mode blocks test-model and test-onebot without leaking stored sec
   t.after(() => new Promise<void>(resolve => onebotListener.close(() => resolve())));
   const onebotPort = (onebotListener.address() as AddressInfo).port;
 
+  const searchProbeCalls: Array<{ provider: string; apiKeys: readonly string[]; query?: string }> = [];
   const { baseUrl } = await startTestServer(t, {
     database: dbPath,
     group,
@@ -2366,7 +2377,13 @@ test('readonly mode blocks test-model and test-onebot without leaking stored sec
     workspaceDir,
     onebotWsUrl: 'ws://127.0.0.1:19991',
     onebotToken: 'canary-onebot-secret-value',
-  }, { cipher });
+  }, {
+    cipher,
+    probeSearch: async input => {
+      searchProbeCalls.push({ provider: input.provider, apiKeys: input.apiKeys, ...(input.query ? { query: input.query } : {}) });
+      return { ok: true, provider: input.provider, keyCount: input.apiKeys.length, resultCount: 1, latencyMs: 1, message: 'ok' };
+    },
+  });
 
   const onebotRes = await fetch(`${baseUrl}/api/settings/test-onebot`, {
     method: 'POST',
@@ -2389,6 +2406,25 @@ test('readonly mode blocks test-model and test-onebot without leaking stored sec
   assert.equal(modelRes.status, 403);
   assert.equal(((await modelRes.json()) as { code?: string }).code, 'READONLY');
   assert.equal(modelListenerAuth, '');
+
+  const tavilySearchRes = await fetch(`${baseUrl}/api/settings/test-search`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'tavily', query: 'readonly-canary-check' }),
+  });
+  assert.equal(tavilySearchRes.status, 403);
+  assert.equal(((await tavilySearchRes.json()) as { code?: string }).code, 'READONLY');
+
+  const tinyfishInlineRes = await fetch(`${baseUrl}/api/settings/test-search`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'tinyfish', apiKey: 'inline-canary-key', query: 'readonly-canary-check' }),
+  });
+  assert.equal(tinyfishInlineRes.status, 403);
+  assert.equal(((await tinyfishInlineRes.json()) as { code?: string }).code, 'READONLY');
+
+  assert.equal(decryptCalls, 0);
+  assert.equal(searchProbeCalls.length, 0);
 });
 
 test('test-model binds stored secrets to saved profile origin/path and rejects SSRF targets', async t => {

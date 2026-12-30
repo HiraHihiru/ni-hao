@@ -351,6 +351,7 @@ async function handleTestOneBot(state: MutableAdminState, deps: SettingsRouterDe
 }
 
 async function handleTestSearch(state: MutableAdminState, deps: SettingsRouterDeps, cipher: SecretCipher, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  assertWritable(state);
   const body = testSearchSchema.parse(await readJsonBody(req, 16_384));
   const secretId = body.provider === 'tinyfish' ? 'tinyfish-api-key' : 'tavily-api-key';
   let rawKeys = body.apiKey?.trim() || '';

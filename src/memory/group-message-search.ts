@@ -2,6 +2,7 @@ import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import type { GroupScope } from '../agent/domain.ts';
 import { sanitizeGroupDisplayName } from '../boundary/display-name.ts';
 import { createBatchedSenderNameLookup, formatSpeakerLabel, resolveMentionPlaceholders, resolveSpeakerBase } from './group-message-dedup.ts';
+import { groupMessageSearchTerms, hasGroupMessagesFtsTable } from './group-message-fts.ts';
 
 const WINDOW_NEIGHBORS = 2;
 const WINDOW_GAP_MS = 2 * 60 * 60 * 1000;
@@ -63,50 +64,6 @@ interface RawMsgRow {
   text: string;
   mediaSummary: string | null;
   receivedAt: number;
-}
-
-function groupMessageSearchTerms(text: string): string[] {
-  const value = text.normalize('NFKC').toLowerCase();
-  const result = new Set<string>();
-  for (const token of value.match(/[a-z][a-z0-9_+#.-]*/gu) ?? []) result.add(token);
-  for (const num of value.match(/\d+(?:\.\d+)?/gu) ?? []) result.add(num);
-  for (const run of value.match(/[\p{Script=Han}]+/gu) ?? []) {
-    if (run.length === 1) result.add(run);
-    for (let i = 0; i < run.length - 1; i++) result.add(run.slice(i, i + 2));
-  }
-  return [...result];
-}
-
-function hasFtsTable(db: DatabaseSync): boolean {
-  return db.prepare("SELECT 1 FROM sqlite_schema WHERE name='group_messages_fts' AND type='table'").get() !== undefined;
-}
-
-export function indexGroupMessageFts(
-  db: DatabaseSync,
-  rowId: number | bigint,
-  senderName: string | null,
-  text: string,
-  mediaSummary: string | null,
-): void {
-  const tokens = groupMessageSearchTerms(`${senderName ?? ''}\n${text}\n${mediaSummary ?? ''}`).join(' ');
-  db.prepare('INSERT OR REPLACE INTO group_messages_fts(rowid,tokens) VALUES(?,?)').run(rowId, tokens);
-}
-
-export function backfillGroupMessagesFts(db: DatabaseSync): void {
-  if (!hasFtsTable(db)) return;
-  const cols = new Set(db.prepare('PRAGMA table_info(group_messages)').all().map(row => String(row.name)));
-  const senderExpr = cols.has('sender_name') ? 'sender_name' : 'NULL AS sender_name';
-  const rows = db.prepare(
-    `SELECT rowid,${senderExpr},text,media_summary FROM group_messages WHERE rowid NOT IN (SELECT rowid FROM group_messages_fts)`,
-  ).all();
-  if (!rows.length) return;
-  const stmt = db.prepare('INSERT OR REPLACE INTO group_messages_fts(rowid,tokens) VALUES(?,?)');
-  for (const row of rows) {
-    const sender = typeof row.sender_name === 'string' ? row.sender_name : null;
-    const media = typeof row.media_summary === 'string' ? row.media_summary : null;
-    const tokens = groupMessageSearchTerms(`${sender ?? ''}\n${String(row.text)}\n${media ?? ''}`).join(' ');
-    stmt.run(row.rowid!, tokens);
-  }
 }
 
 export function getGroupChatHistorySummary(
@@ -229,7 +186,7 @@ function queryAnchors(
   const terms = groupMessageSearchTerms(trimmedQuery);
   if (!terms.length) return { anchors: [], totalMatched: 0, fallbackUsed: 'none' };
 
-  if (hasFtsTable(db)) {
+  if (hasGroupMessagesFtsTable(db)) {
     const runFts = (expr: string): RawMsgRow[] => db.prepare(
       `SELECT ${colsSql} FROM group_messages_fts CROSS JOIN group_messages g ON g.rowid=group_messages_fts.rowid LEFT JOIN group_messages p ON p.scope=g.scope AND p.message_id=g.reply_to_id WHERE group_messages_fts MATCH ? AND ${clauses.join(' AND ')} ORDER BY bm25(group_messages_fts), g.received_at DESC LIMIT 60`,
     ).all(expr, ...params).map(mapRawRow);

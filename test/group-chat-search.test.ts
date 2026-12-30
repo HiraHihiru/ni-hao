@@ -9,7 +9,13 @@ import { parseAccessConfig, parseGroupMessageRetentionDays, resolveGroupAccess }
 import { SEARCH_BUDGET } from '../src/knowledge/search-budget.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
 import { memoryScope } from '../src/memory/memory.ts';
-import { explainQueryPlan } from './fixtures/sqlite-plan.ts';
+import {
+  countGroupMessagesFtsRows,
+  deleteGroupMessagesFtsRows,
+  explainQueryPlan,
+  insertOrphanGroupMessageFtsRow,
+  openGroupMessageStoreInsideTransaction,
+} from './fixtures/sqlite-plan.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NOW = Date.UTC(2026, 11, 28, 12, 0, 0);
@@ -467,6 +473,82 @@ test('EXPLAIN QUERY PLAN drives group_messages_fts as outer scan and bounds anch
       'SELECT g.rowid AS rowid FROM group_messages g LEFT JOIN group_messages p ON p.scope=g.scope AND p.message_id=g.reply_to_id WHERE g.scope=? AND g.message_id<>? AND g.received_at>=? AND g.received_at<=? AND (g.received_at>? OR (g.received_at=? AND g.rowid>?)) ORDER BY g.received_at ASC, g.rowid ASC LIMIT ?',
     );
     assert.ok(afterPlan.some(d => d.includes('SEARCH g USING INDEX group_messages_scope_time (scope=? AND received_at>? AND received_at<?)')));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('reopening writable KnowledgeStore preserves synced FTS search, backfills missing rows, cleans orphan FTS rows, and reuses caller transactions', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qqbot-gchat-fts-parity-'));
+  const dbPath = join(dir, 'knowledge.sqlite');
+  const g1 = groupScope('101');
+  try {
+    // 1. Empty database open & reopen (zero-row fast path)
+    const empty1 = new KnowledgeStore(dbPath);
+    try {
+      assert.equal(empty1.groupMessages.searchHistory(g1, 'curr', '7', NOW, { query: '8443', timeZone: 'UTC' }).totalMatchedAnchors, 0);
+    } finally {
+      empty1.close();
+    }
+
+    // 2. Seed synced messages and verify reopening preserves searchHistory results
+    const seeded = new KnowledgeStore(dbPath);
+    try {
+      seeded.groupMessages.record({ group: g1, messageId: 'p1', senderId: '1001', senderName: 'Alice', text: '确认部署端口 8443 方案' }, NOW - 3 * DAY_MS);
+      seeded.groupMessages.record({ group: g1, messageId: 'p2', senderId: '1002', senderName: 'Bob', text: '补充 canary99 回滚清单' }, NOW - 2 * DAY_MS);
+      seeded.groupMessages.record({ group: g1, messageId: 'p3', senderId: '1003', senderName: 'Carol', text: '核对 metric77 监控指标' }, NOW - 1 * DAY_MS);
+    } finally {
+      seeded.close();
+    }
+
+    const reopenedSynced = new KnowledgeStore(dbPath);
+    try {
+      const hit = reopenedSynced.groupMessages.searchHistory(g1, 'curr', '7', NOW, { query: 'canary99', timeZone: 'UTC' });
+      assert.equal(hit.totalMatchedAnchors, 1);
+      assert.ok(hit.segments[0]!.messages.some(m => m.text.includes('canary99')));
+    } finally {
+      reopenedSynced.close();
+    }
+    assert.deepEqual(countGroupMessagesFtsRows(dbPath), { messages: 3, fts: 3 });
+
+    // 3. Legacy/unindexed DB: clear all FTS rows and verify writable reopen restores full searchability
+    deleteGroupMessagesFtsRows(dbPath);
+    assert.deepEqual(countGroupMessagesFtsRows(dbPath), { messages: 3, fts: 0 });
+    const backfilledAll = new KnowledgeStore(dbPath);
+    try {
+      assert.equal(backfilledAll.groupMessages.searchHistory(g1, 'curr', '7', NOW, { query: '8443', timeZone: 'UTC' }).totalMatchedAnchors, 1);
+      assert.equal(backfilledAll.groupMessages.searchHistory(g1, 'curr', '7', NOW, { query: 'canary99', timeZone: 'UTC' }).totalMatchedAnchors, 1);
+      assert.equal(backfilledAll.groupMessages.searchHistory(g1, 'curr', '7', NOW, { query: 'metric77', timeZone: 'UTC' }).totalMatchedAnchors, 1);
+    } finally {
+      backfilledAll.close();
+    }
+    assert.deepEqual(countGroupMessagesFtsRows(dbPath), { messages: 3, fts: 3 });
+
+    // 4. Orphan FTS rows (fts count > messages count) are cleaned up on writable reopen
+    insertOrphanGroupMessageFtsRow(dbPath, 9999, 'orphan_extra_token');
+    assert.deepEqual(countGroupMessagesFtsRows(dbPath), { messages: 3, fts: 4 });
+    const cleanedOrphan = new KnowledgeStore(dbPath);
+    try {
+      assert.equal(cleanedOrphan.groupMessages.searchHistory(g1, 'curr', '7', NOW, { query: 'metric77', timeZone: 'UTC' }).totalMatchedAnchors, 1);
+    } finally {
+      cleanedOrphan.close();
+    }
+    assert.deepEqual(countGroupMessagesFtsRows(dbPath), { messages: 3, fts: 3 });
+
+    // 5. Combined missing + orphan FTS rows (same count, mismatched rowids) repaired atomically inside an active caller transaction
+    deleteGroupMessagesFtsRows(dbPath, [2]);
+    insertOrphanGroupMessageFtsRow(dbPath, 8888, 'orphan_swapped_token');
+    assert.deepEqual(countGroupMessagesFtsRows(dbPath), { messages: 3, fts: 3 });
+    const txRes = openGroupMessageStoreInsideTransaction(dbPath);
+    assert.equal(txRes.stayedInTransaction, true);
+    assert.deepEqual(countGroupMessagesFtsRows(dbPath), { messages: 3, fts: 3 });
+
+    const afterTx = new KnowledgeStore(dbPath, { readonly: true });
+    try {
+      assert.equal(afterTx.groupMessages.searchHistory(g1, 'curr', '7', NOW, { query: 'canary99', timeZone: 'UTC' }).totalMatchedAnchors, 1);
+    } finally {
+      afterTx.close();
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

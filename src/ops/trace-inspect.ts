@@ -1,6 +1,6 @@
 import { validateTranscript } from './captured-replay.ts';
 import { isAbsolute } from 'node:path';
-import { readCaptureForInspection } from './turn-capture.ts';
+import { readCaptureForInspection, readCaptureForInspectionAsync } from './turn-capture.ts';
 import { sanitizeFailure, sanitizePageFailures } from '../model/model-failure.ts';
 import { sendResultSchema } from './send-diagnostic.ts';
 import { modelUsageSchema } from '../model/model-usage.ts';
@@ -10,15 +10,24 @@ export interface TraceInspectOptions { content?: boolean; entryOffset?: number; 
 const reasons = new Set(['capture-quota', 'capture-serialization', 'span-content-quota', 'span-content-serialization', 'final-bundle-quota', 'recovery-prior-state-unavailable', 'conversation-unavailable', 'memory-time-unavailable', 'memory-state-unavailable', 'initial-memory-quota', 'initial-memory-unavailable', 'final-memory-quota', 'final-memory-unavailable', 'ledger-confirmation-fault-not-recorded', 'dependency-still-pending', 'cancel', 'timeout', 'interrupted']);
 const safeReason = (value?: string) => value === undefined ? undefined : reasons.has(value) ? value : 'other';
 
-export function inspectCapture(filename: string, options: TraceInspectOptions = {}): string {
+function validateInspectArgs(filename: string, options: TraceInspectOptions): { offset: number; limit: number; budget: number } {
   if (!isAbsolute(filename) || /^(?:\\\\|\/\/)/.test(filename)) throw new Error('Inspection requires an absolute local capture path');
   const offset = options.entryOffset ?? 0, limit = options.entryLimit ?? 8, budget = options.maxOutputBytes ?? 65536;
   if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 32 || !Number.isSafeInteger(budget) || budget < 2048 || budget > 262144) throw new Error('Invalid inspection bounds');
-  let inspected: ReturnType<typeof readCaptureForInspection>;
-  try { inspected = readCaptureForInspection(filename); } catch (error) {
-    const message = error instanceof Error ? error.message : '';
-    throw new Error(['Capture checksum mismatch', 'Capture exceeds byte limit'].includes(message) ? message : 'Invalid or unreadable capture');
-  }
+  return { offset, limit, budget };
+}
+
+function normalizeInspectReadError(error: unknown): Error {
+  const message = error instanceof Error ? error.message : '';
+  return new Error(['Capture checksum mismatch', 'Capture exceeds byte limit'].includes(message) ? message : 'Invalid or unreadable capture');
+}
+
+function buildInspectionReport(
+  inspected: ReturnType<typeof readCaptureForInspection>,
+  options: TraceInspectOptions,
+  bounds: { offset: number; limit: number; budget: number },
+): string {
+  const { offset, limit, budget } = bounds;
   const { body, sourceCompatibility } = inspected;
   let validTranscript = true;
   try { validateTranscript(body); } catch { validTranscript = false; }
@@ -76,4 +85,22 @@ export function inspectCapture(filename: string, options: TraceInspectOptions = 
   }
   if (Buffer.byteLength(output) + 1 > budget) throw new Error('Inspection output exceeds budget');
   return output;
+}
+
+export function inspectCapture(filename: string, options: TraceInspectOptions = {}): string {
+  const bounds = validateInspectArgs(filename, options);
+  let inspected: ReturnType<typeof readCaptureForInspection>;
+  try { inspected = readCaptureForInspection(filename); } catch (error) {
+    throw normalizeInspectReadError(error);
+  }
+  return buildInspectionReport(inspected, options, bounds);
+}
+
+export async function inspectCaptureAsync(filename: string, options: TraceInspectOptions = {}): Promise<string> {
+  const bounds = validateInspectArgs(filename, options);
+  let inspected: Awaited<ReturnType<typeof readCaptureForInspectionAsync>>;
+  try { inspected = await readCaptureForInspectionAsync(filename); } catch (error) {
+    throw normalizeInspectReadError(error);
+  }
+  return buildInspectionReport(inspected, options, bounds);
 }

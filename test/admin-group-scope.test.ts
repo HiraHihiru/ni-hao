@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -393,6 +393,61 @@ test('per-group /api/ops/traces filters capture files by group and returns total
   assert.equal(tracesAll.data.total, 2);
   const groups = tracesAll.data.files.map(f => f.group).sort();
   assert.deepEqual(groups, ['101', '102']);
+});
+
+test('/api/ops/traces sorts by mtime desc then name asc, caps unfiltered list at 50, and filters group across >50 files', async t => {
+  const { captureDir, baseUrl } = await setupMultiGroupServer(t);
+  mkdirSync(captureDir, { recursive: true });
+
+  // Create 60 files: newest 55 belong to group 102, oldest 5 belong to group 101.
+  // Also give the top 2 files identical mtime to verify filename tie-breaking.
+  const baseMs = 1_700_000_000_000;
+  for (let i = 0; i < 60; i++) {
+    const isGroup101 = i < 5;
+    const name = i === 58 ? 'tie-b.json' : i === 59 ? 'tie-a.json' : `trace-${String(i).padStart(3, '0')}.json`;
+    const filePath = join(captureDir, name);
+    writeFileSync(
+      filePath,
+      JSON.stringify({ capture: { question: { group: isGroup101 ? '101' : '102', messageId: String(1000 + i) } } }),
+      'utf8',
+    );
+    const mtimeMs = i >= 58 ? baseMs + 58_000 : baseMs + i * 1000;
+    const when = new Date(mtimeMs);
+    utimesSync(filePath, when, when);
+  }
+
+  const [allRes, g101Res, healthRes] = await Promise.all([
+    fetch(`${baseUrl}/api/ops/traces`),
+    fetch(`${baseUrl}/api/ops/traces?group=101`),
+    fetch(`${baseUrl}/api/ops/health`),
+  ]);
+
+  const allJson = await allRes.json() as {
+    ok: boolean;
+    data: { total: number; files: Array<{ name: string; group?: string; messageId?: string }> };
+  };
+  assert.equal(allJson.ok, true);
+  assert.equal(allJson.data.total, 60);
+  assert.equal(allJson.data.files.length, 50);
+  assert.equal(allJson.data.files[0]?.name, 'tie-a.json');
+  assert.equal(allJson.data.files[1]?.name, 'tie-b.json');
+  assert.equal(allJson.data.files[0]?.group, '102');
+  assert.equal(allJson.data.files[0]?.messageId, '1059');
+
+  const g101Json = await g101Res.json() as {
+    ok: boolean;
+    data: { group: string; total: number; totalAll: number; files: Array<{ name: string; group?: string; messageId?: string }> };
+  };
+  assert.equal(g101Json.ok, true);
+  assert.equal(g101Json.data.group, '101');
+  assert.equal(g101Json.data.total, 5);
+  assert.equal(g101Json.data.totalAll, 60);
+  assert.equal(g101Json.data.files.length, 5);
+  assert.equal(g101Json.data.files[0]?.name, 'trace-004.json');
+  assert.equal(g101Json.data.files[4]?.name, 'trace-000.json');
+
+  const healthJson = await healthRes.json() as { ok: boolean };
+  assert.equal(healthJson.ok, true);
 });
 
 test('per-group groupPolicies in /api/settings/access persists to managed-settings.ps1, clears, and rejects unknown group', async t => {

@@ -51,7 +51,12 @@ import {
   type ModelProfileConfig,
   type RuntimeConfigPatch,
 } from './workspace-store.ts';
-import { normalizeGroupPolicies, type ManagedGroupAccessOverride } from './workspace-store-helpers.ts';
+import {
+  assertModelProbeTarget,
+  normalizeGroupPolicies,
+  resolveOneBotProbeTarget,
+  type ManagedGroupAccessOverride,
+} from './workspace-store-helpers.ts';
 
 export interface MutableAdminState {
   config: QqbotAdminConfig;
@@ -310,31 +315,39 @@ async function handleSaveTracing(state: MutableAdminState, deps: SettingsRouterD
 }
 
 async function handleTestModel(state: MutableAdminState, deps: SettingsRouterDeps, cipher: SecretCipher, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  assertWritable(state);
   const body = testModelSchema.parse(await readJsonBody(req, 16_384));
   let apiKey = body.apiKey?.trim() || '';
-  if (!apiKey && body.profileId && state.config.workspaceDir) {
-    apiKey = (await readEncryptedSecret(state.config.workspaceDir, `model-${body.profileId.trim().toLowerCase()}`, cipher)) ?? '';
+  const profileId = body.profileId?.trim().toLowerCase();
+  const savedProfile = !apiKey && profileId && state.config.workspaceDir
+    ? readAdminConfig(state.config.workspaceDir)?.models.profiles.find(p => p.id === profileId)
+    : undefined;
+  const baseUrl = assertModelProbeTarget(body.baseUrl, savedProfile?.baseUrl, !apiKey);
+  if (!apiKey && savedProfile && state.config.workspaceDir) {
+    apiKey = (await readEncryptedSecret(state.config.workspaceDir, `model-${savedProfile.id}`, cipher)) ?? '';
   }
   if (!apiKey) throw new HttpError(400, 'VALIDATION_ERROR', 'API key is required to test model connectivity');
   const prober = deps.probeModel ?? probeModelConnectivity;
   sendOk(res, await prober({
-    baseUrl: assertUrl(body.baseUrl, 'baseUrl', ['https:'], true),
-    model: body.model, apiKey, toolMode: body.toolMode,
+    baseUrl, model: body.model, apiKey, toolMode: body.toolMode,
     reasoningEffort: body.reasoningEffort, maxOutputTokens: body.maxOutputTokens, timeoutMs: body.timeoutMs,
   }));
 }
 
 async function handleTestOneBot(state: MutableAdminState, deps: SettingsRouterDeps, cipher: SecretCipher, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  assertWritable(state);
   const body = testOneBotSchema.parse(await readJsonBody(req, 16_384));
   if (deps.probeQqStatus) { sendOk(res, await deps.probeQqStatus()); return; }
-  const rawWs = body.wsUrl?.trim() || state.config.onebotWsUrl || '';
-  if (!rawWs) throw new HttpError(400, 'VALIDATION_ERROR', 'OneBot WebSocket URL is required');
-  const wsUrl = assertUrl(rawWs, 'wsUrl', ['ws:', 'wss:']);
-  let token = body.token?.trim() || state.config.onebotToken || '';
+  const savedWsUrl = state.config.onebotWsUrl?.trim()
+    || (state.config.workspaceDir ? readAdminConfig(state.config.workspaceDir)?.onebot.wsUrl?.trim() : undefined)
+    || '';
+  const explicitToken = body.token?.trim() || '';
+  const { wsUrl, allowLoopback } = resolveOneBotProbeTarget(body.wsUrl?.trim() || '', savedWsUrl, Boolean(explicitToken));
+  let token = explicitToken || state.config.onebotToken || '';
   if (!token && state.config.workspaceDir) {
     token = (await readEncryptedSecret(state.config.workspaceDir, 'onebot-token', cipher)) ?? '';
   }
-  sendOk(res, await probeOneBotQqStatus(wsUrl, token, { now: deps.now }));
+  sendOk(res, await probeOneBotQqStatus(wsUrl, token, { now: deps.now, allowLoopback }));
 }
 
 async function handleTestSearch(state: MutableAdminState, deps: SettingsRouterDeps, cipher: SecretCipher, req: IncomingMessage, res: ServerResponse): Promise<void> {

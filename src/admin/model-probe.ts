@@ -1,6 +1,8 @@
 import { OpenAIModel } from '../model/model.ts';
 import { ModelFailureError } from '../model/model-failure.ts';
 import { safeErrorMessage } from '../mcp/shared.ts';
+import { HttpError } from './http-utils.ts';
+import { assertProbeTargetPublic, type DnsLookupFn } from './workspace-store-helpers.ts';
 
 export type ModelProbeCode =
   | 'ok'
@@ -37,6 +39,7 @@ export type ModelProber = (input: ModelProbeInput) => Promise<ModelProbeResult>;
 export interface ModelProbeDeps {
   readonly now?: () => number;
   readonly fetch?: typeof fetch;
+  readonly lookup?: DnsLookupFn;
 }
 
 function classifyFailureError(
@@ -156,6 +159,12 @@ export async function probeModelConnectivity(
   const startedAt = now();
   const timeoutMs = input.timeoutMs ?? 15_000;
   const maxOutputTokens = Math.max(256, Math.min(input.maxOutputTokens ?? 256, 32_768));
+
+  try {
+    await assertProbeTargetPublic(input.baseUrl, 'baseUrl', { lookup: deps.lookup });
+  } catch (error) {
+    throw new HttpError(400, 'VALIDATION_ERROR', safeErrorMessage(error));
+  }
 
   let provider = 'openai';
   try {

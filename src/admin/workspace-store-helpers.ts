@@ -1,9 +1,13 @@
+import { lookup as dnsLookup } from 'node:dns/promises';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { groupScope, type GroupScope } from '../agent/domain.ts';
 import { DEFAULT_GROUP_MESSAGE_RETENTION_DAYS, type GroupChatSearchPolicy } from '../boundary/access.ts';
+import { isPublicIp } from '../boundary/urls.ts';
 import { PUBLIC_SEARCH_PROVIDER_IDS, type PublicSearchProviderId } from '../knowledge/public-web.ts';
 import { derivePhoenixUiUrl, type ManagedDreamScheduleConfig, type ManagedTracingConfig } from './admin-feature-types.ts';
+import { HttpError } from './http-utils.ts';
 import { maskSecretHint, readEncryptedSecret, type SecretCipher } from './secret-store.ts';
 
 export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
@@ -114,6 +118,128 @@ export function assertUrl(raw: string, label: string, allowedProtocols: readonly
   }
   const text = url.toString();
   return allowPathTrim && text.slice(-1) === '/' ? text.slice(0, -1) : text;
+}
+
+export type DnsLookupFn = (hostname: string) => Promise<readonly { readonly address: string; readonly family: number }[]>;
+
+function normalizeHost(hostname: string): string {
+  const lower = hostname.toLowerCase();
+  return lower.endsWith('.') ? lower.slice(0, -1) : lower;
+}
+
+function unbracketHost(host: string): string {
+  return host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+}
+
+function isLoopbackIp(address: string): boolean {
+  const family = isIP(address);
+  if (family === 4) return address.startsWith('127.');
+  if (family === 6) {
+    const lower = address.toLowerCase();
+    return lower === '::1' || lower === '0:0:0:0:0:0:0:1';
+  }
+  return false;
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  const host = normalizeHost(hostname);
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+}
+
+function trimTrailingSlashes(pathname: string): string {
+  let end = pathname.length;
+  while (end > 1 && pathname.charCodeAt(end - 1) === 0x2f) end--;
+  return pathname.slice(0, end) || '/';
+}
+
+function urlsMatch(rawA: string, rawB: string): boolean {
+  try {
+    const a = new URL(rawA.trim());
+    const b = new URL(rawB.trim());
+    const normA = `${a.protocol}//${a.host}${trimTrailingSlashes(a.pathname)}${a.search}`;
+    const normB = `${b.protocol}//${b.host}${trimTrailingSlashes(b.pathname)}${b.search}`;
+    return normA === normB;
+  } catch {
+    return false;
+  }
+}
+
+function assertPublicHostnameSyntax(
+  rawUrl: string,
+  label: string,
+  options?: { readonly allowLoopback?: boolean },
+): URL {
+  const url = new URL(rawUrl);
+  const host = normalizeHost(url.hostname);
+  const unbracketed = unbracketHost(host);
+  if (options?.allowLoopback && (isLoopbackHostname(host) || (isIP(unbracketed) !== 0 && isLoopbackIp(unbracketed)))) {
+    return url;
+  }
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) {
+    throw new Error(`${label} must target a public host`);
+  }
+  if (isIP(unbracketed) !== 0 && !isPublicIp(unbracketed)) {
+    throw new Error(`${label} must target a public IP address`);
+  }
+  return url;
+}
+
+export async function assertProbeTargetPublic(
+  rawUrl: string,
+  label: string,
+  options?: { readonly allowLoopback?: boolean; readonly lookup?: DnsLookupFn },
+): Promise<void> {
+  const url = assertPublicHostnameSyntax(rawUrl, label, options);
+  const host = normalizeHost(url.hostname);
+  const unbracketed = unbracketHost(host);
+  if (isIP(unbracketed) !== 0) return;
+  if (options?.allowLoopback && isLoopbackHostname(host)) return;
+  const resolveHost: DnsLookupFn = options?.lookup
+    ?? (target => dnsLookup(target, { all: true, verbatim: true }));
+  const addresses = await resolveHost(unbracketed);
+  if (addresses.length === 0) {
+    throw new Error(`${label} hostname could not be resolved`);
+  }
+  for (const entry of addresses) {
+    if (entry.family !== isIP(entry.address) || !isPublicIp(entry.address)) {
+      throw new Error(`${label} resolves to a non-public IP address`);
+    }
+  }
+}
+
+function assertValidProbeUrl(raw: string, label: string, protocols: readonly string[], allowPathTrim = false): string {
+  try {
+    return assertUrl(raw, label, protocols, allowPathTrim);
+  } catch (error) {
+    throw new HttpError(400, 'VALIDATION_ERROR', error instanceof Error ? error.message : `Invalid ${label}`);
+  }
+}
+
+export function assertModelProbeTarget(baseUrlRaw: string, savedBaseUrl: string | undefined, requireSavedMatch: boolean): string {
+  const baseUrl = assertValidProbeUrl(baseUrlRaw, 'baseUrl', ['https:'], true);
+  try {
+    assertPublicHostnameSyntax(baseUrl, 'baseUrl');
+  } catch (error) {
+    throw new HttpError(400, 'VALIDATION_ERROR', error instanceof Error ? error.message : 'Invalid baseUrl');
+  }
+  if (requireSavedMatch && (!savedBaseUrl || !urlsMatch(baseUrl, savedBaseUrl))) {
+    throw new HttpError(400, 'VALIDATION_ERROR', 'baseUrl must match the saved model profile when apiKey is omitted');
+  }
+  return baseUrl;
+}
+
+export function resolveOneBotProbeTarget(
+  callerWsUrl: string,
+  savedWsUrl: string,
+  hasExplicitToken: boolean,
+): { readonly wsUrl: string; readonly allowLoopback: boolean } {
+  if (!hasExplicitToken && callerWsUrl && (!savedWsUrl || !urlsMatch(callerWsUrl, savedWsUrl))) {
+    throw new HttpError(400, 'VALIDATION_ERROR', 'wsUrl must match the saved OneBot endpoint when token is omitted');
+  }
+  const rawWs = callerWsUrl || savedWsUrl;
+  if (!rawWs) throw new HttpError(400, 'VALIDATION_ERROR', 'OneBot WebSocket URL is required');
+  const wsUrl = assertValidProbeUrl(rawWs, 'wsUrl', ['ws:', 'wss:']);
+  return { wsUrl, allowLoopback: hasExplicitToken || (Boolean(savedWsUrl) && urlsMatch(wsUrl, savedWsUrl)) };
 }
 
 export function writeJsonFile(filePath: string, data: unknown): void {

@@ -146,7 +146,7 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
 
   const [traceScope, setTraceScope] = React.useState<"current" | "all">("current");
   const [traces, setTraces] = React.useState<TraceFileItem[]>([]);
-  const [totalTraces, setTotalTraces] = React.useState(0);
+  const [totalTraces, setTotalTraces] = React.useState<number | null>(null);
   const [loadingTraces, setLoadingTraces] = React.useState(false);
   const [selectedTraceName, setSelectedTraceName] = React.useState<string | null>(null);
   const [traceDetail, setTraceDetail] = React.useState<Record<string, unknown> | null>(null);
@@ -167,7 +167,7 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
     setTotalMessages(0);
     setHasMoreMessages(false);
     setTraces([]);
-    setTotalTraces(0);
+    setTotalTraces(null);
     setSelectedTraceName(null);
     setTraceDetail(null);
   }, [group]);
@@ -208,8 +208,9 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
   }, [group, stateFilter, offset, pushToast]);
 
   React.useEffect(() => {
+    if (activeTab !== "pipeline") return;
     void loadRecentMessages();
-  }, [loadRecentMessages, refreshTick]);
+  }, [activeTab, loadRecentMessages, refreshTick]);
 
   const loadTraces = React.useCallback(async () => {
     if (!tracesEnabled) return;
@@ -235,8 +236,9 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
   }, [tracesEnabled, traceScope, group, pushToast]);
 
   React.useEffect(() => {
+    if (activeTab !== "traces") return;
     void loadTraces();
-  }, [loadTraces, refreshTick]);
+  }, [activeTab, loadTraces, refreshTick]);
 
   const runDiagnose = React.useCallback(
     async (rawId: string) => {
@@ -311,9 +313,11 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
             <TabsTrigger value="traces" className="flex-1 sm:flex-initial">
               <FileText className="h-3.5 w-3.5" />
               <span>脱敏 Trace 文件</span>
-              <span className="rounded-full bg-subtle px-1.5 py-0.5 text-[11px] tabular-nums text-muted">
-                {totalTraces}
-              </span>
+              {totalTraces !== null ? (
+                <span className="rounded-full bg-subtle px-1.5 py-0.5 text-[11px] tabular-nums text-muted">
+                  {totalTraces}
+                </span>
+              ) : null}
             </TabsTrigger>
           </TabsList>
 
@@ -640,7 +644,7 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
                     全部群
                   </button>
                 </div>
-                <Badge variant="neutral">{totalTraces} 个文件</Badge>
+                {totalTraces !== null ? <Badge variant="neutral">{totalTraces} 个文件</Badge> : null}
               </div>
             </div>
 

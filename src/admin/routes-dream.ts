@@ -184,7 +184,7 @@ function handleQueue(config: ReadyAdminConfig, deps: QqbotMcpDeps, url: URL, res
     return {
       group: targetGroup, status, count: items.length, openGaps, items,
       cursor: dreamStore.getGroupCursor(targetGroup) ?? null,
-      lastRun: dreamStore.lastRun(targetGroup) ?? null,
+      lastRun: dreamStore.lastRun(targetGroup, { includeReport: false }) ?? null,
     };
   });
   sendOk(res, { ...data, modelInfo: inspectDreamModelSummary(config, deps.env ?? process.env) });

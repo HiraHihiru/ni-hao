@@ -62,6 +62,8 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
   const [livePreview, setLivePreview] = React.useState<DreamReportLivePreview | null>(null);
   const activeGroupRef = React.useRef(group);
   activeGroupRef.current = group;
+  const activeTabRef = React.useRef(activeTab);
+  activeTabRef.current = activeTab;
   const queueSeqRef = React.useRef(0);
   const reportsSeqRef = React.useRef(0);
   const scheduleSeqRef = React.useRef(0);
@@ -179,8 +181,9 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
   }, [loadQueue, refreshTick]);
 
   React.useEffect(() => {
+    if (activeTab !== "reports") return;
     void loadReports();
-  }, [loadReports, refreshTick]);
+  }, [activeTab, loadReports, refreshTick]);
 
   React.useEffect(() => {
     void loadSchedule();
@@ -272,7 +275,11 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
         } else {
           setLivePreview(null);
         }
-        await Promise.all([loadQueue(), loadReports()]);
+        if (activeTabRef.current === "reports") {
+          await Promise.all([loadQueue(), loadReports()]);
+        } else {
+          await loadQueue();
+        }
       }
       pushToast({
         tone: "success",

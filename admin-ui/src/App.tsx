@@ -117,14 +117,13 @@ function AdminShell() {
   }, [loadBootstrap]);
 
   const handleGroupChange = async (nextGroup: string) => {
-    if (!nextGroup) return;
+    if (!nextGroup || nextGroup === activeGroup) return;
     const reqId = ++groupSwitchSeqRef.current;
     setActiveGroup(nextGroup);
     try {
       const m = await api.meta.get(nextGroup);
       if (groupSwitchSeqRef.current !== reqId) return;
       setMeta(m);
-      setRefreshTick((t) => t + 1);
     } catch (err) {
       if (groupSwitchSeqRef.current !== reqId) return;
       pushToast({

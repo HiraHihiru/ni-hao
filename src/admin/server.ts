@@ -105,7 +105,7 @@ function serveStaticUi(uiDir: string, pathname: string, method: string, res: Ser
 
 export function createAdminServer(config: QqbotAdminConfig, deps: QqbotAdminDeps = {}): Server {
   const state: MutableAdminState = { config };
-  const auth = createAdminAuthGuard(config.token);
+  const auth = createAdminAuthGuard(config.token, config.host);
   const cipher = deps.cipher ?? createWindowsDpapiCipher();
   const dreamScheduler = createDreamScheduler({
     state,
@@ -132,6 +132,7 @@ export function createAdminServer(config: QqbotAdminConfig, deps: QqbotAdminDeps
   });
 
   async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    auth.assertHostAllowed(req);
     const method = (req.method ?? 'GET').toUpperCase();
     const url = parseQueryUrl(req);
     const pathname = url.pathname;

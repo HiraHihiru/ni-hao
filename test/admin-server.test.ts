@@ -1,8 +1,8 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer as createHttpServer } from 'node:http';
-import { createServer as createNetServer, type AddressInfo } from 'node:net';
+import { createServer as createHttpServer, request as httpRequest } from 'node:http';
+import { createConnection, createServer as createNetServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocketServer } from 'ws';
@@ -1915,4 +1915,266 @@ test('OneBot settings persist longReplyForwardEnabled and threshold to managed-s
   const ps1 = readFileSync(join(workspaceDir, 'managed-settings.ps1'), 'utf8');
   assert.match(ps1, /\$env:QQBOT_LONG_REPLY_FORWARD = 'on'/);
   assert.match(ps1, /\$env:QQBOT_LONG_REPLY_FORWARD_THRESHOLD = '1200'/);
+});
+
+async function sendHttpWithHost(
+  port: number,
+  options: {
+    method: string;
+    path: string;
+    host: string;
+    origin?: string;
+    authorization?: string;
+    body?: string;
+  },
+): Promise<{ status: number; body: string }> {
+  return await new Promise((resolvePromise, rejectPromise) => {
+    const headers: Record<string, string> = {
+      Host: options.host,
+    };
+    if (options.origin !== undefined) headers.Origin = options.origin;
+    if (options.authorization !== undefined) headers.Authorization = options.authorization;
+    if (options.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      headers['Content-Length'] = String(Buffer.byteLength(options.body, 'utf8'));
+    }
+    const req = httpRequest(
+      {
+        host: '127.0.0.1',
+        port,
+        method: options.method,
+        path: options.path,
+        headers,
+      },
+      res => {
+        const chunks: Buffer[] = [];
+        res.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+        res.on('end', () => {
+          resolvePromise({
+            status: res.statusCode ?? 0,
+            body: Buffer.concat(chunks).toString('utf8'),
+          });
+        });
+      },
+    );
+    req.on('error', rejectPromise);
+    if (options.body !== undefined) req.write(options.body);
+    req.end();
+  });
+}
+
+async function sendRawHttp10WithoutHost(port: number, path: string): Promise<number> {
+  return await new Promise((resolvePromise, rejectPromise) => {
+    const socket = createConnection({ host: '127.0.0.1', port }, () => {
+      socket.write(`GET ${path} HTTP/1.0\r\nConnection: close\r\n\r\n`);
+    });
+    const chunks: Buffer[] = [];
+    socket.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+    socket.on('error', rejectPromise);
+    socket.on('end', () => {
+      const firstLine = Buffer.concat(chunks).toString('utf8').split('\r\n')[0] ?? '';
+      const status = Number(firstLine.split(' ')[1] ?? '0');
+      resolvePromise(status);
+    });
+  });
+}
+
+test('loopback admin server rejects non-loopback and malformed Host headers across all methods and static UI', async t => {
+  const { dbPath, uiDir } = makeTempFixture(t);
+  new KnowledgeStore(dbPath).close();
+  mkdirSync(uiDir, { recursive: true });
+  writeFileSync(join(uiDir, 'index.html'), '<!doctype html><html><body>Admin UI</body></html>', 'utf8');
+
+  const { port } = await startTestServer(t, {
+    database: dbPath,
+    group,
+    readonly: false,
+    host: '127.0.0.1',
+    port: 0,
+    uiDir,
+  });
+
+  const rebindHost = `rebind.example:${port}`;
+  const rebindOrigin = `http://${rebindHost}`;
+
+  // DNS rebinding attempts must be rejected on GET, HEAD, POST, PUT, DELETE, and static UI
+  const getMetaRebind = await sendHttpWithHost(port, {
+    method: 'GET',
+    path: '/api/meta',
+    host: rebindHost,
+  });
+  assert.equal(getMetaRebind.status, 403);
+  assert.equal((JSON.parse(getMetaRebind.body) as { code?: string }).code, 'HOST_NOT_ALLOWED');
+
+  const headMetaRebind = await sendHttpWithHost(port, {
+    method: 'HEAD',
+    path: '/api/meta',
+    host: rebindHost,
+  });
+  assert.equal(headMetaRebind.status, 403);
+
+  const postSearchRebind = await sendHttpWithHost(port, {
+    method: 'POST',
+    path: '/api/kb/search',
+    host: rebindHost,
+    origin: rebindOrigin,
+    body: JSON.stringify({ query: 'canary' }),
+  });
+  assert.equal(postSearchRebind.status, 403);
+  assert.equal((JSON.parse(postSearchRebind.body) as { code?: string }).code, 'HOST_NOT_ALLOWED');
+
+  const putRebind = await sendHttpWithHost(port, {
+    method: 'PUT',
+    path: '/api/settings/onebot',
+    host: rebindHost,
+    origin: rebindOrigin,
+    body: JSON.stringify({}),
+  });
+  assert.equal(putRebind.status, 403);
+
+  const deleteRebind = await sendHttpWithHost(port, {
+    method: 'DELETE',
+    path: '/api/kb/sources/src1',
+    host: rebindHost,
+    origin: rebindOrigin,
+  });
+  assert.equal(deleteRebind.status, 403);
+
+  const staticUiRebind = await sendHttpWithHost(port, {
+    method: 'GET',
+    path: '/',
+    host: rebindHost,
+    origin: rebindOrigin,
+  });
+  assert.equal(staticUiRebind.status, 403);
+
+  // Bypass / malformed Host variants must be rejected
+  for (const badHost of [
+    `localhost.attacker.example:${port}`,
+    `localhost.:${port}`,
+    `user@127.0.0.1:${port}`,
+    `127.0.0.1/evil`,
+    '::1',
+    `[::1]:abc`,
+    `127.0.0.1:`,
+  ]) {
+    const res = await sendHttpWithHost(port, {
+      method: 'GET',
+      path: '/api/meta',
+      host: badHost,
+    });
+    assert.equal(res.status, 403, `Expected 403 for Host: ${badHost}`);
+  }
+
+  // Missing Host header on HTTP/1.0 must be rejected
+  const missingHostStatus = await sendRawHttp10WithoutHost(port, '/api/meta');
+  assert.equal(missingHostStatus, 403);
+
+  // Legitimate loopback Host headers succeed on GET, static UI, and POST with matching Origin
+  for (const goodHost of [
+    `127.0.0.1:${port}`,
+    `localhost:${port}`,
+    `[::1]:${port}`,
+    '127.0.0.1',
+    'localhost',
+    '[::1]',
+  ]) {
+    const metaRes = await sendHttpWithHost(port, {
+      method: 'GET',
+      path: '/api/meta',
+      host: goodHost,
+    });
+    assert.equal(metaRes.status, 200, `Expected 200 for GET /api/meta with Host: ${goodHost}`);
+
+    const uiRes = await sendHttpWithHost(port, {
+      method: 'GET',
+      path: '/',
+      host: goodHost,
+    });
+    assert.equal(uiRes.status, 200, `Expected 200 for GET / with Host: ${goodHost}`);
+
+    const searchRes = await sendHttpWithHost(port, {
+      method: 'POST',
+      path: '/api/kb/search',
+      host: goodHost,
+      origin: `http://${goodHost}`,
+      body: JSON.stringify({ query: 'canary' }),
+    });
+    assert.equal(searchRes.status, 200, `Expected 200 for POST /api/kb/search with Host: ${goodHost}`);
+  }
+
+  // Normalized IPv6 bracketed Origin comparison accepts equivalent canonical IPv6 and rejects mismatch
+  const canonicalIpv6Res = await sendHttpWithHost(port, {
+    method: 'POST',
+    path: '/api/kb/search',
+    host: `[::1]:${port}`,
+    origin: `http://[0:0:0:0:0:0:0:1]:${port}`,
+    body: JSON.stringify({ query: 'canary' }),
+  });
+  assert.equal(canonicalIpv6Res.status, 200);
+
+  const crossOriginLoopback = await sendHttpWithHost(port, {
+    method: 'POST',
+    path: '/api/kb/search',
+    host: `[::1]:${port}`,
+    origin: `http://127.0.0.1:${port}`,
+    body: JSON.stringify({ query: 'canary' }),
+  });
+  assert.equal(crossOriginLoopback.status, 403);
+  assert.equal((JSON.parse(crossOriginLoopback.body) as { code?: string }).code, 'ORIGIN_MISMATCH');
+});
+
+test('non-loopback admin server preserves token auth and same-origin checks for non-loopback Host headers', async t => {
+  const { dbPath, uiDir } = makeTempFixture(t);
+  new KnowledgeStore(dbPath).close();
+  const token = 'non-loopback-secret-token-1234';
+
+  const { port } = await startTestServer(t, {
+    database: dbPath,
+    group,
+    readonly: false,
+    host: '0.0.0.0',
+    port: 0,
+    uiDir,
+    token,
+  });
+
+  const lanHost = `admin.lan:${port}`;
+
+  const unauthRes = await sendHttpWithHost(port, {
+    method: 'GET',
+    path: '/api/meta',
+    host: lanHost,
+  });
+  assert.equal(unauthRes.status, 401);
+  assert.equal((JSON.parse(unauthRes.body) as { code?: string }).code, 'UNAUTHORIZED');
+
+  const authMetaRes = await sendHttpWithHost(port, {
+    method: 'GET',
+    path: '/api/meta',
+    host: lanHost,
+    authorization: `Bearer ${token}`,
+  });
+  assert.equal(authMetaRes.status, 200);
+
+  const sameOriginPost = await sendHttpWithHost(port, {
+    method: 'POST',
+    path: '/api/kb/search',
+    host: lanHost,
+    origin: `http://${lanHost}`,
+    authorization: `Bearer ${token}`,
+    body: JSON.stringify({ query: 'hello' }),
+  });
+  assert.equal(sameOriginPost.status, 200);
+
+  const crossOriginPost = await sendHttpWithHost(port, {
+    method: 'POST',
+    path: '/api/kb/search',
+    host: lanHost,
+    origin: 'http://evil.example',
+    authorization: `Bearer ${token}`,
+    body: JSON.stringify({ query: 'hello' }),
+  });
+  assert.equal(crossOriginPost.status, 403);
+  assert.equal((JSON.parse(crossOriginPost.body) as { code?: string }).code, 'ORIGIN_MISMATCH');
 });

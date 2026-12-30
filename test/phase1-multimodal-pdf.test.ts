@@ -1,7 +1,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -575,4 +575,121 @@ test('failed image load surfaces mediaWarnings into PromptTurn round block when 
   assert.ok(Array.isArray(round.mediaWarnings) && round.mediaWarnings.length === 1);
   assert.match(round.mediaWarnings[0]!, /格式不受支持/);
   assert.match(sent[0] ?? '', /读取失败/);
+});
+
+test('OneBotMediaResolver reads local images asynchronously without blocking event-loop timers and enforces symlink, size, and abort contracts', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'qqbot-phase1-async-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const paddedPng = Buffer.alloc(1024 * 1024, 0x00);
+  Buffer.from(PNG_BYTES).copy(paddedPng, 0);
+  const localPng1 = join(dir, 'img1.png');
+  const localPng2 = join(dir, 'img2.png');
+  writeFileSync(localPng1, paddedPng);
+  writeFileSync(localPng2, paddedPng);
+
+  const oversizedPng = join(dir, 'oversized.png');
+  const bigBuf = Buffer.alloc(4 * 1024 * 1024 + 16, 0x00);
+  Buffer.from(PNG_BYTES).copy(bigBuf, 0);
+  writeFileSync(oversizedPng, bigBuf);
+
+  let remoteFetchCount = 0;
+  const fakeFetcher = PublicHttpFetcher.forTesting(
+    async () => [{ address: '93.184.216.34', family: 4 }],
+    (_options, onResponse) => {
+      remoteFetchCount++;
+      return {
+        once() {},
+        destroy() {},
+        end() {
+          queueMicrotask(() => onResponse({
+            statusCode: 200,
+            headers: { 'content-type': 'image/png' },
+            body: { async *[Symbol.asyncIterator]() { yield PNG_BYTES; } },
+            destroy() {},
+          }));
+        },
+      };
+    },
+  );
+
+  const linkPng = join(dir, 'link.png');
+  let symlinkCreated = false;
+  try {
+    symlinkSync(localPng1, linkPng, 'file');
+    symlinkCreated = true;
+  } catch (err) {
+    if (process.platform !== 'win32' || (err as NodeJS.ErrnoException).code !== 'EPERM') throw err;
+  }
+
+  let abortController: AbortController | undefined;
+  const resolver = new OneBotMediaResolver({
+    client: {
+      async getMsg() {
+        return { ok: false, reason: 'rejected', retcode: 404 };
+      },
+      async getImage(file: string) {
+        if (file === 'img1.png') return { ok: true, retcode: 0, echo: '1', data: { file: localPng1 } };
+        if (file === 'img2.png') return { ok: true, retcode: 0, echo: '2', data: { file: localPng2 } };
+        if (file === 'oversized.png') {
+          return { ok: true, retcode: 0, echo: '3', data: { file: oversizedPng, url: 'https://gchat.qpic.cn/oversized.png' } };
+        }
+        if (file === 'link.png') {
+          return { ok: true, retcode: 0, echo: '4', data: { file: linkPng, url: 'https://gchat.qpic.cn/symlink-fallback.png' } };
+        }
+        if (file === 'abort.png') {
+          abortController?.abort();
+          return { ok: true, retcode: 0, echo: '5', data: { file: localPng1, url: 'https://gchat.qpic.cn/aborted.png' } };
+        }
+        return { ok: false, reason: 'rejected', retcode: 404 };
+      },
+    },
+    fetcher: fakeFetcher,
+  });
+
+  // 1. Overlapping async local reads yield to event-loop timers
+  const order: string[] = [];
+  const pendingLoad = resolver.loadImages([
+    { file: 'img1.png', source: 'current' },
+    { file: 'img2.png', source: 'reply' },
+  ]).then(res => {
+    order.push('loaded');
+    return res;
+  });
+  setImmediate(() => order.push('timer'));
+  const loaded = await pendingLoad;
+  assert.equal(loaded.images.length, 2);
+  assert.equal(loaded.warnings.length, 0);
+  assert.equal(loaded.images[0]?.byteLength, paddedPng.byteLength);
+  assert.equal(loaded.images[1]?.byteLength, paddedPng.byteLength);
+  assert.equal(order[0], 'timer');
+  assert.equal(order[1], 'loaded');
+  assert.equal(remoteFetchCount, 0);
+
+  // 2. Oversized local image is rejected without falling back to remote URL
+  const tooLarge = await resolver.loadImages([{ file: 'oversized.png', source: 'current' }]);
+  assert.equal(tooLarge.images.length, 0);
+  assert.equal(tooLarge.warnings.length, 1);
+  assert.match(tooLarge.warnings[0]!, /4 MiB/);
+  assert.equal(remoteFetchCount, 0);
+
+  // 3. Symlink local path is rejected and falls back to remote CDN URL
+  if (symlinkCreated) {
+    const symlinkRes = await resolver.loadImages([{ file: 'link.png', source: 'current' }]);
+    assert.equal(symlinkRes.images.length, 1);
+    assert.equal(symlinkRes.warnings.length, 0);
+    assert.equal(symlinkRes.images[0]?.byteLength, PNG_BYTES.byteLength);
+    assert.equal(remoteFetchCount, 1);
+  }
+
+  // 4. Aborted signal skips remote fallback and returns empty images/warnings
+  const fetchesBeforeAbort = remoteFetchCount;
+  abortController = new AbortController();
+  const aborted = await resolver.loadImages(
+    [{ file: 'abort.png', url: 'https://gchat.qpic.cn/ref.png', source: 'current' }],
+    abortController.signal,
+  );
+  assert.equal(aborted.images.length, 0);
+  assert.equal(aborted.warnings.length, 0);
+  assert.equal(remoteFetchCount, fetchesBeforeAbort);
 });

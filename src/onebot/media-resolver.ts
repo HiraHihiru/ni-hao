@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync } from 'node:fs';
+import { lstat, readFile } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { extractSenderDisplayName } from '../boundary/display-name.ts';
 import type { ForwardLoadResult, GroupFileLoadResult, GroupScope, ImageMediaType, ImageSource, IncomingFileRef, IncomingForwardRef, IncomingImageRef, MediaPort, ResolvedImage, ResolvedReplyContext } from '../agent/domain.ts';
@@ -51,15 +51,20 @@ function detectImageMediaType(bytes: Uint8Array): ImageMediaType | undefined {
   return undefined;
 }
 
-function readSafeLocalImage(filePath: string): ImageAttempt | undefined {
-  if (!filePath || filePath.includes('\0') || filePath.startsWith('\\\\') || !isAbsolute(filePath)) {
+async function readSafeLocalImage(filePath: string, signal?: AbortSignal): Promise<ImageAttempt | undefined> {
+  if (signal?.aborted) return undefined;
+  if (!filePath || filePath.includes('\0') || filePath.startsWith('\\\\') || filePath.startsWith('//') || !isAbsolute(filePath)) {
     return undefined;
   }
   try {
-    const stat = lstatSync(filePath);
+    const stat = await lstat(filePath);
+    if (signal?.aborted) return undefined;
     if (!stat.isFile() || stat.size <= 0) return undefined;
     if (stat.size > MAX_IMAGE_BYTES) return { ok: false, reason: 'too-large' };
-    const data = new Uint8Array(readFileSync(filePath));
+    const raw = await readFile(filePath, signal ? { signal } : undefined);
+    const data = raw.byteOffset === 0 && raw.byteLength === raw.buffer.byteLength
+      ? new Uint8Array(raw.buffer)
+      : new Uint8Array(raw);
     if (data.byteLength <= 0) return undefined;
     if (data.byteLength > MAX_IMAGE_BYTES) return { ok: false, reason: 'too-large' };
     const mediaType = detectImageMediaType(data);
@@ -221,12 +226,14 @@ export class OneBotMediaResolver implements MediaPort {
     if (ref.file) {
       try {
         const info = await this.client.getImage(ref.file);
+        if (signal?.aborted) return {};
         if (info.ok && isRecord(info.data)) {
           if (typeof info.data.file === 'string') {
-            const localAttempt = readSafeLocalImage(info.data.file);
+            const localAttempt = await readSafeLocalImage(info.data.file, signal);
             if (localAttempt?.ok) resolved = localAttempt;
             else if (localAttempt) failureReason = localAttempt.reason;
           }
+          if (signal?.aborted) return {};
           if (!resolved && typeof info.data.base64 === 'string') {
             const b64Attempt = decodeSafeBase64Image(info.data.base64);
             if (b64Attempt?.ok) resolved = b64Attempt;

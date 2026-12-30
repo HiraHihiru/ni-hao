@@ -6,6 +6,7 @@ import type { SourceVisibility } from '../boundary/access.ts';
 import { responsesCompatibility, STREAM_REQUEST_LIMITS } from '../model/model-settings.ts';
 import type { DreamModelConfig } from '../ops/dream-model.ts';
 import { redactForDream } from '../ops/dream-redact.ts';
+import { createConcurrencyLimiter, mapWithConcurrency } from './concurrency.ts';
 import { assertPublicSourceSafe } from './source-policy.ts';
 import type { KnowledgeStore } from './store.ts';
 
@@ -37,6 +38,9 @@ const MAX_ALLOWED_BATCHES = 8;
 const DEFAULT_TIMEOUT_MS = 15_000;
 const MAX_TAGS_PER_CHUNK = 7;
 const MAX_SCHEMA_TAGS_PER_CHUNK = 16;
+const BATCH_CONCURRENCY = 3;
+const SOURCE_TAG_CONCURRENCY = 4;
+const MAX_CONCURRENT_TAG_REQUESTS = 4;
 
 function clampInt(value: number, min: number, max: number, fallback: number): number {
   if (!Number.isFinite(value)) return fallback;
@@ -260,51 +264,76 @@ function sanitizeChunkTags(
   return tagsByChunkId;
 }
 
-export async function tagImportedSourceChunks(params: {
+type PreparedSourceTagging =
+  | { readonly status: 'ready'; readonly tagsByChunkId: Map<string, string> }
+  | { readonly status: 'skipped' | 'degraded'; readonly reason: string };
+
+interface TagGeneratorOptions {
+  modelConfig?: DreamModelConfig;
+  generator?: ImportTagGenerator;
+  tagGenerator?: ImportTagGenerator;
+  timeoutMs?: number;
+}
+
+function resolveImportTagGenerator(params: TagGeneratorOptions): ImportTagGenerator | undefined {
+  return params.generator
+    ?? params.tagGenerator
+    ?? (params.modelConfig ? createOpenAIImportTagGenerator(params.modelConfig, params.timeoutMs) : undefined);
+}
+
+export function createLimitedImportTagGenerator(
+  params: TagGeneratorOptions & { maxConcurrent?: number },
+): ImportTagGenerator | undefined {
+  const base = resolveImportTagGenerator(params);
+  if (!base) return undefined;
+  const limit = createConcurrencyLimiter(params.maxConcurrent ?? MAX_CONCURRENT_TAG_REQUESTS);
+  return input => limit(() => base(input));
+}
+
+export async function generateChunkTagsForSource(params: TagGeneratorOptions & {
+  title: string;
+  visibility: SourceVisibility;
+  chunks: readonly ImportChunkForTagging[];
+  maxBatches?: number;
+}): Promise<PreparedSourceTagging> {
+  if (params.chunks.length === 0) return { status: 'skipped', reason: 'empty-source' };
+  const generate = resolveImportTagGenerator(params);
+  if (!generate) return { status: 'skipped', reason: 'no-model' };
+
+  const maxBatches = clampInt(params.maxBatches ?? DEFAULT_MAX_BATCHES, 1, MAX_ALLOWED_BATCHES, DEFAULT_MAX_BATCHES);
+  const targetChunks = params.chunks.slice(0, BATCH_SIZE * maxBatches);
+  const overview = buildDocumentOverview(params.title, targetChunks);
+  const batches: ImportChunkForTagging[][] = [];
+  for (let offset = 0; offset < targetChunks.length; offset += BATCH_SIZE) {
+    batches.push(targetChunks.slice(offset, offset + BATCH_SIZE));
+  }
+
+  let batchResults: Array<readonly ImportChunkTagSuggestion[]>;
+  try {
+    batchResults = await mapWithConcurrency(batches, BATCH_CONCURRENCY, batch =>
+      generate({ title: params.title, overview, chunks: batch }));
+  } catch (caught) {
+    return { status: 'degraded', reason: classifyTaggingErrorReason(caught) };
+  }
+  return { status: 'ready', tagsByChunkId: sanitizeChunkTags(batchResults.flat(), params.title, params.visibility) };
+}
+
+export async function tagImportedSourceChunks(params: TagGeneratorOptions & {
   store: KnowledgeStore;
   group: GroupScope;
   sourceId: string;
   title: string;
   visibility: SourceVisibility;
-  modelConfig?: DreamModelConfig;
-  generator?: ImportTagGenerator;
-  tagGenerator?: ImportTagGenerator;
   maxBatches?: number;
-  timeoutMs?: number;
 }): Promise<ImportTaggingOutcome> {
   const allChunks = params.store.listSourceChunks(params.group, params.sourceId);
-  if (allChunks.length === 0) {
-    return { status: 'skipped', taggedChunks: 0, reason: 'empty-source' };
-  }
-  const generate = params.generator
-    ?? params.tagGenerator
-    ?? (params.modelConfig ? createOpenAIImportTagGenerator(params.modelConfig, params.timeoutMs) : undefined);
-  if (!generate) {
-    return { status: 'skipped', taggedChunks: 0, reason: 'no-model' };
-  }
-
-  const maxBatches = clampInt(params.maxBatches ?? DEFAULT_MAX_BATCHES, 1, MAX_ALLOWED_BATCHES, DEFAULT_MAX_BATCHES);
-  const targetChunks: ImportChunkForTagging[] = allChunks
-    .slice(0, BATCH_SIZE * maxBatches)
-    .map(chunk => ({ chunkId: chunk.chunkId, heading: chunk.heading, text: chunk.text }));
-  const overview = buildDocumentOverview(params.title, targetChunks);
-
-  const suggestions: ImportChunkTagSuggestion[] = [];
-  try {
-    for (let offset = 0; offset < targetChunks.length; offset += BATCH_SIZE) {
-      const batch = targetChunks.slice(offset, offset + BATCH_SIZE);
-      const result = await generate({ title: params.title, overview, chunks: batch });
-      suggestions.push(...result);
-    }
-  } catch (caught) {
-    return { status: 'degraded', taggedChunks: 0, reason: classifyTaggingErrorReason(caught) };
-  }
-
-  const tagsByChunkId = sanitizeChunkTags(suggestions, params.title, params.visibility);
-  if (tagsByChunkId.size === 0) {
-    return { status: 'applied', taggedChunks: 0 };
-  }
-  const applied = params.store.applyChunkTags(params.group, params.sourceId, tagsByChunkId);
+  const prepared = await generateChunkTagsForSource({
+    ...params,
+    chunks: allChunks.map(chunk => ({ chunkId: chunk.chunkId, heading: chunk.heading, text: chunk.text })),
+  });
+  if (prepared.status !== 'ready') return { status: prepared.status, taggedChunks: 0, reason: prepared.reason };
+  if (prepared.tagsByChunkId.size === 0) return { status: 'applied', taggedChunks: 0 };
+  const applied = params.store.applyChunkTags(params.group, params.sourceId, prepared.tagsByChunkId);
   return { status: 'applied', taggedChunks: applied.updatedChunks };
 }
 
@@ -330,40 +359,34 @@ export async function tagUntaggedGroupSources(params: {
   const limit = clampInt(params.limit ?? 50, 1, 200, 50);
   const candidates = params.store.listUntaggedVerifiedSources(params.group, limit);
   if (params.dryRun) {
-    return {
-      status: 'dry-run',
-      candidates,
-      taggedSources: 0,
-      taggedChunks: 0,
-      degradedSources: 0,
-      skippedSources: 0,
-    };
+    return { status: 'dry-run', candidates, taggedSources: 0, taggedChunks: 0, degradedSources: 0, skippedSources: 0 };
   }
 
-  let taggedSources = 0;
-  let taggedChunks = 0;
-  let degradedSources = 0;
-  let skippedSources = 0;
-  for (const candidate of candidates) {
-    const outcome = await tagImportedSourceChunks({
+  const limitedGenerator = createLimitedImportTagGenerator({
+    modelConfig: params.modelConfig,
+    generator: params.generator,
+    timeoutMs: params.timeoutMs,
+  });
+  const outcomes = await mapWithConcurrency(candidates, SOURCE_TAG_CONCURRENCY, candidate =>
+    tagImportedSourceChunks({
       store: params.store,
       group: params.group,
       sourceId: candidate.sourceId,
       title: candidate.title,
       visibility: candidate.visibility,
-      modelConfig: params.modelConfig,
-      generator: params.generator,
+      generator: limitedGenerator,
       maxBatches: params.maxBatches,
       timeoutMs: params.timeoutMs,
-    });
-    if (outcome.status === 'degraded' || outcome.status === 'failed') {
-      degradedSources += 1;
-    } else if (outcome.status === 'skipped' || outcome.taggedChunks === 0) {
-      skippedSources += 1;
-    } else {
-      taggedSources += 1;
-      taggedChunks += outcome.taggedChunks;
-    }
+    }));
+
+  let taggedSources = 0;
+  let taggedChunks = 0;
+  let degradedSources = 0;
+  let skippedSources = 0;
+  for (const outcome of outcomes) {
+    if (outcome.status === 'degraded' || outcome.status === 'failed') degradedSources += 1;
+    else if (outcome.status === 'skipped' || outcome.taggedChunks === 0) skippedSources += 1;
+    else { taggedSources += 1; taggedChunks += outcome.taggedChunks; }
   }
   return { status: 'ok', candidates, taggedSources, taggedChunks, degradedSources, skippedSources };
 }

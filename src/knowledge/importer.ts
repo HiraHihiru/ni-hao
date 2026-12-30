@@ -2,8 +2,16 @@ import { readFileSync, statSync } from 'node:fs';
 import { basename, extname, resolve } from 'node:path';
 import type { GroupScope } from '../agent/domain.ts';
 import type { SourceVisibility } from '../boundary/access.ts';
+import { mapWithConcurrency } from './concurrency.ts';
+import type { PageData } from './html-extract.ts';
 import { KnowledgeStore } from './store.ts';
 import type { PublicHttpFetcher } from './public-web.ts';
+
+const LINK_IMPORT_CONCURRENCY = 4;
+
+type FetchedLinkEntry =
+  | { readonly ok: true; readonly url: string; readonly hostname: string; readonly page: PageData }
+  | { readonly ok: false };
 
 function textFile(filename: string): string {
   if (statSync(filename).size > 4 * 1024 * 1024) throw new Error('Import file exceeds limit');
@@ -61,20 +69,49 @@ export function importQa(store: KnowledgeStore, group: GroupScope, filename: str
   return importQaRecords(store, group, { key: resolve(filename), title: basename(filename), records: items, visibility: options?.visibility });
 }
 
-export async function importLinkUrls(store: KnowledgeStore, group: GroupScope, rawUrls: readonly string[], fetcher?: PublicHttpFetcher) {
+export async function fetchLinkUrls(rawUrls: readonly string[], fetcher?: PublicHttpFetcher): Promise<FetchedLinkEntry[]> {
   const http = fetcher ?? new (await import('./public-web.ts')).PublicHttpFetcher();
   const urls = [...new Set(rawUrls.map(line => line.trim()).filter(line => line && !line.startsWith('#')))];
   if (!urls.length || urls.length > 20) throw new Error('Link input must contain 1 to 20 URLs');
   const deadline = Date.now() + 60000;
-  const results: { input: string; kind: 'imported' | 'updated' | 'unchanged' | 'failed' }[] = [];
-  for (const url of urls) {
+  return mapWithConcurrency(urls, LINK_IMPORT_CONCURRENCY, async url => {
     try {
       const page = await http.fetchByDeadline(url, Math.min(deadline, Date.now() + 10000));
-      const result = store.importSource(group, { key: `url:${url}`, title: page.title.slice(0, 160), text: page.text, url: page.url, kind: 'web', visibility: 'public', sourceType: 'web' });
-      results.push({ input: new URL(url).hostname, kind: result.kind });
-    } catch { results.push({ input: 'link', kind: 'failed' }); }
+      return { ok: true, url, hostname: new URL(url).hostname, page };
+    } catch {
+      return { ok: false };
+    }
+  });
+}
+
+export function persistFetchedLinkUrls(store: KnowledgeStore, group: GroupScope, fetched: readonly FetchedLinkEntry[]) {
+  const results: { input: string; kind: 'imported' | 'updated' | 'unchanged' | 'failed' }[] = [];
+  for (const entry of fetched) {
+    if (!entry.ok) {
+      results.push({ input: 'link', kind: 'failed' });
+      continue;
+    }
+    try {
+      const result = store.importSource(group, {
+        key: `url:${entry.url}`,
+        title: entry.page.title.slice(0, 160),
+        text: entry.page.text,
+        url: entry.page.url,
+        kind: 'web',
+        visibility: 'public',
+        sourceType: 'web',
+      });
+      results.push({ input: entry.hostname, kind: result.kind });
+    } catch {
+      results.push({ input: 'link', kind: 'failed' });
+    }
   }
   return { results, failed: results.filter(item => item.kind === 'failed').length };
+}
+
+export async function importLinkUrls(store: KnowledgeStore, group: GroupScope, rawUrls: readonly string[], fetcher?: PublicHttpFetcher) {
+  const fetched = await fetchLinkUrls(rawUrls, fetcher);
+  return persistFetchedLinkUrls(store, group, fetched);
 }
 
 export async function importLinks(store: KnowledgeStore, group: GroupScope, filename: string, fetcher?: PublicHttpFetcher) {

@@ -1,15 +1,24 @@
 import { z } from 'zod';
+import { mapWithConcurrency } from '../knowledge/concurrency.ts';
 import { parseGroupFileBytes } from '../knowledge/file-parser.ts';
 import {
-  tagImportedSourceChunks, type ImportTagGenerator, type ImportTaggingOutcome,
+  createLimitedImportTagGenerator,
+  generateChunkTagsForSource,
+  type ImportTagGenerator,
+  type ImportTaggingOutcome,
 } from '../knowledge/import-tagging.ts';
-import { importLinkUrls, importMarkdownContent, importQaRecords } from '../knowledge/importer.ts';
+import {
+  fetchLinkUrls,
+  importMarkdownContent,
+  importQaRecords,
+  persistFetchedLinkUrls,
+} from '../knowledge/importer.ts';
 import { importNotionSnapshotObject } from '../knowledge/notion-snapshot.ts';
 import type { GroupScope } from '../agent/domain.ts';
 import type { SourceVisibility } from '../boundary/access.ts';
 import type { DreamModelConfig } from '../ops/dream-model.ts';
 import { resolveMcpGroup, type QqbotMcpConfig } from '../mcp/config.ts';
-import { type QqbotMcpDeps, withWritableKnowledgeStore } from '../mcp/shared.ts';
+import { type QqbotMcpDeps, withReadonlyKnowledgeStore, withWritableKnowledgeStore } from '../mcp/shared.ts';
 import type { QqbotAdminConfig } from './config.ts';
 import { resolveDreamModelSelection } from './dream-runtime.ts';
 import { HttpError } from './http-utils.ts';
@@ -74,8 +83,9 @@ export async function executeImport(
   const targetGroup = resolveGroup(config, input.group);
   if (input.format === 'urls') {
     if (!input.urls?.length) throw new HttpError(400, 'VALIDATION_ERROR', 'urls is required');
+    const fetched = await fetchLinkUrls(input.urls, deps.fetcher);
     const response = await withWritableKnowledgeStore(config.database, store =>
-      importLinkUrls(store, targetGroup, input.urls!, deps.fetcher));
+      persistFetchedLinkUrls(store, targetGroup, fetched), deps.readonlyPool);
     return { targetGroup, response, tagTargets: [] };
   }
   if (input.format === 'markdown') {
@@ -171,30 +181,56 @@ export async function maybeApplyImportTagging(params: {
     }
     modelConfig = selection.modelConfig;
   }
+  const TAG_TARGET_CONCURRENCY = 4;
   try {
-    return await withWritableKnowledgeStore(config.database, async store => {
-      let taggedChunks = 0;
-      let lastOutcome: ImportTaggingOutcome = { status: 'skipped', taggedChunks: 0, reason: 'no-updated-sources' };
-      for (const target of targets) {
-        const outcome = await tagImportedSourceChunks({
-          store,
-          group,
-          sourceId: target.sourceId,
-          title: target.title,
-          visibility,
-          modelConfig,
-          tagGenerator,
-        });
-        taggedChunks += outcome.taggedChunks;
-        lastOutcome = outcome;
-      }
-      if (targets.length === 1) return lastOutcome;
-      return {
-        status: taggedChunks > 0 ? 'ok' : lastOutcome.status,
-        taggedChunks,
-        ...(taggedChunks === 0 && lastOutcome.reason ? { reason: lastOutcome.reason } : {}),
-      };
-    });
+    const targetChunks = withReadonlyKnowledgeStore(config.database, store =>
+      targets.map(target => ({
+        target,
+        chunks: store.listSourceChunks(group, target.sourceId).map(chunk => ({
+          chunkId: chunk.chunkId,
+          heading: chunk.heading,
+          text: chunk.text,
+        })),
+      })), deps.readonlyPool);
+    const limitedGenerator = createLimitedImportTagGenerator({ modelConfig, tagGenerator });
+    const preparedList = await mapWithConcurrency(targetChunks, TAG_TARGET_CONCURRENCY, entry =>
+      generateChunkTagsForSource({
+        title: entry.target.title,
+        visibility,
+        chunks: entry.chunks,
+        generator: limitedGenerator,
+      }));
+    const hasUpdates = preparedList.some(item => item.status === 'ready' && item.tagsByChunkId.size > 0);
+    const outcomes: ImportTaggingOutcome[] = hasUpdates
+      ? await withWritableKnowledgeStore(config.database, store =>
+        preparedList.map((prepared, index): ImportTaggingOutcome => {
+          if (prepared.status !== 'ready') {
+            return { status: prepared.status, taggedChunks: 0, reason: prepared.reason };
+          }
+          if (prepared.tagsByChunkId.size === 0) {
+            return { status: 'applied', taggedChunks: 0 };
+          }
+          const applied = store.applyChunkTags(group, targets[index]!.sourceId, prepared.tagsByChunkId);
+          return { status: 'applied', taggedChunks: applied.updatedChunks };
+        }), deps.readonlyPool)
+      : preparedList.map((prepared): ImportTaggingOutcome => (
+        prepared.status === 'ready'
+          ? { status: 'applied', taggedChunks: 0 }
+          : { status: prepared.status, taggedChunks: 0, reason: prepared.reason }
+      ));
+
+    let taggedChunks = 0;
+    let lastOutcome: ImportTaggingOutcome = { status: 'skipped', taggedChunks: 0, reason: 'no-updated-sources' };
+    for (const outcome of outcomes) {
+      taggedChunks += outcome.taggedChunks;
+      lastOutcome = outcome;
+    }
+    if (targets.length === 1) return lastOutcome;
+    return {
+      status: taggedChunks > 0 ? 'ok' : lastOutcome.status,
+      taggedChunks,
+      ...(taggedChunks === 0 && lastOutcome.reason ? { reason: lastOutcome.reason } : {}),
+    };
   } catch (error) {
     return {
       status: 'failed',

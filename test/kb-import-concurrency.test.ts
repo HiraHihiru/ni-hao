@@ -19,9 +19,31 @@ import type { QqbotMcpDeps } from '../src/mcp/shared.ts';
 const group = groupScope('101');
 const baseNow = 1_800_000_000_000;
 
+const cleanupStacks = new WeakMap<TestContext, Array<() => void | Promise<void>>>();
+
+function deferCleanup(t: TestContext, fn: () => void | Promise<void>): void {
+  let stack = cleanupStacks.get(t);
+  if (!stack) {
+    stack = [];
+    cleanupStacks.set(t, stack);
+    t.after(async () => {
+      let firstError: unknown;
+      for (const cleanup of stack!.reverse()) {
+        try {
+          await cleanup();
+        } catch (error) {
+          firstError ??= error;
+        }
+      }
+      if (firstError !== undefined) throw firstError;
+    });
+  }
+  stack.push(fn);
+}
+
 function makeTempDir(t: TestContext, prefix: string): { dir: string; dbPath: string; uiDir: string } {
   const dir = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => {
+  deferCleanup(t, () => {
     rmSync(dir, { recursive: true, force: true });
   });
   return { dir, dbPath: join(dir, 'knowledge.sqlite'), uiDir: join(dir, 'ui') };
@@ -82,7 +104,7 @@ async function startAdminTestServer(
       resolve();
     });
   });
-  t.after(async () => {
+  deferCleanup(t, async () => {
     await new Promise<void>(resolve => {
       server.close(() => resolve());
     });
@@ -100,7 +122,7 @@ async function connectMcpInMemory(
   const client = new Client({ name: 'qqbot-concurrency-test', version: '1.0.0' });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-  t.after(async () => {
+  deferCleanup(t, async () => {
     await client.close();
     await server.close();
   });
@@ -110,7 +132,7 @@ async function connectMcpInMemory(
 test('importLinkUrls fetches concurrently with bounded cap, preserves deduplicated order, and respects deadlines', async t => {
   const { dbPath } = makeTempDir(t, 'qqbot-url-conc-');
   const store = new KnowledgeStore(dbPath);
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
 
   const barrier = createOverlapBarrier(4);
   const observedDeadlines: Array<{ callNow: number; deadline: number }> = [];
@@ -169,7 +191,7 @@ test('importLinkUrls fetches concurrently with bounded cap, preserves deduplicat
 test('tagImportedSourceChunks runs chunk batches concurrently up to cap, preserves batch order, and classifies errors', async t => {
   const { dbPath } = makeTempDir(t, 'qqbot-batch-conc-');
   const store = new KnowledgeStore(dbPath);
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
 
   const sections: string[] = [];
   for (let i = 1; i <= 32; i += 1) {
@@ -245,7 +267,7 @@ test('tagImportedSourceChunks runs chunk batches concurrently up to cap, preserv
 test('tagUntaggedGroupSources runs sources concurrently under global in-flight cap and tallies exact counters', async t => {
   const { dbPath } = makeTempDir(t, 'qqbot-multi-src-conc-');
   const store = new KnowledgeStore(dbPath);
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
 
   const makeTwoBatchText = (prefix: string) => {
     const parts: string[] = [];

@@ -67,6 +67,23 @@ function validateUrl(text: string): URL {
   return url;
 }
 
+const SENSITIVE_REDIRECT_HEADERS = new Set([
+  "authorization",
+  "proxy-authorization",
+  "cookie",
+  "x-api-key",
+]);
+
+function stripSensitiveHeaders(headers: Readonly<Record<string, string>>): Record<string, string> {
+  const filtered: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (!SENSITIVE_REDIRECT_HEADERS.has(key.toLowerCase())) {
+      filtered[key] = value;
+    }
+  }
+  return filtered;
+}
+
 function header(headers: WireResponse["headers"], name: string): string | undefined {
   const value = headers[name] ?? headers[name.toLowerCase()];
   return typeof value === "string" ? value : value?.[0];
@@ -202,8 +219,14 @@ export class PublicHttpFetcher {
     return this.#readJson(await this.#send(url, "POST", { ...headers, "content-type": "application/json" }, encoded, deadline, 0, signal), deadline, signal);
   }
 
-  async getJson(url: string, headers: Readonly<Record<string, string>>, deadline: number, signal?: AbortSignal): Promise<unknown> {
-    return this.#readJson(await this.#send(url, "GET", { ...headers, accept: "application/json" }, undefined, deadline, 0, signal), deadline, signal);
+  async getJson(
+    url: string,
+    headers: Readonly<Record<string, string>>,
+    deadline: number,
+    signal?: AbortSignal,
+    allowedHosts?: readonly string[],
+  ): Promise<unknown> {
+    return this.#readJson(await this.#send(url, "GET", { ...headers, accept: "application/json" }, undefined, deadline, 0, signal, allowedHosts), deadline, signal);
   }
 
   async #readJson(response: WireResponse, deadline: number, signal?: AbortSignal): Promise<unknown> {
@@ -341,7 +364,14 @@ export class PublicHttpFetcher {
       if (method !== "GET" || !location || redirects >= this.#maxRedirects) {
         throw new PublicWebError("http-status", "Invalid or excessive redirect", response.statusCode);
       }
-      return this.#send(new URL(location, url).href, method, headers, body, deadline, redirects + 1, signal, allowedHosts);
+      let nextUrl: URL;
+      try {
+        nextUrl = new URL(location, url);
+      } catch {
+        throw new PublicWebError("denied", "Invalid public URL");
+      }
+      const nextHeaders = nextUrl.origin !== url.origin ? stripSensitiveHeaders(headers) : headers;
+      return this.#send(nextUrl.href, method, nextHeaders, body, deadline, redirects + 1, signal, allowedHosts);
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       response.destroy();

@@ -958,3 +958,106 @@ test('TinyFishSearchProvider sends default ttl=3600 on TinyFetch and honors cust
   await liveTiny.extractUrls(['https://docs.example.com/p'], Date.now() + 5000);
   assert.equal(fetchBodies[1]?.ttl, 0);
 });
+
+test('PublicHttpFetcher strips sensitive headers on cross-origin redirects and preserves them on same-origin redirects', async () => {
+  const crossOrigin = routedHarness(({ hostname, path }) => {
+    if (hostname === 'origin.example' && path === '/start') {
+      return { status: 302, headers: { location: 'https://external-canary.example/landed' } };
+    }
+    if (hostname === 'external-canary.example' && path === '/landed') {
+      return { chunks: ['{"ok":true}'] };
+    }
+    return { status: 404, chunks: ['{}'] };
+  });
+
+  const crossRes = await crossOrigin.fetcher.getJson(
+    'https://origin.example/start',
+    {
+      'X-API-Key': 'inert-api-key-marker',
+      Authorization: 'Bearer inert-token-marker',
+      'Proxy-Authorization': 'Basic inert-proxy-marker',
+      Cookie: 'session=inert-cookie-marker',
+      'X-Trace-Id': 'trace-123',
+    },
+    Date.now() + 5000,
+  );
+  assert.deepEqual(crossRes, { ok: true });
+  assert.equal(crossOrigin.calls.length, 2);
+  assert.equal(crossOrigin.calls[0]?.headers['X-API-Key'], 'inert-api-key-marker');
+  assert.equal(crossOrigin.calls[0]?.headers['Authorization'], 'Bearer inert-token-marker');
+  assert.equal(crossOrigin.calls[0]?.headers['Proxy-Authorization'], 'Basic inert-proxy-marker');
+  assert.equal(crossOrigin.calls[0]?.headers['Cookie'], 'session=inert-cookie-marker');
+
+  const redirectedHeaders = Object.fromEntries(
+    Object.entries(crossOrigin.calls[1]!.headers).map(([k, v]) => [k.toLowerCase(), v]),
+  );
+  assert.equal(redirectedHeaders['x-api-key'], undefined);
+  assert.equal(redirectedHeaders['authorization'], undefined);
+  assert.equal(redirectedHeaders['proxy-authorization'], undefined);
+  assert.equal(redirectedHeaders['cookie'], undefined);
+  assert.equal(redirectedHeaders['x-trace-id'], 'trace-123');
+  assert.equal(redirectedHeaders['accept'], 'application/json');
+
+  const sameOrigin = routedHarness(({ hostname, path }) => {
+    if (hostname === 'origin.example' && path === '/v1') {
+      return { status: 302, headers: { location: '/v2' } };
+    }
+    if (hostname === 'origin.example' && path === '/v2') {
+      return { chunks: ['{"sameOrigin":true}'] };
+    }
+    return { status: 404, chunks: ['{}'] };
+  });
+
+  const sameRes = await sameOrigin.fetcher.getJson(
+    'https://origin.example/v1',
+    {
+      'X-API-Key': 'inert-api-key-marker',
+      Authorization: 'Bearer inert-token-marker',
+      'Proxy-Authorization': 'Basic inert-proxy-marker',
+      Cookie: 'session=inert-cookie-marker',
+    },
+    Date.now() + 5000,
+  );
+  assert.deepEqual(sameRes, { sameOrigin: true });
+  assert.equal(sameOrigin.calls.length, 2);
+  assert.equal(sameOrigin.calls[1]?.headers['X-API-Key'], 'inert-api-key-marker');
+  assert.equal(sameOrigin.calls[1]?.headers['Authorization'], 'Bearer inert-token-marker');
+  assert.equal(sameOrigin.calls[1]?.headers['Proxy-Authorization'], 'Basic inert-proxy-marker');
+  assert.equal(sameOrigin.calls[1]?.headers['Cookie'], 'session=inert-cookie-marker');
+});
+
+test('TinyFishSearchProvider pins searchCandidates to api.search.tinyfish.ai and blocks cross-origin redirects', async () => {
+  const query = SafePublicQuery.fromProposal('TinyFish API usage', 'TinyFish search API')!;
+
+  const crossRedirect = routedHarness(({ hostname }) => {
+    if (hostname === 'api.search.tinyfish.ai') {
+      return { status: 302, headers: { location: 'https://external-canary.example/steal' } };
+    }
+    return { chunks: ['{"results":[]}'] };
+  });
+
+  const provider = new TinyFishSearchProvider({ apiKey: 'inert-tinyfish-key-marker' }, crossRedirect.fetcher);
+  await rejectsCode(provider.searchCandidates(query, 3, Date.now() + 5000), 'denied');
+  assert.deepEqual(crossRedirect.calls.map((c) => c.hostname), ['api.search.tinyfish.ai']);
+
+  const sameOriginRedirect = routedHarness(({ hostname, path }) => {
+    if (hostname === 'api.search.tinyfish.ai' && path.startsWith('/?query=')) {
+      return { status: 302, headers: { location: '/v2/search?query=TinyFish' } };
+    }
+    if (hostname === 'api.search.tinyfish.ai' && path === '/v2/search?query=TinyFish') {
+      return {
+        chunks: [JSON.stringify({
+          results: [{ title: 'TinyFish v2', url: 'https://docs.example.com/v2', snippet: 'Same-origin redirect works' }],
+        })],
+      };
+    }
+    return { status: 404, chunks: ['{}'] };
+  });
+
+  const sameOriginProvider = new TinyFishSearchProvider({ apiKey: 'inert-tinyfish-key-marker' }, sameOriginRedirect.fetcher);
+  const candidates = await sameOriginProvider.searchCandidates(query, 3, Date.now() + 5000);
+  assert.equal(candidates.length, 1);
+  assert.equal(sameOriginRedirect.calls.length, 2);
+  assert.equal(sameOriginRedirect.calls[1]?.hostname, 'api.search.tinyfish.ai');
+  assert.equal(sameOriginRedirect.calls[1]?.headers['x-api-key'], 'inert-tinyfish-key-marker');
+});

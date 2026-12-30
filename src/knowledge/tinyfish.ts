@@ -67,6 +67,7 @@ export class TinyFishSearchProvider implements PublicSearchProvider {
       { "x-api-key": apiKey },
       deadline,
       signal,
+      ["api.search.tinyfish.ai"],
     );
     if (!raw || typeof raw !== "object" || !Array.isArray(Reflect.get(raw, "results"))) {
       throw new PublicWebError("invalid-response", "TinyFish response has an invalid shape");

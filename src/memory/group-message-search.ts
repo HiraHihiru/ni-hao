@@ -231,7 +231,7 @@ function queryAnchors(
 
   if (hasFtsTable(db)) {
     const runFts = (expr: string): RawMsgRow[] => db.prepare(
-      `SELECT ${colsSql} FROM group_messages_fts fts JOIN group_messages g ON g.rowid=fts.rowid LEFT JOIN group_messages p ON p.scope=g.scope AND p.message_id=g.reply_to_id WHERE group_messages_fts MATCH ? AND ${clauses.join(' AND ')} ORDER BY bm25(group_messages_fts), g.received_at DESC LIMIT 60`,
+      `SELECT ${colsSql} FROM group_messages_fts CROSS JOIN group_messages g ON g.rowid=group_messages_fts.rowid LEFT JOIN group_messages p ON p.scope=g.scope AND p.message_id=g.reply_to_id WHERE group_messages_fts MATCH ? AND ${clauses.join(' AND ')} ORDER BY bm25(group_messages_fts), g.received_at DESC LIMIT 60`,
     ).all(expr, ...params).map(mapRawRow);
 
     const andExpr = ftsExpr(terms.slice(0, 8), 'AND');
@@ -264,7 +264,7 @@ function queryAnchors(
   return { anchors: chosen, totalMatched: scored.length, fallbackUsed: usedSeen ? 'seen-anchors' : 'scan' };
 }
 
-function formatMsgTime(ms: number, timeZone?: string): string {
+function createMsgTimeFormatter(timeZone?: string): (ms: number) => string {
   const opts: Intl.DateTimeFormatOptions = { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
   let formatter: Intl.DateTimeFormat;
   try {
@@ -272,15 +272,17 @@ function formatMsgTime(ms: number, timeZone?: string): string {
   } catch {
     formatter = new Intl.DateTimeFormat('en-CA', opts);
   }
-  const parts = new Map(formatter.formatToParts(ms).map(p => [p.type, p.value]));
-  return `${parts.get('year')}-${parts.get('month')}-${parts.get('day')} ${parts.get('hour')}:${parts.get('minute')}`;
+  return (ms: number): string => {
+    const parts = new Map(formatter.formatToParts(ms).map(p => [p.type, p.value]));
+    return `${parts.get('year')}-${parts.get('month')}-${parts.get('day')} ${parts.get('hour')}:${parts.get('minute')}`;
+  };
 }
 
 function prepareAnchorWindowStatements(db: DatabaseSync, columns: ReadonlySet<string>) {
   const fromJoin = `SELECT ${selectColsSql(columns)} FROM group_messages g LEFT JOIN group_messages p ON p.scope=g.scope AND p.message_id=g.reply_to_id`;
   return {
-    beforeStmt: db.prepare(`${fromJoin} WHERE g.scope=? AND g.message_id<>? AND g.received_at>=? AND (g.received_at<? OR (g.received_at=? AND g.rowid<?)) ORDER BY g.received_at DESC, g.rowid DESC LIMIT ?`),
-    afterStmt: db.prepare(`${fromJoin} WHERE g.scope=? AND g.message_id<>? AND g.received_at<=? AND (g.received_at>? OR (g.received_at=? AND g.rowid>?)) ORDER BY g.received_at ASC, g.rowid ASC LIMIT ?`),
+    beforeStmt: db.prepare(`${fromJoin} WHERE g.scope=? AND g.message_id<>? AND g.received_at<=? AND g.received_at>=? AND (g.received_at<? OR (g.received_at=? AND g.rowid<?)) ORDER BY g.received_at DESC, g.rowid DESC LIMIT ?`),
+    afterStmt: db.prepare(`${fromJoin} WHERE g.scope=? AND g.message_id<>? AND g.received_at>=? AND g.received_at<=? AND (g.received_at>? OR (g.received_at=? AND g.rowid>?)) ORDER BY g.received_at ASC, g.rowid ASC LIMIT ?`),
     parentStmt: db.prepare(`${fromJoin} WHERE g.scope=? AND g.message_id=? LIMIT 1`),
     parentCache: new Map<string, RawMsgRow | null>(),
   };
@@ -292,8 +294,8 @@ function expandAnchorWindow(
   currentMessageId: string,
   anchor: RawMsgRow,
 ): RawMsgRow[] {
-  const before = stmts.beforeStmt.all(group, currentMessageId, Math.max(0, anchor.receivedAt - WINDOW_GAP_MS), anchor.receivedAt, anchor.receivedAt, anchor.rowId, WINDOW_NEIGHBORS).map(mapRawRow).reverse();
-  const after = stmts.afterStmt.all(group, currentMessageId, anchor.receivedAt + WINDOW_GAP_MS, anchor.receivedAt, anchor.receivedAt, anchor.rowId, WINDOW_NEIGHBORS).map(mapRawRow);
+  const before = stmts.beforeStmt.all(group, currentMessageId, anchor.receivedAt, Math.max(0, anchor.receivedAt - WINDOW_GAP_MS), anchor.receivedAt, anchor.receivedAt, anchor.rowId, WINDOW_NEIGHBORS).map(mapRawRow).reverse();
+  const after = stmts.afterStmt.all(group, currentMessageId, anchor.receivedAt, anchor.receivedAt + WINDOW_GAP_MS, anchor.receivedAt, anchor.receivedAt, anchor.rowId, WINDOW_NEIGHBORS).map(mapRawRow);
   const byRowId = new Map<number, RawMsgRow>();
   for (const r of [...before, anchor, ...after]) byRowId.set(r.rowId, r);
   if (anchor.replyToId) {
@@ -347,6 +349,7 @@ export function searchGroupMessages(
   );
   const lookupName = createBatchedSenderNameLookup(db, group, columns.has('sender_name'), clusterRows);
 
+  const formatMsgTime = createMsgTimeFormatter(options.timeZone);
   const segments: GroupChatSearchSegment[] = [];
   const returnedRowIds: number[] = [];
   let usedChars = 0;
@@ -361,7 +364,7 @@ export function searchGroupMessages(
       return {
         ref: `g${row.rowId}`,
         rowId: row.rowId,
-        time: formatMsgTime(row.receivedAt, options.timeZone),
+        time: formatMsgTime(row.receivedAt),
         speaker,
         text,
         ...(hitSet.has(row.rowId) ? { isHit: true } : {}),

@@ -55,6 +55,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { SegmentedControl } from "@/components/ui/toggle-button";
 import { useToast } from "@/components/ui/toast";
 
 interface SetupWizardViewProps {
@@ -332,34 +333,25 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
         </div>
 
         {/* Mode Toggle: New Wizard vs Import deployment.json */}
-        <div className="inline-grid w-full grid-cols-2 gap-1.5 rounded-xl border border-default bg-surface p-1.5 shadow-[var(--shadow-card)] sm:w-auto">
-          <button
-            type="button"
-            onClick={() => setMode("wizard")}
-            className={cn(
-              "flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-medium transition-colors cursor-pointer",
-              mode === "wizard"
-                ? "bg-accent-soft text-accent-fg border border-accent-border"
-                : "text-secondary hover:bg-hover hover:text-primary border border-transparent"
-            )}
-          >
-            <Rocket className="h-3.5 w-3.5" />
-            <span>全新引导配置</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode("import")}
-            className={cn(
-              "flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-medium transition-colors cursor-pointer",
-              mode === "import"
-                ? "bg-accent-soft text-accent-fg border border-accent-border"
-                : "text-secondary hover:bg-hover hover:text-primary border border-transparent"
-            )}
-          >
-            <FileJson className="h-3.5 w-3.5" />
-            <span>导入已有 deployment.json</span>
-          </button>
-        </div>
+        <SegmentedControl
+          aria-label="初始化方式"
+          surface="card"
+          className="w-full grid-cols-2 sm:w-auto"
+          value={mode}
+          onValueChange={setMode}
+          options={[
+            {
+              value: "wizard",
+              label: "全新引导配置",
+              icon: <Rocket aria-hidden="true" className="h-3.5 w-3.5" />,
+            },
+            {
+              value: "import",
+              label: "导入已有 deployment.json",
+              icon: <FileJson aria-hidden="true" className="h-3.5 w-3.5" />,
+            },
+          ]}
+        />
 
         {mode === "import" ? (
           <HudFrame
@@ -405,52 +397,58 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                 {STEP_LABELS.map((item, idx) => {
                   const active = step === item.step;
                   const done = step > item.step;
+                  const isLast = idx === STEP_LABELS.length - 1;
                   return (
-                    <React.Fragment key={item.step}>
-                      <li className="min-w-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (item.step < step) setStep(item.step);
-                          }}
-                          disabled={item.step > step}
+                    <li
+                      key={item.step}
+                      className={cn("flex min-w-0 items-center gap-2", !isLast && "flex-1")}
+                    >
+                      <button
+                        type="button"
+                        aria-current={active ? "step" : undefined}
+                        onClick={() => {
+                          if (item.step < step) setStep(item.step);
+                        }}
+                        disabled={item.step > step}
+                        className={cn(
+                          "flex min-w-0 items-center gap-2.5 rounded-lg border px-2 py-1 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+                          active
+                            ? "border-accent-border bg-accent-soft/60 forced-colors:border-[Highlight]"
+                            : "border-transparent",
+                          done && "cursor-pointer hover:bg-hover",
+                          item.step > step && "cursor-not-allowed opacity-60"
+                        )}
+                      >
+                        <span
                           className={cn(
-                            "flex items-center gap-2.5 rounded-lg px-2 py-1 text-left transition-colors",
-                            done && "cursor-pointer hover:bg-hover",
-                            item.step > step && "cursor-not-allowed opacity-60"
+                            "flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold transition-colors",
+                            active
+                              ? "bg-accent text-white"
+                              : done
+                                ? "bg-success-bg text-success-text border border-success-border"
+                                : "bg-subtle text-muted border border-default"
                           )}
                         >
-                          <span
-                            className={cn(
-                              "flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold transition-colors",
-                              active
-                                ? "bg-accent text-white"
-                                : done
-                                  ? "bg-success-bg text-success-text border border-success-border"
-                                  : "bg-subtle text-muted border border-default"
-                            )}
-                          >
-                            {done ? <Check className="h-3.5 w-3.5" /> : item.step}
-                          </span>
-                          <span
-                            className={cn(
-                              "truncate text-xs font-medium sm:hidden",
-                              active ? "text-primary" : done ? "text-success-text" : "text-muted"
-                            )}
-                          >
-                            {item.short}
-                          </span>
-                          <span
-                            className={cn(
-                              "hidden truncate text-xs font-medium sm:inline",
-                              active ? "text-primary font-semibold" : done ? "text-success-text" : "text-muted"
-                            )}
-                          >
-                            {item.step}. {item.title}
-                          </span>
-                        </button>
-                      </li>
-                      {idx < STEP_LABELS.length - 1 ? (
+                          {done ? <Check aria-hidden="true" className="h-3.5 w-3.5" /> : item.step}
+                        </span>
+                        <span
+                          className={cn(
+                            "truncate text-xs font-medium sm:hidden",
+                            active ? "text-primary font-semibold" : done ? "text-success-text" : "text-muted"
+                          )}
+                        >
+                          {item.short}
+                        </span>
+                        <span
+                          className={cn(
+                            "hidden truncate text-xs font-medium sm:inline",
+                            active ? "text-primary font-semibold" : done ? "text-success-text" : "text-muted"
+                          )}
+                        >
+                          {item.step}. {item.title}
+                        </span>
+                      </button>
+                      {!isLast ? (
                         <div
                           aria-hidden="true"
                           className={cn(
@@ -459,7 +457,7 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                           )}
                         />
                       ) : null}
-                    </React.Fragment>
+                    </li>
                   );
                 })}
               </ol>
@@ -525,18 +523,19 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                 rightSlot={<Cpu className="h-4 w-4 text-accent-fg" />}
               >
                 <div className="space-y-4">
-                  <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="grid gap-3 sm:grid-cols-3" role="group" aria-label="模型厂商预设">
                     {VENDOR_PRESETS.map((preset) => {
                       const selected = vendor === preset.id;
                       return (
                         <button
                           key={preset.id}
                           type="button"
+                          aria-pressed={selected}
                           onClick={() => selectVendor(preset.id)}
                           className={cn(
-                            "rounded-xl border p-3.5 text-left transition-colors cursor-pointer",
+                            "rounded-xl border p-3.5 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
                             selected
-                              ? "border-accent-border bg-accent-soft"
+                              ? "border-accent border-l-[3px] border-l-accent bg-accent-soft forced-colors:border-[Highlight]"
                               : "border-default bg-subtle hover:border-strong hover:bg-hover"
                           )}
                         >
@@ -544,7 +543,12 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                             <span className="text-xs font-semibold text-primary">
                               {preset.label}
                             </span>
-                            {selected ? <Badge variant="cyan">已选</Badge> : null}
+                            {selected ? (
+                              <Badge variant="cyan" className="gap-1">
+                                <Check aria-hidden="true" className="h-3 w-3" />
+                                已选
+                              </Badge>
+                            ) : null}
                           </div>
                           <p className="mt-1 text-[11px] text-muted">{preset.subtitle}</p>
                         </button>
@@ -618,18 +622,23 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                   <div className="rounded-lg border border-default bg-subtle">
                     <button
                       type="button"
+                      aria-expanded={showAdvancedModel}
+                      aria-controls="wizard-advanced-model-panel"
                       onClick={() => setShowAdvancedModel((v) => !v)}
-                      className="flex w-full items-center justify-between px-3.5 py-2.5 text-xs font-medium text-secondary hover:text-primary cursor-pointer"
+                      className="flex w-full items-center justify-between px-3.5 py-2.5 text-xs font-medium text-secondary hover:text-primary cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
                     >
                       <span>进阶模型参数（工具模式、推理强度、输出上限、视觉支持）</span>
                       {showAdvancedModel ? (
-                        <ChevronUp className="h-4 w-4 text-muted" />
+                        <ChevronUp aria-hidden="true" className="h-4 w-4 text-muted" />
                       ) : (
-                        <ChevronDown className="h-4 w-4 text-muted" />
+                        <ChevronDown aria-hidden="true" className="h-4 w-4 text-muted" />
                       )}
                     </button>
                     {showAdvancedModel ? (
-                      <div className="grid gap-3.5 border-t border-default bg-surface p-3.5 rounded-b-lg sm:grid-cols-2">
+                      <div
+                        id="wizard-advanced-model-panel"
+                        className="grid gap-3.5 border-t border-default bg-surface p-3.5 rounded-b-lg sm:grid-cols-2"
+                      >
                         <div className="space-y-1.5">
                           <label className="block text-xs text-muted">
                             工具调用模式 (toolMode)
@@ -763,14 +772,15 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                 rightSlot={<Radio className="h-4 w-4 text-accent-fg" />}
               >
                 <div className="space-y-4">
-                  <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="grid gap-3 sm:grid-cols-2" role="group" aria-label="OneBot 接入方式">
                     <button
                       type="button"
+                      aria-pressed={!onebotEnabled}
                       onClick={() => setOnebotEnabled(false)}
                       className={cn(
-                        "rounded-xl border p-4 text-left transition-colors cursor-pointer",
+                        "rounded-xl border p-4 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
                         !onebotEnabled
-                          ? "border-accent-border bg-accent-soft"
+                          ? "border-accent border-l-[3px] border-l-accent bg-accent-soft forced-colors:border-[Highlight]"
                           : "border-default bg-subtle hover:border-strong hover:bg-hover"
                       )}
                     >
@@ -779,7 +789,12 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                           <Database className="h-4 w-4 text-accent-fg" />
                           暂不接入 QQ，先用本地知识库
                         </span>
-                        {!onebotEnabled ? <Badge variant="cyan">已选</Badge> : null}
+                        {!onebotEnabled ? (
+                          <Badge variant="cyan" className="gap-1">
+                            <Check aria-hidden="true" className="h-3 w-3" />
+                            已选
+                          </Badge>
+                        ) : null}
                       </div>
                       <p className="mt-1.5 text-[11px] text-muted">
                         零额外配置，立即进入控制台使用知识库检索、导入文档与 Dream 审核。
@@ -788,11 +803,12 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
 
                     <button
                       type="button"
+                      aria-pressed={onebotEnabled}
                       onClick={() => setOnebotEnabled(true)}
                       className={cn(
-                        "rounded-xl border p-4 text-left transition-colors cursor-pointer",
+                        "rounded-xl border p-4 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
                         onebotEnabled
-                          ? "border-accent-border bg-accent-soft"
+                          ? "border-accent border-l-[3px] border-l-accent bg-accent-soft forced-colors:border-[Highlight]"
                           : "border-default bg-subtle hover:border-strong hover:bg-hover"
                       )}
                     >
@@ -801,7 +817,12 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                           <Bot className="h-4 w-4 text-success-text" />
                           连接标准 OneBot v11 协议端
                         </span>
-                        {onebotEnabled ? <Badge variant="emerald">已选</Badge> : null}
+                        {onebotEnabled ? (
+                          <Badge variant="emerald" className="gap-1">
+                            <Check aria-hidden="true" className="h-3 w-3" />
+                            已选
+                          </Badge>
+                        ) : null}
                       </div>
                       <p className="mt-1.5 text-[11px] text-muted">
                         填写 OneBot v11 WebSocket 地址、Token 与监听群号，支持在线测试连通性。

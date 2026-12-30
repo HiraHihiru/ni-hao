@@ -1,6 +1,7 @@
 import * as React from "react";
 import {
   Activity,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -33,8 +34,15 @@ import {
 import { TactileButton } from "@/components/sasuga/tactile-button";
 import { Badge, type BadgeProps } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { SegmentedControl, ToggleButton } from "@/components/ui/toggle-button";
 import { useToast } from "@/components/ui/toast";
 
 interface DiagnosticsViewProps {
@@ -358,19 +366,15 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
                 {STATE_FILTERS.map((f) => {
                   const active = stateFilter === f.value;
                   return (
-                    <button
+                    <ToggleButton
                       key={f.value}
-                      type="button"
+                      pressed={active}
+                      variant="pill"
+                      size="sm"
                       onClick={() => setStateFilter(f.value)}
-                      className={cn(
-                        "cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition-colors",
-                        active
-                          ? "border-accent-border bg-accent-soft text-accent-fg"
-                          : "border-default bg-subtle text-secondary hover:bg-hover hover:text-primary"
-                      )}
                     >
                       {f.label}
-                    </button>
+                    </ToggleButton>
                   );
                 })}
               </div>
@@ -436,16 +440,23 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
                         <button
                           key={item.messageId}
                           type="button"
+                          aria-current={selected ? "true" : undefined}
                           onClick={() => handleSelectRecentMessage(item)}
                           className={cn(
-                            "w-full cursor-pointer rounded-lg border p-3 text-left transition-colors",
+                            "w-full cursor-pointer rounded-lg border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
                             selected
-                              ? "border-accent-border bg-accent-soft"
+                              ? "border-accent-border border-l-[3px] border-l-accent bg-accent-soft forced-colors:border-[Highlight]"
                               : "border-default bg-subtle/50 hover:border-strong hover:bg-hover"
                           )}
                         >
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex min-w-0 items-center gap-2">
+                              {selected ? (
+                                <Check
+                                  aria-hidden="true"
+                                  className="h-3.5 w-3.5 shrink-0 text-accent-fg"
+                                />
+                              ) : null}
                               <Badge variant={stateBadgeVariant(item.state)}>{item.state}</Badge>
                               <span className="truncate font-mono text-xs font-medium tabular-nums text-primary">
                                 #{item.messageId}
@@ -614,36 +625,15 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
                 <p className="text-xs text-muted">点击任意文件在右侧抽屉查看脱敏后的链路 JSON</p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <div
-                  className="inline-flex rounded-lg border border-default bg-subtle p-0.5 text-xs"
-                  role="group"
+                <SegmentedControl
                   aria-label="Trace 范围筛选"
-                >
-                  <button
-                    type="button"
-                    onClick={() => setTraceScope("current")}
-                    className={cn(
-                      "cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors",
-                      traceScope === "current"
-                        ? "bg-surface text-primary shadow-xs"
-                        : "text-muted hover:text-primary"
-                    )}
-                  >
-                    仅当前群
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTraceScope("all")}
-                    className={cn(
-                      "cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors",
-                      traceScope === "all"
-                        ? "bg-surface text-primary shadow-xs"
-                        : "text-muted hover:text-primary"
-                    )}
-                  >
-                    全部群
-                  </button>
-                </div>
+                  value={traceScope}
+                  onValueChange={setTraceScope}
+                  options={[
+                    { value: "current", label: "仅当前群" },
+                    { value: "all", label: "全部群" },
+                  ]}
+                />
                 {totalTraces !== null ? <Badge variant="neutral">{totalTraces} 个文件</Badge> : null}
               </div>
             </div>
@@ -757,6 +747,9 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
         <SheetContent>
           <SheetHeader>
             <SheetTitle className="font-mono text-sm">{selectedTraceName}</SheetTitle>
+            <SheetDescription className="text-xs text-muted">
+              脱敏后的链路追踪 JSON 详情，用于排查各阶段耗时与模型调用。
+            </SheetDescription>
           </SheetHeader>
           <div className="min-h-0 flex-1 overflow-auto pr-1">
             {loadingTraceDetail ? (

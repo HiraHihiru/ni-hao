@@ -2,6 +2,7 @@ import * as React from "react";
 import {
   Activity,
   Bot,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -58,6 +59,7 @@ import {
 import { GroupPreferencesPanel } from "@/components/sasuga/group-preferences-panel";
 import { TactileButton } from "@/components/sasuga/tactile-button";
 import { Badge } from "@/components/ui/badge";
+import { ToggleButton } from "@/components/ui/toggle-button";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -1006,12 +1008,13 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                 <button
                   key={sec.id}
                   type="button"
+                  aria-current={active ? "page" : undefined}
                   onClick={() => setActiveTab(sec.id)}
                   className={cn(
-                    "flex cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left transition-colors",
+                    "flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
                     active
-                      ? "bg-accent-soft text-accent-fg"
-                      : "text-secondary hover:bg-hover hover:text-primary"
+                      ? "border-accent-border border-l-[3px] border-l-accent bg-accent-soft text-accent-fg forced-colors:border-[Highlight]"
+                      : "border-transparent text-secondary hover:bg-hover hover:text-primary"
                   )}
                 >
                   <Icon className="h-4 w-4 shrink-0" />
@@ -1154,20 +1157,27 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                                 className={cn(
                                   "flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 transition-colors",
                                   selected
-                                    ? "border-accent-border bg-accent-soft"
+                                    ? "border-accent-border border-l-[3px] border-l-accent bg-accent-soft forced-colors:border-[Highlight]"
                                     : "border-default bg-subtle/50 hover:border-strong hover:bg-hover"
                                 )}
                               >
                                 <button
                                   type="button"
+                                  aria-current={selected ? "true" : undefined}
                                   onClick={() => {
                                     setSelectedProfileId(p.id);
                                     setModelProbe(null);
                                   }}
-                                  className="min-w-0 flex-1 cursor-pointer text-left"
+                                  className="min-w-0 flex-1 cursor-pointer rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
                                 >
-                                  <div className="truncate text-xs font-semibold text-primary">
-                                    {p.name || p.id}
+                                  <div className="flex items-center gap-1.5 truncate text-xs font-semibold text-primary">
+                                    {selected ? (
+                                      <Check
+                                        aria-hidden="true"
+                                        className="h-3.5 w-3.5 shrink-0 text-accent-fg"
+                                      />
+                                    ) : null}
+                                    <span className="truncate">{p.name || p.id}</span>
                                   </div>
                                   <div className="truncate font-mono text-[11px] text-muted">
                                     {p.model || "—"}
@@ -1204,21 +1214,23 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                         <div className="space-y-4 rounded-xl border border-default bg-subtle/40 p-4 lg:col-span-8">
                           {/* 厂商预设按钮组 */}
                           <div className="space-y-1.5">
-                            <div className="flex flex-wrap items-center gap-1.5">
+                            <div
+                              className="flex flex-wrap items-center gap-1.5"
+                              role="group"
+                              aria-label="厂商预设填充"
+                            >
                               <span className="mr-1 text-xs text-muted">厂商预设填充：</span>
                               {VENDOR_PRESETS.map((preset) => (
-                                <TactileButton
+                                <ToggleButton
                                   key={preset.id}
-                                  type="button"
-                                  size="sm"
-                                  variant={
-                                    selectedProfile.vendor === preset.id ? "default" : "outline"
-                                  }
+                                  pressed={selectedProfile.vendor === preset.id}
+                                  variant="button"
+                                  size="default"
                                   disabled={readonly}
                                   onClick={() => applyVendorPreset(preset.id)}
                                 >
                                   {preset.label}
-                                </TactileButton>
+                                </ToggleButton>
                               ))}
                             </div>
                             <p className="text-[11px] text-muted">
@@ -1353,20 +1365,25 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                           <div className="rounded-lg border border-default bg-surface">
                             <button
                               type="button"
+                              aria-expanded={showAdvancedModel}
+                              aria-controls="settings-advanced-model-panel"
                               onClick={() => setShowAdvancedModel((v) => !v)}
-                              className="flex w-full cursor-pointer items-center justify-between px-3.5 py-2.5 text-xs font-medium text-secondary hover:text-primary"
+                              className="flex w-full cursor-pointer items-center justify-between px-3.5 py-2.5 text-xs font-medium text-secondary hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
                             >
                               <span>
                                 高级参数（工具模式、推理强度、最大输出、超时与视觉能力）
                               </span>
                               {showAdvancedModel ? (
-                                <ChevronUp className="h-4 w-4 text-muted" />
+                                <ChevronUp aria-hidden="true" className="h-4 w-4 text-muted" />
                               ) : (
-                                <ChevronDown className="h-4 w-4 text-muted" />
+                                <ChevronDown aria-hidden="true" className="h-4 w-4 text-muted" />
                               )}
                             </button>
                             {showAdvancedModel ? (
-                              <div className="grid gap-3 border-t border-default p-3.5 sm:grid-cols-2">
+                              <div
+                                id="settings-advanced-model-panel"
+                                className="grid gap-3 border-t border-default p-3.5 sm:grid-cols-2"
+                              >
                                 <div className="space-y-1">
                                   <label className="block text-xs text-muted">工具调用模式</label>
                                   <Select
@@ -2063,24 +2080,25 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                           placeholder="默认 30"
                           className="h-9 bg-surface font-mono text-xs tabular-nums"
                         />
-                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        <div
+                          className="flex flex-wrap items-center gap-1.5 pt-0.5"
+                          role="group"
+                          aria-label="群聊历史保留天数预设"
+                        >
                           {[7, 30, 90, 180, 365].map((days) => {
                             const active = groupMessageRetentionDays.trim() === String(days);
                             return (
-                              <button
+                              <ToggleButton
                                 key={days}
-                                type="button"
+                                pressed={active}
+                                variant="pill"
+                                size="xs"
                                 disabled={readonly}
                                 onClick={() => setGroupMessageRetentionDays(String(days))}
-                                className={cn(
-                                  "cursor-pointer rounded-full border px-2 py-0.5 text-[11px] font-medium tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-                                  active
-                                    ? "border-accent-border bg-accent-soft text-accent-fg"
-                                    : "border-default bg-surface text-secondary hover:bg-hover hover:text-primary"
-                                )}
+                                className="tabular-nums"
                               >
                                 {days}天
-                              </button>
+                              </ToggleButton>
                             );
                           })}
                         </div>
@@ -2271,24 +2289,25 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                     </div>
 
                     {overrideGroupIds.length > 0 ? (
-                      <div className="flex flex-wrap items-center gap-1.5 border-t border-default pt-3">
+                      <div
+                        className="flex flex-wrap items-center gap-1.5 border-t border-default pt-3"
+                        role="group"
+                        aria-label="已配置独立策略的群"
+                      >
                         <span className="text-[11px] text-muted">已配置独立策略的群：</span>
                         {overrideGroupIds.map((gid) => {
                           const isCurrent = gid === policyGroup;
                           return (
-                            <button
+                            <ToggleButton
                               key={gid}
-                              type="button"
+                              pressed={isCurrent}
+                              variant="pill"
+                              size="xs"
                               onClick={() => setPolicyGroup(gid)}
-                              className={cn(
-                                "cursor-pointer rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors",
-                                isCurrent
-                                  ? "border-accent-border bg-accent-soft text-accent-fg"
-                                  : "border-default bg-surface text-secondary hover:bg-hover hover:text-primary"
-                              )}
+                              className="px-2.5"
                             >
                               {formatGroupDisplayName(gid, meta?.groupAliases)}
-                            </button>
+                            </ToggleButton>
                           );
                         })}
                       </div>

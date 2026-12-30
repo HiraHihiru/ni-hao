@@ -24,7 +24,13 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import { useToast } from "@/components/ui/toast";
 
 interface KnowledgeBaseViewProps {
@@ -1141,7 +1147,7 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
             <>
               <SheetHeader>
                 <SheetTitle>{selectedSource.title || selectedSource.sourceId}</SheetTitle>
-                <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+                <SheetDescription className="flex flex-wrap items-center gap-2 text-xs text-muted">
                   <span className="font-mono">{selectedSource.sourceId}</span>
                   <span>·</span>
                   <span>
@@ -1151,7 +1157,7 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                   <span>
                     <span className="font-mono tabular-nums">{selectedSource.totalChars}</span> 字符
                   </span>
-                </div>
+                </SheetDescription>
               </SheetHeader>
 
               <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-default bg-subtle p-3">

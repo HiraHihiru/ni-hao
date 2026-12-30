@@ -2,6 +2,8 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createCaseRecord } from '../eval/casebank.ts';
@@ -1183,4 +1185,71 @@ test('runDream redacts and anonymizes mediaSummary while preserving normal file 
 
   assert.ok(ctrlOnlyMsg);
   assert.equal('mediaSummary' in ctrlOnlyMsg, false);
+});
+
+test('OpenAIDreamModel rejects non-HTTPS or credentialed base URLs and enforces redirect: error', async t => {
+  for (const invalidBaseUrl of [
+    'http://api.openai.com/v1',
+    'http://127.0.0.1:8080/v1',
+    'file:///tmp/dream',
+    'https://user:pass@api.openai.com/v1',
+    'https://user@api.openai.com/v1',
+  ]) {
+    assert.throws(
+      () => new OpenAIDreamModel({ apiKey: 'sk-test-dream', model: 'gpt-6.1-sol', baseUrl: invalidBaseUrl }),
+      Error,
+    );
+  }
+
+  let observedRedirect: RequestRedirect | undefined;
+  const stubModel = new OpenAIDreamModel(
+    { apiKey: 'sk-test-dream', model: 'gpt-6.1-sol', baseUrl: 'https://api.openai.com/v1' },
+    async (_url, init) => {
+      observedRedirect = init?.redirect;
+      return sseJsonResponse({
+        fillKb: [],
+        promoteEval: [],
+        ignoredGapIds: [],
+        hotGapTopics: [],
+      });
+    },
+  );
+  await stubModel.triageGaps({
+    group: '101',
+    gaps: [{ gapId: 1, speaker: 'User_A', signal: 'unknown', question: '测试重定向配置', localQueries: [], toolsUsed: [], evidenceCount: 0, recordedAt: baseNow }],
+  });
+  assert.equal(observedRedirect, 'error');
+
+  const canaryHits: string[] = [];
+  const canaryServer = createServer((req, res) => {
+    canaryHits.push(`${req.method ?? 'GET'} ${req.url ?? '/'}`);
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.end('canary');
+  });
+  await new Promise<void>(resolve => canaryServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => canaryServer.close(() => resolve())));
+  const canaryPort = (canaryServer.address() as AddressInfo).port;
+
+  let redirectResponses = 0;
+  const redirectServer = createServer((_req, res) => {
+    redirectResponses++;
+    res.writeHead(307, { location: `http://127.0.0.1:${canaryPort}/canary-redirect-target` });
+    res.end();
+  });
+  await new Promise<void>(resolve => redirectServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => redirectServer.close(() => resolve())));
+  const redirectPort = (redirectServer.address() as AddressInfo).port;
+
+  const liveRedirectModel = new OpenAIDreamModel(
+    { apiKey: 'sk-test-dream', model: 'gpt-6.1-sol', baseUrl: `https://127.0.0.1:${redirectPort}`, timeoutMs: 10_000 },
+    (input, init) => fetch(String(input).replace(/^https:/, 'http:'), init),
+  );
+  await assert.rejects(
+    liveRedirectModel.triageGaps({
+      group: '101',
+      gaps: [{ gapId: 1, speaker: 'User_A', signal: 'unknown', question: '测试 307 重定向拦截', localQueries: [], toolsUsed: [], evidenceCount: 0, recordedAt: baseNow }],
+    }),
+  );
+  assert.ok(redirectResponses >= 1);
+  assert.equal(canaryHits.length, 0);
 });

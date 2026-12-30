@@ -19,6 +19,7 @@ import {
 import { QuestCard } from "@/components/sasuga/quest-card";
 import { TactileButton } from "@/components/sasuga/tactile-button";
 import { Badge } from "@/components/ui/badge";
+import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -497,10 +498,7 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
             }
           >
             <div className="mb-4 grid gap-3 rounded-xl border border-default bg-subtle/50 p-3 sm:grid-cols-3">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-secondary">
-                  审核状态
-                </label>
+              <FormField label="审核状态" className="space-y-1">
                 <Select value={statusFilter} onValueChange={setStatusFilter}>
                   <SelectTrigger className="h-8 text-xs">
                     <SelectValue />
@@ -511,11 +509,8 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
                     <SelectItem value="rejected">已拒绝</SelectItem>
                   </SelectContent>
                 </Select>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-secondary">
-                  提案类型
-                </label>
+              </FormField>
+              <FormField label="提案类型" className="space-y-1">
                 <Select value={kindFilter} onValueChange={setKindFilter}>
                   <SelectTrigger className="h-8 text-xs">
                     <SelectValue />
@@ -528,11 +523,8 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
                     <SelectItem value="source-tag-enrich">标签增强</SelectItem>
                   </SelectContent>
                 </Select>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-secondary">
-                  盲区统计窗口 (小时)
-                </label>
+              </FormField>
+              <FormField label="盲区统计窗口 (小时)" className="space-y-1">
                 <Input
                   type="number"
                   min={1}
@@ -541,7 +533,7 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
                   onChange={(e) => setGapSinceHours(e.target.value)}
                   className="h-8 font-mono text-xs tabular-nums"
                 />
-              </div>
+              </FormField>
             </div>
 
             {loading && !items.length ? (
@@ -624,10 +616,7 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
               </div>
 
               <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-secondary">
-                    执行模式
-                  </label>
+                <FormField label="执行模式" className="space-y-1">
                   <Select value={runMode} onValueChange={setRunMode} disabled={readonly}>
                     <SelectTrigger className="text-xs">
                       <SelectValue />
@@ -638,11 +627,8 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
                       <SelectItem value="group">仅群聊 (group)</SelectItem>
                     </SelectContent>
                   </Select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-secondary">
-                    回溯小时数
-                  </label>
+                </FormField>
+                <FormField label="回溯小时数" className="space-y-1">
                   <Input
                     type="number"
                     min={1}
@@ -652,7 +638,7 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
                     disabled={readonly}
                     className="font-mono tabular-nums"
                   />
-                </div>
+                </FormField>
               </div>
 
               <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-secondary">
@@ -905,10 +891,7 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
               </div>
 
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-secondary">
-                    执行频率
-                  </label>
+                <FormField label="执行频率" className="space-y-1">
                   <Select
                     value={schedFrequency}
                     onValueChange={(v) => setSchedFrequency(v as DreamScheduleFrequency)}
@@ -922,13 +905,10 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
                       <SelectItem value="interval">每 N 小时</SelectItem>
                     </SelectContent>
                   </Select>
-                </div>
+                </FormField>
 
                 {schedFrequency === "daily" ? (
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-secondary">
-                      每日运行时间 (HH:MM)
-                    </label>
+                  <FormField label="每日运行时间 (HH:MM)" className="space-y-1">
                     <Input
                       type="time"
                       value={schedDailyTime}
@@ -936,12 +916,9 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
                       disabled={readonly}
                       className="h-9 font-mono text-xs tabular-nums"
                     />
-                  </div>
+                  </FormField>
                 ) : (
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-secondary">
-                      间隔小时数
-                    </label>
+                  <FormField label="间隔小时数" className="space-y-1">
                     <Input
                       type="number"
                       min={1}
@@ -951,13 +928,10 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
                       disabled={readonly}
                       className="h-9 font-mono text-xs tabular-nums"
                     />
-                  </div>
+                  </FormField>
                 )}
 
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-secondary">
-                    运行模式
-                  </label>
+                <FormField label="运行模式" className="space-y-1">
                   <Select
                     value={schedMode}
                     onValueChange={(v) => setSchedMode(v as "all" | "gaps" | "group")}
@@ -972,12 +946,9 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
                       <SelectItem value="group">仅群聊 (group)</SelectItem>
                     </SelectContent>
                   </Select>
-                </div>
+                </FormField>
 
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-secondary">
-                    回溯窗口 (小时)
-                  </label>
+                <FormField label="回溯窗口 (小时)" className="space-y-1">
                   <Input
                     type="number"
                     min={1}
@@ -987,12 +958,9 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
                     disabled={readonly}
                     className="h-9 font-mono text-xs tabular-nums"
                   />
-                </div>
+                </FormField>
 
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-secondary">
-                    单批最大消息数
-                  </label>
+                <FormField label="单批最大消息数" className="space-y-1">
                   <Input
                     type="number"
                     min={1}
@@ -1002,7 +970,7 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
                     disabled={readonly}
                     className="h-9 font-mono text-xs tabular-nums"
                   />
-                </div>
+                </FormField>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-default pt-3">

@@ -2,6 +2,7 @@ import * as React from "react";
 import { Check, Edit3, Eye, Sparkles, X } from "lucide-react";
 import type { DreamQueueItem } from "@/types/api";
 import { Badge } from "@/components/ui/badge";
+import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -164,23 +165,20 @@ export function QuestCard({ item, readonly, onReview }: QuestCardProps) {
         {editing ? (
           <div className="mt-3 space-y-2.5">
             {!isTagEnrich ? (
-              <div>
-                <label className="mb-1 block text-xs font-medium text-secondary">
-                  草稿标题
-                </label>
+              <FormField label="草稿标题" className="space-y-1">
                 <Input value={title} onChange={(e) => setTitle(e.target.value)} />
-              </div>
+              </FormField>
             ) : null}
-            <div>
-              <label className="mb-1 block text-xs font-medium text-secondary">
-                {isTagEnrich ? "标签行" : "草稿内容 (Markdown)"}
-              </label>
+            <FormField
+              label={isTagEnrich ? "标签行" : "草稿内容 (Markdown)"}
+              className="space-y-1"
+            >
               <Textarea
                 value={markdown}
                 onChange={(e) => setMarkdown(e.target.value)}
                 className="min-h-[140px] font-mono text-xs"
               />
-            </div>
+            </FormField>
           </div>
         ) : (
           <div className="mt-3 space-y-2">
@@ -201,7 +199,7 @@ export function QuestCard({ item, readonly, onReview }: QuestCardProps) {
           {!isTagEnrich ? (
             <div className="w-32">
               <Select value={visibility} onValueChange={setVisibility} disabled={readonly || !isPending}>
-                <SelectTrigger className="h-8 text-xs">
+                <SelectTrigger className="h-8 text-xs" aria-label="提案可见性">
                   <SelectValue placeholder="可见性" />
                 </SelectTrigger>
                 <SelectContent>

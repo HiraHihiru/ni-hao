@@ -31,6 +31,7 @@ import { ChippingGauge } from "@/components/sasuga/chipping-gauge";
 import { TactileButton } from "@/components/sasuga/tactile-button";
 import { StatusBeacon } from "@/components/sasuga/status-beacon";
 import { Badge } from "@/components/ui/badge";
+import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
 import {
   Dialog,
@@ -986,18 +987,17 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={saveOnebotUrl} className="space-y-3">
-            <Input
-              value={onebotDraftUrl}
-              onChange={(e) => {
-                setOnebotDraftUrl(e.target.value);
-                setOnebotUrlError(null);
-              }}
-              placeholder="http://127.0.0.1:6099/webui"
-              className="font-mono text-xs"
-            />
-            {onebotUrlError ? (
-              <p className="text-xs text-danger-text">{onebotUrlError}</p>
-            ) : null}
+            <FormField label="协议端 WebUI 地址" error={onebotUrlError}>
+              <Input
+                value={onebotDraftUrl}
+                onChange={(e) => {
+                  setOnebotDraftUrl(e.target.value);
+                  setOnebotUrlError(null);
+                }}
+                placeholder="http://127.0.0.1:6099/webui"
+                className="font-mono text-xs"
+              />
+            </FormField>
             <DialogFooter>
               <TactileButton
                 type="button"

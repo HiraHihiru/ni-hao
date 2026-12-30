@@ -32,6 +32,7 @@ import {
 } from "@/components/sasuga/diagnostic-timeline";
 import { TactileButton } from "@/components/sasuga/tactile-button";
 import { Badge, type BadgeProps } from "@/components/ui/badge";
+import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -341,12 +342,14 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
           {/* 顶部查询栏 + 状态筛选胶囊 */}
           <div className="rounded-xl border border-default bg-surface p-4 shadow-[var(--shadow-card)] space-y-3">
             <form onSubmit={handleDiagnoseSubmit} className="flex flex-col gap-2.5 sm:flex-row">
-              <Input
-                value={messageId}
-                onChange={(e) => setMessageId(e.target.value)}
-                placeholder="输入 OneBot 数字 messageId（例如 9001）"
-                className="flex-1 font-mono tabular-nums"
-              />
+              <FormField label="OneBot 消息 ID" hideLabel className="flex-1">
+                <Input
+                  value={messageId}
+                  onChange={(e) => setMessageId(e.target.value)}
+                  placeholder="输入 OneBot 数字 messageId（例如 9001）"
+                  className="font-mono tabular-nums"
+                />
+              </FormField>
               <TactileButton type="submit" disabled={diagnosing || !messageId.trim()}>
                 <Search className="h-3.5 w-3.5" />
                 {diagnosing ? "诊断中..." : "诊断"}

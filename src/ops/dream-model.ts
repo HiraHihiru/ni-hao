@@ -27,15 +27,19 @@ export interface DreamModelConfig {
   readonly maxOutputTokens?: number;
 }
 
+function assertHttpsDreamEndpoint(baseUrl: string): void {
+  const parsedUrl = new URL(baseUrl);
+  if (parsedUrl.protocol !== 'https:' || parsedUrl.username || parsedUrl.password) {
+    throw new Error('Dream model endpoint must be HTTPS without credentials');
+  }
+}
+
 export function configuredDreamModelConfig(env: NodeJS.ProcessEnv): DreamModelConfig {
   const apiKey = env.QQBOT_DREAM_API_KEY ?? env.OPENAI_API_KEY;
   const model = env.QQBOT_DREAM_MODEL ?? env.OPENAI_MODEL ?? 'gpt-6-luna';
   const baseUrl = env.QQBOT_DREAM_BASE_URL ?? env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1';
   if (!apiKey?.trim()) throw new Error('QQBOT_DREAM_API_KEY or OPENAI_API_KEY is required for live dream run');
-  const parsedUrl = new URL(baseUrl);
-  if (parsedUrl.protocol !== 'https:' || parsedUrl.username || parsedUrl.password) {
-    throw new Error('Dream model endpoint must be HTTPS without credentials');
-  }
+  assertHttpsDreamEndpoint(baseUrl);
   return { apiKey, model, baseUrl };
 }
 
@@ -64,7 +68,8 @@ export class OpenAIDreamModel implements DreamModel {
   private maxOutputTokens: number;
   private provider: ReturnType<typeof createOpenAI>;
 
-  constructor(config: DreamModelConfig, request?: typeof fetch) {
+  constructor(config: DreamModelConfig, request: typeof fetch = fetch) {
+    assertHttpsDreamEndpoint(config.baseUrl);
     this.modelName = config.model;
     this.baseUrl = config.baseUrl;
     this.reasoningEffort = config.reasoningEffort;
@@ -73,7 +78,7 @@ export class OpenAIDreamModel implements DreamModel {
     this.provider = createOpenAI({
       baseURL: config.baseUrl.replace(/\/$/, ''),
       apiKey: config.apiKey,
-      ...(request ? { fetch: request } : {}),
+      fetch: (input, init) => request(input, { ...init, redirect: 'error' }),
     });
   }
 

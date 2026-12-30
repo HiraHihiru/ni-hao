@@ -19,6 +19,7 @@ import type {
 } from "@/types/api";
 import { cn, formatDurationMs } from "@/lib/utils";
 import { Badge, type BadgeProps } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 
 interface StageMeta {
   label: string;
@@ -774,18 +775,20 @@ export function TraceDetailPanel({ detail }: TraceDetailPanelProps) {
         <summary className="flex cursor-pointer list-none items-center justify-between px-3.5 py-2.5 text-xs font-medium text-secondary hover:text-primary">
           <span>脱敏原始摘要 JSON</span>
           <div className="flex items-center gap-2">
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="xs"
               onClick={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
                 void handleCopy();
               }}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-default bg-surface px-2 py-0.5 text-[11px] font-medium text-secondary transition-colors hover:bg-hover hover:text-primary"
+              className="gap-1 rounded-md text-secondary hover:bg-hover hover:text-primary"
             >
               {copied ? <Check className="h-3 w-3 text-success-text" /> : <Copy className="h-3 w-3" />}
               {copied ? "已复制" : "复制 JSON"}
-            </button>
+            </Button>
             <ChevronDown className="h-4 w-4 text-muted transition-transform group-open:rotate-180" />
           </div>
         </summary>

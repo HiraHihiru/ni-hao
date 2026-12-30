@@ -58,6 +58,7 @@ import {
 import { GroupPreferencesPanel } from "@/components/sasuga/group-preferences-panel";
 import { TactileButton } from "@/components/sasuga/tactile-button";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -1306,18 +1307,20 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                                       </Badge>
                                     )}
                                     {!readonly ? (
-                                      <button
+                                      <Button
                                         type="button"
+                                        variant="ghost"
+                                        size="xs"
                                         onClick={() =>
                                           updateSelectedProfile({
                                             clearApiKey: true,
                                             apiKeyDraft: "",
                                           })
                                         }
-                                        className="cursor-pointer text-xs text-danger-text hover:underline"
+                                        className="text-danger-text hover:bg-danger-bg hover:text-danger-text"
                                       >
                                         清除密钥
-                                      </button>
+                                      </Button>
                                     ) : null}
                                   </div>
                                 ) : selectedProfile.clearApiKey ? (
@@ -1611,16 +1614,18 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                               <span className="font-mono">{tokenMasked || "****"}</span>
                             </Badge>
                             {!readonly ? (
-                              <button
+                              <Button
                                 type="button"
+                                variant="ghost"
+                                size="xs"
                                 onClick={() => {
                                   setClearToken(true);
                                   setTokenDraft("");
                                 }}
-                                className="cursor-pointer text-xs text-danger-text hover:underline"
+                                className="text-danger-text hover:bg-danger-bg hover:text-danger-text"
                               >
                                 清除
-                              </button>
+                              </Button>
                             ) : null}
                           </div>
                         ) : clearToken ? (
@@ -1915,16 +1920,18 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                                     <span className="font-mono">{hint}</span>
                                   </Badge>
                                   {!readonly ? (
-                                    <button
+                                    <Button
                                       type="button"
+                                      variant="ghost"
+                                      size="xs"
                                       onClick={() => {
                                         setClearing(true);
                                         setDraft("");
                                       }}
-                                      className="cursor-pointer text-xs text-danger-text hover:underline"
+                                      className="text-danger-text hover:bg-danger-bg hover:text-danger-text"
                                     >
                                       清除
-                                    </button>
+                                    </Button>
                                   ) : null}
                                 </div>
                               ) : clearing ? (
@@ -2067,20 +2074,22 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                           {[7, 30, 90, 180, 365].map((days) => {
                             const active = groupMessageRetentionDays.trim() === String(days);
                             return (
-                              <button
+                              <Button
                                 key={days}
                                 type="button"
+                                variant="outline"
+                                size="xs"
                                 disabled={readonly}
                                 onClick={() => setGroupMessageRetentionDays(String(days))}
                                 className={cn(
-                                  "cursor-pointer rounded-full border px-2 py-0.5 text-[11px] font-medium tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                                  "rounded-full tabular-nums shadow-none",
                                   active
-                                    ? "border-accent-border bg-accent-soft text-accent-fg"
+                                    ? "border-accent-border bg-accent-soft text-accent-fg hover:bg-accent-soft"
                                     : "border-default bg-surface text-secondary hover:bg-hover hover:text-primary"
                                 )}
                               >
                                 {days}天
-                              </button>
+                              </Button>
                             );
                           })}
                         </div>
@@ -2276,19 +2285,21 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                         {overrideGroupIds.map((gid) => {
                           const isCurrent = gid === policyGroup;
                           return (
-                            <button
+                            <Button
                               key={gid}
                               type="button"
+                              variant="outline"
+                              size="xs"
                               onClick={() => setPolicyGroup(gid)}
                               className={cn(
-                                "cursor-pointer rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors",
+                                "rounded-full px-2.5 shadow-none",
                                 isCurrent
-                                  ? "border-accent-border bg-accent-soft text-accent-fg"
+                                  ? "border-accent-border bg-accent-soft text-accent-fg hover:bg-accent-soft"
                                   : "border-default bg-surface text-secondary hover:bg-hover hover:text-primary"
                               )}
                             >
                               {formatGroupDisplayName(gid, meta?.groupAliases)}
-                            </button>
+                            </Button>
                           );
                         })}
                       </div>

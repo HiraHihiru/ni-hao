@@ -134,7 +134,7 @@ export class Assistant {
               else capture.incomplete('final-memory-quota');
             }
           } catch { capture.incomplete('final-memory-unavailable'); }
-          try { manager.end(capture, result, this.options.store.state(question.key), after); } catch { console.error('{"type":"trace-capture","status":"finalize-failed"}'); }
+          try { await manager.end(capture, result, this.options.store.state(question.key), after); } catch { console.error('{"type":"trace-capture","status":"finalize-failed"}'); }
         }
       }
     };

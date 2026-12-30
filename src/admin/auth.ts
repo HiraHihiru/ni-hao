@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
+import { isLoopbackHostname } from './config.ts';
 import { HttpError, parseCookies, readJsonBody, sendOk } from './http-utils.ts';
 
 const COOKIE_NAME = 'qqbot_admin_session';
@@ -10,6 +11,65 @@ const SESSION_MAX_AGE_SECONDS = 43_200;
 const loginSchema = z.object({
   token: z.string().min(1),
 }).strict();
+
+interface ParsedHostHeader {
+  readonly hostname: string;
+  readonly port?: string;
+}
+
+function isValidPort(port: string): boolean {
+  if (port.length === 0 || port.length > 5 || port.startsWith('0')) return false;
+  for (let i = 0; i < port.length; i++) {
+    const code = port.charCodeAt(i);
+    if (code < 0x30 || code > 0x39) return false;
+  }
+  const num = Number(port);
+  return Number.isInteger(num) && num >= 1 && num <= 65535;
+}
+
+function parseHostHeader(rawHost: string | undefined): ParsedHostHeader | undefined {
+  if (typeof rawHost !== 'string' || rawHost.length === 0 || rawHost.length > 255) {
+    return undefined;
+  }
+  for (let i = 0; i < rawHost.length; i++) {
+    const code = rawHost.charCodeAt(i);
+    if (code <= 0x20 || code >= 0x7f) return undefined;
+    const ch = rawHost.charAt(i);
+    if (ch === '@' || ch === '/' || ch === '\\' || ch === '?' || ch === '#' || ch === ',') {
+      return undefined;
+    }
+  }
+
+  if (rawHost.startsWith('[')) {
+    const closeIdx = rawHost.indexOf(']');
+    if (closeIdx <= 1) return undefined;
+    const rawBracketed = rawHost.slice(0, closeIdx + 1);
+    let canonicalHostname: string;
+    try {
+      canonicalHostname = new URL(`http://${rawBracketed}`).hostname.toLowerCase();
+    } catch {
+      return undefined;
+    }
+    const rest = rawHost.slice(closeIdx + 1);
+    if (rest.length === 0) return { hostname: canonicalHostname };
+    if (!rest.startsWith(':')) return undefined;
+    const port = rest.slice(1);
+    if (!isValidPort(port)) return undefined;
+    return { hostname: canonicalHostname, port };
+  }
+
+  if (rawHost.includes('[') || rawHost.includes(']')) return undefined;
+  const firstColon = rawHost.indexOf(':');
+  const lastColon = rawHost.lastIndexOf(':');
+  if (firstColon !== lastColon) return undefined;
+  if (firstColon !== -1) {
+    const hostname = rawHost.slice(0, firstColon).toLowerCase();
+    const port = rawHost.slice(firstColon + 1);
+    if (!hostname || !isValidPort(port)) return undefined;
+    return { hostname, port };
+  }
+  return { hostname: rawHost.toLowerCase() };
+}
 
 function sha256Digest(value: string): Buffer {
   return createHash('sha256').update(value, 'utf8').digest();
@@ -22,6 +82,7 @@ function timingSafeEqualText(left: string, right: string): boolean {
 export interface AdminAuthGuard {
   readonly authRequired: boolean;
   isAuthenticated(req: IncomingMessage): boolean;
+  assertHostAllowed(req: IncomingMessage): void;
   assertOriginSafe(req: IncomingMessage): void;
   requireAuthenticated(req: IncomingMessage): void;
   handleSessionGet(req: IncomingMessage, res: ServerResponse): void;
@@ -29,8 +90,12 @@ export interface AdminAuthGuard {
   handleLogoutPost(res: ServerResponse): void;
 }
 
-export function createAdminAuthGuard(configuredToken: string | undefined): AdminAuthGuard {
+export function createAdminAuthGuard(
+  configuredToken: string | undefined,
+  boundHost = '127.0.0.1',
+): AdminAuthGuard {
   const authRequired = Boolean(configuredToken);
+  const loopbackBound = isLoopbackHostname(boundHost);
   const hmacSecret = createHmac('sha256', randomBytes(32))
     .update(configuredToken ?? '')
     .digest();
@@ -58,6 +123,17 @@ export function createAdminAuthGuard(configuredToken: string | undefined): Admin
     return false;
   }
 
+  function assertHostAllowed(req: IncomingMessage): void {
+    if (!loopbackBound) return;
+    const parsedHost = parseHostHeader(req.headers.host);
+    if (!parsedHost) {
+      throw new HttpError(403, 'INVALID_HOST', 'Invalid Host header');
+    }
+    if (!isLoopbackHostname(parsedHost.hostname)) {
+      throw new HttpError(403, 'HOST_NOT_ALLOWED', 'Non-loopback Host header rejected');
+    }
+  }
+
   function assertOriginSafe(req: IncomingMessage): void {
     const method = (req.method ?? 'GET').toUpperCase();
     if (method === 'GET' || method === 'HEAD') return;
@@ -69,8 +145,17 @@ export function createAdminAuthGuard(configuredToken: string | undefined): Admin
     } catch {
       throw new HttpError(403, 'ORIGIN_MISMATCH', 'Invalid Origin header');
     }
-    const hostHeader = req.headers.host;
-    if (!hostHeader || parsed.host !== hostHeader) {
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new HttpError(403, 'ORIGIN_MISMATCH', 'Invalid Origin header');
+    }
+    const parsedHost = parseHostHeader(req.headers.host);
+    if (!parsedHost) {
+      throw new HttpError(403, 'ORIGIN_MISMATCH', 'Cross-origin request rejected');
+    }
+    const defaultPort = parsed.protocol === 'https:' ? '443' : '80';
+    const originPort = parsed.port || defaultPort;
+    const hostPort = parsedHost.port ?? defaultPort;
+    if (parsed.hostname.toLowerCase() !== parsedHost.hostname || originPort !== hostPort) {
       throw new HttpError(403, 'ORIGIN_MISMATCH', 'Cross-origin request rejected');
     }
   }
@@ -109,6 +194,7 @@ export function createAdminAuthGuard(configuredToken: string | undefined): Admin
   return {
     authRequired,
     isAuthenticated,
+    assertHostAllowed,
     assertOriginSafe,
     requireAuthenticated,
     handleSessionGet,

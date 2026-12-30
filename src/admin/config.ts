@@ -101,12 +101,26 @@ function buildMcpForwardEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return next;
 }
 
-function isLoopbackHostname(hostname: string): boolean {
+function isAsciiDigits(value: string): boolean {
+  if (value.length === 0) return false;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x30 || code > 0x39) return false;
+  }
+  return true;
+}
+
+export function isLoopbackHostname(hostname: string): boolean {
   const lower = hostname.toLowerCase();
   if (lower === 'localhost' || lower === '[::1]' || lower === '::1') return true;
   const parts = lower.split('.');
   if (parts.length !== 4 || parts[0] !== '127') return false;
-  return parts.every(part => part.length >= 1 && part.length <= 3 && Number(part) >= 0 && Number(part) <= 255);
+  return parts.every(part => {
+    if (part.length < 1 || part.length > 3 || !isAsciiDigits(part)) return false;
+    if (part.length > 1 && part.startsWith('0')) return false;
+    const num = Number(part);
+    return num >= 0 && num <= 255;
+  });
 }
 
 function parseOneBotWsUrl(raw: string): string {

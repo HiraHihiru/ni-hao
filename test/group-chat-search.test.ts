@@ -9,6 +9,7 @@ import { parseAccessConfig, parseGroupMessageRetentionDays, resolveGroupAccess }
 import { SEARCH_BUDGET } from '../src/knowledge/search-budget.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
 import { memoryScope } from '../src/memory/memory.ts';
+import { explainQueryPlan } from './fixtures/sqlite-plan.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NOW = Date.UTC(2026, 11, 28, 12, 0, 0);
@@ -314,6 +315,159 @@ test('searchHistory and recentContextPage resolve missing sender_name, mentions,
     assert.equal(roRecent.messages[0]?.speaker, 'Alice(当前提问者)');
   } finally {
     roStore.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('searchHistory preserves FTS ranking, OR fallback, pagination, filters, special characters, and scope isolation on large history', () => {
+  const store = new KnowledgeStore(':memory:');
+  const g1 = groupScope('101');
+  const g2 = groupScope('102');
+  try {
+    const totalNoise = 2_000;
+    const tStart = NOW - 15 * DAY_MS;
+    for (let i = 0; i < totalNoise; i++) {
+      store.groupMessages.record({
+        group: g1,
+        messageId: `noise-${i}`,
+        senderId: `u${i % 20}`,
+        senderName: `Member${i % 20}`,
+        text: `日常同步消息第 ${i} 条 普通打卡讨论`,
+      }, tStart + i * 5_000);
+    }
+
+    const tHit1 = NOW - 5 * DAY_MS;
+    const tHit2 = NOW - 3 * DAY_MS;
+    const tHit3 = NOW - 1 * DAY_MS;
+    store.groupMessages.record({
+      group: g1,
+      messageId: 'hit-old',
+      senderId: '3001',
+      senderName: 'Alice',
+      text: '确认 phoenixalpha 灰度发布端口 8443 方案',
+    }, tHit1);
+    store.groupMessages.record({
+      group: g1,
+      messageId: 'hit-mid',
+      senderId: '3002',
+      senderName: 'Bob',
+      text: '更新 phoenixalpha 端口 8443 压测与 phoenixalpha 回滚清单',
+    }, tHit2);
+    store.groupMessages.record({
+      group: g1,
+      messageId: 'hit-new',
+      senderId: '3001',
+      senderName: 'Alice',
+      text: '最终确认 phoenixalpha 8443 上线窗口',
+    }, tHit3);
+    store.groupMessages.record({
+      group: g1,
+      messageId: 'bot-reply-curr',
+      senderId: '42',
+      isBot: true,
+      replyToId: 'curr',
+      text: 'phoenixalpha 8443 机器人回复当前消息应被过滤',
+    }, NOW - 10_000);
+    store.groupMessages.record({
+      group: g2,
+      messageId: 'other-group-hit',
+      senderId: '9001',
+      senderName: 'Mallory',
+      text: '跨群 phoenixalpha 8443 机密内容',
+    }, tHit3);
+
+    // 1. AND search + cross-group isolation + bot reply-to-current exclusion
+    const andRes = store.groupMessages.searchHistory(g1, 'curr', '7', NOW, { query: 'phoenixalpha 8443', limit: 2, timeZone: 'UTC' });
+    assert.equal(andRes.fallbackUsed, 'none');
+    assert.equal(andRes.totalMatchedAnchors, 3);
+    assert.equal(andRes.hitRowIds.length, 2);
+    const andTexts = andRes.segments.flatMap(s => s.messages).map(m => m.text).join('\n');
+    assert.ok(andTexts.includes('phoenixalpha'));
+    assert.ok(!andTexts.includes('跨群'));
+    assert.ok(!andTexts.includes('机器人回复当前消息应被过滤'));
+
+    // 2. Pagination via excludeRowIds -> unseen hit, then seen-anchors fallback
+    const page2 = store.groupMessages.searchHistory(g1, 'curr', '7', NOW, {
+      query: 'phoenixalpha 8443',
+      limit: 2,
+      excludeRowIds: new Set(andRes.hitRowIds),
+      timeZone: 'UTC',
+    });
+    assert.equal(page2.fallbackUsed, 'none');
+    assert.equal(page2.hitRowIds.length, 1);
+    assert.ok(!andRes.hitRowIds.includes(page2.hitRowIds[0]!));
+
+    const allSeen = new Set([...andRes.hitRowIds, ...page2.hitRowIds]);
+    const page3 = store.groupMessages.searchHistory(g1, 'curr', '7', NOW, {
+      query: 'phoenixalpha 8443',
+      limit: 2,
+      excludeRowIds: allSeen,
+      timeZone: 'UTC',
+    });
+    assert.equal(page3.fallbackUsed, 'seen-anchors');
+    assert.equal(page3.hitRowIds.length, 2);
+
+    // 3. OR fallback when AND has zero matches
+    const orRes = store.groupMessages.searchHistory(g1, 'curr', '7', NOW, { query: 'phoenixalpha nonexistenttermxyz', timeZone: 'UTC' });
+    assert.equal(orRes.fallbackUsed, 'or-terms');
+    assert.equal(orRes.totalMatchedAnchors, 3);
+
+    // 4. Time bounds + speaker & alias filtering
+    const bounded = store.groupMessages.searchHistory(g1, 'curr', '7', NOW, {
+      query: 'phoenixalpha',
+      speaker: '研发老王',
+      aliases: new Map([['3002', '研发老王']]),
+      after: tHit2 - 60_000,
+      before: tHit2 + 60_000,
+      timeZone: 'UTC',
+    });
+    assert.equal(bounded.fallbackUsed, 'none');
+    assert.equal(bounded.totalMatchedAnchors, 1);
+    assert.ok(bounded.segments[0]!.messages.some(m => m.text.includes('回滚清单')));
+
+    // 5. Special characters / quotes in query and punctuation-only query
+    const quoted = store.groupMessages.searchHistory(g1, 'curr', '7', NOW, { query: '"phoenixalpha" (8443)!', timeZone: 'UTC' });
+    assert.equal(quoted.totalMatchedAnchors, 3);
+    const punctOnly = store.groupMessages.searchHistory(g1, 'curr', '7', NOW, { query: '!!! ??? ---', timeZone: 'UTC' });
+    assert.equal(punctOnly.totalMatchedAnchors, 0);
+    assert.equal(punctOnly.segments.length, 0);
+  } finally {
+    store.close();
+  }
+});
+
+test('EXPLAIN QUERY PLAN drives group_messages_fts as outer scan and bounds anchor window index scans', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qqbot-gchat-eqp-'));
+  const dbPath = join(dir, 'knowledge.sqlite');
+  const store = new KnowledgeStore(dbPath);
+  const g1 = groupScope('101');
+  try {
+    store.groupMessages.record({ group: g1, messageId: 'm1', senderId: '1001', senderName: 'Alice', text: '讨论 8443 灰度发布' }, NOW - 60_000);
+  } finally {
+    store.close();
+  }
+
+  try {
+    const ftsPlan = explainQueryPlan(
+      dbPath,
+      "SELECT g.rowid AS rowid,g.message_id,g.sender_id,g.sender_name,g.is_bot,g.reply_to_id,g.text,g.media_summary,g.received_at,p.rowid AS reply_rowid FROM group_messages_fts CROSS JOIN group_messages g ON g.rowid=group_messages_fts.rowid LEFT JOIN group_messages p ON p.scope=g.scope AND p.message_id=g.reply_to_id WHERE group_messages_fts MATCH ? AND g.scope=? AND g.message_id<>? AND g.received_at>=? AND g.received_at<=? AND NOT (g.is_bot=1 AND COALESCE(g.reply_to_id,'')=?) ORDER BY bm25(group_messages_fts), g.received_at DESC LIMIT 60",
+    );
+    assert.match(ftsPlan[0] ?? '', /^SCAN group_messages_fts VIRTUAL TABLE INDEX /u);
+    assert.match(ftsPlan[1] ?? '', /^SEARCH g USING INTEGER PRIMARY KEY \(rowid=\?\)/u);
+    assert.equal(ftsPlan.some(d => d.includes('group_messages_scope_time')), false);
+
+    const beforePlan = explainQueryPlan(
+      dbPath,
+      'SELECT g.rowid AS rowid FROM group_messages g LEFT JOIN group_messages p ON p.scope=g.scope AND p.message_id=g.reply_to_id WHERE g.scope=? AND g.message_id<>? AND g.received_at<=? AND g.received_at>=? AND (g.received_at<? OR (g.received_at=? AND g.rowid<?)) ORDER BY g.received_at DESC, g.rowid DESC LIMIT ?',
+    );
+    assert.ok(beforePlan.some(d => d.includes('SEARCH g USING INDEX group_messages_scope_time (scope=? AND received_at>? AND received_at<?)')));
+
+    const afterPlan = explainQueryPlan(
+      dbPath,
+      'SELECT g.rowid AS rowid FROM group_messages g LEFT JOIN group_messages p ON p.scope=g.scope AND p.message_id=g.reply_to_id WHERE g.scope=? AND g.message_id<>? AND g.received_at>=? AND g.received_at<=? AND (g.received_at>? OR (g.received_at=? AND g.rowid>?)) ORDER BY g.received_at ASC, g.rowid ASC LIMIT ?',
+    );
+    assert.ok(afterPlan.some(d => d.includes('SEARCH g USING INDEX group_messages_scope_time (scope=? AND received_at>? AND received_at<?)')));
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -312,7 +312,7 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
   const parsedGroups = parseCsvIds(groupsCsv);
 
   return (
-    <div className="min-h-screen bg-canvas px-4 py-8 text-primary sm:py-12">
+    <main className="min-h-screen bg-canvas px-4 py-8 text-primary sm:py-12">
       <div className="mx-auto max-w-4xl space-y-6">
         {/* Top Header */}
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -1063,6 +1063,6 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
           </>
         )}
       </div>
-    </div>
+    </main>
   );
 }

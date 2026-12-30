@@ -147,11 +147,33 @@ function AdminShell() {
     }
   };
 
+  const currentNav = NAV_ITEMS.find((item) => item.id === section) ?? NAV_ITEMS[0];
+
+  React.useEffect(() => {
+    const appTitle = "QQBot 控制台";
+    if (booting) {
+      document.title = `加载中 - ${appTitle}`;
+      return;
+    }
+    if (session?.authRequired && !session.authenticated) {
+      document.title = `登录 - ${appTitle}`;
+      return;
+    }
+    if (meta?.setupRequired) {
+      document.title = `初始化向导 - ${appTitle}`;
+      return;
+    }
+    document.title = `${currentNav.label} - ${appTitle}`;
+  }, [booting, session?.authRequired, session?.authenticated, meta?.setupRequired, currentNav.label]);
+
   if (booting) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-canvas text-sm text-muted">
-        正在加载 QQBot 控制台…
-      </div>
+      <main className="flex min-h-screen items-center justify-center bg-canvas px-4 text-center">
+        <div role="status" aria-live="polite" className="space-y-1">
+          <h1 className="text-sm font-semibold text-primary">QQBot 控制台</h1>
+          <p className="text-sm text-muted">正在加载 QQBot 控制台…</p>
+        </div>
+      </main>
     );
   }
 
@@ -181,7 +203,6 @@ function AdminShell() {
   const groups = meta?.groups ?? (activeGroup ? [activeGroup] : []);
   const aliasByGroupId = buildAliasByGroupId(meta?.groupAliases);
 
-  const currentNav = NAV_ITEMS.find((item) => item.id === section) ?? NAV_ITEMS[0];
   const activeGroupLabel = activeGroup
     ? formatGroupDisplayName(activeGroup, meta?.groupAliases)
     : "未选择群聊";
@@ -191,7 +212,10 @@ function AdminShell() {
   return (
     <div className="min-h-screen bg-canvas text-primary">
       {/* 桌面侧栏 */}
-      <aside className="fixed inset-y-0 left-0 z-30 hidden w-60 flex-col border-r border-default bg-surface md:flex">
+      <aside
+        aria-label="控制台侧边栏"
+        className="fixed inset-y-0 left-0 z-30 hidden w-60 flex-col border-r border-default bg-surface md:flex"
+      >
         <div className="flex h-14 items-center gap-2.5 border-b border-default px-4">
           <BrandMark size="sm" />
           <div className="min-w-0">
@@ -247,20 +271,17 @@ function AdminShell() {
 
       {/* 主内容区 */}
       <div className="flex min-h-screen flex-col pb-20 md:pb-0 md:pl-60">
-        <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-3 border-b border-default bg-surface/85 px-4 backdrop-blur-md">
-          <div className="min-w-0">
-            <span className="text-sm font-semibold text-primary md:hidden">QQBot</span>
-            <div className="hidden min-w-0 md:block">
-              <h1 className="truncate text-[15px] font-semibold leading-tight text-primary">
-                {currentNav.label}
-              </h1>
-              <p className="truncate text-xs text-muted">{currentNav.subtitle}</p>
-            </div>
+        <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-2 border-b border-default bg-surface/85 px-3 backdrop-blur-md sm:gap-3 sm:px-4">
+          <div className="min-w-0 flex-1">
+            <h1 className="truncate text-sm font-semibold leading-tight text-primary md:text-[15px]">
+              {currentNav.label}
+            </h1>
+            <p className="hidden truncate text-xs text-muted md:block">{currentNav.subtitle}</p>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             {groups.length > 0 ? (
-              <div className="w-40 sm:w-60">
+              <div className="w-28 sm:w-60">
                 <Select value={activeGroup} onValueChange={(v) => void handleGroupChange(v)}>
                   <SelectTrigger className="h-8 text-xs" aria-label="选择群聊">
                     <SelectValue placeholder="选择群聊" />

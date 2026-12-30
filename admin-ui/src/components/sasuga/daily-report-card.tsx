@@ -446,58 +446,70 @@ export function DailyReportCard({
                 ) : null}
 
                 <div className="min-w-0 space-y-3">
-                  {parsedDoc?.sections.map((section, sIdx) => (
-                    <div
-                      key={sIdx}
-                      className="min-w-0 rounded-xl border border-default bg-subtle/40 p-4"
-                    >
-                      {section.heading ? (
-                        <h4 className="mb-2.5 flex items-center gap-2 border-b border-default pb-2 text-xs font-semibold text-primary break-words">
-                          <span className="h-2.5 w-1 shrink-0 rounded-full bg-accent" />
-                          <span className="min-w-0 break-words">
-                            {renderInlineCode(section.heading)}
-                          </span>
-                        </h4>
-                      ) : null}
+                  {parsedDoc?.sections.map((section, sIdx) => {
+                    const hasDocTitle = Boolean(parsedDoc?.title);
+                    const hasSectionHeading = Boolean(section.heading);
+                    const SectionHeadingTag = hasDocTitle ? "h4" : "h3";
+                    const SubHeadingTag = hasDocTitle
+                      ? hasSectionHeading
+                        ? "h5"
+                        : "h4"
+                      : hasSectionHeading
+                        ? "h4"
+                        : "h3";
+                    return (
+                      <div
+                        key={sIdx}
+                        className="min-w-0 rounded-xl border border-default bg-subtle/40 p-4"
+                      >
+                        {section.heading ? (
+                          <SectionHeadingTag className="mb-2.5 flex items-center gap-2 border-b border-default pb-2 text-xs font-semibold text-primary break-words">
+                            <span className="h-2.5 w-1 shrink-0 rounded-full bg-accent" />
+                            <span className="min-w-0 break-words">
+                              {renderInlineCode(section.heading)}
+                            </span>
+                          </SectionHeadingTag>
+                        ) : null}
 
-                      <div className="min-w-0 space-y-2 text-[13px] leading-relaxed text-secondary">
-                        {section.blocks.map((block, bIdx) => {
-                          if (block.type === "h3") {
+                        <div className="min-w-0 space-y-2 text-[13px] leading-relaxed text-secondary">
+                          {section.blocks.map((block, bIdx) => {
+                            if (block.type === "h3") {
+                              return (
+                                <SubHeadingTag
+                                  key={bIdx}
+                                  className="pt-1 text-xs font-semibold text-primary break-words"
+                                >
+                                  {renderInlineCode(block.text)}
+                                </SubHeadingTag>
+                              );
+                            }
+                            if (block.type === "ul") {
+                              return (
+                                <ul key={bIdx} className="min-w-0 space-y-1.5 pl-1">
+                                  {block.items.map((item, iIdx) => (
+                                    <li
+                                      key={iIdx}
+                                      className="flex min-w-0 items-start gap-2 break-words text-secondary"
+                                    >
+                                      <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-accent/70" />
+                                      <span className="min-w-0 flex-1 break-words">
+                                        {renderInlineCode(item)}
+                                      </span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              );
+                            }
                             return (
-                              <h5
-                                key={bIdx}
-                                className="pt-1 text-xs font-semibold text-primary break-words"
-                              >
+                              <p key={bIdx} className="min-w-0 break-words text-secondary">
                                 {renderInlineCode(block.text)}
-                              </h5>
+                              </p>
                             );
-                          }
-                          if (block.type === "ul") {
-                            return (
-                              <ul key={bIdx} className="min-w-0 space-y-1.5 pl-1">
-                                {block.items.map((item, iIdx) => (
-                                  <li
-                                    key={iIdx}
-                                    className="flex min-w-0 items-start gap-2 break-words text-secondary"
-                                  >
-                                    <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-accent/70" />
-                                    <span className="min-w-0 flex-1 break-words">
-                                      {renderInlineCode(item)}
-                                    </span>
-                                  </li>
-                                ))}
-                              </ul>
-                            );
-                          }
-                          return (
-                            <p key={bIdx} className="min-w-0 break-words text-secondary">
-                              {renderInlineCode(block.text)}
-                            </p>
-                          );
-                        })}
+                          })}
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}

@@ -184,7 +184,7 @@ export function QuestCard({ item, readonly, onReview }: QuestCardProps) {
           </div>
         ) : (
           <div className="mt-3 space-y-2">
-            <h4 className="text-sm font-semibold leading-snug text-primary">{title}</h4>
+            <h3 className="text-sm font-semibold leading-snug text-primary">{title}</h3>
             {markdown ? (
               <div className="max-h-52 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-default bg-subtle p-3 text-xs leading-relaxed text-secondary">
                 {markdown}

@@ -1,6 +1,11 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { importLinkUrls, importMarkdownContent, importQaRecords } from '../knowledge/importer.ts';
+import {
+  fetchLinkUrls,
+  importMarkdownContent,
+  importQaRecords,
+  persistFetchedLinkUrls,
+} from '../knowledge/importer.ts';
 import { importNotionSnapshotObject } from '../knowledge/notion-snapshot.ts';
 import { resolveMcpGroup, type QqbotMcpConfig } from './config.ts';
 import { type QqbotMcpDeps, runToolSafely, withReadonlyKnowledgeStore, withWritableKnowledgeStore } from './shared.ts';
@@ -40,7 +45,9 @@ async function executeKbImport(config: QqbotMcpConfig, deps: QqbotMcpDeps, input
   const targetGroup = resolveMcpGroup(config, input.group);
   if (input.format === 'urls') {
     if (!input.urls?.length) throw new Error('urls is required when format is urls');
-    return withWritableKnowledgeStore(config.database, store => importLinkUrls(store, targetGroup, input.urls!, deps.fetcher), deps.readonlyPool);
+    const fetched = await fetchLinkUrls(input.urls, deps.fetcher);
+    return withWritableKnowledgeStore(config.database, store =>
+      persistFetchedLinkUrls(store, targetGroup, fetched), deps.readonlyPool);
   }
   if (input.format === 'markdown') {
     if (!input.key || !input.title || !input.markdown) throw new Error('key, title, and markdown are required when format is markdown');

@@ -1,0 +1,57 @@
+import { DatabaseSync } from 'node:sqlite';
+
+export function createLegacyUnindexedStoreDb(filename: string, now: number): void {
+  const db = new DatabaseSync(filename);
+  try {
+    db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
+      CREATE TABLE sources(id TEXT PRIMARY KEY, scope TEXT NOT NULL, revision TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL, url TEXT);
+      CREATE TABLE chunks(id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE, text TEXT NOT NULL, locator TEXT NOT NULL);
+      CREATE TABLE messages(key TEXT PRIMARY KEY, scope TEXT NOT NULL, message_id TEXT NOT NULL, question TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 1);
+      CREATE TABLE message_diagnostics(message_key TEXT NOT NULL REFERENCES messages(key) ON DELETE CASCADE, sequence INTEGER NOT NULL, stage TEXT NOT NULL, result TEXT NOT NULL, duration_ms INTEGER NOT NULL, evidence_ids TEXT NOT NULL, error_category TEXT, recorded_at INTEGER NOT NULL, failure_json TEXT, PRIMARY KEY(message_key,sequence));
+      CREATE TABLE runtime_diagnostic(id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
+      CREATE TABLE conversations(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE model_usage(message_key TEXT NOT NULL REFERENCES messages(key) ON DELETE CASCADE, sequence INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(message_key,sequence));
+      CREATE TABLE model_progress(message_key TEXT NOT NULL REFERENCES messages(key) ON DELETE CASCADE, sequence INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(message_key,sequence));`);
+    db.prepare("INSERT INTO messages(key,scope,message_id,question,state,attempts) VALUES('42:101:legacy-1','101','legacy-1','old question','sent',1)").run();
+    db.prepare('INSERT INTO conversations(key,value,updated_at) VALUES(?,?,?)').run(
+      JSON.stringify(['42', '101', 'u-legacy']),
+      JSON.stringify({ history: [] }),
+      now,
+    );
+  } finally {
+    db.close();
+  }
+}
+
+export function listTableIndexes(filename: string, table: string): string[] {
+  const db = new DatabaseSync(filename, { readOnly: true });
+  try {
+    return db
+      .prepare("SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name=? AND name NOT LIKE 'sqlite_autoindex_%' ORDER BY name")
+      .all(table)
+      .map(row => String(row.name));
+  } finally {
+    db.close();
+  }
+}
+
+export function explainQueryPlan(filename: string, sql: string): string[] {
+  const db = new DatabaseSync(filename, { readOnly: true });
+  try {
+    return db
+      .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+      .all()
+      .map(row => String(row.detail));
+  } finally {
+    db.close();
+  }
+}
+
+export function countTableRows(filename: string, table: 'messages' | 'conversations'): number {
+  const db = new DatabaseSync(filename, { readOnly: true });
+  try {
+    return Number(db.prepare(`SELECT COUNT(*) AS total FROM ${table}`).get()?.total ?? 0);
+  } finally {
+    db.close();
+  }
+}

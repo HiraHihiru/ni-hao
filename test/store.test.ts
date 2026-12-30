@@ -11,6 +11,12 @@ import { groupScope } from '../src/agent/domain.ts';
 import { importQa, importLinks } from '../src/knowledge/importer.ts';
 import { importNotionSnapshot, type NotionSnapshot, type NotionSnapshotPage } from '../src/knowledge/notion-snapshot.ts';
 import { PublicHttpFetcher, type HttpDial } from '../src/knowledge/public-web.ts';
+import {
+  countTableRows,
+  createLegacyUnindexedStoreDb,
+  explainQueryPlan,
+  listTableIndexes,
+} from './fixtures/sqlite-plan.ts';
 
 const PAGE_ID = '0123456789abcdef0123456789abcdef';
 const OTHER_ID = 'fedcba9876543210fedcba9876543210';
@@ -546,4 +552,167 @@ test('deleteSource requires non-verified status and cleans up chunks, FTS5, tags
     assert.equal(store.retrieve(GROUP, 'alpha-keep', 4, 'public')[0]?.title, '保留指南');
     assert.equal(verified.sourceId.length > 0, true);
   } finally { store.close(); }
+});
+
+test('KnowledgeStore idempotently creates messages and conversations secondary indexes on existing databases without losing rows', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'index-upgrade-'));
+  const dbPath = join(dir, 'legacy.sqlite');
+  const now = 1_800_000_000_000;
+  try {
+    createLegacyUnindexedStoreDb(dbPath, now);
+    assert.deepEqual(listTableIndexes(dbPath, 'messages'), []);
+    assert.deepEqual(listTableIndexes(dbPath, 'conversations'), []);
+
+    const first = new KnowledgeStore(dbPath);
+    first.close();
+    const second = new KnowledgeStore(dbPath);
+    try {
+      assert.deepEqual(listTableIndexes(dbPath, 'messages'), [
+        'messages_scope_message_id',
+        'messages_scope_state',
+        'messages_state_attempts',
+      ]);
+      assert.deepEqual(listTableIndexes(dbPath, 'conversations'), [
+        'conversations_updated_at_key',
+      ]);
+      assert.equal(countTableRows(dbPath, 'messages'), 1);
+      assert.equal(countTableRows(dbPath, 'conversations'), 1);
+      assert.deepEqual(second.messageRecord(GROUP, 'legacy-1'), {
+        key: '42:101:legacy-1',
+        state: 'sent',
+        attempts: 1,
+      });
+    } finally {
+      second.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('EXPLAIN QUERY PLAN uses secondary indexes for turn pruning, recovery, diagnostics, pagination, and inspection', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'index-eqp-'));
+  const dbPath = join(dir, 'store.sqlite');
+  const store = new KnowledgeStore(dbPath);
+  try {
+    const q = { key: '42:101:m1', group: GROUP, senderId: '7', messageId: 'm1', text: 'hello' };
+    store.claim(q, 1000);
+    store.transition(q.key, 'processing', 'sending', 1000);
+    store.confirmSent(q, '42', { history: [] }, 1001);
+  } finally {
+    store.close();
+  }
+
+  try {
+    const convTtlPlan = explainQueryPlan(dbPath, 'DELETE FROM conversations WHERE updated_at<=? AND key<>?');
+    assert.ok(convTtlPlan.some(d => d.includes('SEARCH conversations USING') && d.includes('conversations_updated_at_key')));
+
+    const convCapPlan = explainQueryPlan(
+      dbPath,
+      'DELETE FROM conversations WHERE key IN (SELECT key FROM conversations ORDER BY updated_at DESC,key DESC LIMIT -1 OFFSET ?)',
+    );
+    assert.ok(convCapPlan.some(d => d.includes('USING COVERING INDEX conversations_updated_at_key')));
+    assert.equal(convCapPlan.some(d => d.includes('USE TEMP B-TREE')), false);
+
+    const msgCutoffPlan = explainQueryPlan(
+      dbPath,
+      "DELETE FROM messages WHERE rowid <= (SELECT rowid FROM messages ORDER BY rowid DESC LIMIT 1 OFFSET ?) AND +state IN ('sent','failed','uncertain')",
+    );
+    assert.ok(msgCutoffPlan.some(d => d.includes('SEARCH messages USING INTEGER PRIMARY KEY')));
+    assert.equal(msgCutoffPlan.some(d => d.includes('BLOOM FILTER')), false);
+
+    const recoverSendingPlan = explainQueryPlan(
+      dbPath,
+      "SELECT json_array(substr(key,1,instr(key,':')-1),scope,sender_id) AS session FROM messages WHERE state='sending' AND sender_id IS NOT NULL",
+    );
+    assert.ok(recoverSendingPlan.some(d => d.includes('SEARCH messages USING') && d.includes('messages_state_attempts')));
+
+    const recoverProcessingPlan = explainQueryPlan(
+      dbPath,
+      "SELECT key,scope,message_id,question,sender_id FROM messages WHERE state='processing' AND attempts<2",
+    );
+    assert.ok(recoverProcessingPlan.some(d => d.includes('SEARCH messages USING') && d.includes('messages_state_attempts')));
+
+    const messageRecordPlan = explainQueryPlan(
+      dbPath,
+      'SELECT key,state,attempts FROM messages WHERE scope=? AND message_id=? ORDER BY rowid DESC LIMIT 1',
+    );
+    assert.ok(messageRecordPlan.some(d => d.includes('SEARCH messages USING') && d.includes('messages_scope_message_id')));
+
+    const modelProgressPlan = explainQueryPlan(
+      dbPath,
+      'SELECT p.value FROM model_progress p JOIN messages m ON m.key=p.message_key WHERE m.scope=? AND m.message_id=? ORDER BY p.sequence',
+    );
+    assert.ok(modelProgressPlan.some(d => d.includes('SEARCH m USING') && d.includes('messages_scope_message_id')));
+
+    const modelUsagePlan = explainQueryPlan(
+      dbPath,
+      'SELECT u.value FROM model_usage u JOIN messages m ON m.key=u.message_key WHERE m.scope=? AND m.message_id=? ORDER BY u.sequence',
+    );
+    assert.ok(modelUsagePlan.some(d => d.includes('SEARCH m USING') && d.includes('messages_scope_message_id')));
+
+    const recentMessagesPlan = explainQueryPlan(
+      dbPath,
+      'SELECT COUNT(*) AS total FROM messages WHERE scope=? AND state=?',
+    );
+    assert.ok(recentMessagesPlan.some(d => d.includes('SEARCH messages USING') && d.includes('messages_scope_state')));
+
+    const scopedInspectionPlan = explainQueryPlan(
+      dbPath,
+      'SELECT state, COUNT(*) AS total FROM messages WHERE scope = ? GROUP BY state',
+    );
+    assert.ok(scopedInspectionPlan.some(d => d.includes('SEARCH messages USING') && d.includes('messages_scope_state')));
+    assert.equal(scopedInspectionPlan.some(d => d.includes('USE TEMP B-TREE')), false);
+
+    const globalInspectionPlan = explainQueryPlan(
+      dbPath,
+      'SELECT state, COUNT(*) AS total FROM messages GROUP BY state',
+    );
+    assert.ok(globalInspectionPlan.some(d => d.includes('USING COVERING INDEX messages_state_attempts')));
+    assert.equal(globalInspectionPlan.some(d => d.includes('USE TEMP B-TREE')), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('confirmSent scalar rowid cutoff preserves active processing/sending rows and exact messageLedgerCap boundary', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ledger-cap-boundary-'));
+  const dbPath = join(dir, 'store.sqlite');
+  const store = new KnowledgeStore(dbPath, { messageLedgerCap: 3 });
+  try {
+    // Active rows created first (oldest rowids) must survive even when below the rowid cutoff.
+    const activeProc = { key: '42:101:p1', group: GROUP, senderId: '7', messageId: 'p1', text: 'processing' };
+    const activeSend = { key: '42:101:s1', group: GROUP, senderId: '7', messageId: 's1', text: 'sending' };
+    assert.equal(store.claim(activeProc, 1000), true);
+    assert.equal(store.claim(activeSend, 1001), true);
+    assert.equal(store.transition(activeSend.key, 'processing', 'sending', 1001), true);
+
+    // 3rd row hits the exact cap (3 rows total <= cap 3): OFFSET 3 returns NULL, 0 rows deleted.
+    const m1 = { key: '42:101:m1', group: GROUP, senderId: '7', messageId: 'm1', text: 'm1' };
+    assert.equal(store.claim(m1, 1002), true);
+    assert.equal(store.transition(m1.key, 'processing', 'sending', 1002), true);
+    assert.equal(store.confirmSent(m1, '42', undefined, 1003), true);
+    assert.equal(store.state(activeProc.key), 'processing');
+    assert.equal(store.state(activeSend.key), 'sending');
+    assert.equal(store.state(m1.key), 'sent');
+
+    // Add 3 more terminal rows (m2, m3, m4): m1 falls below the newest 3 rows and is pruned,
+    // while activeProc, activeSend (non-terminal) and m2, m3, m4 (newest 3) are retained.
+    for (const [idx, id] of ['m2', 'm3', 'm4'].entries()) {
+      const q = { key: `42:101:${id}`, group: GROUP, senderId: '7', messageId: id, text: id };
+      assert.equal(store.claim(q, 2000 + idx * 10), true);
+      assert.equal(store.transition(q.key, 'processing', 'sending', 2000 + idx * 10), true);
+      assert.equal(store.confirmSent(q, '42', undefined, 2001 + idx * 10), true);
+    }
+
+    assert.equal(store.state(activeProc.key), 'processing');
+    assert.equal(store.state(activeSend.key), 'sending');
+    assert.equal(store.state(m1.key), undefined);
+    assert.equal(store.state('42:101:m2'), 'sent');
+    assert.equal(store.state('42:101:m3'), 'sent');
+    assert.equal(store.state('42:101:m4'), 'sent');
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -355,7 +355,7 @@ export class KnowledgeStore {
       const slash = asSlashCommand(question.text);
       const confirmed = delivery ?? (archive ? { text: archive.text, messageId: archive.messageId, semantic: !(slash && parseMemoryCommand(slash)), evidenceIds: archive.evidenceIds } : undefined);
       if (scope && confirmed) this.memory.settle(scope, question, confirmed.semantic ? 'confirmed-answer' : 'confirmed-notice', confirmed, now);
-      this.db.prepare("DELETE FROM messages WHERE state IN ('sent','failed','uncertain') AND rowid NOT IN (SELECT rowid FROM messages ORDER BY rowid DESC LIMIT ?)").run(this.messageLedgerCap);
+      this.db.prepare("DELETE FROM messages WHERE rowid <= (SELECT rowid FROM messages ORDER BY rowid DESC LIMIT 1 OFFSET ?) AND +state IN ('sent','failed','uncertain')").run(this.messageLedgerCap);
       this.db.exec('COMMIT');
       return true;
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }

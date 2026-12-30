@@ -1,9 +1,8 @@
-import { readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import { listCaptureFileStats } from '../ops/capture-list.ts';
 import { diagnose } from '../ops/diagnostics.ts';
-import { inspectCapture } from '../ops/trace-inspect.ts';
+import { inspectCaptureAsync } from '../ops/trace-inspect.ts';
 import { type QqbotMcpConfig, resolveConfinedFilename, resolveMcpGroup } from './config.ts';
 import { buildOpsHealthReport, type QqbotMcpDeps, runToolSafely } from './shared.ts';
 
@@ -18,18 +17,8 @@ function isSignedMessageId(value: string): boolean {
   return true;
 }
 
-function listCaptureFiles(captureDir: string) {
-  const entries = readdirSync(captureDir, { withFileTypes: true })
-    .filter(entry => entry.isFile() && entry.name.toLowerCase().endsWith('.json'));
-  const stats = entries.map(entry => {
-    const info = statSync(join(captureDir, entry.name));
-    return {
-      name: entry.name,
-      bytes: info.size,
-      updatedAt: new Date(info.mtimeMs).toISOString(),
-      mtimeMs: info.mtimeMs,
-    };
-  }).sort((a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name));
+async function listCaptureFiles(captureDir: string) {
+  const stats = await listCaptureFileStats(captureDir);
   return {
     total: stats.length,
     files: stats.slice(0, 50).map(({ name, bytes, updatedAt }) => ({ name, bytes, updatedAt })),
@@ -61,14 +50,14 @@ export function registerOpsTools(server: McpServer, config: QqbotMcpConfig, deps
       file: z.string().trim().min(1).max(200).optional().describe('Bare capture .json filename inside --capture-dir. Omit to list available files.'),
     },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, async input => runToolSafely(() => {
+  }, async input => runToolSafely(async () => {
     if (!config.captureDir) {
       throw new Error('Capture directory is not configured (--capture-dir)');
     }
     if (!input.file) {
-      return listCaptureFiles(config.captureDir);
+      return await listCaptureFiles(config.captureDir);
     }
     const resolved = resolveConfinedFilename(config.captureDir, input.file, '.json');
-    return JSON.parse(inspectCapture(resolved, { content: false })) as unknown;
+    return JSON.parse(await inspectCaptureAsync(resolved, { content: false })) as unknown;
   }));
 }

@@ -1,7 +1,9 @@
 import { sanitizeSendDiagnostic } from './send-diagnostic.ts';
+import { CAPTURE_IO_CONCURRENCY, mapWithConcurrency } from './capture-list.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
@@ -41,10 +43,44 @@ const archiveHintSchema = z.object({
 const bodySchema = z.object({ schemaVersion: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8), z.literal(9), z.literal(10), z.literal(11), z.literal(12)]), runId: z.uuid(), replayOf: z.uuid().optional(), revision: z.string().regex(/^[a-f0-9]{64}$/), question: z.object({ key: z.string(), group: z.string(), messageId: z.string(), senderId: z.string().optional(), text: z.string() }).strict(), selfId: z.string(), provenance: z.enum(['incoming', 'recovery']), agent: z.boolean(), supplement: z.boolean(), complete: z.boolean(), incompleteReason: z.string().optional(), replayable: z.boolean(), replayReason: z.string().optional(), promptIdentity: z.string().max(200).optional(), modelInfo: z.object({ provider: z.string().max(80), configuredModel: z.string().max(200) }).strict().optional(), memoryTime: z.number().int().nonnegative().optional(), commitTime: z.number().int().nonnegative().optional(), memoryBefore: memorySnapshotSchema.optional(), memoryAfter: memorySnapshotSchema.optional(), conversation: conversationSchema.optional(), afterConversation: conversationSchema.optional(), archiveHint: archiveHintSchema.optional(), conversationSeqBefore: z.number().int().nonnegative().optional(), conversationSeqAfter: z.number().int().nonnegative().optional(), entries: z.array(entrySchema).max(MAX_ENTRIES), observations: z.array(z.unknown()).max(MAX_ENTRIES), outcome: outcomeSchema.optional() }).strict();
 export type CaptureBody = z.infer<typeof bodySchema>;
 
+const captureEnvelopeSchema = z.object({ checksum: z.string(), capture: bodySchema }).strict();
+let cachedSourceRevision: string | undefined;
+let pendingSourceRevision: Promise<string> | undefined;
+
+function computeSourceRevisionFromContents(files: readonly string[], contents: readonly string[], lockContent: string): string {
+  return hash(
+    files.map((name, index) => `${name}\0${contents[index]!.replace(/\r\n/g, '\n')}`).join('\0')
+    + lockContent.replace(/\r\n/g, '\n'),
+  );
+}
+
 function sourceRevision(): string {
+  if (cachedSourceRevision !== undefined) return cachedSourceRevision;
   const root = fileURLToPath(new URL('../', import.meta.url));
   const files = readdirSync(root, { recursive: true }).map(name => String(name).replace(/\\/g, '/')).filter(name => name.endsWith('.ts')).sort();
-  return hash(files.map(name => `${name}\0${readFileSync(join(root, name), 'utf8').replace(/\r\n/g, '\n')}`).join('\0') + readFileSync(join(root, '../package-lock.json'), 'utf8').replace(/\r\n/g, '\n'));
+  const contents = files.map(name => readFileSync(join(root, name), 'utf8'));
+  const lockContent = readFileSync(join(root, '../package-lock.json'), 'utf8');
+  cachedSourceRevision = computeSourceRevisionFromContents(files, contents, lockContent);
+  return cachedSourceRevision;
+}
+
+async function sourceRevisionAsync(): Promise<string> {
+  if (cachedSourceRevision !== undefined) return cachedSourceRevision;
+  if (pendingSourceRevision) return pendingSourceRevision;
+  pendingSourceRevision = (async () => {
+    const root = fileURLToPath(new URL('../', import.meta.url));
+    const files = (await readdir(root, { recursive: true })).map(name => String(name).replace(/\\/g, '/')).filter(name => name.endsWith('.ts')).sort();
+    const [contents, lockContent] = await Promise.all([
+      mapWithConcurrency(files, CAPTURE_IO_CONCURRENCY, name => readFile(join(root, name), 'utf8')),
+      readFile(join(root, '../package-lock.json'), 'utf8'),
+    ]);
+    const revision = computeSourceRevisionFromContents(files, contents, lockContent);
+    cachedSourceRevision = revision;
+    return revision;
+  })().finally(() => {
+    pendingSourceRevision = undefined;
+  });
+  return pendingSourceRevision;
 }
 
 function loopbackEndpoint(value: string): string {
@@ -53,12 +89,23 @@ function loopbackEndpoint(value: string): string {
   return value;
 }
 
+function parseCaptureForInspection(rawText: string, revision: string): { body: CaptureBody; sourceCompatibility: 'matching' | 'mismatched' } {
+  const raw = JSON.parse(rawText) as { checksum: string; capture: unknown };
+  if (hash(JSON.stringify(raw.capture)) !== raw.checksum) throw new Error('Capture checksum mismatch');
+  const envelope = captureEnvelopeSchema.parse(raw);
+  return { body: envelope.capture, sourceCompatibility: envelope.capture.revision === revision ? 'matching' : 'mismatched' };
+}
+
 export function readCaptureForInspection(filename: string): { body: CaptureBody; sourceCompatibility: 'matching' | 'mismatched' } {
   if (statSync(filename).size > MAX_BYTES) throw new Error('Capture exceeds byte limit');
-  const raw = JSON.parse(readFileSync(filename, 'utf8')) as { checksum: string; capture: unknown };
-  if (hash(JSON.stringify(raw.capture)) !== raw.checksum) throw new Error('Capture checksum mismatch');
-  const envelope = z.object({ checksum: z.string(), capture: bodySchema }).strict().parse(raw);
-  return { body: envelope.capture, sourceCompatibility: envelope.capture.revision === sourceRevision() ? 'matching' : 'mismatched' };
+  return parseCaptureForInspection(readFileSync(filename, 'utf8'), sourceRevision());
+}
+
+export async function readCaptureForInspectionAsync(filename: string): Promise<{ body: CaptureBody; sourceCompatibility: 'matching' | 'mismatched' }> {
+  const info = await stat(filename);
+  if (info.size > MAX_BYTES) throw new Error('Capture exceeds byte limit');
+  const [rawText, revision] = await Promise.all([readFile(filename, 'utf8'), sourceRevisionAsync()]);
+  return parseCaptureForInspection(rawText, revision);
 }
 
 export function readCapture(filename: string): CaptureBody {

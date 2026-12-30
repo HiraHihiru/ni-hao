@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { backup, DatabaseSync } from 'node:sqlite'; // test-guard-ok(legacy-schema-fixture): creates legacy SQLite schema fixture for read-only diagnostics | owner: qqbot
 import { tmpdir } from 'node:os';
@@ -11,9 +12,9 @@ import { diagnose, diagnoseRuntime } from '../src/ops/diagnostics.ts';
 import { RuntimeLease } from '../src/ops/runtime-lease.ts';
 import { backupDatabase, inspectDatabase } from '../src/ops/maintenance.ts';
 import { observeProcessIdentity } from '../src/ops/process-identity.ts';
-import { configureCapture } from '../src/ops/turn-capture.ts';
+import { configureCapture, readCaptureForInspectionAsync } from '../src/ops/turn-capture.ts';
 import { replayCapture } from '../src/ops/captured-replay.ts';
-import { inspectCapture } from '../src/ops/trace-inspect.ts';
+import { inspectCapture, inspectCaptureAsync } from '../src/ops/trace-inspect.ts';
 import { sendResultSchema } from '../src/ops/send-diagnostic.ts';
 import { modelAcceptance } from '../src/model/model-acceptance.ts';
 import { Assistant } from '../src/agent/assistant.ts';
@@ -399,5 +400,66 @@ test('diagnose and diagnoseRuntime yield the event loop while awaiting async obs
     assert.ok(events.indexOf('concurrent-timer') < events.indexOf('probe-end'));
   } finally {
     f.close();
+  }
+});
+
+test('inspectCaptureAsync and readCaptureForInspectionAsync match sync output and error contracts', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qqbot-inspect-async-'));
+  try {
+    const body = {
+      schemaVersion: 12,
+      runId: randomUUID(),
+      revision: 'a'.repeat(64),
+      question: { key: '101:m1', group: '101', messageId: '1', text: 'hello' },
+      selfId: '42',
+      provenance: 'incoming',
+      agent: true,
+      supplement: false,
+      complete: true,
+      replayable: false,
+      entries: [],
+      observations: [],
+    };
+    const checksum = createHash('sha256').update(JSON.stringify(body)).digest('hex');
+    const validPath = join(dir, 'valid.json');
+    writeFileSync(validPath, JSON.stringify({ checksum, capture: body }), 'utf8');
+
+    const syncSummary = inspectCapture(validPath, { content: false });
+    const [asyncSummary1, asyncSummary2] = await Promise.all([
+      inspectCaptureAsync(validPath, { content: false }),
+      inspectCaptureAsync(validPath, { content: false }),
+    ]);
+    assert.equal(asyncSummary1, syncSummary);
+    assert.equal(asyncSummary2, syncSummary);
+
+    const syncContent = inspectCapture(validPath, { content: true });
+    const asyncContent = await inspectCaptureAsync(validPath, { content: true });
+    assert.equal(asyncContent, syncContent);
+
+    const read1 = await readCaptureForInspectionAsync(validPath);
+    const read2 = await readCaptureForInspectionAsync(validPath);
+    assert.deepEqual(read1, read2);
+    assert.equal(read1.sourceCompatibility, 'mismatched');
+
+    const badChecksumPath = join(dir, 'bad-checksum.json');
+    writeFileSync(badChecksumPath, JSON.stringify({ checksum: '0'.repeat(64), capture: body }), 'utf8');
+    await assert.rejects(
+      () => inspectCaptureAsync(badChecksumPath, { content: false }),
+      (error: unknown) => error instanceof Error && error.message === 'Capture checksum mismatch',
+    );
+
+    const oversizedPath = join(dir, 'oversized.json');
+    writeFileSync(oversizedPath, ' '.repeat(2 * 1024 * 1024 + 16), 'utf8');
+    await assert.rejects(
+      () => inspectCaptureAsync(oversizedPath, { content: false }),
+      (error: unknown) => error instanceof Error && error.message === 'Capture exceeds byte limit',
+    );
+
+    await assert.rejects(
+      () => inspectCaptureAsync('relative.json', { content: false }),
+      (error: unknown) => error instanceof Error && error.message === 'Inspection requires an absolute local capture path',
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

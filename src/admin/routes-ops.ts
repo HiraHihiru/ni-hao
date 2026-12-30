@@ -1,13 +1,13 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { join } from 'node:path';
 import { z } from 'zod';
 import type { GroupScope } from '../agent/domain.ts';
 import type { QqbotMcpConfig } from '../mcp/config.ts';
 import { resolveConfinedFilename, resolveMcpGroup } from '../mcp/config.ts';
 import { buildOpsHealthReport, type QqbotMcpDeps } from '../mcp/shared.ts';
+import { CAPTURE_IO_CONCURRENCY, listCaptureFileStats, mapWithConcurrency } from '../ops/capture-list.ts';
 import { diagnose, listRecentMessages } from '../ops/diagnostics.ts';
-import { inspectCapture } from '../ops/trace-inspect.ts';
+import { inspectCaptureAsync } from '../ops/trace-inspect.ts';
 import type { QqbotAdminConfig } from './config.ts';
 import { decodeRouteParam, HttpError, readJsonBody, sendOk } from './http-utils.ts';
 import { createDatabaseBackup, defaultRunOpsLifecycle, type OpsLifecycleRunner } from './ops-runner.ts';
@@ -53,10 +53,10 @@ function nonEmptyString(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-function readCaptureMeta(filePath: string, size: number): { group?: string; messageId?: string } {
+async function readCaptureMeta(filePath: string, size: number): Promise<{ group?: string; messageId?: string }> {
   if (size > MAX_CAPTURE_PARSE_BYTES) return {};
   try {
-    const raw = JSON.parse(readFileSync(filePath, 'utf8')) as {
+    const raw = JSON.parse(await readFile(filePath, 'utf8')) as {
       capture?: { question?: { group?: unknown; messageId?: unknown } };
     };
     return {
@@ -84,27 +84,18 @@ function toCaptureListItem(entry: {
   };
 }
 
-function listCaptureFiles(captureDir: string, targetGroup?: GroupScope) {
-  const entries = readdirSync(captureDir, { withFileTypes: true })
-    .filter(entry => entry.isFile() && entry.name.toLowerCase().endsWith('.json'));
-  const stats = entries.map(entry => {
-    const filePath = join(captureDir, entry.name);
-    const info = statSync(filePath);
-    return {
-      filePath,
-      name: entry.name,
-      bytes: info.size,
-      updatedAt: new Date(info.mtimeMs).toISOString(),
-      mtimeMs: info.mtimeMs,
-    };
-  }).sort((a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name));
-
-  const inspected = stats.slice(0, MAX_CAPTURE_INSPECT_FILES).map(entry => ({
-    ...entry,
-    ...readCaptureMeta(entry.filePath, entry.bytes),
-  }));
+async function listCaptureFiles(captureDir: string, targetGroup?: GroupScope) {
+  const stats = await listCaptureFileStats(captureDir);
 
   if (targetGroup) {
+    const inspected = await mapWithConcurrency(
+      stats.slice(0, MAX_CAPTURE_INSPECT_FILES),
+      CAPTURE_IO_CONCURRENCY,
+      async entry => ({
+        ...entry,
+        ...await readCaptureMeta(entry.filePath, entry.bytes),
+      }),
+    );
     const filtered = inspected.filter(entry => entry.group === targetGroup);
     return {
       group: targetGroup,
@@ -114,9 +105,17 @@ function listCaptureFiles(captureDir: string, targetGroup?: GroupScope) {
     };
   }
 
+  const topFiles = await mapWithConcurrency(
+    stats.slice(0, 50),
+    CAPTURE_IO_CONCURRENCY,
+    async entry => ({
+      ...entry,
+      ...await readCaptureMeta(entry.filePath, entry.bytes),
+    }),
+  );
   return {
     total: stats.length,
-    files: inspected.slice(0, 50).map(toCaptureListItem),
+    files: topFiles.map(toCaptureListItem),
   };
 }
 
@@ -195,15 +194,15 @@ function handleRecentMessages(config: ReadyAdminConfig, url: URL, res: ServerRes
   sendOk(res, listRecentMessages(config.database, targetGroup, parsed.data));
 }
 
-function handleTracesList(config: ReadyAdminConfig, url: URL, res: ServerResponse): void {
+async function handleTracesList(config: ReadyAdminConfig, url: URL, res: ServerResponse): Promise<void> {
   if (!config.captureDir) {
     throw new HttpError(400, 'CAPTURE_DIR_REQUIRED', 'Capture directory (--capture-dir) is not configured');
   }
   const targetGroup = resolveOptionalGroupParam(config, url);
-  sendOk(res, listCaptureFiles(config.captureDir, targetGroup));
+  sendOk(res, await listCaptureFiles(config.captureDir, targetGroup));
 }
 
-function handleTraceGet(config: ReadyAdminConfig, rawFile: string, res: ServerResponse): void {
+async function handleTraceGet(config: ReadyAdminConfig, rawFile: string, res: ServerResponse): Promise<void> {
   if (!config.captureDir) {
     throw new HttpError(400, 'CAPTURE_DIR_REQUIRED', 'Capture directory (--capture-dir) is not configured');
   }
@@ -214,7 +213,7 @@ function handleTraceGet(config: ReadyAdminConfig, rawFile: string, res: ServerRe
   } catch (error) {
     throw new HttpError(404, 'TRACE_NOT_FOUND', error instanceof Error ? error.message : 'Trace file not found');
   }
-  const summary = JSON.parse(inspectCapture(resolved, { content: false })) as unknown;
+  const summary = JSON.parse(await inspectCaptureAsync(resolved, { content: false })) as unknown;
   sendOk(res, summary);
 }
 
@@ -280,13 +279,13 @@ export function createOpsRouter(ctx: OpsRouteContext) {
       return true;
     }
     if (method === 'GET' && pathname === '/api/ops/traces') {
-      handleTracesList(requireReadyConfig(ctx.state), url, res);
+      await handleTracesList(requireReadyConfig(ctx.state), url, res);
       return true;
     }
     if (method === 'GET' && pathname.slice(0, 16) === '/api/ops/traces/') {
       const fileParam = pathname.slice(16);
       if (!fileParam) return false;
-      handleTraceGet(requireReadyConfig(ctx.state), fileParam, res);
+      await handleTraceGet(requireReadyConfig(ctx.state), fileParam, res);
       return true;
     }
     return false;

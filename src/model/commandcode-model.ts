@@ -7,9 +7,9 @@ import type { AgentAction, AgentAnswerModel, AgentContext, Evidence, ModelResult
 import { PROMPT_FORMAT } from '../agent/prompt-context.ts';
 import type { CompactionRequest, SessionCompactionDraft } from '../memory/compaction.ts';
 import { runCommandCodeCompaction } from './model-compaction.ts';
-import { observe, sdkTelemetry } from '../ops/turn-capture.ts';
+import { isCaptureActive, observe, sdkTelemetry } from '../ops/turn-capture.ts';
 import { ModelFailureError, extractSafeHttpErrorMeta } from './model-failure.ts';
-import { boundedJson, classifyFormatFailure, groundedMessages, normalizeModelJson, readSafeErrorBody } from './model-helpers.ts';
+import { boundedJson, classifyFormatFailure, groundedMessages, normalizeModelJson, readSafeErrorBody, validateModelRequestContext } from './model-helpers.ts';
 import { activeModelRequest, ModelRequestProgress, validateRequestDeadlines } from './model-progress.ts';
 import { agentActionSchema, modelResultSchema } from './model-schema.ts';
 import { DEFAULT_MODEL_TIMEOUT_MS, MAIN_REQUEST_LIMITS, type ModelConfig } from './model-settings.ts';
@@ -99,10 +99,19 @@ export class CommandCodeModel implements AgentAnswerModel {
   }
 
   private async performRequestModel(question: string, evidence: readonly Evidence[], agent: boolean, step: number, context?: AgentContext, signal?: AbortSignal): Promise<unknown> {
-    const messages = groundedMessages(question, evidence, context ? { ...context, step } : undefined);
-    const instructions = agent ? agentInstructions() : messages[0].content;
-    const requestMessages: ModelMessage[] = agent && context?.prompt ? context.prompt.blocks.map(block => ({ role: 'user', content: block.json })) : [{ role: 'user', content: messages[1].content }];
-    observe({ type: 'model-input', provider: this.model.provider, model: this.model.modelId, system: instructions, prompt: JSON.stringify(requestMessages) });
+    const requestContext = context ? { ...context, step } : undefined;
+    let instructions: string;
+    let requestMessages: ModelMessage[];
+    if (agent && context?.prompt?.blocks) {
+      validateModelRequestContext(question, evidence, requestContext);
+      instructions = agentInstructions();
+      requestMessages = context.prompt.blocks.map(block => ({ role: 'user', content: block.json }));
+    } else {
+      const messages = groundedMessages(question, evidence, requestContext);
+      instructions = agent ? agentInstructions() : messages[0].content;
+      requestMessages = [{ role: 'user', content: messages[1].content }];
+    }
+    if (isCaptureActive()) observe({ type: 'model-input', provider: this.model.provider, model: this.model.modelId, system: instructions, prompt: JSON.stringify(requestMessages) });
     const output = agent ? agentActionSchema : modelResultSchema;
     const started = performance.now();
     try {

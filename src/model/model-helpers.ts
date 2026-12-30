@@ -8,7 +8,7 @@ import { preferenceSchema, recallHitSchema } from '../memory/memory.ts';
 import { ModelFailureError, type FailureDetail } from './model-failure.ts';
 import { groundedSystemInstructions } from './prompts.ts';
 
-export function groundedMessages(question: string, evidence: readonly Evidence[], context?: AgentContext) {
+export function validateModelRequestContext(question: string, evidence: readonly Evidence[], context?: AgentContext) {
   if (question.length > 4000 || evidence.length > SEARCH_BUDGET.evidenceCount || evidence.some(item => item.text.length > SEARCH_BUDGET.excerptChars || item.title.length > 200 || item.locator.length > 300 || item.id.length > 100) || evidence.reduce((size, item) => size + item.text.length, 0) > SEARCH_BUDGET.evidenceChars) throw new Error('Model request exceeds context limit');
   const preferences = z.array(preferenceSchema).max(16).parse(context?.preferences ?? []);
   const recalled = z.array(recallHitSchema).max(SEARCH_BUDGET.recalledCount).parse(context?.recalled ?? []);
@@ -16,6 +16,11 @@ export function groundedMessages(question: string, evidence: readonly Evidence[]
   const recallChars = recalled.reduce((size, item) => size + item.question.length + item.reply.length, 0);
   if (preferenceChars > 2000 || recallChars > SEARCH_BUDGET.recalledChars || recallChars + evidence.reduce((size, item) => size + item.text.length, 0) > SEARCH_BUDGET.evidenceChars || recalled.length + evidence.length > SEARCH_BUDGET.evidenceCount) throw new Error('Memory context exceeds limit');
   const conversation = context?.conversation ? conversationSchema.parse(context.conversation) : undefined;
+  return { preferences, recalled, conversation };
+}
+
+export function groundedMessages(question: string, evidence: readonly Evidence[], context?: AgentContext) {
+  const { preferences, recalled, conversation } = validateModelRequestContext(question, evidence, context);
   const timing = context && typeof context.now === 'number' && Number.isFinite(context.now)
     ? { now: context.now, ...formatExecutionTime(context.now, context.timeZone) }
     : { ...(context?.timeZone ? { timeZone: context.timeZone } : {}) };

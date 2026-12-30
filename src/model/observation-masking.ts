@@ -33,15 +33,18 @@ function parseBlock(raw: string): ParsedBlock | undefined {
   };
 }
 
-export function blockDedupKey(json: string): string {
-  const block = parseBlock(json);
-  if (!block || (block.kind !== 'evidence' && block.kind !== 'recalled') || !block.turn || !block.items) {
+export function blockDedupKeyFromObject(json: string, obj: Record<string, unknown> | undefined): string {
+  if (!obj || (obj.kind !== 'evidence' && obj.kind !== 'recalled') || typeof obj.turn !== 'string' || !obj.turn || !Array.isArray(obj.items)) {
     return json;
   }
-  const ids = block.items
+  const ids = obj.items
     .map(item => (item !== null && typeof item === 'object' && 'id' in item ? String(item.id) : ''))
     .join(',');
-  return `${block.kind}:${block.turn}:${ids}`;
+  return `${obj.kind}:${obj.turn}:${ids}`;
+}
+
+export function blockDedupKey(json: string): string {
+  return blockDedupKeyFromObject(json, parseJsonObject(json));
 }
 
 function maskEvidenceItem(item: unknown, textThreshold: number): { item: unknown; changed: boolean } {

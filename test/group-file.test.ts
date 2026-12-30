@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { crc32 } from 'node:zlib';
+import { crc32, deflateRawSync } from 'node:zlib';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { Assistant } from '../src/agent/assistant.ts';
 import { registerGroupFile } from '../src/agent/turn-doc-tools.ts';
@@ -29,7 +29,18 @@ function storeFixture(t: TestContext) {
   return { dir, store };
 }
 
-function buildMinimalZip(entries: ReadonlyArray<{ name: string; content: Buffer; fakeUncompressedSize?: number }>): Buffer {
+type MinimalZipEntry = Readonly<{
+  name: string;
+  content: Buffer;
+  deflate?: boolean;
+  method?: number;
+  dataDescriptor?: boolean;
+  fakeUncompressedSize?: number;
+  fakeLocalUncompressedSize?: number;
+  overrideLocalHeaderOffset?: number;
+}>;
+
+function buildMinimalZip(entries: ReadonlyArray<MinimalZipEntry>): Buffer {
   const localChunks: Buffer[] = [];
   const cdChunks: Buffer[] = [];
   let offset = 0;
@@ -37,30 +48,52 @@ function buildMinimalZip(entries: ReadonlyArray<{ name: string; content: Buffer;
   for (const entry of entries) {
     const nameBuf = Buffer.from(entry.name, 'utf8');
     const crc = crc32(entry.content);
-    const local = Buffer.alloc(30 + nameBuf.length);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(0, 8);
-    local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(entry.content.length, 18);
-    local.writeUInt32LE(entry.content.length, 22);
-    local.writeUInt16LE(nameBuf.length, 26);
-    nameBuf.copy(local, 30);
-    localChunks.push(local, entry.content);
+    const payload = entry.deflate ? deflateRawSync(entry.content) : entry.content;
+    const method = entry.method ?? (entry.deflate ? 8 : 0);
+    const flags = entry.dataDescriptor ? 0x0008 : 0;
+    const cdUncompressed = entry.fakeUncompressedSize ?? entry.content.length;
+    const lfhUncompressed = entry.dataDescriptor ? 0 : (entry.fakeLocalUncompressedSize ?? entry.content.length);
+    const lfhCompressed = entry.dataDescriptor ? 0 : payload.length;
+    const localHeaderOffset = entry.overrideLocalHeaderOffset ?? offset;
+
+    if (entry.overrideLocalHeaderOffset === undefined) {
+      const local = Buffer.alloc(30 + nameBuf.length);
+      local.writeUInt32LE(0x04034b50, 0);
+      local.writeUInt16LE(20, 4);
+      local.writeUInt16LE(flags, 6);
+      local.writeUInt16LE(method, 8);
+      local.writeUInt32LE(entry.dataDescriptor ? 0 : crc, 14);
+      local.writeUInt32LE(lfhCompressed, 18);
+      local.writeUInt32LE(lfhUncompressed, 22);
+      local.writeUInt16LE(nameBuf.length, 26);
+      nameBuf.copy(local, 30);
+      localChunks.push(local, payload);
+      offset += local.length + payload.length;
+
+      if (entry.dataDescriptor) {
+        const dd = Buffer.alloc(16);
+        dd.writeUInt32LE(0x08074b50, 0);
+        dd.writeUInt32LE(crc, 4);
+        dd.writeUInt32LE(payload.length, 8);
+        dd.writeUInt32LE(cdUncompressed, 12);
+        localChunks.push(dd);
+        offset += dd.length;
+      }
+    }
 
     const cd = Buffer.alloc(46 + nameBuf.length);
     cd.writeUInt32LE(0x02014b50, 0);
     cd.writeUInt16LE(20, 4);
     cd.writeUInt16LE(20, 6);
+    cd.writeUInt16LE(flags, 8);
+    cd.writeUInt16LE(method, 10);
     cd.writeUInt32LE(crc, 16);
-    cd.writeUInt32LE(entry.content.length, 20);
-    cd.writeUInt32LE(entry.fakeUncompressedSize ?? entry.content.length, 24);
+    cd.writeUInt32LE(payload.length, 20);
+    cd.writeUInt32LE(cdUncompressed, 24);
     cd.writeUInt16LE(nameBuf.length, 28);
-    cd.writeUInt32LE(offset, 42);
+    cd.writeUInt32LE(localHeaderOffset, 42);
     nameBuf.copy(cd, 46);
     cdChunks.push(cd);
-
-    offset += local.length + entry.content.length;
   }
 
   const cdBuf = Buffer.concat(cdChunks);
@@ -73,15 +106,25 @@ function buildMinimalZip(entries: ReadonlyArray<{ name: string; content: Buffer;
   return Buffer.concat([...localChunks, cdBuf, eocd]);
 }
 
-function buildMinimalDocx(paragraphs: readonly string[]): Buffer {
+function buildMinimalDocx(
+  paragraphs: readonly string[],
+  options?: { deflate?: boolean; dataDescriptor?: boolean; fakeUncompressedSize?: number },
+): Buffer {
   const contentTypes = `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`;
   const rels = `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`;
   const body = paragraphs.map(p => `<w:p><w:r><w:t>${p}</w:t></w:r></w:p>`).join('');
   const docXml = `<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}</w:body></w:document>`;
   return buildMinimalZip([
-    { name: '[Content_Types].xml', content: Buffer.from(contentTypes, 'utf8') },
-    { name: '_rels/.rels', content: Buffer.from(rels, 'utf8') },
-    { name: 'word/document.xml', content: Buffer.from(docXml, 'utf8') },
+    { name: '[Content_Types].xml', content: Buffer.from(contentTypes, 'utf8'), deflate: options?.deflate, dataDescriptor: options?.dataDescriptor },
+    { name: '_rels/.rels', content: Buffer.from(rels, 'utf8'), deflate: options?.deflate, dataDescriptor: options?.dataDescriptor },
+    {
+      name: 'word/document.xml',
+      content: Buffer.from(docXml, 'utf8'),
+      deflate: options?.deflate,
+      dataDescriptor: options?.dataDescriptor,
+      fakeUncompressedSize: options?.fakeUncompressedSize,
+      fakeLocalUncompressedSize: options?.fakeUncompressedSize,
+    },
   ]);
 }
 
@@ -197,6 +240,52 @@ test('parseGroupFileBytes supports txt/md/pdf/docx and rejects zip-bombs, binary
   const exeRes = await parseGroupFileBytes(Buffer.from('MZ', 'utf8'), 'app.exe');
   assert.equal(exeRes.ok, false);
   if (!exeRes.ok) assert.equal(exeRes.code, 'unsupported-format');
+});
+
+test('parseGroupFileBytes enforces streaming DOCX decompression limits, ratio floor, and structural checks', async () => {
+  // Valid DEFLATE-compressed DOCX with high ratio on a small benign payload (< 1 MiB floor)
+  const smallBenignDocx = buildMinimalDocx(['PORT_8443 '.repeat(12_000)], { deflate: true });
+  assert.ok(smallBenignDocx.byteLength < 10 * 1024);
+  const smallBenignRes = await parseGroupFileBytes(smallBenignDocx, 'small-benign.docx');
+  assert.equal(smallBenignRes.ok, true);
+  if (smallBenignRes.ok) assert.ok(smallBenignRes.document.text.includes('PORT_8443'));
+
+  // Valid DEFLATE-compressed DOCX using ZIP data descriptors (bit 3)
+  const ddDocx = buildMinimalDocx(['Data descriptor DOCX content 9527.'], { deflate: true, dataDescriptor: true });
+  const ddRes = await parseGroupFileBytes(ddDocx, 'data-descriptor.docx');
+  assert.equal(ddRes.ok, true);
+  if (ddRes.ok) assert.ok(ddRes.document.text.includes('9527'));
+
+  // Spoofed small Central Directory uncompressed size hiding an 80 MiB DEFLATE stream
+  const spoofedDocx = buildMinimalDocx(['A'.repeat(80 * 1024 * 1024)], { deflate: true, fakeUncompressedSize: 1024 });
+  assert.ok(spoofedDocx.byteLength < 256 * 1024);
+  const spoofedRes = await parseGroupFileBytes(spoofedDocx, 'spoofed-80m.docx');
+  assert.equal(spoofedRes.ok, false);
+  if (!spoofedRes.ok) assert.equal(spoofedRes.code, 'invalid-file');
+
+  // Sub-64 KiB DOCX with honest headers expanding to 20 MiB (~985x compression ratio)
+  const smallRatioDocx = buildMinimalDocx(['B'.repeat(20 * 1024 * 1024)], { deflate: true });
+  assert.ok(smallRatioDocx.byteLength < 64 * 1024);
+  const smallRatioRes = await parseGroupFileBytes(smallRatioDocx, 'small-ratio-20m.docx');
+  assert.equal(smallRatioRes.ok, false);
+  if (!smallRatioRes.ok) assert.equal(smallRatioRes.code, 'invalid-file');
+
+  // Overlapping local ZIP entries pointing at the same offset
+  const overlappingZip = buildMinimalZip([
+    { name: 'word/document.xml', content: Buffer.from('<w:document/>', 'utf8'), deflate: true },
+    { name: 'word/dup.xml', content: Buffer.from('<w:document/>', 'utf8'), deflate: true, overrideLocalHeaderOffset: 0 },
+  ]);
+  const overlapRes = await parseGroupFileBytes(overlappingZip, 'overlap.docx');
+  assert.equal(overlapRes.ok, false);
+  if (!overlapRes.ok) assert.equal(overlapRes.code, 'invalid-file');
+
+  // Unsupported compression method (e.g. BZIP2 = 12)
+  const unsupportedMethodZip = buildMinimalZip([
+    { name: 'word/document.xml', content: Buffer.from('payload', 'utf8'), method: 12 },
+  ]);
+  const methodRes = await parseGroupFileBytes(unsupportedMethodZip, 'bzip2.docx');
+  assert.equal(methodRes.ok, false);
+  if (!methodRes.ok) assert.equal(methodRes.code, 'invalid-file');
 });
 
 test('OneBotMediaResolver retrieves group files via local cache, base64, and get_group_file_url fallback', async t => {

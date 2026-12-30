@@ -1,4 +1,14 @@
 import { z } from 'zod';
+import { hasControlChars, hasUnicodeSingleQuotes, isValidToken } from './workspace-store-helpers.ts';
+
+const adminIdSchema = z.string().trim().refine(
+  value => isValidToken(value, true, 32),
+  { message: 'adminIds entries must be 1..32 ASCII digits' },
+);
+const modelIdSchema = z.string().trim().min(1).max(160).refine(
+  value => !hasControlChars(value) && !hasUnicodeSingleQuotes(value),
+  { message: 'Model ID must not contain control characters or Unicode single quotes' },
+);
 
 const reasoningEnum = z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']);
 const toolModeEnum = z.enum(['native', 'json']);
@@ -17,7 +27,7 @@ const modelProfileInputSchema = z.object({
   label: z.string().trim().min(1).max(80),
   provider: z.literal('openai').optional(),
   baseUrl: z.string().trim().min(1).max(1024),
-  model: z.string().trim().min(1).max(160),
+  model: modelIdSchema,
   apiKey: z.string().max(512).optional(),
   clearApiKey: z.boolean().optional(),
   toolMode: toolModeEnum.optional(),
@@ -46,7 +56,7 @@ export const initializeSchema = z.object({
     tavilyKey: z.string().max(4096).optional(),
     tinyfishKey: z.string().max(4096).optional(),
     searchProviders: z.array(searchProviderEntrySchema).max(4).optional(),
-    adminIds: z.array(z.string().trim().min(1).max(32)).max(32).optional(),
+    adminIds: z.array(adminIdSchema).max(32).optional(),
     channelClearance: z.enum(['public', 'private']).optional(),
   }).strict().optional(),
 }).strict();
@@ -83,7 +93,7 @@ export const saveAccessSchema = z.object({
   tinyfishKey: z.string().max(4096).optional(),
   clearTinyfishKey: z.boolean().optional(),
   searchProviders: z.array(searchProviderEntrySchema).max(4).optional(),
-  adminIds: z.array(z.string().trim().min(1).max(32)).max(32),
+  adminIds: z.array(adminIdSchema).max(32),
   channelClearance: z.enum(['public', 'private']),
   groupChatSearch: z.enum(['allowed', 'forbidden']).optional(),
   groupMessageRetentionDays: z.number().int().min(1).max(365).optional(),
@@ -108,7 +118,7 @@ export const saveTracingSchema = z.object({
 export const testModelSchema = z.object({
   profileId: z.string().trim().min(1).max(64).optional(),
   baseUrl: z.string().trim().min(1).max(1024),
-  model: z.string().trim().min(1).max(160),
+  model: modelIdSchema,
   apiKey: z.string().max(512).optional(),
   clearApiKey: z.boolean().optional(),
   toolMode: toolModeEnum.optional(),

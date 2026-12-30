@@ -111,13 +111,17 @@ async function setupMultiGroupServer(t: TestContext, getNow: () => number = () =
   };
 }
 
-function parseManagedEnv(ps1: string): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const line of ps1.split(/\r?\n/)) {
-    const m = /^\$env:([A-Z0-9_]+)\s*=\s*'([^']*)'$/u.exec(line.trim());
-    if (m) env[m[1]!] = m[2]!;
-  }
-  return env;
+interface ManagedSettingsSnapshot {
+  readonly schemaVersion: 1;
+  readonly env: Record<string, string>;
+  readonly clearEnv: readonly string[];
+  readonly secrets: readonly { readonly env: string; readonly path: string; readonly clearIfMissing: boolean }[];
+}
+
+function readManagedSettings(workspaceDir: string): ManagedSettingsSnapshot {
+  const ps1 = readFileSync(join(workspaceDir, 'managed-settings.ps1'), 'utf8');
+  assert.match(ps1, /ConvertFrom-Json/u);
+  return JSON.parse(readFileSync(join(workspaceDir, 'managed-settings.json'), 'utf8')) as ManagedSettingsSnapshot;
 }
 
 test('per-group Dream schedule runs independently, persists daily reports, and respects explicit disable over legacy global', async t => {
@@ -423,11 +427,9 @@ test('per-group groupPolicies in /api/settings/access persists to managed-settin
   assert.equal(putPolicy.ok, true);
   assert.deepEqual(putPolicy.data.settings.webAndAccess.groupPolicies, { '102': policy102 });
 
-  const ps1WithPolicy = readFileSync(join(workspaceDir, 'managed-settings.ps1'), 'utf8');
-  assert.match(ps1WithPolicy, /\$env:QQBOT_GROUP_POLICIES\s*=/u);
-  const envWithPolicy = parseManagedEnv(ps1WithPolicy);
-  assert.ok(envWithPolicy.QQBOT_GROUP_POLICIES);
-  const accessCfg = parseAccessConfig({ QQBOT_GROUP_POLICIES: envWithPolicy.QQBOT_GROUP_POLICIES });
+  const managedWithPolicy = readManagedSettings(workspaceDir);
+  assert.ok(managedWithPolicy.env.QQBOT_GROUP_POLICIES);
+  const accessCfg = parseAccessConfig({ QQBOT_GROUP_POLICIES: managedWithPolicy.env.QQBOT_GROUP_POLICIES });
   assert.deepEqual(resolveGroupAccess('102', accessCfg), { ...policy102, groupChatSearch: 'allowed' });
 
   const putCleared = await fetch(`${baseUrl}/api/settings/access`, {
@@ -441,8 +443,9 @@ test('per-group groupPolicies in /api/settings/access persists to managed-settin
     }),
   });
   assert.equal(putCleared.status, 200);
-  const ps1Cleared = readFileSync(join(workspaceDir, 'managed-settings.ps1'), 'utf8');
-  assert.match(ps1Cleared, /Remove-Item Env:\\QQBOT_GROUP_POLICIES/u);
+  const managedCleared = readManagedSettings(workspaceDir);
+  assert.equal(managedCleared.env.QQBOT_GROUP_POLICIES, undefined);
+  assert.ok(managedCleared.clearEnv.includes('QQBOT_GROUP_POLICIES'));
 
   const putUnknownGroup = await fetch(`${baseUrl}/api/settings/access`, {
     method: 'PUT',
@@ -534,8 +537,7 @@ test('groupChatSearch and groupMessageRetentionDays hydrate defaults, persist to
   assert.equal(adminConfig.webAndAccess.groupMessageRetentionDays, 90);
   assert.deepEqual(adminConfig.webAndAccess.groupPolicies, { '102': { groupChatSearch: 'allowed' } });
 
-  const ps1 = readFileSync(join(workspaceDir, 'managed-settings.ps1'), 'utf8');
-  const env = parseManagedEnv(ps1);
+  const { env } = readManagedSettings(workspaceDir);
   assert.equal(env.QQBOT_GROUP_CHAT_SEARCH, 'forbidden');
   assert.equal(env.QQBOT_GROUP_MESSAGE_RETENTION_DAYS, '90');
   assert.equal(parseGroupMessageRetentionDays(env.QQBOT_GROUP_MESSAGE_RETENTION_DAYS), 90);

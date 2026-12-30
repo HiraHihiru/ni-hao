@@ -17,6 +17,7 @@ import {
   assertUrl,
   buildRuntimeConfigPatch,
   hasControlChars,
+  hasUnicodeSingleQuotes,
   hydrateWebAndAccess,
   isValidToken,
   maskSecretListHint,
@@ -126,7 +127,9 @@ export async function normalizeModelProfile(
   if (!isValidSecretId(id)) throw new Error('Model profile id must match [a-z0-9_-]{1,64}');
   const baseUrl = assertUrl(input.baseUrl, 'model.baseUrl', ['https:'], true);
   const model = input.model.trim();
-  if (!model || hasControlChars(model)) throw new Error('Model ID is required');
+  if (!model || hasControlChars(model) || hasUnicodeSingleQuotes(model)) {
+    throw new Error('Model ID must not contain control characters or Unicode single quotes');
+  }
   let hasApiKey = existing?.hasApiKey ?? false;
   let apiKeyHint = existing?.apiKeyHint ?? '';
   if (input.clearApiKey) {
@@ -196,6 +199,10 @@ export async function initializeWorkspace(input: InitializeWorkspaceInput, deps:
   const tinyfishKeys = parseApiKeyList(input.webAndAccess?.tinyfishKey);
   if (tavilyKeys.length > 0) await writeEncryptedSecret(workspaceDir, 'tavily-api-key', tavilyKeys.join('\n'), deps.cipher);
   if (tinyfishKeys.length > 0) await writeEncryptedSecret(workspaceDir, 'tinyfish-api-key', tinyfishKeys.join('\n'), deps.cipher);
+  const adminIds = (input.webAndAccess?.adminIds ?? []).map(s => s.trim()).filter(Boolean);
+  for (const adminId of adminIds) {
+    if (!isValidToken(adminId, true, 32)) throw new Error('adminIds entries must be 1..32 ASCII digits');
+  }
   const config: ManagedAdminConfigFile = {
     schemaVersion: 1, workspaceDir, manifestPath: join(workspaceDir, 'deployment.json'), deploymentId, managedConfigActive: true, directories: dirs,
     models: { activeProfileId: profile.id, profiles: [profile] },
@@ -210,7 +217,7 @@ export async function initializeWorkspace(input: InitializeWorkspaceInput, deps:
       hasTavilyKey: tavilyKeys.length > 0, tavilyKeyHint: maskSecretListHint(tavilyKeys), tavilyKeyCount: tavilyKeys.length,
       hasTinyfishKey: tinyfishKeys.length > 0, tinyfishKeyHint: maskSecretListHint(tinyfishKeys), tinyfishKeyCount: tinyfishKeys.length,
       searchProviders: normalizeSearchProviders(input.webAndAccess?.searchProviders),
-      adminIds: (input.webAndAccess?.adminIds ?? []).map(s => s.trim()).filter(Boolean), channelClearance: input.webAndAccess?.channelClearance ?? 'private',
+      adminIds, channelClearance: input.webAndAccess?.channelClearance ?? 'private',
     },
     tracing: defaultTracingConfig(),
     dreamSchedule: defaultDreamSchedule(),

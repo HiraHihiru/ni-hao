@@ -14,13 +14,10 @@ const group101 = groupScope('101');
 const group202 = groupScope('202');
 const baseNow = 1_800_000_000_000;
 
-function makeTempFixture(t: TestContext) {
+function makeTempFixture() {
   const dir = mkdtempSync(join(tmpdir(), 'qqbot-dream-summary-'));
   const dbPath = join(dir, 'knowledge.sqlite');
   const uiDir = join(dir, 'ui');
-  t.after(() => {
-    rmSync(dir, { recursive: true, force: true });
-  });
   return { dir, dbPath, uiDir };
 }
 
@@ -30,21 +27,24 @@ async function startTestServer(
   deps: QqbotAdminDeps = {},
 ): Promise<{ baseUrl: string }> {
   const tmpStateDir = mkdtempSync(join(tmpdir(), 'qqbot-dream-summary-state-'));
-  t.after(() => {
-    rmSync(tmpStateDir, { recursive: true, force: true });
-  });
   const server = createAdminServer({ ...config, stateFilePath: join(tmpStateDir, 'admin-state.json') }, deps);
-  await new Promise<void>((resolvePromise, rejectPromise) => {
-    server.once('error', rejectPromise);
-    server.listen(0, '127.0.0.1', () => {
-      server.off('error', rejectPromise);
-      resolvePromise();
+  try {
+    await new Promise<void>((resolvePromise, rejectPromise) => {
+      server.once('error', rejectPromise);
+      server.listen(0, '127.0.0.1', () => {
+        server.off('error', rejectPromise);
+        resolvePromise();
+      });
     });
-  });
+  } catch (error) {
+    rmSync(tmpStateDir, { recursive: true, force: true });
+    throw error;
+  }
   t.after(async () => {
     await new Promise<void>(resolvePromise => {
       server.close(() => resolvePromise());
     });
+    rmSync(tmpStateDir, { recursive: true, force: true });
   });
   const addr = server.address() as AddressInfo;
   return { baseUrl: `http://127.0.0.1:${addr.port}` };
@@ -172,11 +172,15 @@ function seedDreamData(dbPath: string): void {
 }
 
 test('DreamStore listItemSummaries, listRuns(includeReport=false), and getRun work cleanly including readonly mode', t => {
-  const { dbPath } = makeTempFixture(t);
+  const { dir, dbPath } = makeTempFixture();
+  let roStore: DreamStore | undefined;
+  t.after(() => {
+    roStore?.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
   seedDreamData(dbPath);
 
-  const roStore = new DreamStore(dbPath, { readonly: true });
-  t.after(() => roStore.close());
+  roStore = new DreamStore(dbPath, { readonly: true });
 
   const summaries = roStore.listItemSummaries(group101, { status: 'pending', maxPreviewChars: 200 });
   assert.equal(summaries.length, 3);
@@ -210,22 +214,30 @@ test('DreamStore listItemSummaries, listRuns(includeReport=false), and getRun wo
 });
 
 test('Dream summary list endpoints and detail endpoints enforce group isolation, 404, readonly mode, and backward compatibility', async t => {
-  const { dbPath, uiDir } = makeTempFixture(t);
-  seedDreamData(dbPath);
-
-  const { baseUrl } = await startTestServer(
-    t,
-    {
-      database: dbPath,
-      group: group101,
-      groups: [group101, group202],
-      readonly: true,
-      host: '127.0.0.1',
-      port: 0,
-      uiDir,
-    },
-    { now: () => baseNow },
-  );
+  const { dir, dbPath, uiDir } = makeTempFixture();
+  let baseUrl: string;
+  try {
+    seedDreamData(dbPath);
+    ({ baseUrl } = await startTestServer(
+      t,
+      {
+        database: dbPath,
+        group: group101,
+        groups: [group101, group202],
+        readonly: true,
+        host: '127.0.0.1',
+        port: 0,
+        uiDir,
+      },
+      { now: () => baseNow },
+    ));
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
 
   // 1. Summary queue omits full payload/evidenceRefs and bounds preview
   const summaryQueueRes = await (await fetch(`${baseUrl}/api/dream/queue?group=101&view=summary&limit=40`)).json() as {

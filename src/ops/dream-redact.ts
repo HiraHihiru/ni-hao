@@ -88,12 +88,13 @@ export function anonymizeGroupMessages(
   return messages.map((msg, index) => {
     const ref = `M${index + 1}`;
     const replyToRef = msg.replyToId ? refByMessageId.get(msg.replyToId) : undefined;
+    const mediaSummary = msg.mediaSummary ? redactForDream(anonymizeMentions(msg.mediaSummary, anonymizer)) : undefined;
     return {
       ref,
       ...(replyToRef ? { replyToRef } : {}),
       speaker: anonymizer.alias(msg.senderId),
       text: redactForDream(anonymizeMentions(msg.text, anonymizer)),
-      ...(msg.mediaSummary ? { mediaSummary: msg.mediaSummary } : {}),
+      ...(mediaSummary ? { mediaSummary } : {}),
       receivedAt: msg.receivedAt,
     };
   });

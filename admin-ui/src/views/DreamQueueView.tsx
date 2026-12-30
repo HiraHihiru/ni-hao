@@ -41,6 +41,8 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
   const [kindFilter, setKindFilter] = React.useState("all");
   const [gapSinceHours, setGapSinceHours] = React.useState("72");
   const [items, setItems] = React.useState<DreamQueueItem[]>([]);
+  const [itemDetails, setItemDetails] = React.useState<Record<string, DreamQueueItem>>({});
+  const itemDetailsRef = React.useRef<Record<string, DreamQueueItem>>({});
   const [openGaps, setOpenGaps] = React.useState(0);
   const [loading, setLoading] = React.useState(false);
 
@@ -60,6 +62,8 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
   const runAbortRef = React.useRef<AbortController | null>(null);
   const [runOutput, setRunOutput] = React.useState<Record<string, unknown> | null>(null);
   const [reports, setReports] = React.useState<DreamReportItem[]>([]);
+  const [reportMarkdownByRunId, setReportMarkdownByRunId] = React.useState<Record<string, string>>({});
+  const reportCacheRef = React.useRef<Record<string, string>>({});
   const [loadingReports, setLoadingReports] = React.useState(false);
   const [livePreview, setLivePreview] = React.useState<DreamReportLivePreview | null>(null);
   const activeGroupRef = React.useRef(group);
@@ -91,10 +95,13 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
         group,
         status: statusFilter === "all" ? undefined : statusFilter,
         kind: kindFilter === "all" ? undefined : kindFilter,
+        view: "summary",
         limit: 40,
         gapSinceHours: Number(gapSinceHours) || 72,
       });
       if (queueSeqRef.current !== reqId) return;
+      itemDetailsRef.current = {};
+      setItemDetails({});
       setItems(res.items);
       setCursor(res.cursor ?? null);
       setModelInfo(res.modelInfo ?? null);
@@ -150,7 +157,7 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
     const reqId = ++reportsSeqRef.current;
     setLoadingReports(true);
     try {
-      const res = await api.dream.reports({ group, limit: 15 });
+      const res = await api.dream.reports({ group, limit: 15, includeReport: false });
       if (reportsSeqRef.current !== reqId) return;
       setReports(res.items);
     } catch {
@@ -164,6 +171,37 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
     }
   }, [group]);
 
+  const handleLoadItemDetail = React.useCallback(
+    async (itemId: string): Promise<DreamQueueItem> => {
+      const cached = itemDetailsRef.current[itemId];
+      if (cached) return cached;
+      const reqGroup = group;
+      const res = await api.dream.itemDetail(itemId, { group: reqGroup });
+      if (activeGroupRef.current === reqGroup) {
+        itemDetailsRef.current = { ...itemDetailsRef.current, [itemId]: res.item };
+        setItemDetails((prev) => ({ ...prev, [itemId]: res.item }));
+      }
+      return res.item;
+    },
+    [group]
+  );
+
+  const handleLoadReport = React.useCallback(
+    async (runId: string): Promise<string> => {
+      const cached = reportCacheRef.current[runId];
+      if (cached !== undefined) return cached;
+      const reqGroup = group;
+      const res = await api.dream.reportDetail(runId, { group: reqGroup });
+      const md = res.report.reportMarkdown;
+      if (activeGroupRef.current === reqGroup) {
+        reportCacheRef.current = { ...reportCacheRef.current, [runId]: md };
+        setReportMarkdownByRunId((prev) => ({ ...prev, [runId]: md }));
+      }
+      return md;
+    },
+    [group]
+  );
+
   React.useEffect(() => {
     queueSeqRef.current++;
     reportsSeqRef.current++;
@@ -172,9 +210,13 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
     setLivePreview(null);
     setRunOutput(null);
     setRunError(null);
+    itemDetailsRef.current = {};
+    setItemDetails({});
     setItems([]);
     setCursor(null);
     setOpenGaps(0);
+    reportCacheRef.current = {};
+    setReportMarkdownByRunId({});
     setReports([]);
   }, [group]);
 
@@ -259,8 +301,13 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
       if (activeGroupRef.current === runGroup) {
         setRunOutput(res);
         if (typeof res.reportMarkdown === "string" && res.reportMarkdown.trim().length > 0) {
+          const previewRunId = typeof res.runId === "string" ? res.runId : String(Date.now());
+          if (typeof res.runId === "string") {
+            reportCacheRef.current = { ...reportCacheRef.current, [res.runId]: res.reportMarkdown };
+            setReportMarkdownByRunId((prev) => ({ ...prev, [res.runId as string]: res.reportMarkdown as string }));
+          }
           setLivePreview({
-            id: typeof res.runId === "string" ? res.runId : String(Date.now()),
+            id: previewRunId,
             markdown: res.reportMarkdown,
             timestamp: Date.now(),
             date: typeof res.date === "string" ? res.date : new Date().toISOString().slice(0, 10),
@@ -550,9 +597,10 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
                 {items.map((item) => (
                   <QuestCard
                     key={item.id}
-                    item={item}
+                    item={itemDetails[item.id] ?? item}
                     readonly={readonly}
                     onReview={handleReview}
+                    onLoadDetail={handleLoadItemDetail}
                   />
                 ))}
               </div>
@@ -1044,6 +1092,8 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
         <TabsContent value="reports">
           <DailyReportCard
             reports={reports}
+            reportMarkdownByRunId={reportMarkdownByRunId}
+            onLoadReport={handleLoadReport}
             livePreview={livePreview}
             loading={loadingReports}
           />

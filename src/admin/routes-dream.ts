@@ -1,10 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
 import { resolveMcpGroup, type QqbotMcpConfig } from '../mcp/config.ts';
-import { type QqbotMcpDeps, withReadonlyDreamStores, withWritableDreamStores } from '../mcp/shared.ts';
+import { type QqbotMcpDeps, withWritableDreamStores } from '../mcp/shared.ts';
 import { runDream } from '../ops/dream-engine.ts';
 import { DemoDreamModel, OpenAIDreamModel, type DreamModel } from '../ops/dream-model.ts';
-import { approveDreamItem, listDreamItems, rejectDreamItem } from '../ops/dream-review.ts';
+import { approveDreamItem, rejectDreamItem } from '../ops/dream-review.ts';
 import {
   isValidDailyTime,
   type ManagedDreamScheduleConfig,
@@ -22,22 +22,19 @@ import {
   resolveEffectiveGroupSchedule,
   writeSavedDreamSchedule,
 } from './dream-schedule.ts';
-import { decodeRouteParam, HttpError, parseOptionalIntParam, readJsonBody, sendOk } from './http-utils.ts';
+import { decodeRouteParam, HttpError, readJsonBody, sendOk } from './http-utils.ts';
+import {
+  handleDreamQueue,
+  handleGetDreamItem,
+  handleGetDreamReport,
+  handleListDreamReports,
+} from './routes-dream-read.ts';
 import { requireReadyConfig, type MutableAdminState } from './routes-settings.ts';
 import { createWindowsDpapiCipher, type SecretCipher } from './secret-store.ts';
 
-const dreamStatusEnum = z.enum(['pending', 'approved', 'rejected']);
-const dreamKindEnum = z.enum(['gap-fill-kb', 'gap-promote-eval', 'group-distill', 'source-tag-enrich']);
 const visibilityEnum = z.enum(['private', 'public']);
 const groupField = z.string().trim().min(1).max(64).optional();
 const itemIdSchema = z.string().trim().min(1).max(64);
-
-const queueQuerySchema = z.object({
-  status: dreamStatusEnum.optional(),
-  kind: dreamKindEnum.optional(),
-  limit: z.number().int().min(1).max(100).optional(),
-  gapSinceHours: z.number().int().min(1).max(720).optional(),
-}).strict();
 
 const runDreamSchema = z.object({
   group: groupField,
@@ -159,51 +156,6 @@ function handleGetSchedule(
     return;
   }
   sendOk(res, buildScheduleResponse(config, deps, options, saved));
-}
-
-function handleQueue(config: ReadyAdminConfig, deps: QqbotMcpDeps, url: URL, res: ServerResponse): void {
-  const targetGroup = resolveGroup(config, url.searchParams.get('group') ?? undefined);
-  const query = queueQuerySchema.parse({
-    status: url.searchParams.get('status') ?? undefined,
-    kind: url.searchParams.get('kind') ?? undefined,
-    limit: parseOptionalIntParam(url.searchParams.get('limit'), 'limit'),
-    gapSinceHours: parseOptionalIntParam(url.searchParams.get('gapSinceHours'), 'gapSinceHours'),
-  });
-  const status = query.status ?? 'pending';
-  const data = withReadonlyDreamStores(config.database, (store, dreamStore) => {
-    const items = listDreamItems(dreamStore, targetGroup, {
-      status,
-      kind: query.kind,
-      limit: query.limit ?? 20,
-    });
-    const now = (deps.now ?? Date.now)();
-    const after = query.gapSinceHours !== undefined
-      ? Math.max(0, now - query.gapSinceHours * 60 * 60 * 1000)
-      : undefined;
-    const openGaps = store.gaps.summarizeOpen(targetGroup, after !== undefined ? { after } : {});
-    return {
-      group: targetGroup, status, count: items.length, openGaps, items,
-      cursor: dreamStore.getGroupCursor(targetGroup) ?? null,
-      lastRun: dreamStore.lastRun(targetGroup, { includeReport: false }) ?? null,
-    };
-  });
-  sendOk(res, { ...data, modelInfo: inspectDreamModelSummary(config, deps.env ?? process.env) });
-}
-
-function handleListReports(config: ReadyAdminConfig, url: URL, res: ServerResponse): void {
-  const targetGroup = resolveGroup(config, url.searchParams.get('group') ?? undefined);
-  const rawLimit = parseOptionalIntParam(url.searchParams.get('limit'), 'limit');
-  const limit = Math.max(1, Math.min(30, rawLimit ?? 15));
-  const items = withReadonlyDreamStores(config.database, (_store, dreamStore) =>
-    dreamStore.listRuns(targetGroup, { limit, withReportOnly: true }).map(run => ({
-      runId: run.runId, group: run.group, mode: run.mode,
-      startedAt: run.startedAt, finishedAt: run.finishedAt,
-      date: new Date(run.startedAt).toISOString().slice(0, 10),
-      gapsProcessed: run.gapsProcessed, messagesProcessed: run.messagesProcessed,
-      llmCalls: run.llmCalls, reportMarkdown: run.reportMarkdown!,
-    })),
-  );
-  sendOk(res, { group: targetGroup, count: items.length, items });
 }
 
 async function handleRun(
@@ -362,12 +314,24 @@ export function createDreamRouter(
     req: IncomingMessage,
     res: ServerResponse,
   ): Promise<boolean> {
-  if (method === 'GET' && pathname === '/api/dream/queue') { handleQueue(requireReadyConfig(state), deps, url, res); return true; }
-  if (method === 'GET' && pathname === '/api/dream/reports') { handleListReports(requireReadyConfig(state), url, res); return true; }
-  if (method === 'POST' && pathname === '/api/dream/run') { await handleRun(requireReadyConfig(state), deps, cipher, req, res); return true; }
-  if (method === 'POST' && pathname === '/api/dream/cursor/reset') { await handleResetCursor(requireReadyConfig(state), req, res); return true; }
-  if (method === 'GET' && pathname === '/api/dream/schedule') { handleGetSchedule(requireReadyConfig(state), deps, options, url, res); return true; }
-  if (method === 'PUT' && pathname === '/api/dream/schedule') { await handlePutSchedule(requireReadyConfig(state), deps, options, req, res); return true; }
+    if (method === 'GET' && pathname === '/api/dream/queue') { handleDreamQueue(requireReadyConfig(state), deps, url, res); return true; }
+    if (method === 'GET' && pathname === '/api/dream/reports') { handleListDreamReports(requireReadyConfig(state), url, res); return true; }
+    if (method === 'GET' && pathname.slice(0, 19) === '/api/dream/reports/') {
+      const runId = pathname.slice(19);
+      if (!runId || runId.indexOf('/') !== -1) return false;
+      handleGetDreamReport(requireReadyConfig(state), runId, url, res);
+      return true;
+    }
+    if (method === 'GET' && pathname.slice(0, 17) === '/api/dream/items/') {
+      const itemId = pathname.slice(17);
+      if (!itemId || itemId.indexOf('/') !== -1) return false;
+      handleGetDreamItem(requireReadyConfig(state), itemId, url, res);
+      return true;
+    }
+    if (method === 'POST' && pathname === '/api/dream/run') { await handleRun(requireReadyConfig(state), deps, cipher, req, res); return true; }
+    if (method === 'POST' && pathname === '/api/dream/cursor/reset') { await handleResetCursor(requireReadyConfig(state), req, res); return true; }
+    if (method === 'GET' && pathname === '/api/dream/schedule') { handleGetSchedule(requireReadyConfig(state), deps, options, url, res); return true; }
+    if (method === 'PUT' && pathname === '/api/dream/schedule') { await handlePutSchedule(requireReadyConfig(state), deps, options, req, res); return true; }
     if (method === 'POST' && pathname.slice(0, 17) === '/api/dream/items/' && pathname.slice(-7) === '/review') {
       const itemId = pathname.slice(17, -7);
       if (!itemId || itemId.indexOf('/') !== -1) return false;

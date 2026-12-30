@@ -6,7 +6,7 @@ import type { SourceVisibility } from '../boundary/access.ts';
 import type { KnowledgeStore } from '../knowledge/store.ts';
 import { redactForDream } from './dream-redact.ts';
 import type { DreamConflictWarning } from './dream-schemas.ts';
-import type { DreamItem, DreamItemKind, DreamItemStatus, DreamStore } from './dream-store.ts';
+import type { DreamItem, DreamItemKind, DreamItemStatus, DreamItemSummary, DreamStore } from './dream-store.ts';
 
 export type { DreamItemKind, DreamItemStatus };
 
@@ -39,6 +39,14 @@ export function listDreamItems(
   options: { status?: DreamItemStatus; kind?: DreamItemKind; limit?: number } = {},
 ): DreamItem[] {
   return dreamStore.listItems(group, options);
+}
+
+export function listDreamItemSummaries(
+  dreamStore: DreamStore,
+  group: GroupScope,
+  options: { status?: DreamItemStatus; kind?: DreamItemKind; limit?: number; maxPreviewChars?: number } = {},
+): DreamItemSummary[] {
+  return dreamStore.listItemSummaries(group, options);
 }
 
 function slugToken(value: string, fallback: string, maxLen: number): string {

@@ -9,8 +9,9 @@ import {
   type DreamItemPayload,
   type DreamItemStatus,
 } from './dream-schemas.ts';
+import { decodeDreamItemSummaryRow, type DreamItemSummary } from './dream-summary.ts';
 
-export type { DreamItemKind, DreamItemPayload, DreamItemStatus };
+export type { DreamItemKind, DreamItemPayload, DreamItemStatus, DreamItemSummary };
 
 export interface DreamItem {
   readonly id: string;
@@ -250,14 +251,18 @@ export class DreamStore {
     return row ? this.decodeRunRow(row) : undefined;
   }
 
-  listRuns(group: GroupScope, options: { limit?: number; withReportOnly?: boolean } = {}): DreamRunRecord[] {
+  listRuns(
+    group: GroupScope,
+    options: { limit?: number; withReportOnly?: boolean; includeReport?: boolean } = {},
+  ): DreamRunRecord[] {
     if (!this.hasRunsTable()) return [];
-    const withReport = this.hasReportColumn();
-    if (!withReport && options.withReportOnly) return [];
+    const hasReportCol = this.hasReportColumn();
+    if (!hasReportCol && options.withReportOnly) return [];
+    const includeReport = options.includeReport ?? true;
     const limit = options.limit !== undefined && Number.isFinite(options.limit)
       ? Math.max(1, Math.min(30, Math.trunc(options.limit)))
       : 15;
-    const cols = withReport
+    const cols = includeReport && hasReportCol
       ? 'run_id, scope, mode, started_at, finished_at, gaps_processed, messages_processed, llm_calls, report_path, report_markdown'
       : 'run_id, scope, mode, started_at, finished_at, gaps_processed, messages_processed, llm_calls, report_path';
     const where = options.withReportOnly
@@ -267,6 +272,46 @@ export class DreamStore {
       `SELECT ${cols} FROM dream_runs WHERE ${where} ORDER BY started_at DESC, rowid DESC LIMIT ?`,
     ).all(group, limit);
     return rows.map(row => this.decodeRunRow(row));
+  }
+
+  getRun(group: GroupScope, runId: string, options: { includeReport?: boolean } = {}): DreamRunRecord | undefined {
+    if (!this.hasRunsTable()) return undefined;
+    const includeReport = options.includeReport ?? true;
+    const cols = includeReport && this.hasReportColumn()
+      ? 'run_id, scope, mode, started_at, finished_at, gaps_processed, messages_processed, llm_calls, report_path, report_markdown'
+      : 'run_id, scope, mode, started_at, finished_at, gaps_processed, messages_processed, llm_calls, report_path';
+    const row = this.db.prepare(
+      `SELECT ${cols} FROM dream_runs WHERE scope=? AND run_id=?`,
+    ).get(group, runId);
+    return row ? this.decodeRunRow(row) : undefined;
+  }
+
+  listItemSummaries(
+    group: GroupScope,
+    options: { status?: DreamItemStatus; kind?: DreamItemKind; limit?: number; maxPreviewChars?: number } = {},
+  ): DreamItemSummary[] {
+    if (!this.hasItemsTable()) return [];
+    const clauses = ['scope=?'];
+    const params: (string | number)[] = [group];
+    if (options.status) {
+      clauses.push('status=?');
+      params.push(options.status);
+    }
+    if (options.kind) {
+      clauses.push('kind=?');
+      params.push(options.kind);
+    }
+    const limit = options.limit !== undefined && Number.isFinite(options.limit)
+      ? Math.max(1, Math.min(200, Math.trunc(options.limit)))
+      : 50;
+    params.push(limit);
+    const rows = this.db.prepare(
+      `SELECT id,scope,run_id,kind,status,title,draft_source_id,payload_json,created_at,reviewed_at,reviewed_by FROM dream_items WHERE ${clauses.join(' AND ')} ORDER BY created_at DESC, id ASC LIMIT ?`,
+    ).all(...params);
+    return rows.flatMap(row => {
+      const decoded = decodeDreamItemSummaryRow(row, options.maxPreviewChars);
+      return decoded ? [decoded] : [];
+    });
   }
 
   listItems(group: GroupScope, options: { status?: DreamItemStatus; kind?: DreamItemKind; limit?: number } = {}): DreamItem[] {

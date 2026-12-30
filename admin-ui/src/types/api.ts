@@ -338,6 +338,10 @@ export interface DreamQueueItem {
   status: string;
   title?: string;
   draftSourceId?: string | null;
+  targetSourceId?: string;
+  mergeMode?: string;
+  preview?: string;
+  previewTruncated?: boolean;
   payload?: {
     kind?: string;
     topic?: string;
@@ -428,6 +432,11 @@ export interface DreamQueueResponse {
   modelInfo?: DreamModelInfoView;
 }
 
+export interface DreamItemDetailResponse {
+  group: string;
+  item: DreamQueueItem;
+}
+
 export interface DreamReportItem {
   runId: string;
   group: string;
@@ -438,7 +447,13 @@ export interface DreamReportItem {
   gapsProcessed: number;
   messagesProcessed: number;
   llmCalls: number;
-  reportMarkdown: string;
+  reportMarkdown?: string;
+  hasReport?: boolean;
+}
+
+export interface DreamReportDetailResponse {
+  group: string;
+  report: DreamReportItem & { reportMarkdown: string };
 }
 
 export interface DreamReportsResponse {

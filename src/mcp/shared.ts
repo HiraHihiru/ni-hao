@@ -126,17 +126,19 @@ export async function buildOpsHealthReport(
   } else {
     try {
       const inspection = requestedGroup
-        ? inspectDatabaseForScope(config.database, requestedGroup)
-        : inspectDatabase(config.database);
+        ? inspectDatabaseForScope(config.database, requestedGroup, { integrityCheck: false })
+        : inspectDatabase(config.database, { integrityCheck: false });
       database = { exists: true, ...inspection };
     } catch (error) {
       database = { exists: true, integrity: 'error', reason: safeErrorMessage(error) };
     }
   }
-  const runtime = await diagnoseRuntime(config.database, deps.runtimeDeps);
-  const services = config.inventoryPath
-    ? await servicesPreflight(config.inventoryPath)
-    : { configured: false };
+  const [runtime, services] = await Promise.all([
+    diagnoseRuntime(config.database, deps.runtimeDeps),
+    config.inventoryPath
+      ? servicesPreflight(config.inventoryPath)
+      : Promise.resolve({ configured: false }),
+  ]);
   return {
     group: requestedGroup ?? config.group,
     groups: configuredMcpGroups(config),

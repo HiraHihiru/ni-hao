@@ -2569,3 +2569,38 @@ test('test-onebot binds stored token to saved wsUrl, allows explicit-token loopb
     }),
   );
 });
+
+test('probeModelConnectivity allows TUN FakeIP DNS results for hostnames while still rejecting literal FakeIP URLs', async () => {
+  let hostnameFetchCalled = false;
+  const hostnameResult = await probeModelConnectivity(
+    { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-explicit' },
+    {
+      lookup: async () => [{ address: '198.18.0.5', family: 4 }],
+      fetch: (async () => {
+        hostnameFetchCalled = true;
+        return new Response(
+          JSON.stringify({ error: { message: 'Invalid API key', type: 'authentication_error' } }),
+          { status: 401, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as typeof fetch,
+    },
+  );
+  assert.equal(hostnameFetchCalled, true);
+  assert.equal(hostnameResult.reachable, false);
+  assert.equal(hostnameResult.code, 'auth-failed');
+
+  let literalFetchCalled = false;
+  await assert.rejects(
+    () => probeModelConnectivity(
+      { baseUrl: 'https://198.18.0.5/v1', model: 'gpt-4o-mini', apiKey: 'sk-explicit' },
+      {
+        lookup: async () => [{ address: '198.18.0.5', family: 4 }],
+        fetch: (async () => {
+          literalFetchCalled = true;
+          return new Response('{}', { status: 200 });
+        }) as typeof fetch,
+      },
+    ),
+  );
+  assert.equal(literalFetchCalled, false);
+});

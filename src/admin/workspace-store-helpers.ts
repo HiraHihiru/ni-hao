@@ -149,6 +149,12 @@ function isLoopbackIp(address: string): boolean {
   return false;
 }
 
+function isFakeIpAddress(address: string): boolean {
+  if (isIP(address) !== 4) return false;
+  const [a, b] = address.split('.').map(Number);
+  return a === 198 && (b === 18 || b === 19);
+}
+
 function isLoopbackHostname(hostname: string): boolean {
   const host = normalizeHost(hostname);
   return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
@@ -209,7 +215,7 @@ export async function assertProbeTargetPublic(
     throw new Error(`${label} hostname could not be resolved`);
   }
   for (const entry of addresses) {
-    if (entry.family !== isIP(entry.address) || !isPublicIp(entry.address)) {
+    if (entry.family !== isIP(entry.address) || (!isPublicIp(entry.address) && !isFakeIpAddress(entry.address))) {
       throw new Error(`${label} resolves to a non-public IP address`);
     }
   }

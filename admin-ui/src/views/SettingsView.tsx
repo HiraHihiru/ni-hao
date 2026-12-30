@@ -2,7 +2,6 @@ import * as React from "react";
 import {
   Activity,
   Bot,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Cpu,
@@ -22,7 +21,6 @@ import {
   ShieldCheck,
   Trash2,
   Wifi,
-  XCircle,
 } from "lucide-react";
 import type {
   GroupAccessOverrideView,
@@ -67,6 +65,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { StatusBanner } from "@/components/ui/status-banner";
 import { useToast } from "@/components/ui/toast";
 
 interface SettingsViewProps {
@@ -982,16 +981,18 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
       </div>
 
       {loadError ? (
-        <div className="rounded-xl border border-danger-border bg-danger-bg px-4 py-3 text-xs text-danger-text">
+        <StatusBanner tone="error" className="rounded-xl px-4 py-3">
           {loadError}
-        </div>
+        </StatusBanner>
       ) : null}
 
       {loading && !settings ? (
-        <div className="flex items-center gap-2 rounded-xl border border-default bg-surface p-6 text-xs text-secondary shadow-[var(--shadow-card)]">
-          <Loader2 className="h-4 w-4 animate-spin text-accent-fg" />
+        <StatusBanner
+          tone="loading"
+          className="items-center rounded-xl p-6 shadow-[var(--shadow-card)]"
+        >
           正在加载受管配置...
-        </div>
+        </StatusBanner>
       ) : (
         <div className="flex flex-col gap-5 lg:flex-row lg:items-start">
           {/* 左侧分组导航（移动端横向折叠标签） */}
@@ -1505,31 +1506,20 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
 
                           {/* 测试连通性反馈卡 */}
                           {modelProbe ? (
-                            <div
-                              className={cn(
-                                "flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs",
+                            <StatusBanner
+                              tone={modelProbe.reachable ? "success" : "error"}
+                              title={
                                 modelProbe.reachable
-                                  ? "border-success-border bg-success-bg text-success-text"
-                                  : "border-danger-border bg-danger-bg text-danger-text"
-                              )}
-                            >
-                              {modelProbe.reachable ? (
-                                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-                              ) : (
-                                <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                              )}
-                              <div className="min-w-0">
-                                <div className="font-semibold">
-                                  {modelProbe.reachable
-                                    ? `模型连通正常${modelProbe.latencyMs !== undefined ? `（${modelProbe.latencyMs} ms）` : ""}`
-                                    : "模型连通失败"}
-                                </div>
-                                <div className="mt-0.5 text-[11px] opacity-90">
+                                  ? `模型连通正常${modelProbe.latencyMs !== undefined ? `（${modelProbe.latencyMs} ms）` : ""}`
+                                  : "模型连通失败"
+                              }
+                              detail={
+                                <>
                                   {modelProbe.message}
                                   {modelProbe.suggestion ? `（${modelProbe.suggestion}）` : ""}
-                                </div>
-                              </div>
-                            </div>
+                                </>
+                              }
+                            />
                           ) : null}
                         </div>
                       ) : null}
@@ -1751,33 +1741,20 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                   </div>
 
                   {onebotProbe ? (
-                    <div
-                      className={cn(
-                        "flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs",
+                    <StatusBanner
+                      tone={onebotProbe.state === "online" ? "success" : "error"}
+                      title={
                         onebotProbe.state === "online"
-                          ? "border-success-border bg-success-bg text-success-text"
-                          : "border-danger-border bg-danger-bg text-danger-text"
-                      )}
-                    >
-                      {onebotProbe.state === "online" ? (
-                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-                      ) : (
-                        <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                      )}
-                      <div className="min-w-0">
-                        <div className="font-semibold">
-                          {onebotProbe.state === "online"
-                            ? "OneBot 协议端在线且健康"
-                            : `OneBot 协议端状态：${onebotProbe.state}`}
-                        </div>
-                        <div className="mt-0.5 text-[11px] opacity-90">
-                          {onebotProbe.reason ||
-                            (onebotProbe.state === "online"
-                              ? "协议端握手与状态检查均正常"
-                              : "请检查 WebSocket 地址与 Token")}
-                        </div>
-                      </div>
-                    </div>
+                          ? "OneBot 协议端在线且健康"
+                          : `OneBot 协议端状态：${onebotProbe.state}`
+                      }
+                      detail={
+                        onebotProbe.reason ||
+                        (onebotProbe.state === "online"
+                          ? "协议端握手与状态检查均正常"
+                          : "请检查 WebSocket 地址与 Token")
+                      }
+                    />
                   ) : null}
                 </div>
               </section>
@@ -1951,20 +1928,16 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                           </div>
 
                           {probe ? (
-                            <div
-                              className={cn(
-                                "rounded-lg border px-3 py-2 text-xs",
-                                probe.ok
-                                  ? "border-success-border bg-success-bg text-success-text"
-                                  : "border-danger-border bg-danger-bg text-danger-text"
-                              )}
+                            <StatusBanner
+                              tone={probe.ok ? "success" : "error"}
+                              className="px-3 py-2"
                             >
                               {probe.ok
                                 ? `可用 · 返回 ${probe.resultCount ?? 0} 条 · ${probe.latencyMs} ms`
                                 : `${probe.message || probe.code || "测试失败"}${
                                     probe.httpStatus ? ` (HTTP ${probe.httpStatus})` : ""
                                   }`}
-                            </div>
+                            </StatusBanner>
                           ) : null}
                         </div>
                       );

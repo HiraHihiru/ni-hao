@@ -22,6 +22,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { StatusBanner } from "@/components/ui/status-banner";
 import { useToast } from "@/components/ui/toast";
 
 interface DreamQueueViewProps {
@@ -545,9 +546,9 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
             </div>
 
             {loading && !items.length ? (
-              <div className="py-10 text-center text-xs text-muted">
+              <StatusBanner tone="loading" className="items-center rounded-xl p-6">
                 正在加载 Dream 候选提案...
-              </div>
+              </StatusBanner>
             ) : !items.length ? (
               <div className="rounded-xl border border-dashed border-default bg-subtle/40 py-10 text-center text-xs text-muted">
                 当前筛选条件下暂无 Dream 提案。
@@ -714,34 +715,39 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
               </div>
 
               {runError !== null ? (
-                <div className="space-y-2 rounded-lg border border-danger-border bg-danger-bg p-3 text-xs text-danger-text">
+                <StatusBanner
+                  tone="error"
+                  className="p-3"
+                  actions={
+                    <>
+                      <TactileButton
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(runError);
+                            pushToast({ tone: "info", title: "已复制错误信息" });
+                          } catch {
+                            pushToast({ tone: "error", title: "复制失败" });
+                          }
+                        }}
+                      >
+                        复制错误
+                      </TactileButton>
+                      <TactileButton
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setRunError(null)}
+                      >
+                        关闭
+                      </TactileButton>
+                    </>
+                  }
+                >
                   <div className="break-all font-mono">{runError}</div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <TactileButton
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={async () => {
-                        try {
-                          await navigator.clipboard.writeText(runError);
-                          pushToast({ tone: "info", title: "已复制错误信息" });
-                        } catch {
-                          pushToast({ tone: "error", title: "复制失败" });
-                        }
-                      }}
-                    >
-                      复制错误
-                    </TactileButton>
-                    <TactileButton
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setRunError(null)}
-                    >
-                      关闭
-                    </TactileButton>
-                  </div>
-                </div>
+                </StatusBanner>
               ) : null}
 
               {runOutput
@@ -771,7 +777,12 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
                     const hasProposals = (createdCount ?? 0) > 0 || previewCount > 0;
 
                     return (
-                      <div className="space-y-3 rounded-xl border border-default bg-subtle/60 p-3.5">
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        aria-atomic="true"
+                        className="space-y-3 rounded-xl border border-default bg-subtle/60 p-3.5"
+                      >
                         <div className="flex flex-wrap items-center gap-2">
                           {isDryRun ? <Badge variant="amber">试运行 · 未写入队列</Badge> : null}
                           <Badge variant="cyan" className="font-mono tabular-nums">

@@ -18,7 +18,6 @@ import {
   ShieldCheck,
   Sparkles,
   Wifi,
-  XCircle,
 } from "lucide-react";
 import type {
   MetaData,
@@ -55,6 +54,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { StatusBanner } from "@/components/ui/status-banner";
 import { useToast } from "@/components/ui/toast";
 
 interface SetupWizardViewProps {
@@ -723,31 +723,20 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                   </div>
 
                   {modelProbe ? (
-                    <div
-                      className={cn(
-                        "flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs",
+                    <StatusBanner
+                      tone={modelProbe.reachable ? "success" : "error"}
+                      title={
                         modelProbe.reachable
-                          ? "border-success-border bg-success-bg text-success-text"
-                          : "border-danger-border bg-danger-bg text-danger-text"
-                      )}
-                    >
-                      {modelProbe.reachable ? (
-                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-                      ) : (
-                        <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                      )}
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="font-semibold">
-                          {modelProbe.reachable
-                            ? `模型连接成功${modelProbe.latencyMs !== undefined ? ` · 延迟 ${modelProbe.latencyMs} ms` : ""}`
-                            : "模型连接失败"}
-                        </div>
-                        <div className="text-[11px] opacity-90">
+                          ? `模型连接成功${modelProbe.latencyMs !== undefined ? ` · 延迟 ${modelProbe.latencyMs} ms` : ""}`
+                          : "模型连接失败"
+                      }
+                      detail={
+                        <>
                           {modelProbe.message}
                           {modelProbe.suggestion ? `（${modelProbe.suggestion}）` : ""}
-                        </div>
-                      </div>
-                    </div>
+                        </>
+                      }
+                    />
                   ) : null}
                 </div>
               </HudFrame>
@@ -909,33 +898,20 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                       </div>
 
                       {onebotProbe ? (
-                        <div
-                          className={cn(
-                            "flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs",
+                        <StatusBanner
+                          tone={onebotProbe.state === "online" ? "success" : "error"}
+                          title={
                             onebotProbe.state === "online"
-                              ? "border-success-border bg-success-bg text-success-text"
-                              : "border-danger-border bg-danger-bg text-danger-text"
-                          )}
-                        >
-                          {onebotProbe.state === "online" ? (
-                            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-                          ) : (
-                            <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                          )}
-                          <div className="min-w-0 space-y-0.5">
-                            <div className="font-semibold">
-                              {onebotProbe.state === "online"
-                                ? "OneBot 协议端在线且健康"
-                                : `OneBot 探测状态：${onebotProbe.state}`}
-                            </div>
-                            <div className="text-[11px] opacity-90">
-                              {onebotProbe.reason ||
-                                (onebotProbe.state === "online"
-                                  ? "协议端握手及 get_status 均正常"
-                                  : "请检查 WebSocket 地址与 Token")}
-                            </div>
-                          </div>
-                        </div>
+                              ? "OneBot 协议端在线且健康"
+                              : `OneBot 探测状态：${onebotProbe.state}`
+                          }
+                          detail={
+                            onebotProbe.reason ||
+                            (onebotProbe.state === "online"
+                              ? "协议端握手及 get_status 均正常"
+                              : "请检查 WebSocket 地址与 Token")
+                          }
+                        />
                       ) : null}
                     </div>
                   ) : null}

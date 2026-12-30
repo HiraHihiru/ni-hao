@@ -40,6 +40,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { StatusBanner } from "@/components/ui/status-banner";
 import { useToast } from "@/components/ui/toast";
 
 interface OpsHudViewProps {
@@ -805,9 +806,9 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
             </div>
 
             {db?.reason ? (
-              <p className="rounded-lg border border-warn-border bg-warn-bg p-2.5 text-xs text-warn-text">
+              <StatusBanner tone="warn" className="p-2.5">
                 {db.reason}
-              </p>
+              </StatusBanner>
             ) : null}
 
             <div className="border-t border-default pt-3.5">
@@ -824,12 +825,16 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
                 数据库快照包含全库所有群数据
               </p>
               {lastBackup ? (
-                <div className="mt-2.5 rounded-lg border border-success-border bg-success-bg p-2.5 text-xs text-success-text">
-                  <div className="truncate font-mono font-medium">{lastBackup.filename}</div>
-                  <div className="mt-0.5 tabular-nums opacity-85">
-                    {lastBackup.kind} · {lastBackup.sources} 个来源 · {lastBackup.chunks} 个切片
-                  </div>
-                </div>
+                <StatusBanner
+                  tone="success"
+                  className="mt-2.5 p-2.5"
+                  title={<span className="block truncate font-mono font-medium">{lastBackup.filename}</span>}
+                  detail={
+                    <span className="tabular-nums">
+                      {lastBackup.kind} · {lastBackup.sources} 个来源 · {lastBackup.chunks} 个切片
+                    </span>
+                  }
+                />
               ) : null}
             </div>
           </div>
@@ -993,10 +998,14 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
                 setOnebotUrlError(null);
               }}
               placeholder="http://127.0.0.1:6099/webui"
+              aria-invalid={Boolean(onebotUrlError)}
+              aria-describedby={onebotUrlError ? "onebot-webui-url-error" : undefined}
               className="font-mono text-xs"
             />
             {onebotUrlError ? (
-              <p className="text-xs text-danger-text">{onebotUrlError}</p>
+              <p id="onebot-webui-url-error" role="alert" className="text-xs text-danger-text">
+                {onebotUrlError}
+              </p>
             ) : null}
             <DialogFooter>
               <TactileButton

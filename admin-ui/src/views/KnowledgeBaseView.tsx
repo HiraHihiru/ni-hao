@@ -16,11 +16,22 @@ import type {
   MetaData,
 } from "@/types/api";
 import { api } from "@/lib/api";
-import { arrayBufferToBase64, cn } from "@/lib/utils";
+import { arrayBufferToBase64 } from "@/lib/utils";
 import { HudFrame } from "@/components/sasuga/hud-frame";
 import { TactileButton } from "@/components/sasuga/tactile-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  DataTable,
+  DataTableBody,
+  DataTableCaption,
+  DataTableCell,
+  DataTableHead,
+  DataTableHeader,
+  DataTableRow,
+  DataTableRowTrigger,
+} from "@/components/ui/data-table";
+import { FileDropzone } from "@/components/ui/file-dropzone";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -109,7 +120,7 @@ function SourceRowActions({
         type="button"
         disabled={busy}
         onClick={() => onOffline(src)}
-        className="cursor-pointer rounded-lg border border-default bg-surface px-2.5 py-1 text-xs font-medium text-secondary transition-colors hover:border-warn-border hover:bg-warn-bg hover:text-warn-text disabled:pointer-events-none disabled:opacity-50"
+        className="cursor-pointer rounded-lg border border-default bg-surface px-2.5 py-1 text-xs font-medium text-secondary transition-colors hover:border-warn-border hover:bg-warn-bg hover:text-warn-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-1 focus-visible:ring-offset-canvas disabled:pointer-events-none disabled:opacity-50"
       >
         下线
       </button>
@@ -125,7 +136,7 @@ function SourceRowActions({
           type="button"
           disabled={busy}
           onClick={() => onConfirmDelete(src.sourceId, src.title)}
-          className="cursor-pointer rounded-lg border border-danger-border bg-danger-bg px-2.5 py-1 text-xs font-semibold text-danger-text transition-colors hover:border-danger-dot/60 disabled:pointer-events-none disabled:opacity-50"
+          className="cursor-pointer rounded-lg border border-danger-border bg-danger-bg px-2.5 py-1 text-xs font-semibold text-danger-text transition-colors hover:border-danger-dot/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-1 focus-visible:ring-offset-canvas disabled:pointer-events-none disabled:opacity-50"
         >
           {deleting ? "删除中..." : "确认删除"}
         </button>
@@ -133,7 +144,7 @@ function SourceRowActions({
           type="button"
           disabled={busy}
           onClick={onCancelDelete}
-          className="cursor-pointer rounded-lg border border-default bg-surface px-2.5 py-1 text-xs font-medium text-muted transition-colors hover:bg-hover hover:text-primary disabled:pointer-events-none disabled:opacity-50"
+          className="cursor-pointer rounded-lg border border-default bg-surface px-2.5 py-1 text-xs font-medium text-muted transition-colors hover:bg-hover hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-1 focus-visible:ring-offset-canvas disabled:pointer-events-none disabled:opacity-50"
         >
           取消
         </button>
@@ -146,7 +157,7 @@ function SourceRowActions({
       type="button"
       disabled={busy}
       onClick={() => onRequestDelete(src.sourceId)}
-      className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-danger-border bg-danger-bg px-2.5 py-1 text-xs font-medium text-danger-text transition-colors hover:border-danger-dot/60 disabled:pointer-events-none disabled:opacity-50"
+      className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-danger-border bg-danger-bg px-2.5 py-1 text-xs font-medium text-danger-text transition-colors hover:border-danger-dot/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-1 focus-visible:ring-offset-canvas disabled:pointer-events-none disabled:opacity-50"
     >
       <Trash2 className="h-3.5 w-3.5" />
       删除
@@ -190,7 +201,6 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
 
   // Import state
   const [importBusy, setImportBusy] = React.useState(false);
-  const [dragOver, setDragOver] = React.useState(false);
   const [selectedFile, setSelectedFile] = React.useState<File | null>(null);
   const [fileTitle, setFileTitle] = React.useState("");
   const [fileVisibility, setFileVisibility] = React.useState("private");
@@ -650,47 +660,54 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
               <>
                 {/* Desktop table */}
                 <div className="hidden overflow-x-auto md:block">
-                  <table className="w-full border-collapse text-left text-sm">
-                    <thead>
-                      <tr className="border-b border-default text-xs font-medium text-muted">
-                        <th className="py-2.5 pr-3">标题 / ID</th>
-                        <th className="py-2.5 px-3">类型</th>
-                        <th className="py-2.5 px-3">状态</th>
-                        <th className="py-2.5 px-3">可见范围</th>
-                        <th className="py-2.5 px-3 text-right">切片数</th>
-                        {!readonly ? <th className="py-2.5 pl-3 text-right">操作</th> : null}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-default">
+                  <DataTable className="text-sm">
+                    <DataTableCaption srOnly>知识库资料列表</DataTableCaption>
+                    <DataTableHeader>
+                      <DataTableRow className="border-b border-default text-xs font-medium text-muted">
+                        <DataTableHead className="py-2.5 pr-3">标题 / ID</DataTableHead>
+                        <DataTableHead className="py-2.5 px-3">类型</DataTableHead>
+                        <DataTableHead className="py-2.5 px-3">状态</DataTableHead>
+                        <DataTableHead className="py-2.5 px-3">可见范围</DataTableHead>
+                        <DataTableHead className="py-2.5 px-3 text-right">切片数</DataTableHead>
+                        {!readonly ? <DataTableHead className="py-2.5 pl-3 text-right">操作</DataTableHead> : null}
+                      </DataTableRow>
+                    </DataTableHeader>
+                    <DataTableBody className="divide-y divide-default">
                       {sources.map((src) => {
                         const busy = patching || deletingSourceId === src.sourceId;
                         const confirming = confirmDeleteId === src.sourceId;
                         return (
-                          <tr
+                          <DataTableRow
                             key={src.sourceId}
-                            onClick={() => void openSourceDetail(src.sourceId)}
-                            className="cursor-pointer transition-colors hover:bg-subtle/70"
+                            onRowClick={() => void openSourceDetail(src.sourceId)}
+                            className="transition-colors hover:bg-subtle/70"
                           >
-                            <td className="py-3 pr-3">
-                              <div className="font-medium text-primary">{src.title || src.sourceId}</div>
-                              <div className="mt-0.5 font-mono text-[11px] text-muted">{src.sourceId}</div>
-                            </td>
-                            <td className="py-3 px-3 text-xs text-secondary">
+                            <DataTableCell className="py-3 pr-3">
+                              <DataTableRowTrigger onClick={() => void openSourceDetail(src.sourceId)}>
+                                <span className="block font-medium text-primary">
+                                  {src.title || src.sourceId}
+                                </span>
+                                <span className="mt-0.5 block font-mono text-[11px] text-muted">
+                                  {src.sourceId}
+                                </span>
+                              </DataTableRowTrigger>
+                            </DataTableCell>
+                            <DataTableCell className="py-3 px-3 text-xs text-secondary">
                               {formatSourceTypeLabel(src.sourceType || src.kind)}
-                            </td>
-                            <td className="py-3 px-3">
+                            </DataTableCell>
+                            <DataTableCell className="py-3 px-3">
                               <Badge variant={getStatusVariant(src.status)}>
                                 {formatStatusLabel(src.status)}
                               </Badge>
-                            </td>
-                            <td className="py-3 px-3">
+                            </DataTableCell>
+                            <DataTableCell className="py-3 px-3">
                               <Badge variant="cyan">{formatVisibilityLabel(src.visibility)}</Badge>
-                            </td>
-                            <td className="py-3 px-3 text-right font-mono text-xs tabular-nums text-primary">
+                            </DataTableCell>
+                            <DataTableCell className="py-3 px-3 text-right font-mono text-xs tabular-nums text-primary">
                               {src.chunkCount}
-                            </td>
+                            </DataTableCell>
                             {!readonly ? (
-                              <td className="py-3 pl-3 text-right" onClick={(e) => e.stopPropagation()}>
+                              <DataTableCell className="py-3 pl-3 text-right">
                                 <div className="inline-flex items-center justify-end gap-1.5">
                                   <SourceRowActions
                                     src={src}
@@ -703,13 +720,13 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                                     onCancelDelete={() => setConfirmDeleteId(null)}
                                   />
                                 </div>
-                              </td>
+                              </DataTableCell>
                             ) : null}
-                          </tr>
+                          </DataTableRow>
                         );
                       })}
-                    </tbody>
-                  </table>
+                    </DataTableBody>
+                  </DataTable>
                 </div>
 
                 {/* Mobile stacked cards */}
@@ -718,20 +735,22 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                     const busy = patching || deletingSourceId === src.sourceId;
                     const confirming = confirmDeleteId === src.sourceId;
                     return (
-                      <div
+                      <article
                         key={src.sourceId}
-                        onClick={() => void openSourceDetail(src.sourceId)}
-                        className="w-full cursor-pointer rounded-xl border border-default bg-subtle p-3.5 text-left transition-colors active:bg-hover"
+                        className="w-full rounded-xl border border-default bg-subtle p-3.5 text-left transition-colors"
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="truncate text-sm font-semibold text-primary">
+                          <DataTableRowTrigger
+                            onClick={() => void openSourceDetail(src.sourceId)}
+                            className="min-w-0 flex-1"
+                          >
+                            <span className="block truncate text-sm font-semibold text-primary">
                               {src.title || src.sourceId}
-                            </div>
-                            <div className="mt-0.5 truncate font-mono text-[11px] text-muted">
+                            </span>
+                            <span className="mt-0.5 block truncate font-mono text-[11px] text-muted">
                               {src.sourceId}
-                            </div>
-                          </div>
+                            </span>
+                          </DataTableRowTrigger>
                           <span className="shrink-0 font-mono text-xs font-semibold tabular-nums text-accent-fg">
                             {src.chunkCount} 切片
                           </span>
@@ -747,7 +766,7 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                             </Badge>
                           </div>
                           {!readonly ? (
-                            <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                            <div className="flex items-center gap-1.5">
                               <SourceRowActions
                                 src={src}
                                 busy={busy}
@@ -761,7 +780,7 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                             </div>
                           ) : null}
                         </div>
-                      </div>
+                      </article>
                     );
                   })}
                 </div>
@@ -892,26 +911,11 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                 </TabsList>
 
                 <TabsContent value="file" className="space-y-4 pt-2">
-                  <label
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      setDragOver(true);
-                    }}
-                    onDragLeave={() => setDragOver(false)}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      setDragOver(false);
-                      const f = e.dataTransfer.files?.[0];
-                      if (f) setSelectedFile(f);
-                    }}
-                    className={cn(
-                      "flex cursor-pointer flex-col items-center justify-center gap-2.5 rounded-xl border-2 border-dashed p-8 text-center transition-colors",
-                      dragOver
-                        ? "border-accent bg-accent-soft"
-                        : "border-strong bg-subtle/50 hover:border-accent"
-                    )}
+                  <FileDropzone
+                    accept={ACCEPTED_EXTENSIONS}
+                    onFileSelect={(file) => setSelectedFile(file)}
                   >
-                    <UploadCloud className="h-8 w-8 text-accent-fg" />
+                    <UploadCloud className="h-8 w-8 text-accent-fg" aria-hidden="true" />
                     <div className="text-sm font-medium text-primary">
                       {selectedFile ? (
                         <>
@@ -927,13 +931,7 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                     <div className="text-xs text-muted">
                       支持格式：<span className="font-mono">{ACCEPTED_EXTENSIONS}</span>
                     </div>
-                    <input
-                      type="file"
-                      accept={ACCEPTED_EXTENSIONS}
-                      className="hidden"
-                      onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
-                    />
-                  </label>
+                  </FileDropzone>
 
                   <div className="grid gap-3 sm:grid-cols-2">
                     <Input

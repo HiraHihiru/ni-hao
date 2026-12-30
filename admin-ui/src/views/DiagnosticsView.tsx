@@ -33,6 +33,16 @@ import {
 } from "@/components/sasuga/diagnostic-timeline";
 import { TactileButton } from "@/components/sasuga/tactile-button";
 import { Badge, type BadgeProps } from "@/components/ui/badge";
+import {
+  DataTable,
+  DataTableBody,
+  DataTableCaption,
+  DataTableCell,
+  DataTableHead,
+  DataTableHeader,
+  DataTableRow,
+  DataTableRowTrigger,
+} from "@/components/ui/data-table";
 import { Input } from "@/components/ui/input";
 import {
   Sheet,
@@ -654,24 +664,32 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
               ) : (
                 <>
                   <div className="hidden overflow-x-auto md:block">
-                    <table className="w-full border-collapse text-left text-xs">
-                      <thead>
-                        <tr className="border-b border-default text-xs font-medium text-muted">
-                          <th className="py-2.5 pr-3">Trace 文件</th>
-                          <th className="py-2.5 px-3">所属群</th>
-                          <th className="py-2.5 px-3 text-right">大小</th>
-                          <th className="py-2.5 pl-3 text-right">更新时间</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-default">
+                    <DataTable className="text-xs">
+                      <DataTableCaption srOnly>Trace 文件列表</DataTableCaption>
+                      <DataTableHeader>
+                        <DataTableRow className="border-b border-default text-xs font-medium text-muted">
+                          <DataTableHead className="py-2.5 pr-3">Trace 文件</DataTableHead>
+                          <DataTableHead className="py-2.5 px-3">所属群</DataTableHead>
+                          <DataTableHead className="py-2.5 px-3 text-right">大小</DataTableHead>
+                          <DataTableHead className="py-2.5 pl-3 text-right">更新时间</DataTableHead>
+                        </DataTableRow>
+                      </DataTableHeader>
+                      <DataTableBody className="divide-y divide-default">
                         {traces.map((file) => (
-                          <tr
+                          <DataTableRow
                             key={file.name}
-                            onClick={() => void openTrace(file.name)}
-                            className="cursor-pointer transition-colors hover:bg-hover"
+                            onRowClick={() => void openTrace(file.name)}
+                            className="transition-colors hover:bg-hover"
                           >
-                            <td className="py-2.5 pr-3 font-mono text-primary">{file.name}</td>
-                            <td className="py-2.5 px-3">
+                            <DataTableCell className="py-2.5 pr-3">
+                              <DataTableRowTrigger
+                                onClick={() => void openTrace(file.name)}
+                                className="font-mono text-primary"
+                              >
+                                {file.name}
+                              </DataTableRowTrigger>
+                            </DataTableCell>
+                            <DataTableCell className="py-2.5 px-3">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <Badge variant={file.group ? "cyan" : "neutral"}>
                                   {file.group
@@ -684,17 +702,17 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
                                   </span>
                                 ) : null}
                               </div>
-                            </td>
-                            <td className="py-2.5 px-3 text-right tabular-nums text-secondary">
+                            </DataTableCell>
+                            <DataTableCell className="py-2.5 px-3 text-right tabular-nums text-secondary">
                               {formatBytes(file.bytes)}
-                            </td>
-                            <td className="py-2.5 pl-3 text-right tabular-nums text-muted">
+                            </DataTableCell>
+                            <DataTableCell className="py-2.5 pl-3 text-right tabular-nums text-muted">
                               {formatRelativeTime(file.updatedAt)}
-                            </td>
-                          </tr>
+                            </DataTableCell>
+                          </DataTableRow>
                         ))}
-                      </tbody>
-                    </table>
+                      </DataTableBody>
+                    </DataTable>
                   </div>
 
                   <div className="space-y-2 md:hidden">

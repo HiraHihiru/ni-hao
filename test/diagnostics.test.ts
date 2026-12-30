@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { groupScope } from '../src/agent/domain.ts';
 import type { RuntimeDiagnosticSnapshot, SendResult } from '../src/agent/domain.ts';
 import { databaseIdentity, finalizeStoppedRuntime, KnowledgeStore } from '../src/knowledge/store.ts';
-import { diagnose } from '../src/ops/diagnostics.ts';
+import { diagnose, diagnoseRuntime } from '../src/ops/diagnostics.ts';
 import { RuntimeLease } from '../src/ops/runtime-lease.ts';
 import { backupDatabase, inspectDatabase } from '../src/ops/maintenance.ts';
 import { observeProcessIdentity } from '../src/ops/process-identity.ts';
@@ -33,7 +33,7 @@ test('diagnose is read-only on missing, legacy, and WAL databases and redacts se
   const f = dbFixture();
   try {
     const missing = join(f.directory, 'missing.sqlite');
-    assert.equal(diagnose(missing, '101', '9').status, 'not-recorded');
+    assert.equal((await diagnose(missing, '101', '9')).status, 'not-recorded');
     assert.equal(existsSync(missing), false);
 
     const legacy = join(f.directory, 'legacy.sqlite');
@@ -42,7 +42,7 @@ test('diagnose is read-only on missing, legacy, and WAL databases and redacts se
     ldb.exec("CREATE TABLE message_diagnostics(message_key TEXT,sequence INTEGER,stage TEXT,result TEXT,duration_ms INTEGER,evidence_ids TEXT,error_category TEXT,recorded_at INTEGER); INSERT INTO message_diagnostics VALUES('42:101:9',1,'supplement','failed',3,'[]','supplement',10)"); // test-guard-ok(legacy-schema-fixture): creates legacy message_diagnostics table fixture | owner: qqbot
     ldb.close();
     const legacyBytes = readFileSync(legacy);
-    assert.equal(diagnose(legacy, '101', '9').ledgerState, 'sent');
+    assert.equal((await diagnose(legacy, '101', '9')).ledgerState, 'sent');
     assert.deepEqual(readFileSync(legacy), legacyBytes);
 
     const snapshot: RuntimeDiagnosticSnapshot = { instanceId: 'inst', pid: process.pid, processIdentity: 'synthetic-start', databasePathHash: databaseIdentity(f.database), startedAt: Date.now(), heartbeatAt: Date.now(), connection: 'connected', lifecycle: 'ready', provider: 'synthetic', model: 'synthetic', gitRevision: null, gitDirty: null };
@@ -51,11 +51,11 @@ test('diagnose is read-only on missing, legacy, and WAL databases and redacts se
     for (let i = 0; i < SEARCH_TRACE_LIMIT + 4; i++) f.store.recordTrace('42:101:9', { stage: 'model', result: 'started', durationMs: 0, evidenceIds: [] });
     f.store.recordTrace('42:101:9', { stage: 'send', result: 'confirmed', durationMs: 1, evidenceIds: [] });
     const walBytes = readFileSync(f.database);
-    const active = diagnose(f.database, '101', '9');
+    const active = await diagnose(f.database, '101', '9');
     assert.equal(active.status, 'recorded');
     assert.equal(active.stages.length, SEARCH_TRACE_LIMIT);
     assert.equal(active.stages.at(-1)!.result, 'confirmed');
-    assert.deepEqual(diagnose(f.database, '102', '9').stages, []);
+    assert.deepEqual((await diagnose(f.database, '102', '9')).stages, []);
     assert(!JSON.stringify(active).includes('PRIVATE_QUESTION'));
     assert(!JSON.stringify(active).includes('grounded details'));
     assert.deepEqual(readFileSync(f.database), walBytes);
@@ -63,7 +63,7 @@ test('diagnose is read-only on missing, legacy, and WAL databases and redacts se
     const copied = join(f.directory, 'copy.sqlite');
     const src = new DatabaseSync(f.database, { readOnly: true });
     try { await backup(src, copied); } finally { src.close(); }
-    assert.equal(diagnose(copied, '101', '9').runtimeStatus, 'different-database');
+    assert.equal((await diagnose(copied, '101', '9')).runtimeStatus, 'different-database');
   } finally { f.close(); }
 });
 
@@ -71,8 +71,8 @@ test('diagnose classifies runtime policy deterministically and observeProcessIde
   const ev = { platform: 'win32', durationMs: 1, exitStatus: null, signal: null, errorCode: null } as const;
   const f = dbFixture();
   try {
-    assert.equal(diagnose(f.database, '101', '9').runtimeStatus, 'not-recorded');
-    assert.equal(diagnose(f.database, '101', '9').connection, 'unknown');
+    assert.equal((await diagnose(f.database, '101', '9')).runtimeStatus, 'not-recorded');
+    assert.equal((await diagnose(f.database, '101', '9')).connection, 'unknown');
 
     const baseSnap: RuntimeDiagnosticSnapshot = { instanceId: 'policy', pid: 123, processIdentity: 'identity', databasePathHash: databaseIdentity(f.database), startedAt: 1000, heartbeatAt: 2000, connection: 'connected', lifecycle: 'ready', provider: 'synthetic', model: 'synthetic', gitRevision: null, gitDirty: null };
     const observed = { kind: 'observed', identity: 'identity', evidence: ev } as const;
@@ -82,7 +82,7 @@ test('diagnose classifies runtime policy deterministically and observeProcessIde
       snapshot?: RuntimeDiagnosticSnapshot;
       now?: number;
       alive?: boolean | undefined;
-      observation?: ReturnType<typeof observeProcessIdentity> | null;
+      observation?: Awaited<ReturnType<typeof observeProcessIdentity>> | null;
     }> = [
       { status: 'observed-live', expectedConnection: 'connected' },
       { status: 'not-running', expectedConnection: 'unknown', snapshot: { ...baseSnap, lifecycle: 'stopping' }, observation: null },
@@ -95,7 +95,7 @@ test('diagnose classifies runtime policy deterministically and observeProcessIde
     ];
     for (const row of cases) {
       f.store.saveRuntimeSnapshot(row.snapshot ?? baseSnap);
-      const result = diagnose(f.database, '101', '9', {
+      const result = await diagnose(f.database, '101', '9', {
         now: () => row.now ?? 2000,
         processAlive: () => ('alive' in row ? row.alive : true),
         observeProcessIdentity: () => ('observation' in row ? row.observation! : observed),
@@ -107,14 +107,14 @@ test('diagnose classifies runtime policy deterministically and observeProcessIde
     const copied = join(f.directory, 'policy-copy.sqlite');
     const src = new DatabaseSync(f.database, { readOnly: true });
     try { await backup(src, copied); } finally { src.close(); }
-    const diffDb = diagnose(copied, '101', '9', { now: () => 2000, processAlive: () => false, observeProcessIdentity: () => observed });
+    const diffDb = await diagnose(copied, '101', '9', { now: () => 2000, processAlive: () => false, observeProcessIdentity: () => observed });
     assert.equal(diffDb.runtimeStatus, 'different-database');
     assert.equal(diffDb.connection, 'unknown');
-    for (const pid of [0, -1, NaN, Infinity, 1.5, Number.MAX_SAFE_INTEGER + 1]) assert.equal(observeProcessIdentity(pid).kind, 'invalid-pid');
+    for (const pid of [0, -1, NaN, Infinity, 1.5, Number.MAX_SAFE_INTEGER + 1]) assert.equal((await observeProcessIdentity(pid)).kind, 'invalid-pid');
   } finally { f.close(); }
 });
 
-test('finalizeStoppedRuntime respects RuntimeLease contention and idempotent identity checks', () => {
+test('finalizeStoppedRuntime respects RuntimeLease contention and idempotent identity checks', async () => {
   const f = dbFixture();
   try {
     const snap: RuntimeDiagnosticSnapshot = { instanceId: 'old', pid: process.pid, processIdentity: 'win32:1', databasePathHash: databaseIdentity(f.database), managedStartupId: '6d097866-b02c-4338-8fbc-a93402c0d53a', startedAt: 1000, heartbeatAt: 2000, connection: 'connected', lifecycle: 'ready', provider: 'synthetic', model: 'synthetic', gitRevision: null, gitDirty: false };
@@ -130,7 +130,7 @@ test('finalizeStoppedRuntime respects RuntimeLease contention and idempotent ide
     } finally { lease.close(); }
     assert.deepEqual(finalizeStoppedRuntime(f.database, expected), { kind: 'stopped' });
     assert.deepEqual(finalizeStoppedRuntime(f.database, expected), { kind: 'stopped' });
-    const afterStop = diagnose(f.database, '101', '9');
+    const afterStop = await diagnose(f.database, '101', '9');
     assert.equal(afterStop.lifecycle, 'stopping');
     assert.equal(afterStop.runtimeStatus, 'not-running');
   } finally { rmSync(f.directory, { recursive: true, force: true }); }
@@ -194,7 +194,7 @@ test('sendResultSchema and Assistant enforce certainty pairs and drop inconsiste
 
     const invalidResult = await app.handle({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: 9, group_id: 101, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: 'question' } }] });
     assert.equal(invalidResult.kind, 'uncertain');
-    const invalidDiag = diagnose(f.database, '101', '9');
+    const invalidDiag = await diagnose(f.database, '101', '9');
     assert.equal(invalidDiag.ledgerState, 'uncertain');
     assert.equal(invalidDiag.stages.at(-1)?.sendDiagnostic, undefined);
     const captureFiles = readdirSync(captureDir).filter(n => n.endsWith('.json'));
@@ -204,7 +204,7 @@ test('sendResultSchema and Assistant enforce certainty pairs and drop inconsiste
     nextResult = { kind: 'unknown', diagnostic: { reason: 'timeout', echo } };
     const validResult = await app.handle({ post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: 10, group_id: 101, message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: 'question' } }] });
     assert.equal(validResult.kind, 'uncertain');
-    const validDiag = diagnose(f.database, '101', '10');
+    const validDiag = await diagnose(f.database, '101', '10');
     assert.equal(validDiag.ledgerState, 'uncertain');
     assert.deepEqual(validDiag.stages.at(-1)?.sendDiagnostic, { reason: 'timeout', echo });
   } finally { await manager.close(); f.close(); }
@@ -307,7 +307,7 @@ test('inspectCapture and replayCapture support schema v12 archiveHint with recen
   }
 });
 
-test('KnowledgeStore recordTrace and diagnose preserve supplement searchMeta', () => {
+test('KnowledgeStore recordTrace and diagnose preserve supplement searchMeta', async () => {
   const f = dbFixture();
   try {
     f.store.claim({ key: '42:101:500', group: f.group, messageId: '500', text: 'check tinyfish trace' });
@@ -324,7 +324,7 @@ test('KnowledgeStore recordTrace and diagnose preserve supplement searchMeta', (
         ],
       },
     });
-    const diag = diagnose(f.database, '101', '500');
+    const diag = await diagnose(f.database, '101', '500');
     assert.equal(diag.stages.length, 1);
     assert.deepEqual(diag.stages[0]?.searchMeta, {
       provider: 'tinyfish',
@@ -333,6 +333,70 @@ test('KnowledgeStore recordTrace and diagnose preserve supplement searchMeta', (
         { provider: 'tinyfish', status: 'ok', keyIndex: 0, keyCount: 1, durationMs: 80, candidateCount: 3 },
       ],
     });
+  } finally {
+    f.close();
+  }
+});
+
+test('diagnose and diagnoseRuntime yield the event loop while awaiting async observeProcessIdentity', async () => {
+  const f = dbFixture();
+  try {
+    const snap: RuntimeDiagnosticSnapshot = {
+      instanceId: 'async-probe',
+      pid: 4321,
+      processIdentity: 'win32:123456789',
+      databasePathHash: databaseIdentity(f.database),
+      startedAt: 1000,
+      heartbeatAt: 2000,
+      connection: 'connected',
+      lifecycle: 'ready',
+      provider: 'synthetic',
+      model: 'synthetic',
+      gitRevision: null,
+      gitDirty: null,
+    };
+    f.store.saveRuntimeSnapshot(snap);
+
+    const events: string[] = [];
+    let releaseProbe!: () => void;
+    const probeGate = new Promise<void>(resolve => { releaseProbe = resolve; });
+    const delayedProbe = async () => {
+      events.push('probe-start');
+      await probeGate;
+      events.push('probe-end');
+      return {
+        kind: 'observed' as const,
+        identity: 'win32:123456789',
+        evidence: { platform: 'win32' as const, durationMs: 25, exitStatus: 0, signal: null, errorCode: null },
+      };
+    };
+
+    const diagPromise = diagnose(f.database, '101', '9', {
+      now: () => 2500,
+      processAlive: () => true,
+      observeProcessIdentity: delayedProbe,
+    });
+    const runtimePromise = diagnoseRuntime(f.database, {
+      now: () => 2500,
+      processAlive: () => true,
+      observeProcessIdentity: delayedProbe,
+    });
+
+    await new Promise<void>(resolve => setTimeout(() => {
+      events.push('concurrent-timer');
+      resolve();
+    }, 10));
+
+    assert.equal(events.includes('concurrent-timer'), true);
+    assert.equal(events.includes('probe-end'), false);
+
+    releaseProbe();
+    const [diagResult, runtimeResult] = await Promise.all([diagPromise, runtimePromise]);
+    assert.equal(diagResult.runtimeStatus, 'observed-live');
+    assert.equal(diagResult.connection, 'connected');
+    assert.equal(runtimeResult.runtimeStatus, 'observed-live');
+    assert.equal(runtimeResult.connection, 'connected');
+    assert.ok(events.indexOf('concurrent-timer') < events.indexOf('probe-end'));
   } finally {
     f.close();
   }

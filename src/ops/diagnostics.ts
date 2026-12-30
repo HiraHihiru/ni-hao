@@ -28,15 +28,14 @@ function processAlive(pid: number): boolean | undefined {
 export interface RuntimeDiagnoseDeps {
   now?: () => number;
   processAlive?: (pid: number) => boolean | undefined;
-  observeProcessIdentity?: (pid: number) => ProcessIdentityObservation | null;
+  observeProcessIdentity?: (pid: number) => ProcessIdentityObservation | null | Promise<ProcessIdentityObservation | null>;
 }
 
-function readRuntimeState(store: KnowledgeStore, filename: string, deps?: RuntimeDiagnoseDeps) {
-  const snapshot = store.runtimeSnapshot();
+async function readRuntimeState(snapshot: RuntimeDiagnosticSnapshot | undefined, filename: string, deps?: RuntimeDiagnoseDeps) {
   const valid = snapshot?.databasePathHash === databaseIdentity(filename) ? snapshot : undefined;
   const now = (deps?.now ?? Date.now)();
   const pidAlive = valid ? (deps?.processAlive ?? processAlive)(valid.pid) : undefined;
-  const processObservation = pidAlive && valid ? (deps?.observeProcessIdentity ?? observeProcessIdentity)(valid.pid) : null;
+  const processObservation = pidAlive && valid ? await (deps?.observeProcessIdentity ?? observeProcessIdentity)(valid.pid) : null;
   const { runtimeStatus, heartbeatAgeMs, process: processStatus, connection } = classifyRuntime(snapshot, !!valid, pidAlive, processObservation, now);
   return {
     runtimeStatus,
@@ -50,36 +49,46 @@ function readRuntimeState(store: KnowledgeStore, filename: string, deps?: Runtim
   };
 }
 
-export function diagnoseRuntime(database: string, deps?: RuntimeDiagnoseDeps) {
+export async function diagnoseRuntime(database: string, deps?: RuntimeDiagnoseDeps) {
   const filename = resolve(database);
   if (!existsSync(filename)) return { runtimeStatus: 'not-recorded', process: 'unknown', heartbeatAgeMs: null, processObservation: null, connection: 'unknown', lastConnection: 'unknown', lifecycle: 'unknown', runtime: null };
+  let snapshot: RuntimeDiagnosticSnapshot | undefined;
   const store = new KnowledgeStore(filename, { readonly: true });
   try {
     if (!store.hasMessageLedger()) return { runtimeStatus: 'schema-incomplete', process: 'unknown', heartbeatAgeMs: null, processObservation: null, connection: 'unknown', lastConnection: 'unknown', lifecycle: 'unknown', runtime: null };
-    return readRuntimeState(store, filename, deps);
+    snapshot = store.runtimeSnapshot();
   } finally { store.close(); }
+  return readRuntimeState(snapshot, filename, deps);
 }
 
-export function diagnose(database: string, scope: string, messageId: string, deps?: RuntimeDiagnoseDeps) {
+export async function diagnose(database: string, scope: string, messageId: string, deps?: RuntimeDiagnoseDeps) {
   const filename = resolve(database);
   if (!existsSync(filename)) return { status: 'not-recorded', runtimeStatus: 'not-recorded', process: 'unknown', heartbeatAgeMs: null, connection: 'unknown', lifecycle: 'unknown', ledgerState: null, stages: [], processObservation: null };
   const store = new KnowledgeStore(filename, { readonly: true });
+  let snapshot: RuntimeDiagnosticSnapshot | undefined;
+  let message: ReturnType<KnowledgeStore['messageRecord']>;
+  let stages: ReturnType<KnowledgeStore['diagnostics']>;
+  let modelUsage: ReturnType<KnowledgeStore['modelUsage']>;
+  let modelProgress: ReturnType<KnowledgeStore['modelProgress']>;
   try {
     if (!store.hasMessageLedger()) return { status: 'not-recorded', runtimeStatus: 'schema-incomplete', process: 'unknown', heartbeatAgeMs: null, connection: 'unknown', lastConnection: 'unknown', lifecycle: 'unknown', ledgerState: null, attempts: null, stages: [], processObservation: null, runtime: null };
-    const runtimeState = readRuntimeState(store, filename, deps);
+    snapshot = store.runtimeSnapshot();
     const group = groupScope(scope);
-    const message = store.messageRecord(group, messageId);
-    const stages = store.diagnostics(group, messageId);
-    return {
-      status: message ? 'recorded' : 'not-recorded',
-      ...runtimeState,
-      ledgerState: message?.state ?? null,
-      attempts: message?.attempts ?? null,
-      stages: stages ?? [],
-      modelUsage: store.modelUsage(group, messageId),
-      modelProgress: store.modelProgress(group, messageId),
-    };
+    message = store.messageRecord(group, messageId);
+    stages = store.diagnostics(group, messageId);
+    modelUsage = store.modelUsage(group, messageId);
+    modelProgress = store.modelProgress(group, messageId);
   } finally { store.close(); }
+  const runtimeState = await readRuntimeState(snapshot, filename, deps);
+  return {
+    status: message ? 'recorded' : 'not-recorded',
+    ...runtimeState,
+    ledgerState: message?.state ?? null,
+    attempts: message?.attempts ?? null,
+    stages: stages ?? [],
+    modelUsage,
+    modelProgress,
+  };
 }
 
 function compactMessagePreview(raw: string, maxChars = 120): string {

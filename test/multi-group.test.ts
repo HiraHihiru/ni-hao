@@ -209,7 +209,7 @@ test('startRuntime handles multiple groups in one process with strict store isol
     assert.ok(sentReplies.get('101')?.includes('GROUP101_TOKEN'));
     assert.ok(sentReplies.get('102')?.includes('GROUP102_TOKEN'));
     assert.equal(sentReplies.get('101')?.includes('GROUP102_TOKEN'), false);
-    assert.deepEqual(diagnose(dbPath, '101', '0').runtime?.groups, ['101', '102']);
+    assert.deepEqual((await diagnose(dbPath, '101', '0')).runtime?.groups, ['101', '102']);
   } finally {
     await runtime.close();
     await f.close();
@@ -453,7 +453,7 @@ test('start.ps1 -Groups starts multi-group runtime, persists active groups snaps
     ]);
 
     assert.equal(stdout.includes('"status":"connected"'), true);
-    assert.deepEqual(diagnose(dbPath, '101', '0').runtime?.groups, ['101', '102']);
+    assert.deepEqual((await diagnose(dbPath, '101', '0')).runtime?.groups, ['101', '102']);
     const logFile = readdirSync(logDir).find(name => /^qqbot-\d{8}-\d{6}Z-[a-f0-9]+\.log$/.test(name));
     assert.ok(logFile, 'Expected dated start log file');
     const logText = readFileSync(join(logDir, logFile), 'utf8');

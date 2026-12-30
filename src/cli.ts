@@ -268,7 +268,7 @@ async function main(): Promise<void> {
   const filename = resolve(values.db);
   if (command === 'diagnose') {
     if (!values.message || !/^-?\d{1,20}$/.test(values.message) || positionals.length !== 1 || values.demo) throw new Error('--message is required');
-    console.log(JSON.stringify(diagnose(filename, group, values.message)));
+    console.log(JSON.stringify(await diagnose(filename, group, values.message)));
     return;
   }
   if (command === 'model-check') {

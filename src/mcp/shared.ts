@@ -133,7 +133,7 @@ export async function buildOpsHealthReport(
       database = { exists: true, integrity: 'error', reason: safeErrorMessage(error) };
     }
   }
-  const runtime = diagnoseRuntime(config.database, deps.runtimeDeps);
+  const runtime = await diagnoseRuntime(config.database, deps.runtimeDeps);
   const services = config.inventoryPath
     ? await servicesPreflight(config.inventoryPath)
     : { configured: false };

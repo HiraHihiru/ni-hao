@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { GroupScope } from '../agent/domain.ts';
+import { PruneThrottle } from './prune-throttle.ts';
 
 const GAP_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const GAP_MAX_ROWS = 10_000;
@@ -68,6 +69,7 @@ function parseJsonStringList(raw: unknown): string[] {
 export class KnowledgeGapStore {
   private db: DatabaseSync;
   private readonlyMode: boolean;
+  private readonly pruneThrottle = new PruneThrottle(60_000, 50);
 
   constructor(db: DatabaseSync, options: { readonly?: boolean } = {}) {
     this.db = db;
@@ -90,6 +92,7 @@ export class KnowledgeGapStore {
           triage_status TEXT NOT NULL DEFAULT 'open'
         );
         CREATE INDEX IF NOT EXISTS knowledge_gaps_scope_status_time ON knowledge_gaps(scope, triage_status, recorded_at DESC);
+        CREATE INDEX IF NOT EXISTS knowledge_gaps_recorded_at ON knowledge_gaps(recorded_at DESC, id DESC);
       `);
     }
   }
@@ -126,10 +129,18 @@ export class KnowledgeGapStore {
         evidenceCount,
         now,
       );
-      this.db.prepare('DELETE FROM knowledge_gaps WHERE recorded_at<=?').run(now - GAP_TTL_MS);
-      this.db.prepare(
-        'DELETE FROM knowledge_gaps WHERE id NOT IN (SELECT id FROM knowledge_gaps ORDER BY recorded_at DESC, id DESC LIMIT ?)',
-      ).run(GAP_MAX_ROWS);
+      this.pruneThrottle.recordWrite();
+      if (this.pruneThrottle.shouldRun(now)) {
+        this.db.prepare('DELETE FROM knowledge_gaps WHERE recorded_at<=?').run(now - GAP_TTL_MS);
+        const total = Number(this.db.prepare('SELECT COUNT(*) AS total FROM knowledge_gaps').get()?.total ?? 0);
+        const excess = total - GAP_MAX_ROWS;
+        if (excess > 0) {
+          this.db.prepare(
+            'DELETE FROM knowledge_gaps WHERE id IN (SELECT id FROM knowledge_gaps ORDER BY recorded_at ASC, id ASC LIMIT ?)',
+          ).run(excess);
+        }
+        this.pruneThrottle.markPruned(now);
+      }
     };
     if (this.db.isTransaction) {
       run();

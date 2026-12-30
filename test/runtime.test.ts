@@ -428,3 +428,147 @@ test('OneBotClient retries transient unavailable sends after reconnect and split
     await f2.close();
   }
 });
+
+test('startRuntime ingests ordinary messages, group_upload notices, heartbeats, and queued questions without expiry while 4 turns block past maxEventAgeMs', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'runtime-decouple-'));
+  const store = new KnowledgeStore(join(dir, 'db.sqlite'));
+  const group = groupScope('101');
+  store.importSource(group, { key: 'guide', title: 'Guide', text: 'Synthetic guide content.', kind: 'local' });
+
+  let fakeNow = Date.now();
+  const statuses: string[] = [];
+  const gates = new Map<string, ReturnType<typeof deferred<ModelResult>>>();
+  const startedOrder: string[] = [];
+  const finishedOrder: string[] = [];
+  let inFlight = 0;
+  let peakInFlight = 0;
+  const fourActive = deferred<void>();
+  const fifthStarted = deferred<void>();
+  const sixthStarted = deferred<void>();
+  const allReplied = deferred<void>();
+  const repliedIds: string[] = [];
+
+  const f = await wsFixture(socket => {
+    socket.on('message', raw => {
+      const req = JSON.parse(raw.toString()) as { action: string; echo: string; params: { message: Array<{ type: string; data: { id?: string } }> } };
+      if (req.action !== 'send_group_msg') return;
+      const replyId = req.params.message.find(seg => seg.type === 'reply')?.data.id;
+      if (replyId) repliedIds.push(replyId);
+      socket.send(JSON.stringify({ status: 'ok', retcode: 0, echo: req.echo, data: { message_id: 900 + repliedIds.length } }));
+      if (repliedIds.length === 6) allReplied.resolve();
+    });
+  });
+
+  const runtime = await startRuntime({
+    store,
+    groups: [group],
+    selfId: '42',
+    url: f.url,
+    token,
+    rateLimit: false,
+    now: () => fakeNow,
+    onStatus: s => statuses.push(s),
+    model: {
+      async answer(questionText) {
+        const id = questionText.trim();
+        inFlight++;
+        peakInFlight = Math.max(peakInFlight, inFlight);
+        const gate = deferred<ModelResult>();
+        gates.set(id, gate);
+        startedOrder.push(id);
+        if (startedOrder.length === 4) fourActive.resolve();
+        if (id === 'q5') fifthStarted.resolve();
+        if (id === 'q6') sixthStarted.resolve();
+        try {
+          return await gate.promise;
+        } finally {
+          inFlight--;
+          finishedOrder.push(id);
+        }
+      },
+    },
+  });
+
+  const sendMention = (socket: WebSocket, id: number, userId: number, text: string) => {
+    socket.send(JSON.stringify({
+      post_type: 'message', message_type: 'group', self_id: 42, group_id: 101, user_id: userId, message_id: id,
+      message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text } }],
+    }));
+  };
+
+  try {
+    const socket = [...f.server.clients][0]!;
+    for (let i = 1; i <= 4; i++) sendMention(socket, i, 100 + i, `q${i}`);
+    await fourActive.promise;
+
+    // Advance virtual clock past default maxEventAgeMs (30_000 ms) while all 4 turns stay blocked
+    fakeNow += 35_000;
+
+    // Send ordinary group message, group_upload notice, heartbeat, 5th user question, and user-1 follow-up
+    socket.send(JSON.stringify({
+      post_type: 'message', message_type: 'group', self_id: 42, group_id: 101, user_id: 200, message_id: 50,
+      message: [{ type: 'text', data: { text: 'ordinary group chatter while turns are busy' } }],
+    }));
+    socket.send(JSON.stringify({
+      post_type: 'notice', notice_type: 'group_upload', self_id: 42, group_id: 101, user_id: 201,
+      file: { id: 'upload-51', name: 'design-doc.pdf', size: 2048 },
+    }));
+    socket.send(JSON.stringify({
+      post_type: 'meta_event', meta_event_type: 'heartbeat', self_id: 42, time: Math.floor(fakeNow / 1000),
+    }));
+    sendMention(socket, 5, 105, 'q5');
+    sendMention(socket, 6, 101, 'q6');
+
+    // Wait for loopback WS frames to be ingested synchronously while all 4 LLM turns remain blocked
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline) {
+      const page = store.groupMessages.recentContextPage(group, '999', '999', fakeNow + 1000);
+      const hasOrdinary = page.messages.some(item => item.text.includes('ordinary group chatter while turns are busy'));
+      const hasUpload = page.messages.some(item => item.media === '[文件: design-doc.pdf]');
+      const fifthClaimed = store.messageRecord(group, '5')?.state === 'processing';
+      const sixthClaimed = store.messageRecord(group, '6')?.state === 'processing';
+      if (hasOrdinary && hasUpload && fifthClaimed && sixthClaimed) break;
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+
+    const page = store.groupMessages.recentContextPage(group, '999', '999', fakeNow + 1000);
+    assert.ok(page.messages.some(item => item.text.includes('ordinary group chatter while turns are busy')), 'ordinary group message should be recorded while 4 turns block');
+    assert.ok(page.messages.some(item => item.media === '[文件: design-doc.pdf]'), 'group_upload notice should be recorded while 4 turns block');
+    assert.equal(store.messageRecord(group, '5')?.state, 'processing', '5th question should be claimed immediately');
+    assert.equal(store.messageRecord(group, '6')?.state, 'processing', 'follow-up question should be claimed immediately');
+    assert.equal(peakInFlight, 4, 'active LLM turns must stay bounded at 4');
+    assert.equal(startedOrder.includes('q5'), false, '5th question must wait for a turn slot');
+    assert.equal(startedOrder.includes('q6'), false, 'same-user follow-up must wait for prior turn');
+
+    // Advance past maxEventAgeMs again before releasing turns
+    fakeNow += 35_000;
+
+    // Release turn 2 first: 5th question takes the freed slot, while user-1 follow-up (q6) still waits for turn 1
+    gates.get('q2')!.resolve({ kind: 'unknown' });
+    await fifthStarted.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(peakInFlight, 4);
+    assert.equal(startedOrder.includes('q6'), false, 'same-user follow-up must wait for turn 1 even when another slot opens');
+
+    // Release turn 1, 3, 4, 5, then 6
+    gates.get('q1')!.resolve({ kind: 'unknown' });
+    gates.get('q3')!.resolve({ kind: 'unknown' });
+    gates.get('q4')!.resolve({ kind: 'unknown' });
+    gates.get('q5')!.resolve({ kind: 'unknown' });
+    await sixthStarted.promise;
+    gates.get('q6')!.resolve({ kind: 'unknown' });
+
+    await allReplied.promise;
+    assert.equal(peakInFlight, 4);
+    assert.ok(finishedOrder.indexOf('q1') < startedOrder.indexOf('q6'), 'per-conversation FIFO must be preserved');
+    assert.equal(statuses.includes('event-expired'), false, 'no events should expire during blocked turns');
+    assert.equal(statuses.includes('event-dropped'), false, 'no events should drop during blocked turns');
+    assert.equal(statuses.includes('event-error'), false, 'no event errors should occur');
+  } finally {
+    for (const gate of gates.values()) gate.resolve({ kind: 'unknown' });
+    await runtime.close();
+    await f.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

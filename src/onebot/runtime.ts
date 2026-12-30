@@ -34,6 +34,9 @@ interface RuntimeOptions {
   rateLimit?: { maxRequests: number; windowMs: number } | false;
   groupRateLimit?: { maxRequests: number; windowMs: number } | false;
   maxConcurrentLanes?: number;
+  maxQueuedEvents?: number;
+  maxEventAgeMs?: number;
+  now?: () => number;
   longReplyForward?: LongReplyForwardConfig;
   onStatus?: (status: string) => void;
 }
@@ -62,19 +65,32 @@ export async function startRuntime(options: RuntimeOptions): Promise<{ close(): 
     catch { console.error(JSON.stringify({ type: 'diagnostic-write', status: 'failed' })); }
   };
   let closed = false;
+  let closing: Promise<void> | undefined;
   let releaseEvents!: () => void;
   const ready = new Promise<void>(resolve => { releaseEvents = resolve; });
   const client = new OneBotClient({
     url: options.url,
     token: options.token,
     selfId: options.selfId,
+    now: options.now,
     maxConcurrentLanes: options.maxConcurrentLanes,
+    maxQueuedEvents: options.maxQueuedEvents,
+    maxEventAgeMs: options.maxEventAgeMs,
     longReplyForward: options.longReplyForward ?? parseLongReplyForwardConfig(process.env),
     onStatus(status) {
       connection = status === 'connected' ? 'connected' : ['closed', 'disconnected', 'connection-error', 'reconnect-wait'].includes(status) ? 'disconnected' : 'connecting';
       updateSnapshot(); options.onStatus?.(status);
     },
-    onEvent: async (raw, signal) => { await ready; if (!closed) await app.handle(raw, signal); },
+    onEvent: async (raw, signal) => {
+      await ready;
+      if (closed) return;
+      const ingested = app.ingest(raw, signal);
+      if (ingested.kind === 'accepted') {
+        void ingested.turn.catch(() => {
+          options.onStatus?.('event-error');
+        });
+      }
+    },
   });
   const rateLimit = options.rateLimit === false ? undefined : (options.rateLimit ?? { maxRequests: 6, windowMs: 60_000 });
   const groupRateLimit = options.groupRateLimit === false || options.rateLimit === false
@@ -87,6 +103,8 @@ export async function startRuntime(options: RuntimeOptions): Promise<{ close(): 
     selfId: options.selfId,
     supplement: options.supplement,
     access: options.access,
+    now: options.now,
+    maxConcurrentTurns: options.maxConcurrentLanes,
     media: new OneBotMediaResolver({ client, selfId: options.selfId }),
     transport: client,
     ...(rateLimit ? { rateLimit } : {}),
@@ -94,6 +112,17 @@ export async function startRuntime(options: RuntimeOptions): Promise<{ close(): 
   });
   const heartbeat = setInterval(updateSnapshot, 2000); heartbeat.unref();
   try { await client.connect(); await app.recover(); lifecycle = 'ready'; updateSnapshot(); releaseEvents(); }
-  catch (error) { closed = true; clearInterval(heartbeat); lifecycle = 'stopping'; updateSnapshot(); releaseEvents(); await client.close(); throw error; }
-  return { async close() { if (!closed) { closed = true; clearInterval(heartbeat); lifecycle = 'stopping'; updateSnapshot(); await client.close(); } } };
+  catch (error) { closed = true; clearInterval(heartbeat); lifecycle = 'stopping'; updateSnapshot(); releaseEvents(); await client.close(); await app.drainTurns(); throw error; }
+  return {
+    close() {
+      if (!closing) {
+        closed = true;
+        clearInterval(heartbeat);
+        lifecycle = 'stopping';
+        updateSnapshot();
+        closing = client.close().then(() => app.drainTurns());
+      }
+      return closing;
+    },
+  };
 }

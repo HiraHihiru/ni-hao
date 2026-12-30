@@ -22,7 +22,13 @@ import { registerGroupImage, resolveTurnMedia } from './turn-media.ts';
 import { classifyAndRecordGap } from './turn-gap.ts';
 import { runSinglePassTurn } from './turn-terminals.ts';
 import { TurnRateLimiter, type RateLimitWindow } from './rate-limit.ts';
+import { DEFAULT_MAX_CONCURRENT_TURNS, TurnSemaphore } from './turn-semaphore.ts';
 import { createTraceFn, deliverReply, runAgentLoop } from './assistant-helpers.ts';
+
+type IngressResult =
+  | { kind: 'ignored' }
+  | { kind: 'duplicate' }
+  | { kind: 'accepted'; turn: Promise<TurnResult> };
 
 interface AssistantOptions {
   store: KnowledgeStore;
@@ -41,16 +47,20 @@ interface AssistantOptions {
   media?: MediaPort;
   rateLimit?: RateLimitWindow;
   groupRateLimit?: RateLimitWindow;
+  maxConcurrentTurns?: number;
 }
 
 export class Assistant {
   private options: AssistantOptions;
   private sessions = new Map<string, Promise<TurnResult>>();
+  private activeTurns = new Set<Promise<TurnResult>>();
+  private turnSemaphore: TurnSemaphore;
   private rateLimiter: TurnRateLimiter;
   private compaction = new CompactionRunner();
 
   constructor(options: AssistantOptions) {
     this.options = options;
+    this.turnSemaphore = new TurnSemaphore(options.maxConcurrentTurns ?? DEFAULT_MAX_CONCURRENT_TURNS);
     this.rateLimiter = new TurnRateLimiter({
       selfId: options.selfId,
       senderLimit: options.rateLimit,
@@ -58,9 +68,14 @@ export class Assistant {
     });
   }
   drainBackground(): Promise<void> { return this.compaction.drain(); }
+  async drainTurns(): Promise<void> {
+    while (this.activeTurns.size > 0) {
+      await Promise.allSettled([...this.activeTurns]);
+    }
+  }
   private clockNow(): number { return this.options.now?.() ?? Date.now(); }
 
-  async handle(raw: unknown, signal?: AbortSignal): Promise<TurnResult> {
+  ingest(raw: unknown, signal?: AbortSignal): IngressResult {
     if (signal?.aborted) return { kind: 'ignored' };
     const claimedAt = turnContext.getStore()?.body.memoryTime ?? this.clockNow();
     try { const logEntry = parseGroupMessageLog(raw, this.options.groups, this.options.selfId); if (logEntry) this.options.store.groupMessages.record(logEntry, claimedAt); } catch {}
@@ -68,7 +83,12 @@ export class Assistant {
     if (!question) return { kind: 'ignored' };
     if (!this.rateLimiter.allow(question, claimedAt)) return { kind: 'ignored' };
     if (!this.options.store.claim(question, claimedAt)) return { kind: 'duplicate' };
-    return this.enqueue(question, signal, 'incoming');
+    return { kind: 'accepted', turn: this.enqueue(question, signal, 'incoming') };
+  }
+
+  async handle(raw: unknown, signal?: AbortSignal): Promise<TurnResult> {
+    const res = this.ingest(raw, signal);
+    return res.kind === 'accepted' ? res.turn : res;
   }
 
   async recover(): Promise<TurnResult[]> {
@@ -89,12 +109,19 @@ export class Assistant {
     const execute = async () => {
       let result: TurnResult = { kind: 'failed' };
       const queue = capture ? manager?.queue() : undefined;
+      let slotHeld = false;
       try {
         await (prior ? prior.catch(() => undefined) : Promise.resolve());
+        slotHeld = await this.turnSemaphore.acquire(signal);
         queue?.end();
+        if (!slotHeld) {
+          outcome({ semantic: 'failed', delivery: 'not-attempted', reason: 'cancel' });
+          return result;
+        }
         result = await modelProgressContext.run(progress => { observe({ type: 'model-progress', ...progress }); this.options.store.recordModelProgress(question.key, progress); }, () => modelUsageContext.run(usage => { observe({ type: 'model-usage', ...usage }); this.options.store.recordModelUsage(question.key, usage); }, () => this.process(question, signal)));
         return result;
       } finally {
+        if (slotHeld) this.turnSemaphore.release();
         if (capture && manager) {
           const session = conversationKey(this.options.selfId, question);
           let after;
@@ -113,7 +140,11 @@ export class Assistant {
     };
     const current = capture && manager ? manager.run(capture, execute) : execute();
     this.sessions.set(key, current);
-    void current.finally(() => { if (this.sessions.get(key) === current) this.sessions.delete(key); }).catch(() => undefined);
+    this.activeTurns.add(current);
+    void current.finally(() => {
+      if (this.sessions.get(key) === current) this.sessions.delete(key);
+      this.activeTurns.delete(current);
+    }).catch(() => undefined);
     return current;
   }
 

@@ -96,3 +96,22 @@ jobs:
           name: scenario-${{ matrix.os }}
           path: outputs/qqbot-scenario/
           if-no-files-found: ignore
+
+  admin-ui:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm --prefix admin-ui ci --ignore-scripts --no-audit --no-fund
+      - run: npm run admin:typecheck
+      - run: npm run admin:build

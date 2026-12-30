@@ -373,10 +373,10 @@ export function GroupPreferencesPanel({
                     {tier.level} · {tier.title}
                   </span>
                   {idx < PRECEDENCE_TIERS.length - 1 ? (
-                    <span className="text-[11px] opacity-75">高于下级</span>
+                    <span className="text-[11px]">高于下级</span>
                   ) : null}
                 </div>
-                <span className="text-[11px] opacity-90">{tier.desc}</span>
+                <span className="text-[11px]">{tier.desc}</span>
               </div>
             ))}
           </div>

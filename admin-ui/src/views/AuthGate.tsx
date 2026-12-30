@@ -37,7 +37,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-canvas px-4 py-8 text-primary">
+    <main className="flex min-h-screen items-center justify-center bg-canvas px-4 py-8 text-primary">
       <div
         key={shakeKey}
         className={cn("w-full max-w-md", error && "animate-hud-shake")}
@@ -101,6 +101,6 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
           </form>
         </div>
       </div>
-    </div>
+    </main>
   );
 }

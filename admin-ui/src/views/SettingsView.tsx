@@ -3,7 +3,6 @@ import {
   Activity,
   Bot,
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Cpu,

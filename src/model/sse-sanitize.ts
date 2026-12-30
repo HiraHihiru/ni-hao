@@ -8,7 +8,18 @@ function extractSseData(block: string): string {
   return dataLines.join('\n');
 }
 
+function isCandidateKeepaliveBlock(block: string, syntheticMessageIds: Set<string>): boolean {
+  if (syntheticMessageIds.size > 0) {
+    for (const id of syntheticMessageIds) {
+      if (block.includes(id)) return true;
+    }
+  }
+  if (block.includes('msg_space_')) return true;
+  return block.includes('output_text.delta') && !block.includes('item_id');
+}
+
 function shouldDropKeepaliveBlock(block: string, syntheticMessageIds: Set<string>): boolean {
+  if (!isCandidateKeepaliveBlock(block, syntheticMessageIds)) return false;
   const payload = extractSseData(block).trim();
   if (!payload || payload === '[DONE]') return false;
   let parsed: unknown;
@@ -49,13 +60,8 @@ function shouldDropKeepaliveBlock(block: string, syntheticMessageIds: Set<string
   return false;
 }
 
-function nextBoundary(buffer: string): { index: number; delimiterLength: number } | undefined {
-  const lf = buffer.indexOf('\n\n');
-  const crlf = buffer.indexOf('\r\n\r\n');
-  if (lf === -1 && crlf === -1) return undefined;
-  if (crlf !== -1 && (lf === -1 || crlf < lf)) return { index: crlf, delimiterLength: 4 };
-  return { index: lf, delimiterLength: 2 };
-}
+const MAX_PENDING_BYTES = 1024 * 1024;
+const DELIMITER_OVERLAP = 3;
 
 /**
  * Drop synthetic `msg_space_*` keepalive items and orphaned whitespace deltas injected by
@@ -70,21 +76,58 @@ export function sanitizeOpenAIResponsesSse(response: Response): Response {
   const encoder = new TextEncoder();
   const syntheticMessageIds = new Set<string>();
   let pending = '';
+  let scanOffset = 0;
   const stream = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
-      pending += decoder.decode(chunk, { stream: true });
-      let boundary: { index: number; delimiterLength: number } | undefined;
-      while ((boundary = nextBoundary(pending)) !== undefined) {
-        const block = pending.slice(0, boundary.index);
-        const delimiter = pending.slice(boundary.index, boundary.index + boundary.delimiterLength);
-        pending = pending.slice(boundary.index + boundary.delimiterLength);
-        if (!shouldDropKeepaliveBlock(block, syntheticMessageIds)) {
-          controller.enqueue(encoder.encode(`${block}${delimiter}`));
+      const decoded = decoder.decode(chunk, { stream: true });
+      if (decoded.length === 0) return;
+      pending += decoded;
+      let blockStart = 0;
+      let keptStart = 0;
+      let keptParts: string[] | undefined;
+      let lf = pending.indexOf('\n\n', scanOffset);
+      let crlf = pending.indexOf('\r\n\r\n', scanOffset);
+      while (lf !== -1 || crlf !== -1) {
+        const useCrlf = crlf !== -1 && (lf === -1 || crlf < lf);
+        const boundaryIndex = useCrlf ? crlf : lf;
+        const nextBlockStart = boundaryIndex + (useCrlf ? 4 : 2);
+        const block = pending.slice(blockStart, boundaryIndex);
+        if (shouldDropKeepaliveBlock(block, syntheticMessageIds)) {
+          if (blockStart > keptStart) {
+            (keptParts ??= []).push(pending.slice(keptStart, blockStart));
+          }
+          keptStart = nextBlockStart;
+        }
+        blockStart = nextBlockStart;
+        if (lf !== -1 && lf < blockStart) {
+          lf = pending.indexOf('\n\n', blockStart);
+        }
+        if (crlf !== -1 && crlf < blockStart) {
+          crlf = pending.indexOf('\r\n\r\n', blockStart);
         }
       }
-      if (pending.length > 1024 * 1024) {
-        controller.enqueue(encoder.encode(pending));
+      const flushedOverflow = pending.length - blockStart > MAX_PENDING_BYTES;
+      if (flushedOverflow) {
+        blockStart = pending.length;
+      }
+      if (keptParts !== undefined) {
+        if (blockStart > keptStart) {
+          keptParts.push(pending.slice(keptStart, blockStart));
+        }
+        if (keptParts.length > 0) {
+          controller.enqueue(encoder.encode(keptParts.join('')));
+        }
+      } else if (blockStart > keptStart) {
+        controller.enqueue(encoder.encode(pending.slice(keptStart, blockStart)));
+      }
+      if (flushedOverflow) {
         pending = '';
+        scanOffset = 0;
+      } else {
+        if (blockStart > 0) {
+          pending = blockStart === pending.length ? '' : pending.slice(blockStart);
+        }
+        scanOffset = Math.max(0, pending.length - DELIMITER_OVERLAP);
       }
     },
     flush(controller) {
@@ -93,6 +136,7 @@ export function sanitizeOpenAIResponsesSse(response: Response): Response {
         controller.enqueue(encoder.encode(pending));
       }
       pending = '';
+      scanOffset = 0;
     },
   }));
   return new Response(stream, {

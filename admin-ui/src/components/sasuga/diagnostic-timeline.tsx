@@ -637,7 +637,7 @@ export function StageTimeline({ stages, title = "处理阶段时间线" }: Stage
                       <span className="font-mono tabular-nums">retcode {sendDiag.retcode}</span>
                     ) : null}
                     {sendDiag.echo ? (
-                      <span className="font-mono text-[10px] opacity-80">{sendDiag.echo}</span>
+                      <span className="font-mono text-[10px]">{sendDiag.echo}</span>
                     ) : null}
                   </div>
                 ) : null}

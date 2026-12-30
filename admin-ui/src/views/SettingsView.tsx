@@ -1017,7 +1017,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                   <Icon className="h-4 w-4 shrink-0" />
                   <div className="min-w-0">
                     <div className="truncate text-xs font-semibold">{sec.label}</div>
-                    <div className="hidden truncate text-[11px] opacity-80 lg:block">
+                    <div className="hidden truncate text-[11px] lg:block">
                       {sec.desc}
                     </div>
                   </div>

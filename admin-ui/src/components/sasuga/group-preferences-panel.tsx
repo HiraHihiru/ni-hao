@@ -14,6 +14,7 @@ import { api } from "@/lib/api";
 import { cn, formatGroupDisplayName } from "@/lib/utils";
 import { TactileButton } from "@/components/sasuga/tactile-button";
 import { Badge } from "@/components/ui/badge";
+import { FormField } from "@/components/ui/form-field";
 import {
   Select,
   SelectContent,
@@ -314,9 +315,12 @@ export function GroupPreferencesPanel({
       <div className="min-w-0 space-y-5 p-5">
         {/* 群选择器与修订状态横向条 */}
         <div className="flex min-w-0 flex-col gap-3 rounded-xl border border-default bg-subtle p-3.5 md:flex-row md:items-center md:justify-between">
-          <div className="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
-            <label className="shrink-0 text-xs font-medium text-secondary">目标群聊</label>
-            {groupOptions.length > 0 ? (
+          {groupOptions.length > 0 ? (
+            <FormField
+              label="目标群聊"
+              orientation="horizontal"
+              labelClassName="shrink-0 text-xs font-medium text-secondary"
+            >
               <Select
                 value={selectedGroup}
                 onValueChange={handleSelectGroup}
@@ -333,12 +337,15 @@ export function GroupPreferencesPanel({
                   ))}
                 </SelectContent>
               </Select>
-            ) : (
+            </FormField>
+          ) : (
+            <div className="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
+              <span className="shrink-0 text-xs font-medium text-secondary">目标群聊</span>
               <div className="flex h-9 min-w-0 items-center rounded-lg border border-default bg-surface px-3 font-mono text-xs tabular-nums text-secondary">
                 <span className="truncate">{activeGroupLabel}</span>
               </div>
-            )}
-          </div>
+            </div>
+          )}
 
           <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted">
             <Badge variant="cyan">无需重启 Bot</Badge>
@@ -422,17 +429,15 @@ export function GroupPreferencesPanel({
         ) : (
           <div className="min-w-0 space-y-4">
             {/* Field 1: defaultPersona */}
-            <div className="min-w-0 space-y-2 rounded-xl border border-default bg-subtle/40 p-4">
-              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <label
-                    htmlFor="group-default-persona"
-                    className="text-xs font-semibold text-primary"
-                  >
-                    群默认人设 / 风格
-                  </label>
+            <FormField
+              label={
+                <span className="flex min-w-0 flex-wrap items-center gap-2">
+                  <span>群默认人设 / 风格</span>
                   <Badge variant="cyan">L3 · 可被个人偏好覆盖</Badge>
-                </div>
+                </span>
+              }
+              labelClassName="text-xs font-semibold text-primary"
+              labelSuffix={
                 <span
                   className={cn(
                     "text-xs tabular-nums",
@@ -441,38 +446,37 @@ export function GroupPreferencesPanel({
                 >
                   {defaultPersona.length} / {limits.defaultPersonaMaxChars}
                 </span>
-              </div>
+              }
+              error={
+                personaOverLimit
+                  ? `已超出最大长度限制（${limits.defaultPersonaMaxChars} 字），请精简后再保存。`
+                  : undefined
+              }
+              className="min-w-0 space-y-2 rounded-xl border border-default bg-subtle/40 p-4"
+            >
               <Textarea
-                id="group-default-persona"
                 rows={4}
                 disabled={readonly || saving}
                 value={defaultPersona}
                 onChange={(e) => setDefaultPersona(e.target.value)}
                 placeholder="例如：保持简洁直接的技术交流语气，优先给出命令与代码结论，少用寒暄..."
-                aria-invalid={personaOverLimit}
-                aria-describedby={personaOverLimit ? "group-default-persona-error" : undefined}
                 className="min-w-0 break-words bg-surface text-xs leading-relaxed"
               />
-              {personaOverLimit ? (
-                <p id="group-default-persona-error" role="alert" className="text-xs text-danger-text">
-                  已超出最大长度限制（{limits.defaultPersonaMaxChars} 字），请精简后再保存。
-                </p>
-              ) : null}
-            </div>
+            </FormField>
 
             {/* Field 2: hardPolicy */}
-            <div className="min-w-0 space-y-2 rounded-xl border border-warn-border bg-warn-bg/40 p-4">
-              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <label
-                    htmlFor="group-hard-policy"
-                    className="flex items-center gap-1.5 text-xs font-semibold text-primary"
-                  >
+            <FormField
+              label={
+                <span className="flex min-w-0 flex-wrap items-center gap-2">
+                  <span className="flex items-center gap-1.5">
                     <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-warn-text" />
                     群硬性规范（选填）
-                  </label>
+                  </span>
                   <Badge variant="amber">L1 · 高于个人偏好 · 不可覆盖</Badge>
-                </div>
+                </span>
+              }
+              labelClassName="text-xs font-semibold text-primary"
+              labelSuffix={
                 <span
                   className={cn(
                     "text-xs tabular-nums",
@@ -481,24 +485,23 @@ export function GroupPreferencesPanel({
                 >
                   {hardPolicy.length} / {limits.hardPolicyMaxChars}
                 </span>
-              </div>
+              }
+              error={
+                policyOverLimit
+                  ? `已超出最大长度限制（${limits.hardPolicyMaxChars} 字），请精简后再保存。`
+                  : undefined
+              }
+              className="min-w-0 space-y-2 rounded-xl border border-warn-border bg-warn-bg/40 p-4"
+            >
               <Textarea
-                id="group-hard-policy"
                 rows={4}
                 disabled={readonly || saving}
                 value={hardPolicy}
                 onChange={(e) => setHardPolicy(e.target.value)}
                 placeholder="例如：禁止编造未验证的配置路径；涉及线上运维操作必须附带回滚说明..."
-                aria-invalid={policyOverLimit}
-                aria-describedby={policyOverLimit ? "group-hard-policy-error" : undefined}
                 className="min-w-0 break-words bg-surface text-xs leading-relaxed focus-visible:border-warn-dot"
               />
-              {policyOverLimit ? (
-                <p id="group-hard-policy-error" role="alert" className="text-xs text-danger-text">
-                  已超出最大长度限制（{limits.hardPolicyMaxChars} 字），请精简后再保存。
-                </p>
-              ) : null}
-            </div>
+            </FormField>
 
             {/* Actions */}
             <div className="flex min-w-0 flex-wrap items-center gap-2 pt-1">

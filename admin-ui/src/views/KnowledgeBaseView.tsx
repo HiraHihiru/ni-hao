@@ -32,6 +32,7 @@ import {
   DataTableRowTrigger,
 } from "@/components/ui/data-table";
 import { FileDropzone } from "@/components/ui/file-dropzone";
+import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -595,7 +596,7 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                     setOffset(0);
                   }}
                 >
-                  <SelectTrigger className="h-9 text-xs">
+                  <SelectTrigger className="h-9 text-xs" aria-label="筛选知识状态">
                     <SelectValue placeholder="状态" />
                   </SelectTrigger>
                   <SelectContent>
@@ -614,7 +615,7 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                     setOffset(0);
                   }}
                 >
-                  <SelectTrigger className="h-9 text-xs">
+                  <SelectTrigger className="h-9 text-xs" aria-label="筛选可见范围">
                     <SelectValue placeholder="可见范围" />
                   </SelectTrigger>
                   <SelectContent>
@@ -632,7 +633,7 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                     setOffset(0);
                   }}
                 >
-                  <SelectTrigger className="h-9 text-xs">
+                  <SelectTrigger className="h-9 text-xs" aria-label="筛选知识类型">
                     <SelectValue placeholder="类型" />
                   </SelectTrigger>
                   <SelectContent>
@@ -823,15 +824,17 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
         <TabsContent value="search">
           <HudFrame title="混合检索测试" subtitle="输入关键词验证知识库召回片段与可见范围">
             <form onSubmit={handleSearch} className="flex flex-col gap-3 sm:flex-row">
-              <Input
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="输入检索关键词或问题..."
-                className="h-10 flex-1"
-              />
+              <FormField label="检索关键词或问题" hideLabel className="flex-1">
+                <Input
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="输入检索关键词或问题..."
+                  className="h-10"
+                />
+              </FormField>
               <div className="w-full sm:w-36">
                 <Select value={searchClearance} onValueChange={setSearchClearance}>
-                  <SelectTrigger className="h-10 text-xs">
+                  <SelectTrigger className="h-10 text-xs" aria-label="检索可见范围">
                     <SelectValue placeholder="可见范围" />
                   </SelectTrigger>
                   <SelectContent>
@@ -934,20 +937,24 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                   </FileDropzone>
 
                   <div className="grid gap-3 sm:grid-cols-2">
-                    <Input
-                      placeholder="可选自定义标题"
-                      value={fileTitle}
-                      onChange={(e) => setFileTitle(e.target.value)}
-                    />
-                    <Select value={fileVisibility} onValueChange={setFileVisibility}>
-                      <SelectTrigger className="text-xs">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="private">群内私有</SelectItem>
-                        <SelectItem value="public">公开</SelectItem>
-                      </SelectContent>
-                    </Select>
+                    <FormField label="自定义标题（可选）">
+                      <Input
+                        placeholder="可选自定义标题"
+                        value={fileTitle}
+                        onChange={(e) => setFileTitle(e.target.value)}
+                      />
+                    </FormField>
+                    <FormField label="可见范围">
+                      <Select value={fileVisibility} onValueChange={setFileVisibility}>
+                        <SelectTrigger className="text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="private">群内私有</SelectItem>
+                          <SelectItem value="public">公开</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </FormField>
                   </div>
 
                   <label className="flex cursor-pointer items-center gap-2 text-xs text-secondary">
@@ -972,35 +979,43 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                 <TabsContent value="markdown" className="pt-2">
                   <form onSubmit={handleImportMarkdown} className="space-y-4">
                     <div className="grid gap-3 sm:grid-cols-3">
-                      <Input
-                        placeholder="唯一标识 Key（如 deploy-guide）"
-                        value={mdKey}
-                        onChange={(e) => setMdKey(e.target.value)}
-                        required
-                      />
-                      <Input
-                        placeholder="文档标题"
-                        value={mdTitle}
-                        onChange={(e) => setMdTitle(e.target.value)}
-                        required
-                      />
-                      <Select value={mdVisibility} onValueChange={setMdVisibility}>
-                        <SelectTrigger className="text-xs">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="private">群内私有</SelectItem>
-                          <SelectItem value="public">公开</SelectItem>
-                        </SelectContent>
-                      </Select>
+                      <FormField label="唯一标识 Key">
+                        <Input
+                          placeholder="唯一标识 Key（如 deploy-guide）"
+                          value={mdKey}
+                          onChange={(e) => setMdKey(e.target.value)}
+                          required
+                        />
+                      </FormField>
+                      <FormField label="文档标题">
+                        <Input
+                          placeholder="文档标题"
+                          value={mdTitle}
+                          onChange={(e) => setMdTitle(e.target.value)}
+                          required
+                        />
+                      </FormField>
+                      <FormField label="可见范围">
+                        <Select value={mdVisibility} onValueChange={setMdVisibility}>
+                          <SelectTrigger className="text-xs">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="private">群内私有</SelectItem>
+                            <SelectItem value="public">公开</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </FormField>
                     </div>
-                    <Textarea
-                      placeholder="# 输入 Markdown 正文..."
-                      className="min-h-[180px] font-mono text-xs"
-                      value={mdBody}
-                      onChange={(e) => setMdBody(e.target.value)}
-                      required
-                    />
+                    <FormField label="Markdown 正文">
+                      <Textarea
+                        placeholder="# 输入 Markdown 正文..."
+                        className="min-h-[180px] font-mono text-xs"
+                        value={mdBody}
+                        onChange={(e) => setMdBody(e.target.value)}
+                        required
+                      />
+                    </FormField>
                     <label className="flex cursor-pointer items-center gap-2 text-xs text-secondary">
                       <input
                         type="checkbox"
@@ -1018,13 +1033,15 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
 
                 <TabsContent value="urls" className="pt-2">
                   <form onSubmit={handleImportUrls} className="space-y-4">
-                    <Textarea
-                      placeholder="每行输入一个网页链接，例如：&#10;https://example.com/docs&#10;https://example.com/faq"
-                      className="min-h-[150px] font-mono text-xs"
-                      value={urlsInput}
-                      onChange={(e) => setUrlsInput(e.target.value)}
-                      required
-                    />
+                    <FormField label="网页链接列表（每行一条）">
+                      <Textarea
+                        placeholder="每行输入一个网页链接，例如：&#10;https://example.com/docs&#10;https://example.com/faq"
+                        className="min-h-[150px] font-mono text-xs"
+                        value={urlsInput}
+                        onChange={(e) => setUrlsInput(e.target.value)}
+                        required
+                      />
+                    </FormField>
                     <TactileButton type="submit" disabled={importBusy}>
                       {importBusy ? "抓取中..." : "导入网页"}
                     </TactileButton>
@@ -1034,27 +1051,33 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                 <TabsContent value="qa" className="pt-2">
                   <form onSubmit={handleImportQa} className="space-y-4">
                     <div className="grid gap-3 sm:grid-cols-3">
-                      <Input
-                        placeholder="问答包标识 Key"
-                        value={qaKey}
-                        onChange={(e) => setQaKey(e.target.value)}
-                        required
-                      />
-                      <Input
-                        placeholder="问答包标题"
-                        value={qaTitle}
-                        onChange={(e) => setQaTitle(e.target.value)}
-                        required
-                      />
-                      <Select value={qaVisibility} onValueChange={setQaVisibility}>
-                        <SelectTrigger className="text-xs">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="private">群内私有</SelectItem>
-                          <SelectItem value="public">公开</SelectItem>
-                        </SelectContent>
-                      </Select>
+                      <FormField label="问答包标识 Key">
+                        <Input
+                          placeholder="问答包标识 Key"
+                          value={qaKey}
+                          onChange={(e) => setQaKey(e.target.value)}
+                          required
+                        />
+                      </FormField>
+                      <FormField label="问答包标题">
+                        <Input
+                          placeholder="问答包标题"
+                          value={qaTitle}
+                          onChange={(e) => setQaTitle(e.target.value)}
+                          required
+                        />
+                      </FormField>
+                      <FormField label="可见范围">
+                        <Select value={qaVisibility} onValueChange={setQaVisibility}>
+                          <SelectTrigger className="text-xs">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="private">群内私有</SelectItem>
+                            <SelectItem value="public">公开</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </FormField>
                     </div>
 
                     <div className="space-y-3">
@@ -1082,29 +1105,33 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                               </Button>
                             ) : null}
                           </div>
-                          <Input
-                            placeholder="问题"
-                            value={rec.question}
-                            onChange={(e) =>
-                              setQaRecords((prev) =>
-                                prev.map((r, i) =>
-                                  i === idx ? { ...r, question: e.target.value } : r
+                          <FormField label={`问答组 #${idx + 1} 问题`} className="space-y-1">
+                            <Input
+                              placeholder="问题"
+                              value={rec.question}
+                              onChange={(e) =>
+                                setQaRecords((prev) =>
+                                  prev.map((r, i) =>
+                                    i === idx ? { ...r, question: e.target.value } : r
+                                  )
                                 )
-                              )
-                            }
-                          />
-                          <Textarea
-                            placeholder="回答"
-                            className="min-h-[76px]"
-                            value={rec.answer}
-                            onChange={(e) =>
-                              setQaRecords((prev) =>
-                                prev.map((r, i) =>
-                                  i === idx ? { ...r, answer: e.target.value } : r
+                              }
+                            />
+                          </FormField>
+                          <FormField label={`问答组 #${idx + 1} 回答`} className="space-y-1">
+                            <Textarea
+                              placeholder="回答"
+                              className="min-h-[76px]"
+                              value={rec.answer}
+                              onChange={(e) =>
+                                setQaRecords((prev) =>
+                                  prev.map((r, i) =>
+                                    i === idx ? { ...r, answer: e.target.value } : r
+                                  )
                                 )
-                              )
-                            }
-                          />
+                              }
+                            />
+                          </FormField>
                         </div>
                       ))}
                     </div>
@@ -1164,7 +1191,7 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
               <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-default bg-subtle p-3">
                 <div className="w-32">
                   <Select value={patchStatus} onValueChange={setPatchStatus} disabled={readonly}>
-                    <SelectTrigger className="h-8 text-xs">
+                    <SelectTrigger className="h-8 text-xs" aria-label="修改知识状态">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -1180,7 +1207,7 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                     onValueChange={setPatchVisibility}
                     disabled={readonly}
                   >
-                    <SelectTrigger className="h-8 text-xs">
+                    <SelectTrigger className="h-8 text-xs" aria-label="修改可见范围">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>

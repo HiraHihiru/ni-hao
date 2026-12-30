@@ -42,6 +42,7 @@ import {
 } from "@/lib/settings-presets";
 import { HudFrame } from "@/components/sasuga/hud-frame";
 import { TactileButton } from "@/components/sasuga/tactile-button";
+import { FormField } from "@/components/ui/form-field";
 import { StatusBeacon } from "@/components/sasuga/status-beacon";
 import { Badge } from "@/components/ui/badge";
 import { BrandMark } from "@/components/ui/brand-mark";
@@ -360,20 +361,18 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
             status="neutral"
           >
             <form onSubmit={handleImportManifest} className="space-y-4">
-              <div className="space-y-1.5">
-                <label className="block text-xs font-medium text-secondary">
-                  deployment.json 本地路径
-                </label>
+              <FormField
+                label="deployment.json 本地路径"
+                description="导入后将自动关联该清单中的数据库、日志目录与工作区配置。"
+                descriptionClassName="text-xs text-muted"
+              >
                 <Input
                   value={manifestPath}
                   onChange={(e) => setManifestPath(e.target.value)}
                   placeholder="例如：C:\Users\you\qqbot-workspace\deployment.json"
                   className="font-mono text-xs"
                 />
-                <p className="text-xs text-muted">
-                  导入后将自动关联该清单中的数据库、日志目录与工作区配置。
-                </p>
-              </div>
+              </FormField>
               <div className="flex justify-end">
                 <TactileButton type="submit" disabled={importing}>
                   {importing ? (
@@ -473,20 +472,18 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                 rightSlot={<FolderOpen className="h-4 w-4 text-accent-fg" />}
               >
                 <div className="space-y-4">
-                  <div className="space-y-1.5">
-                    <label className="block text-xs font-medium text-secondary">
-                      工作区根目录路径
-                    </label>
+                  <FormField
+                    label="工作区根目录路径"
+                    description="默认已为您预选本地工作区路径，可直接下一步或修改为自定义盘符目录。"
+                    descriptionClassName="text-xs text-muted"
+                  >
                     <Input
                       value={workspaceDir}
                       onChange={(e) => setWorkspaceDir(e.target.value)}
                       placeholder="例如：C:\Users\yourname\.qqbot-workspace"
                       className="font-mono text-xs"
                     />
-                    <p className="text-xs text-muted">
-                      默认已为您预选本地工作区路径，可直接下一步或修改为自定义盘符目录。
-                    </p>
-                  </div>
+                  </FormField>
 
                   <div className="rounded-lg border border-default bg-subtle p-3.5">
                     <div className="mb-2.5 text-xs font-medium text-secondary">
@@ -563,17 +560,15 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                   ) : null}
 
                   <div className="grid gap-3.5 sm:grid-cols-2">
-                    <div className="space-y-1.5">
-                      <label className="block text-xs font-medium text-secondary">方案名称</label>
+                    <FormField label="方案名称">
                       <Input
                         value={profileName}
                         onChange={(e) => setProfileName(e.target.value)}
                         placeholder="主力模型方案"
                         className="text-xs"
                       />
-                    </div>
-                    <div className="space-y-1.5">
-                      <label className="block text-xs font-medium text-secondary">模型名称</label>
+                    </FormField>
+                    <FormField label="模型名称">
                       <Input
                         value={model}
                         onChange={(e) => {
@@ -583,11 +578,8 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                         placeholder={activeVendorPreset?.modelPlaceholder}
                         className="font-mono text-xs"
                       />
-                    </div>
-                    <div className="space-y-1.5 sm:col-span-2">
-                      <label className="block text-xs font-medium text-secondary">
-                        API Base URL
-                      </label>
+                    </FormField>
+                    <FormField label="API Base URL" className="sm:col-span-2">
                       <Input
                         value={baseUrl}
                         onChange={(e) => {
@@ -598,12 +590,17 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                         placeholder={activeVendorPreset?.baseUrlPlaceholder}
                         className="font-mono text-xs"
                       />
-                    </div>
-                    <div className="space-y-1.5 sm:col-span-2">
-                      <label className="flex items-center gap-1.5 text-xs font-medium text-secondary">
-                        <KeyRound className="h-3.5 w-3.5 text-accent-fg" />
-                        API Key
-                      </label>
+                    </FormField>
+                    <FormField
+                      label={
+                        <>
+                          <KeyRound className="h-3.5 w-3.5 text-accent-fg" />
+                          API Key
+                        </>
+                      }
+                      labelClassName="flex items-center gap-1.5"
+                      className="sm:col-span-2"
+                    >
                       <Input
                         type="password"
                         value={apiKey}
@@ -615,7 +612,7 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                         autoComplete="off"
                         className="font-mono text-xs"
                       />
-                    </div>
+                    </FormField>
                   </div>
 
                   {/* Expandable Advanced Parameters */}
@@ -639,10 +636,10 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                         id="wizard-advanced-model-panel"
                         className="grid gap-3.5 border-t border-default bg-surface p-3.5 rounded-b-lg sm:grid-cols-2"
                       >
-                        <div className="space-y-1.5">
-                          <label className="block text-xs text-muted">
-                            工具调用模式 (toolMode)
-                          </label>
+                        <FormField
+                          label="工具调用模式 (toolMode)"
+                          labelClassName="font-normal text-muted"
+                        >
                           <Select
                             value={toolMode}
                             onValueChange={(v) => setToolMode(v as ModelToolMode)}
@@ -658,12 +655,12 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                               ))}
                             </SelectContent>
                           </Select>
-                        </div>
+                        </FormField>
 
-                        <div className="space-y-1.5">
-                          <label className="block text-xs text-muted">
-                            推理强度 (reasoningEffort)
-                          </label>
+                        <FormField
+                          label="推理强度 (reasoningEffort)"
+                          labelClassName="font-normal text-muted"
+                        >
                           <Select
                             value={reasoningEffort}
                             onValueChange={(v) => setReasoningEffort(v as ReasoningEffort)}
@@ -679,12 +676,12 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                               ))}
                             </SelectContent>
                           </Select>
-                        </div>
+                        </FormField>
 
-                        <div className="space-y-1.5">
-                          <label className="block text-xs text-muted">
-                            最大输出 Token (maxOutputTokens)
-                          </label>
+                        <FormField
+                          label="最大输出 Token (maxOutputTokens)"
+                          labelClassName="font-normal text-muted"
+                        >
                           <Input
                             type="number"
                             min={128}
@@ -693,7 +690,7 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                             onChange={(e) => setMaxOutputTokens(e.target.value)}
                             className="h-8 font-mono text-xs"
                           />
-                        </div>
+                        </FormField>
 
                         <div className="flex items-end pb-1">
                           <label className="flex items-center gap-2 text-xs text-primary cursor-pointer">
@@ -822,21 +819,15 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                   {onebotEnabled ? (
                     <div className="space-y-3.5 rounded-xl border border-default bg-subtle p-4">
                       <div className="grid gap-3.5 sm:grid-cols-2">
-                        <div className="space-y-1.5">
-                          <label className="block text-xs font-medium text-secondary">
-                            Bot QQ 号
-                          </label>
+                        <FormField label="Bot QQ 号">
                           <Input
                             value={botQq}
                             onChange={(e) => setBotQq(e.target.value)}
                             placeholder="例如：123456789"
                             className="font-mono text-xs"
                           />
-                        </div>
-                        <div className="space-y-1.5">
-                          <label className="block text-xs font-medium text-secondary">
-                            OneBot WebSocket 地址
-                          </label>
+                        </FormField>
+                        <FormField label="OneBot WebSocket 地址">
                           <Input
                             value={wsUrl}
                             onChange={(e) => {
@@ -846,11 +837,8 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                             placeholder="ws://127.0.0.1:3001"
                             className="font-mono text-xs"
                           />
-                        </div>
-                        <div className="space-y-1.5">
-                          <label className="block text-xs font-medium text-secondary">
-                            OneBot Token（可选）
-                          </label>
+                        </FormField>
+                        <FormField label="OneBot Token（可选）">
                           <Input
                             type="password"
                             value={onebotToken}
@@ -862,40 +850,34 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                             autoComplete="off"
                             className="font-mono text-xs"
                           />
-                        </div>
-                        <div className="space-y-1.5">
-                          <label className="block text-xs font-medium text-secondary">
-                            协议端 WebUI 地址（可选）
-                          </label>
+                        </FormField>
+                        <FormField label="协议端 WebUI 地址（可选）">
                           <Input
                             value={webuiUrl}
                             onChange={(e) => setWebuiUrl(e.target.value)}
                             placeholder="http://127.0.0.1:6099/webui"
                             className="font-mono text-xs"
                           />
-                        </div>
-                        <div className="space-y-1.5 sm:col-span-2">
-                          <label className="block text-xs font-medium text-secondary">
-                            监听群号（逗号分隔）
-                          </label>
+                        </FormField>
+                        <FormField label="监听群号（逗号分隔）" className="sm:col-span-2">
                           <Input
                             value={groupsCsv}
                             onChange={(e) => setGroupsCsv(e.target.value)}
                             placeholder="例如：100001, 100002"
                             className="font-mono text-xs"
                           />
-                        </div>
-                        <div className="space-y-1.5 sm:col-span-2">
-                          <label className="block text-xs font-medium text-secondary">
-                            群别名（可选，每行一条：别名=群号）
-                          </label>
+                        </FormField>
+                        <FormField
+                          label="群别名（可选，每行一条：别名=群号）"
+                          className="sm:col-span-2"
+                        >
                           <Textarea
                             value={aliasesText}
                             onChange={(e) => setAliasesText(e.target.value)}
                             placeholder={"新生答疑群=100001\n教务通知群=100002"}
                             className="min-h-[68px] font-mono text-xs"
                           />
-                        </div>
+                        </FormField>
                       </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-default pt-3">

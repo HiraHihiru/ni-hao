@@ -58,6 +58,7 @@ import { GroupPreferencesPanel } from "@/components/sasuga/group-preferences-pan
 import { TactileButton } from "@/components/sasuga/tactile-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { FormField } from "@/components/ui/form-field";
 import { ToggleButton } from "@/components/ui/toggle-button";
 import { Input } from "@/components/ui/input";
 import {
@@ -1050,10 +1051,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                   <div className="space-y-5 p-5">
                     {/* 角色路由选择器 */}
                     <div className="grid gap-3 rounded-xl border border-default bg-subtle p-4 sm:grid-cols-3">
-                      <div className="space-y-1.5">
-                        <label className="block text-xs font-medium text-primary">
-                          群聊主力模型
-                        </label>
+                      <FormField label="群聊主力模型" labelClassName="text-primary">
                         <Select
                           value={activeProfileId}
                           onValueChange={(v) => {
@@ -1073,12 +1071,13 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                             ))}
                           </SelectContent>
                         </Select>
-                      </div>
+                      </FormField>
 
-                      <div className="space-y-1.5">
-                        <label className="block text-xs font-medium text-primary">
-                          备用容灾模型
-                        </label>
+                      <FormField
+                        label="备用容灾模型"
+                        labelClassName="text-primary"
+                        description="主力超时、5xx 或 401/429 时自动切换。"
+                      >
                         <Select
                           value={fallbackProfileId || "__none__"}
                           onValueChange={(v) =>
@@ -1100,15 +1099,9 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                               ))}
                           </SelectContent>
                         </Select>
-                        <p className="text-[11px] text-muted">
-                          主力超时、5xx 或 401/429 时自动切换。
-                        </p>
-                      </div>
+                      </FormField>
 
-                      <div className="space-y-1.5">
-                        <label className="block text-xs font-medium text-primary">
-                          离线 Dream 模型
-                        </label>
+                      <FormField label="离线 Dream 模型" labelClassName="text-primary">
                         <Select
                           value={dreamProfileId || "__follow_active__"}
                           onValueChange={(v) =>
@@ -1128,7 +1121,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                             ))}
                           </SelectContent>
                         </Select>
-                      </div>
+                      </FormField>
                     </div>
 
                     {/* 左侧方案列表 + 右侧表单详情卡 */}
@@ -1248,21 +1241,15 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
 
                           {/* 基础字段 */}
                           <div className="grid gap-3 sm:grid-cols-2">
-                            <div className="space-y-1.5">
-                              <label className="block text-xs font-medium text-secondary">
-                                方案名称
-                              </label>
+                            <FormField label="方案名称">
                               <Input
                                 value={selectedProfile.name}
                                 disabled={readonly}
                                 onChange={(e) => updateSelectedProfile({ name: e.target.value })}
                                 className="bg-surface text-xs"
                               />
-                            </div>
-                            <div className="space-y-1.5">
-                              <label className="block text-xs font-medium text-secondary">
-                                模型名称
-                              </label>
+                            </FormField>
+                            <FormField label="模型名称">
                               <Input
                                 value={selectedProfile.model}
                                 disabled={readonly}
@@ -1272,11 +1259,8 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                                 }
                                 className="bg-surface font-mono text-xs"
                               />
-                            </div>
-                            <div className="space-y-1.5 sm:col-span-2">
-                              <label className="block text-xs font-medium text-secondary">
-                                接口地址（Base URL）
-                              </label>
+                            </FormField>
+                            <FormField label="接口地址（Base URL）" className="sm:col-span-2">
                               <Input
                                 value={selectedProfile.baseUrl}
                                 disabled={readonly}
@@ -1292,15 +1276,18 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                                 }
                                 className="bg-surface font-mono text-xs"
                               />
-                            </div>
+                            </FormField>
 
-                            <div className="space-y-1.5 sm:col-span-2">
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <label className="flex items-center gap-1.5 text-xs font-medium text-secondary">
+                            <FormField
+                              label={
+                                <>
                                   <KeyRound className="h-3.5 w-3.5 text-accent-fg" />
                                   API Key
-                                </label>
-                                {selectedProfile.apiKeyConfigured && !selectedProfile.clearApiKey ? (
+                                </>
+                              }
+                              labelClassName="flex items-center gap-1.5"
+                              labelSuffix={
+                                selectedProfile.apiKeyConfigured && !selectedProfile.clearApiKey ? (
                                   <div className="flex items-center gap-2">
                                     {selectedProfile.apiKeyDraft.trim() ? (
                                       <Badge variant="cyan">
@@ -1340,8 +1327,10 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                                   <Badge variant="amber">将在保存时清除原密钥</Badge>
                                 ) : (
                                   <Badge variant="neutral">未配置</Badge>
-                                )}
-                              </div>
+                                )
+                              }
+                              className="sm:col-span-2"
+                            >
                               <Input
                                 type="password"
                                 value={selectedProfile.apiKeyDraft}
@@ -1362,7 +1351,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                                 autoComplete="off"
                                 className="bg-surface font-mono text-xs"
                               />
-                            </div>
+                            </FormField>
                           </div>
 
                           {/* 高级设置折叠区 */}
@@ -1388,8 +1377,11 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                                 id="settings-advanced-model-panel"
                                 className="grid gap-3 border-t border-default p-3.5 sm:grid-cols-2"
                               >
-                                <div className="space-y-1">
-                                  <label className="block text-xs text-muted">工具调用模式</label>
+                                <FormField
+                                  label="工具调用模式"
+                                  className="space-y-1"
+                                  labelClassName="font-normal text-muted"
+                                >
                                   <Select
                                     value={selectedProfile.toolMode}
                                     disabled={readonly}
@@ -1408,9 +1400,12 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                                       ))}
                                     </SelectContent>
                                   </Select>
-                                </div>
-                                <div className="space-y-1">
-                                  <label className="block text-xs text-muted">推理强度</label>
+                                </FormField>
+                                <FormField
+                                  label="推理强度"
+                                  className="space-y-1"
+                                  labelClassName="font-normal text-muted"
+                                >
                                   <Select
                                     value={selectedProfile.reasoningEffort}
                                     disabled={readonly}
@@ -1431,11 +1426,12 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                                       ))}
                                     </SelectContent>
                                   </Select>
-                                </div>
-                                <div className="space-y-1">
-                                  <label className="block text-xs text-muted">
-                                    最大输出 Token 数
-                                  </label>
+                                </FormField>
+                                <FormField
+                                  label="最大输出 Token 数"
+                                  className="space-y-1"
+                                  labelClassName="font-normal text-muted"
+                                >
                                   <Input
                                     type="number"
                                     min={128}
@@ -1447,11 +1443,12 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                                     placeholder="1800"
                                     className="h-8 font-mono text-xs tabular-nums"
                                   />
-                                </div>
-                                <div className="space-y-1">
-                                  <label className="block text-xs text-muted">
-                                    首包超时（毫秒，流式额外宽限）
-                                  </label>
+                                </FormField>
+                                <FormField
+                                  label="首包超时（毫秒，流式额外宽限）"
+                                  className="space-y-1"
+                                  labelClassName="font-normal text-muted"
+                                >
                                   <Input
                                     type="number"
                                     min={1000}
@@ -1464,7 +1461,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                                     placeholder="60000"
                                     className="h-8 font-mono text-xs tabular-nums"
                                   />
-                                </div>
+                                </FormField>
                                 <div className="sm:col-span-2">
                                   <label className="flex cursor-pointer items-center gap-2 text-xs text-primary">
                                     <input
@@ -1584,8 +1581,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                   </label>
 
                   <div className="grid gap-3.5 sm:grid-cols-2">
-                    <div className="space-y-1.5">
-                      <label className="block text-xs font-medium text-secondary">Bot QQ 号</label>
+                    <FormField label="Bot QQ 号">
                       <Input
                         value={botQq}
                         disabled={readonly}
@@ -1593,11 +1589,8 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                         placeholder="123456789"
                         className="font-mono text-xs tabular-nums"
                       />
-                    </div>
-                    <div className="space-y-1.5">
-                      <label className="block text-xs font-medium text-secondary">
-                        OneBot WebSocket 地址
-                      </label>
+                    </FormField>
+                    <FormField label="OneBot WebSocket 地址">
                       <Input
                         value={wsUrl}
                         disabled={readonly}
@@ -1608,13 +1601,11 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                         placeholder="ws://127.0.0.1:3001"
                         className="font-mono text-xs"
                       />
-                    </div>
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <label className="block text-xs font-medium text-secondary">
-                          OneBot Token
-                        </label>
-                        {tokenConfigured && !clearToken ? (
+                    </FormField>
+                    <FormField
+                      label="OneBot Token"
+                      labelSuffix={
+                        tokenConfigured && !clearToken ? (
                           <div className="flex items-center gap-2">
                             <Badge variant="emerald">
                               已配置 ·{" "}
@@ -1637,8 +1628,9 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                           </div>
                         ) : clearToken ? (
                           <Badge variant="amber">保存后将清除</Badge>
-                        ) : null}
-                      </div>
+                        ) : null
+                      }
+                    >
                       <Input
                         type="password"
                         value={tokenDraft}
@@ -1652,11 +1644,8 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                         autoComplete="off"
                         className="font-mono text-xs"
                       />
-                    </div>
-                    <div className="space-y-1.5">
-                      <label className="block text-xs font-medium text-secondary">
-                        协议端 WebUI 地址（可选）
-                      </label>
+                    </FormField>
+                    <FormField label="协议端 WebUI 地址（可选）">
                       <Input
                         value={webuiUrl}
                         disabled={readonly}
@@ -1664,11 +1653,8 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                         placeholder="http://127.0.0.1:6099/webui"
                         className="font-mono text-xs"
                       />
-                    </div>
-                    <div className="space-y-1.5 sm:col-span-2">
-                      <label className="block text-xs font-medium text-secondary">
-                        监听群号列表（逗号分隔）
-                      </label>
+                    </FormField>
+                    <FormField label="监听群号列表（逗号分隔）" className="sm:col-span-2">
                       <Input
                         value={groupsCsv}
                         disabled={readonly}
@@ -1676,11 +1662,11 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                         placeholder="100001, 100002"
                         className="font-mono text-xs tabular-nums"
                       />
-                    </div>
-                    <div className="space-y-1.5 sm:col-span-2">
-                      <label className="block text-xs font-medium text-secondary">
-                        群别名编辑器（每行一条：别名=群号）
-                      </label>
+                    </FormField>
+                    <FormField
+                      label="群别名编辑器（每行一条：别名=群号）"
+                      className="sm:col-span-2"
+                    >
                       <Textarea
                         value={aliasesText}
                         disabled={readonly}
@@ -1688,7 +1674,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                         placeholder={"新生答疑群=100001\n教务通知群=100002"}
                         className="min-h-[88px] font-mono text-xs"
                       />
-                    </div>
+                    </FormField>
                     <div className="rounded-md border border-default bg-inset/50 p-3 sm:col-span-2">
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-primary">
@@ -1701,8 +1687,12 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                           />
                           <span>超长回复自动合并转发（send_group_forward_msg）</span>
                         </label>
-                        <div className="flex items-center gap-2">
-                          <label className="text-xs text-secondary">触发字数阈值</label>
+                        <FormField
+                          label="触发字数阈值"
+                          orientation="horizontal"
+                          className="flex-row items-center gap-2 sm:gap-2"
+                          labelClassName="shrink-0 font-normal text-secondary"
+                        >
                           <Input
                             type="number"
                             min={400}
@@ -1714,7 +1704,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                             className="w-24 font-mono text-xs tabular-nums"
                           />
                           <span className="text-[11px] text-muted">字（400–4000）</span>
-                        </div>
+                        </FormField>
                       </div>
                       <p className="mt-1.5 text-[11px] text-muted">
                         开启后，当助手单轮回复达到阈值字数（默认 1500 字）时，自动折成 QQ 合并转发卡片防刷屏（单节点上限 3500 字，超长时按整段切分）；若被协议端拒绝，自动降级为普通分片发送。
@@ -1900,12 +1890,10 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                             </div>
                           </div>
 
-                          <div className="space-y-1.5">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <label className="text-xs font-medium text-secondary">
-                                {spMeta.keyLabel}
-                              </label>
-                              {configured && !clearing ? (
+                          <FormField
+                            label={spMeta.keyLabel}
+                            labelSuffix={
+                              configured && !clearing ? (
                                 <div className="flex items-center gap-2">
                                   <Badge variant="emerald">
                                     {keyCount > 1
@@ -1930,8 +1918,9 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                                 </div>
                               ) : clearing ? (
                                 <Badge variant="amber">保存后将清除</Badge>
-                              ) : null}
-                            </div>
+                              ) : null
+                            }
+                          >
                             <Textarea
                               rows={2}
                               value={draft}
@@ -1949,7 +1938,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                               spellCheck={false}
                               className="bg-surface font-mono text-xs"
                             />
-                          </div>
+                          </FormField>
 
                           {probe ? (
                             <StatusBanner
@@ -1970,11 +1959,15 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
 
                   {/* 权限字段 */}
                   <div className="grid gap-3.5 sm:grid-cols-2">
-                    <div className="space-y-1.5">
-                      <label className="flex items-center gap-1.5 text-xs font-medium text-secondary">
-                        <Shield className="h-3.5 w-3.5 text-accent-fg" />
-                        管理员 QQ 白名单（逗号分隔）
-                      </label>
+                    <FormField
+                      label={
+                        <>
+                          <Shield className="h-3.5 w-3.5 text-accent-fg" />
+                          管理员 QQ 白名单（逗号分隔）
+                        </>
+                      }
+                      labelClassName="flex items-center gap-1.5"
+                    >
                       <Input
                         value={adminQqCsv}
                         disabled={readonly}
@@ -1982,12 +1975,9 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                         placeholder="例如：10001, 10002"
                         className="font-mono text-xs tabular-nums"
                       />
-                    </div>
+                    </FormField>
 
-                    <div className="space-y-1.5">
-                      <label className="block text-xs font-medium text-secondary">
-                        默认资料密级
-                      </label>
+                    <FormField label="默认资料密级">
                       <Select
                         value={defaultVisibility}
                         disabled={readonly}
@@ -2001,7 +1991,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                           <SelectItem value="public">群聊公开可引用（public）</SelectItem>
                         </SelectContent>
                       </Select>
-                    </div>
+                    </FormField>
                   </div>
 
                   {/* 长期群聊检索 */}
@@ -2022,10 +2012,11 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                     </div>
 
                     <div className="grid gap-4 sm:grid-cols-2">
-                      <div className="space-y-1.5">
-                        <label className="block text-xs font-medium text-secondary">
-                          全局群聊检索开关
-                        </label>
+                      <FormField
+                        label="全局群聊检索开关"
+                        description="控制模型是否可按关键词、发言人或时间回查群聊记录，可在下方按群单独覆盖。"
+                        descriptionClassName="leading-relaxed"
+                      >
                         <Select
                           value={groupChatSearch}
                           disabled={readonly}
@@ -2041,15 +2032,13 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                             <SelectItem value="forbidden">禁止检索（forbidden）</SelectItem>
                           </SelectContent>
                         </Select>
-                        <p className="text-[11px] leading-relaxed text-muted">
-                          控制模型是否可按关键词、发言人或时间回查群聊记录，可在下方按群单独覆盖。
-                        </p>
-                      </div>
+                      </FormField>
 
-                      <div className="space-y-1.5">
-                        <label className="block text-xs font-medium text-secondary">
-                          群聊历史保留天数（天）
-                        </label>
+                      <FormField
+                        label="群聊历史保留天数（天）"
+                        description="1–365 天，默认 30 天；仅作用于群聊历史，个人历史固定 30 天。"
+                        descriptionClassName="leading-relaxed"
+                      >
                         <Input
                           type="number"
                           min={1}
@@ -2082,10 +2071,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                             );
                           })}
                         </div>
-                        <p className="text-[11px] leading-relaxed text-muted">
-                          1–365 天，默认 30 天；仅作用于群聊历史，个人历史固定 30 天。
-                        </p>
-                      </div>
+                      </FormField>
                     </div>
                   </div>
 
@@ -2110,10 +2096,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                     </div>
 
                     <div className="space-y-3.5">
-                      <div className="space-y-1.5">
-                        <label className="block text-xs font-medium text-secondary">
-                          目标群聊
-                        </label>
+                      <FormField label="目标群聊">
                         <Select
                           value={policyGroup}
                           disabled={policyGroupOptions.length === 0}
@@ -2130,13 +2113,10 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                             ))}
                           </SelectContent>
                         </Select>
-                      </div>
+                      </FormField>
 
                       <div className="grid gap-3.5 sm:grid-cols-3">
-                        <div className="space-y-1.5">
-                          <label className="block text-xs font-medium text-secondary">
-                            联网搜索
-                          </label>
+                        <FormField label="联网搜索">
                           <Select
                             value={activeGroupPolicy.publicWeb ?? "inherit"}
                             disabled={readonly || !policyGroup}
@@ -2157,12 +2137,9 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                               <SelectItem value="forbidden">禁止（forbidden）</SelectItem>
                             </SelectContent>
                           </Select>
-                        </div>
+                        </FormField>
 
-                        <div className="space-y-1.5">
-                          <label className="block text-xs font-medium text-secondary">
-                            群资料密级
-                          </label>
+                        <FormField label="群资料密级">
                           <Select
                             value={activeGroupPolicy.channelClearance ?? "inherit"}
                             disabled={readonly || !policyGroup}
@@ -2183,12 +2160,9 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                               <SelectItem value="public">公开（public）</SelectItem>
                             </SelectContent>
                           </Select>
-                        </div>
+                        </FormField>
 
-                        <div className="space-y-1.5">
-                          <label className="block text-xs font-medium text-secondary">
-                            长期群聊检索
-                          </label>
+                        <FormField label="长期群聊检索">
                           <Select
                             value={activeGroupPolicy.groupChatSearch ?? "inherit"}
                             disabled={readonly || !policyGroup}
@@ -2209,14 +2183,11 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                               <SelectItem value="forbidden">禁止（forbidden）</SelectItem>
                             </SelectContent>
                           </Select>
-                        </div>
+                        </FormField>
                       </div>
 
                       <div className="grid gap-3.5 sm:grid-cols-2">
-                        <div className="space-y-1.5">
-                          <label className="block text-xs font-medium text-secondary">
-                            近期群聊窗口（分钟）
-                          </label>
+                        <FormField label="近期群聊窗口（分钟）">
                           <Input
                             type="number"
                             min={1}
@@ -2238,12 +2209,9 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                             placeholder="留空继承全局（120）"
                             className="bg-surface font-mono text-xs tabular-nums"
                           />
-                        </div>
+                        </FormField>
 
-                        <div className="space-y-1.5">
-                          <label className="block text-xs font-medium text-secondary">
-                            近期群聊污染控制
-                          </label>
+                        <FormField label="近期群聊污染控制">
                           <Select
                             value={activeGroupPolicy.recentGroupTaintMode ?? "inherit"}
                             disabled={readonly || !policyGroup}
@@ -2264,7 +2232,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                               <SelectItem value="strict">严格（strict）</SelectItem>
                             </SelectContent>
                           </Select>
-                        </div>
+                        </FormField>
                       </div>
                     </div>
 
@@ -2355,39 +2323,30 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                     </div>
 
                     <div className="grid gap-3.5 sm:grid-cols-2">
-                      <div className="space-y-1.5">
-                        <label className="block text-xs font-medium text-secondary">
-                          备份目录（backupDir）
-                        </label>
+                      <FormField label="备份目录（backupDir）">
                         <Input
                           value={backupDir}
                           disabled={readonly}
                           onChange={(e) => setBackupDir(e.target.value)}
                           className="font-mono text-xs"
                         />
-                      </div>
-                      <div className="space-y-1.5">
-                        <label className="block text-xs font-medium text-secondary">
-                          抓包/追踪目录（captureDir）
-                        </label>
+                      </FormField>
+                      <FormField label="抓包/追踪目录（captureDir）">
                         <Input
                           value={captureDir}
                           disabled={readonly}
                           onChange={(e) => setCaptureDir(e.target.value)}
                           className="font-mono text-xs"
                         />
-                      </div>
-                      <div className="space-y-1.5 sm:col-span-2">
-                        <label className="block text-xs font-medium text-secondary">
-                          服务清单路径（inventoryPath）
-                        </label>
+                      </FormField>
+                      <FormField label="服务清单路径（inventoryPath）" className="sm:col-span-2">
                         <Input
                           value={inventoryPath}
                           disabled={readonly}
                           onChange={(e) => setInventoryPath(e.target.value)}
                           className="font-mono text-xs"
                         />
-                      </div>
+                      </FormField>
                     </div>
 
                     <div className="flex justify-end border-t border-default pt-4">
@@ -2402,10 +2361,11 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                       </TactileButton>
                     </div>
 
-                    <div className="space-y-2 rounded-xl border border-default bg-subtle/50 p-3.5">
-                      <div className="text-xs font-semibold text-primary">
-                        导入其他 deployment.json
-                      </div>
+                    <FormField
+                      label="导入其他 deployment.json"
+                      labelClassName="font-semibold text-primary"
+                      className="space-y-2 rounded-xl border border-default bg-subtle/50 p-3.5"
+                    >
                       <div className="flex flex-col gap-2 sm:flex-row">
                         <Input
                           value={importManifestPath}
@@ -2429,7 +2389,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                           导入配置清单
                         </TactileButton>
                       </div>
-                    </div>
+                    </FormField>
                   </div>
                 </section>
 
@@ -2470,10 +2430,17 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                       />
                     </label>
 
-                    <div className="space-y-1.5">
-                      <label className="block text-xs font-medium text-secondary">
-                        Phoenix OTLP 采集端点
-                      </label>
+                    <FormField
+                      label="Phoenix OTLP 采集端点"
+                      description={
+                        <>
+                          仅支持本机回环{" "}
+                          <span className="font-mono">http://127.0.0.1:&lt;port&gt;/v1/traces</span>{" "}
+                          或{" "}
+                          <span className="font-mono">http://[::1]:&lt;port&gt;/v1/traces</span>
+                        </>
+                      }
+                    >
                       <Input
                         value={traceEndpoint}
                         disabled={readonly}
@@ -2481,13 +2448,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                         placeholder="http://127.0.0.1:16006/v1/traces"
                         className="font-mono text-xs"
                       />
-                      <div className="text-[11px] text-muted">
-                        仅支持本机回环{" "}
-                        <span className="font-mono">http://127.0.0.1:&lt;port&gt;/v1/traces</span>{" "}
-                        或{" "}
-                        <span className="font-mono">http://[::1]:&lt;port&gt;/v1/traces</span>
-                      </div>
-                    </div>
+                    </FormField>
 
                     <div className="rounded-lg border border-default bg-subtle p-3">
                       <div className="text-[11px] font-medium text-muted">

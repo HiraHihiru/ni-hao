@@ -29,6 +29,7 @@ import {
   DataTableHeader,
   DataTableRow,
 } from "@/components/ui/data-table";
+import { ScrollableRegion } from "@/components/ui/scrollable-region";
 
 interface StageMeta {
   label: string;
@@ -337,7 +338,10 @@ export function ModelTelemetryStrip({
             </span>
             <ChevronDown className="h-3.5 w-3.5 text-muted transition-transform group-open:rotate-180" />
           </summary>
-          <div className="overflow-x-auto border-t border-default bg-surface/60">
+          <ScrollableRegion
+            aria-label="模型调用缓存明细表"
+            className="overflow-x-auto border-t border-default bg-surface/60"
+          >
             <DataTable className="min-w-[460px] text-[11px]">
               <DataTableCaption srOnly>模型调用缓存明细</DataTableCaption>
               <DataTableHeader className="border-b border-default bg-subtle/60 text-[10px] text-muted">
@@ -396,7 +400,7 @@ export function ModelTelemetryStrip({
                 ))}
               </DataTableBody>
             </DataTable>
-          </div>
+          </ScrollableRegion>
         </details>
       ) : null}
     </div>
@@ -862,13 +866,15 @@ export function TraceDetailPanel({ detail }: TraceDetailPanelProps) {
             {copied ? "已复制" : "复制 JSON"}
           </Button>
         </div>
-        <pre
+        <ScrollableRegion
+          as="pre"
           id={rawJsonPanelId}
           hidden={!rawJsonOpen}
+          aria-label="脱敏原始摘要 JSON"
           className="max-h-96 overflow-auto whitespace-pre-wrap border-t border-default bg-canvas p-3 font-mono text-[11px] leading-relaxed text-secondary"
         >
           {rawJson}
-        </pre>
+        </ScrollableRegion>
       </div>
     </div>
   );

@@ -22,6 +22,7 @@ import { Badge } from "@/components/ui/badge";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
+import { ScrollableRegion } from "@/components/ui/scrollable-region";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { StatusBanner } from "@/components/ui/status-banner";
@@ -894,9 +895,13 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
                           <summary className="cursor-pointer select-none text-xs text-muted hover:text-primary">
                             查看原始运行 JSON
                           </summary>
-                          <pre className="mt-2 max-h-48 overflow-auto rounded-lg border border-default bg-surface p-3 font-mono text-[11px] text-secondary">
+                          <ScrollableRegion
+                            as="pre"
+                            aria-label="Dream 运行原始 JSON"
+                            className="mt-2 max-h-48 overflow-auto rounded-lg border border-default bg-surface p-3 font-mono text-[11px] text-secondary"
+                          >
                             {JSON.stringify(sanitizedRunOutput, null, 2)}
-                          </pre>
+                          </ScrollableRegion>
                         </details>
                       </div>
                     );

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { GroupScope } from '../agent/domain.ts';
 import type { ChannelClearance } from '../boundary/access.ts';
 import { responsesCompatibility, STREAM_REQUEST_LIMITS } from '../model/model-settings.ts';
-import type { DreamModelConfig } from '../ops/dream-model.ts';
+import { assertHttpsDreamEndpoint, type DreamModelConfig } from '../ops/dream-model.ts';
 import { redactForDream } from '../ops/dream-redact.ts';
 import type { KnowledgeStore } from './store.ts';
 
@@ -60,10 +60,16 @@ function collapseWhitespace(text: string): string {
   return text.split(/\s+/u).filter(Boolean).join(' ');
 }
 
-function createOpenAIConflictClassifier(config: DreamModelConfig, timeoutMs?: number): ConflictClassifier {
+function createOpenAIConflictClassifier(
+  config: DreamModelConfig,
+  timeoutMs?: number,
+  request: typeof fetch = fetch,
+): ConflictClassifier {
+  assertHttpsDreamEndpoint(config.baseUrl);
   const provider = createOpenAI({
     baseURL: config.baseUrl.replace(/\/$/, ''),
     apiKey: config.apiKey,
+    fetch: (input, init) => request(input, { ...init, redirect: 'error' }),
   });
   const effectiveTimeout = timeoutMs ?? DEFAULT_TIMEOUT_MS;
   return async ({ incomingTitle, incomingText, related }) => {
@@ -147,6 +153,7 @@ export async function detectImportConflicts(params: {
   modelConfig?: DreamModelConfig;
   classifier?: ConflictClassifier;
   timeoutMs?: number;
+  request?: typeof fetch;
 }): Promise<ImportConflictOutcome> {
   const related = findRelatedVerifiedSources(params.store, params.group, {
     title: params.title,
@@ -157,7 +164,7 @@ export async function detectImportConflicts(params: {
     return { status: 'clear', related: [], conflicts: [] };
   }
   const classify = params.classifier
-    ?? (params.modelConfig ? createOpenAIConflictClassifier(params.modelConfig, params.timeoutMs) : undefined);
+    ?? (params.modelConfig ? createOpenAIConflictClassifier(params.modelConfig, params.timeoutMs, params.request) : undefined);
   if (!classify) {
     return { status: 'related-only', related, conflicts: [] };
   }

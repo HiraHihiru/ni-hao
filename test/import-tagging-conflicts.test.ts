@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { groupScope } from '../src/agent/domain.ts';
@@ -291,4 +293,110 @@ test('parseLenientTagBatchText recovers fenced, bare-array, single-chunk, and fl
 
   assert.equal(parseLenientTagBatchText('not json at all', twoIds), undefined);
   assert.equal(parseLenientTagBatchText('{"items":[{"chunkId":"nope","tags":["a"]}]}', twoIds), undefined);
+});
+
+test('detectImportConflicts rejects non-HTTPS or credentialed baseUrl and blocks HTTP 307 redirects', async t => {
+  const httpHits: string[] = [];
+  const httpServer = createServer((req, res) => {
+    httpHits.push(`${req.method ?? 'GET'} ${req.url ?? '/'}`);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{}');
+  });
+  await new Promise<void>(resolve => httpServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => httpServer.close(() => resolve())));
+  const httpPort = (httpServer.address() as AddressInfo).port;
+
+  const canaryHits: string[] = [];
+  const canaryServer = createServer((req, res) => {
+    canaryHits.push(`${req.method ?? 'GET'} ${req.url ?? '/'}`);
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.end('canary');
+  });
+  await new Promise<void>(resolve => canaryServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => canaryServer.close(() => resolve())));
+  const canaryPort = (canaryServer.address() as AddressInfo).port;
+
+  let redirectResponses = 0;
+  const redirectServer = createServer((_req, res) => {
+    redirectResponses += 1;
+    res.writeHead(307, { location: `http://127.0.0.1:${canaryPort}/canary-from-https` });
+    res.end();
+  });
+  await new Promise<void>(resolve => redirectServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => redirectServer.close(() => resolve())));
+  const redirectPort = (redirectServer.address() as AddressInfo).port;
+
+  await withTempStore(async store => {
+    const group = groupScope('101');
+    store.importSource(group, {
+      key: 'doc:policy-https',
+      title: '远程办公考勤规定',
+      text: '员工每周最多申请两天远程办公，需提前一天在 OA 提交审批。',
+      kind: 'local',
+      visibility: 'private',
+    });
+
+    for (const invalidBaseUrl of [
+      `http://127.0.0.1:${httpPort}/v1`,
+      'http://api.openai.com/v1',
+      'file:///tmp/conflict',
+      'https://user:pass@api.openai.com/v1',
+      'https://user@api.openai.com/v1',
+    ]) {
+      await assert.rejects(
+        detectImportConflicts({
+          store,
+          group,
+          title: '新版远程办公考勤规定',
+          text: '自下月起取消每周两天远程办公限制，改为部门主管审批。',
+          modelConfig: {
+            apiKey: 'canary-dummy-token',
+            model: 'gpt-test',
+            baseUrl: invalidBaseUrl,
+          },
+        }),
+        Error,
+      );
+    }
+    assert.equal(httpHits.length, 0);
+
+    let observedRedirect: RequestRedirect | undefined;
+    const stubOutcome = await detectImportConflicts({
+      store,
+      group,
+      title: '新版远程办公考勤规定',
+      text: '自下月起取消每周两天远程办公限制，改为部门主管审批。',
+      modelConfig: {
+        apiKey: 'canary-dummy-token',
+        model: 'gpt-test',
+        baseUrl: 'https://api.openai.com/v1',
+      },
+      request: async (_input, init) => {
+        observedRedirect = init?.redirect;
+        return new Response('simulated upstream error', { status: 500 });
+      },
+    });
+    assert.equal(observedRedirect, 'error');
+    assert.equal(stubOutcome.status, 'degraded');
+    assert.equal(stubOutcome.reason, 'model-error');
+
+    const redirectOutcome = await detectImportConflicts({
+      store,
+      group,
+      title: '新版远程办公考勤规定',
+      text: '自下月起取消每周两天远程办公限制，改为部门主管审批。',
+      modelConfig: {
+        apiKey: 'canary-dummy-token',
+        model: 'gpt-test',
+        baseUrl: `https://127.0.0.1:${redirectPort}/v1`,
+      },
+      timeoutMs: 10_000,
+      request: (input, init) => fetch(String(input).replace(/^https:/, 'http:'), init),
+    });
+    assert.equal(redirectOutcome.status, 'degraded');
+    assert.equal(redirectOutcome.reason, 'model-error');
+    assert.equal(redirectOutcome.conflicts.length, 0);
+    assert.ok(redirectResponses >= 1);
+    assert.equal(canaryHits.length, 0);
+  });
 });

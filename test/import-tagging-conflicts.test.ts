@@ -7,7 +7,13 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { groupScope } from '../src/agent/domain.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
-import { parseLenientTagBatchText, tagImportedSourceChunks, tagUntaggedGroupSources } from '../src/knowledge/import-tagging.ts';
+import {
+  createLimitedImportTagGenerator,
+  generateChunkTagsForSource,
+  parseLenientTagBatchText,
+  tagImportedSourceChunks,
+  tagUntaggedGroupSources,
+} from '../src/knowledge/import-tagging.ts';
 import { detectImportConflicts, findRelatedVerifiedSources } from '../src/knowledge/import-conflict.ts';
 
 function withTempStore(fn: (store: KnowledgeStore) => Promise<void> | void): Promise<void> {
@@ -399,4 +405,140 @@ test('detectImportConflicts rejects non-HTTPS or credentialed baseUrl and blocks
     assert.ok(redirectResponses >= 1);
     assert.equal(canaryHits.length, 0);
   });
+});
+
+const sseTagJsonResponse = (payload: unknown) => {
+  const text = JSON.stringify(payload);
+  const events = [
+    { type: 'response.created', response: { id: 'resp_tag_1', created_at: 0, model: 'test-model', status: 'in_progress', output: [] } },
+    { type: 'response.output_item.added', output_index: 0, item: { id: 'msg_tag_1', type: 'message', role: 'assistant', status: 'in_progress', content: [] } },
+    { type: 'response.output_text.delta', item_id: 'msg_tag_1', output_index: 0, content_index: 0, delta: text },
+    { type: 'response.output_text.done', item_id: 'msg_tag_1', output_index: 0, content_index: 0, text },
+    { type: 'response.output_item.done', output_index: 0, item: { id: 'msg_tag_1', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text }] } },
+    { type: 'response.completed', response: { id: 'resp_tag_1', created_at: 0, model: 'test-model', status: 'completed', output: [{ id: 'msg_tag_1', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text }] }], usage: { input_tokens: 10, output_tokens: 20, total_tokens: 30 } } },
+  ];
+  const body = events.map(ev => `event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`).join('');
+  return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+};
+
+test('import tagging rejects non-HTTPS or credentialed base URLs and enforces redirect: error', async t => {
+  const invalidUrls = [
+    'http://api.openai.com/v1',
+    'http://127.0.0.1:8080/v1',
+    'file:///tmp/tagger',
+    'https://user:pass@api.openai.com/v1',
+    'https://user@api.openai.com/v1',
+    'not-a-valid-url',
+  ];
+
+  let invalidRequestCalls = 0;
+  const unexpectedRequest: typeof fetch = async () => {
+    invalidRequestCalls += 1;
+    throw new Error('unexpected outbound request');
+  };
+
+  for (const invalidBaseUrl of invalidUrls) {
+    assert.throws(
+      () => createLimitedImportTagGenerator({
+        modelConfig: { apiKey: 'test-inert-key', model: 'test-model', baseUrl: invalidBaseUrl },
+        request: unexpectedRequest,
+      }),
+      Error,
+    );
+
+    await assert.rejects(
+      generateChunkTagsForSource({
+        modelConfig: { apiKey: 'test-inert-key', model: 'test-model', baseUrl: invalidBaseUrl },
+        request: unexpectedRequest,
+        title: 'Test Document',
+        visibility: 'private',
+        chunks: [{ chunkId: 'chunk-1', heading: 'Intro', text: 'Inert content.' }],
+      }),
+      Error,
+    );
+  }
+  assert.equal(invalidRequestCalls, 0);
+
+  const observedRedirects: Array<RequestRedirect | undefined> = [];
+  const stubRequest: typeof fetch = async (_input, init) => {
+    observedRedirects.push(init?.redirect);
+    return sseTagJsonResponse({
+      items: [{ chunkId: 'chunk-1', tags: ['别名', 'FAQ问法'] }],
+    });
+  };
+
+  const prepared = await generateChunkTagsForSource({
+    modelConfig: { apiKey: 'test-inert-key', model: 'test-model', baseUrl: 'https://api.openai.com/v1' },
+    request: stubRequest,
+    title: 'Test Document',
+    visibility: 'private',
+    chunks: [{ chunkId: 'chunk-1', heading: 'Intro', text: 'Inert content.' }],
+  });
+  assert.equal(prepared.status, 'ready');
+  assert.equal(prepared.tagsByChunkId.get('chunk-1'), '别名\nFAQ问法');
+
+  const limited = createLimitedImportTagGenerator({
+    modelConfig: { apiKey: 'test-inert-key', model: 'test-model', baseUrl: 'https://api.openai.com/v1' },
+    request: stubRequest,
+  });
+  assert.ok(limited);
+  const directItems = await limited({
+    title: 'Test Document',
+    overview: '# Test Document',
+    chunks: [{ chunkId: 'chunk-1', heading: 'Intro', text: 'Inert content.' }],
+  });
+  assert.equal(directItems.length, 1);
+  assert.deepEqual(observedRedirects, ['error', 'error']);
+
+  const canaryHits: string[] = [];
+  const canaryServer = createServer((req, res) => {
+    canaryHits.push(`${req.method ?? 'GET'} ${req.url ?? '/'}`);
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.end('canary');
+  });
+  await new Promise<void>(resolve => canaryServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => canaryServer.close(() => resolve())));
+  const canaryPort = (canaryServer.address() as AddressInfo).port;
+
+  let redirectResponses = 0;
+  const redirectServer = createServer((_req, res) => {
+    redirectResponses += 1;
+    res.writeHead(307, { location: `http://127.0.0.1:${canaryPort}/ssrf-canary` });
+    res.end();
+  });
+  await new Promise<void>(resolve => redirectServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => redirectServer.close(() => resolve())));
+  const redirectPort = (redirectServer.address() as AddressInfo).port;
+
+  const redirectToLocalHttp: typeof fetch = (input, init) =>
+    fetch(String(input).replace(/^https:/, 'http:'), init);
+
+  const degraded = await generateChunkTagsForSource({
+    modelConfig: { apiKey: 'test-inert-key', model: 'test-model', baseUrl: `https://127.0.0.1:${redirectPort}/v1` },
+    request: redirectToLocalHttp,
+    timeoutMs: 10_000,
+    title: 'Test Document',
+    visibility: 'private',
+    chunks: [{ chunkId: 'chunk-1', heading: 'Intro', text: 'Inert content.' }],
+  });
+  assert.equal(degraded.status, 'degraded');
+  assert.equal(degraded.reason, 'model-error');
+  assert.ok(redirectResponses >= 1);
+  assert.equal(canaryHits.length, 0);
+
+  const limitedRedirect = createLimitedImportTagGenerator({
+    modelConfig: { apiKey: 'test-inert-key', model: 'test-model', baseUrl: `https://127.0.0.1:${redirectPort}/v1` },
+    request: redirectToLocalHttp,
+    timeoutMs: 10_000,
+  });
+  assert.ok(limitedRedirect);
+  await assert.rejects(
+    limitedRedirect({
+      title: 'Test Document',
+      overview: '# Test Document',
+      chunks: [{ chunkId: 'chunk-1', heading: 'Intro', text: 'Inert content.' }],
+    }),
+    Error,
+  );
+  assert.equal(canaryHits.length, 0);
 });

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { GroupScope } from '../agent/domain.ts';
 import type { SourceVisibility } from '../boundary/access.ts';
 import { responsesCompatibility, STREAM_REQUEST_LIMITS } from '../model/model-settings.ts';
-import type { DreamModelConfig } from '../ops/dream-model.ts';
+import { assertHttpsDreamEndpoint, type DreamModelConfig } from '../ops/dream-model.ts';
 import { redactForDream } from '../ops/dream-redact.ts';
 import { createConcurrencyLimiter, mapWithConcurrency } from './concurrency.ts';
 import { assertPublicSourceSafe } from './source-policy.ts';
@@ -157,10 +157,12 @@ export function parseLenientTagBatchText(
   return mapped.length > 0 ? mapped : undefined;
 }
 
-function createOpenAIImportTagGenerator(config: DreamModelConfig, timeoutMs?: number): ImportTagGenerator {
+function createOpenAIImportTagGenerator(config: DreamModelConfig, timeoutMs?: number, request: typeof fetch = fetch): ImportTagGenerator {
+  assertHttpsDreamEndpoint(config.baseUrl);
   const provider = createOpenAI({
     baseURL: config.baseUrl.replace(/\/$/, ''),
     apiKey: config.apiKey,
+    fetch: (input, init) => request(input, { ...init, redirect: 'error' }),
   });
   const effectiveTimeout = timeoutMs ?? DEFAULT_TIMEOUT_MS;
   return async ({ title, overview, chunks }) => {
@@ -273,12 +275,13 @@ interface TagGeneratorOptions {
   generator?: ImportTagGenerator;
   tagGenerator?: ImportTagGenerator;
   timeoutMs?: number;
+  request?: typeof fetch;
 }
 
 function resolveImportTagGenerator(params: TagGeneratorOptions): ImportTagGenerator | undefined {
   return params.generator
     ?? params.tagGenerator
-    ?? (params.modelConfig ? createOpenAIImportTagGenerator(params.modelConfig, params.timeoutMs) : undefined);
+    ?? (params.modelConfig ? createOpenAIImportTagGenerator(params.modelConfig, params.timeoutMs, params.request) : undefined);
 }
 
 export function createLimitedImportTagGenerator(

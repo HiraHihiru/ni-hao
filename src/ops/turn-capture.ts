@@ -2,8 +2,8 @@ import { sanitizeSendDiagnostic } from './send-diagnostic.ts';
 import { CAPTURE_IO_CONCURRENCY, mapWithConcurrency } from './capture-list.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
@@ -273,14 +273,16 @@ class CaptureManager {
   provider: BasicTracerProvider;
   integration: OpenTelemetry;
   private active = 0;
-  private revision = sourceRevision();
+  private revision: string;
   private contextManager: AsyncLocalStorageContextManager;
   private agent = new PrivateExportAgent({ keepAlive: false, proxyEnv: {} });
+  private pendingWrites = new Set<Promise<void>>();
   private closing?: Promise<void>;
-  constructor(directory: string, endpoint: string, runtime: Awaited<ReturnType<typeof loadTelemetry>>) {
+  constructor(directory: string, endpoint: string, runtime: Awaited<ReturnType<typeof loadTelemetry>>, revision: string) {
     const { BasicTracerProvider, resourceFromAttributes, AsyncLocalStorageContextManager, OTLPExporterBase, createOtlpHttpExportDelegate, ProtobufTraceSerializer, OpenInferenceBatchSpanProcessor, enrichSpanWithOpenInference, OpenTelemetry } = runtime;
     if (!isAbsolute(directory) || /^(?:\\\\|\/\/)/.test(directory)) throw new Error('Trace capture directory must be an absolute local path');
     this.directory = directory;
+    this.revision = revision;
     const exporter = new OTLPExporterBase(createOtlpHttpExportDelegate({ url: loopbackEndpoint(endpoint), headers: async () => ({ 'Content-Type': 'application/x-protobuf' }), timeoutMillis: 700, concurrencyLimit: 1, compression: 'none', agentFactory: () => this.agent }, ProtobufTraceSerializer));
     this.provider = new BasicTracerProvider({ resource: resourceFromAttributes({ 'service.name': 'qqbot-private', 'openinference.project.name': 'qqbot-private' }), spanProcessors: [new SafeProcessor(new OpenInferenceBatchSpanProcessor({ exporter, propagateContextAttributes: false, config: { maxQueueSize: 128, maxExportBatchSize: 32, scheduledDelayMillis: 200, exportTimeoutMillis: 1000 } }))] });
     this.contextManager = new AsyncLocalStorageContextManager().enable();
@@ -298,7 +300,7 @@ class CaptureManager {
   queue(): Span | undefined {
     try { return this.provider.getTracer('qqbot-turn').startSpan('qqbot.queue', { attributes: { 'openinference.span.kind': 'CHAIN' } }); } catch { return; }
   }
-  end(capture: TurnCapture, result: TurnResult, ledger: MessageState | undefined, afterConversation?: ConversationState): void {
+  async end(capture: TurnCapture, result: TurnResult, ledger: MessageState | undefined, afterConversation?: ConversationState): Promise<void> {
     try {
       capture.body.outcome = { semantic: 'failed', delivery: 'not-attempted', reason: 'interrupted', ...capture.body.outcome, result, ...(ledger ? { ledger } : {}) };
       if (afterConversation) capture.body.afterConversation = afterConversation;
@@ -313,15 +315,19 @@ class CaptureManager {
       capture.span?.end();
       capture.finish();
       const captureJson = JSON.stringify(capture.body);
-      let serialized = JSON.stringify({ checksum: hash(captureJson), capture: capture.body });
+      let serialized = `{"checksum":"${hash(captureJson)}","capture":${captureJson}}`;
       if (Buffer.byteLength(serialized) > MAX_BYTES) {
         capture.body.entries = []; capture.body.observations = []; delete capture.body.memoryBefore; delete capture.body.memoryAfter; capture.body.complete = false; capture.body.replayable = false; capture.body.incompleteReason = 'final-bundle-quota'; capture.body.replayReason = 'final-bundle-quota';
         serialized = JSON.stringify({ checksum: hash(JSON.stringify(capture.body)), capture: capture.body });
       }
-      mkdirSync(this.directory, { recursive: true, mode: 0o700 });
       const target = join(this.directory, `${capture.body.runId}.json`);
-      writeFileSync(`${target}.tmp`, serialized, { flag: 'wx', mode: 0o600 });
-      renameSync(`${target}.tmp`, target);
+      const writePromise = (async () => {
+        await mkdir(this.directory, { recursive: true, mode: 0o700 });
+        await writeFile(`${target}.tmp`, serialized, { flag: 'wx', mode: 0o600 });
+        await rename(`${target}.tmp`, target);
+      })();
+      this.pendingWrites.add(writePromise);
+      try { await writePromise; } finally { this.pendingWrites.delete(writePromise); }
     } catch { console.error('{"type":"trace-capture","status":"write-failed"}'); }
     finally { this.active--; capture.finish(); }
   }
@@ -331,6 +337,7 @@ class CaptureManager {
     return this.closing;
   }
   private async shutdown(): Promise<void> {
+    while (this.pendingWrites.size > 0) await Promise.allSettled([...this.pendingWrites]);
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([this.provider.shutdown().catch(() => undefined), new Promise<void>(resolve => { timer = setTimeout(resolve, 1400); })]);
     if (timer) clearTimeout(timer);
@@ -345,7 +352,8 @@ export async function configureCapture(directory?: string, endpoint?: string): P
   if (manager || configuring) throw new Error('Private tracing is already configured');
   configuring = true;
   try {
-    manager = new CaptureManager(directory, endpoint, await loadTelemetry());
+    const [runtime, revision] = await Promise.all([loadTelemetry(), sourceRevisionAsync()]);
+    manager = new CaptureManager(directory, endpoint, runtime, revision);
     return manager;
   } finally { configuring = false; }
 }

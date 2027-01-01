@@ -463,3 +463,64 @@ test('inspectCaptureAsync and readCaptureForInspectionAsync match sync output an
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('turn capture writes asynchronously without blocking the event loop and manager.close drains pending writes', async () => {
+  const f = dbFixture();
+  const captureDir = join(f.directory, 'captures-async');
+  const manager = (await configureCapture(captureDir, 'http://127.0.0.1:19994/v1/traces'))!;
+  try {
+    const app = new Assistant({
+      store: f.store,
+      model: new DemoModel(),
+      groups: new Set([f.group]),
+      selfId: '42',
+      transport: { async send() { return { kind: 'confirmed', messageId: 'bot-async-1' }; } },
+    });
+    const turnResult = await app.handle({
+      post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: 201, group_id: 101,
+      message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: 'ACCEPTANCE_TERM' } }],
+    });
+    assert.equal(turnResult.kind, 'replied');
+    const turnFiles = readdirSync(captureDir).filter(name => name.endsWith('.json'));
+    assert.equal(turnFiles.length, 1);
+    const turnFile = join(captureDir, turnFiles[0]!);
+    const summary = JSON.parse(inspectCapture(turnFile)) as { integrity: string; replayEligible: boolean };
+    assert.equal(summary.integrity, 'valid');
+    assert.equal(summary.replayEligible, true);
+    assert.equal((await replayCapture(turnFile)).status, 'matched');
+
+    // Verify capture persistence yields to the event loop and manager.close() waits for in-flight writes.
+    const pendingCapture = manager.start(
+      { key: '42:101:202', group: f.group, messageId: '202', text: 'async write test' },
+      '42',
+      false,
+      false,
+      'incoming',
+    )!;
+    pendingCapture.append('observations', { type: 'synthetic-blob', data: 'a'.repeat(512 * 1024) });
+    const events: string[] = [];
+    const endPromise = manager.end(pendingCapture, { kind: 'replied', text: 'ok' }, 'sent').then(() => {
+      events.push('write-done');
+    });
+    const immediatePromise = new Promise<void>(resolve => {
+      setImmediate(() => {
+        events.push('event-loop-tick');
+        resolve();
+      });
+    });
+
+    await manager.close();
+    await Promise.all([endPromise, immediatePromise]);
+
+    assert.ok(events.indexOf('event-loop-tick') < events.indexOf('write-done'));
+    const allFiles = readdirSync(captureDir);
+    assert.equal(allFiles.filter(name => name.endsWith('.tmp')).length, 0);
+    const pendingFile = join(captureDir, `${pendingCapture.body.runId}.json`);
+    assert.equal(existsSync(pendingFile), true);
+    const pendingSummary = JSON.parse(inspectCapture(pendingFile)) as { integrity: string };
+    assert.equal(pendingSummary.integrity, 'valid');
+  } finally {
+    await manager.close();
+    f.close();
+  }
+});

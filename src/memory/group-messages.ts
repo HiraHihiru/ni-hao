@@ -148,9 +148,13 @@ export class GroupMessageStore {
       this.pruneThrottle.recordWrite();
       if (this.pruneThrottle.shouldRun(now)) {
         this.db.prepare('DELETE FROM group_messages WHERE received_at<=?').run(now - this.retentionMs);
-        this.db.prepare(
-          'DELETE FROM group_messages WHERE rowid NOT IN (SELECT rowid FROM group_messages ORDER BY received_at DESC, rowid DESC LIMIT ?)',
-        ).run(GROUP_MESSAGE_MAX_ROWS);
+        const total = Number(this.db.prepare('SELECT COUNT(*) AS total FROM group_messages').get()?.total ?? 0);
+        const excess = total - GROUP_MESSAGE_MAX_ROWS;
+        if (excess > 0) {
+          this.db.prepare(
+            'DELETE FROM group_messages WHERE rowid IN (SELECT rowid FROM group_messages ORDER BY received_at ASC, rowid ASC LIMIT ?)',
+          ).run(excess);
+        }
         this.pruneThrottle.markPruned(now);
       }
     };

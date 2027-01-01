@@ -72,7 +72,10 @@ export function capturePreparedSql(action: () => void): string[] {
   return captured;
 }
 
-export function countTableRows(filename: string, table: 'messages' | 'conversations'): number {
+export function countTableRows(
+  filename: string,
+  table: 'messages' | 'conversations' | 'group_messages' | 'knowledge_gaps',
+): number {
   const db = new DatabaseSync(filename, { readOnly: true });
   try {
     return Number(db.prepare(`SELECT COUNT(*) AS total FROM ${table}`).get()?.total ?? 0);
@@ -128,6 +131,55 @@ export function openGroupMessageStoreInsideTransaction(filename: string): { stay
       if (db.isTransaction) db.exec('ROLLBACK');
       throw error;
     }
+  } finally {
+    db.close();
+  }
+}
+
+export function seedGroupMessages(
+  filename: string,
+  rows: readonly { scope: string; messageId: string; senderId: string; text: string; receivedAt: number }[],
+): void {
+  const db = new DatabaseSync(filename);
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    const insertMsg = db.prepare(
+      'INSERT INTO group_messages(scope,message_id,sender_id,text,received_at) VALUES(?,?,?,?,?)',
+    );
+    const insertFts = db.prepare('INSERT INTO group_messages_fts(rowid,tokens) VALUES(?,?)');
+    for (const row of rows) {
+      const result = insertMsg.run(row.scope, row.messageId, row.senderId, row.text, row.receivedAt);
+      insertFts.run(result.lastInsertRowid, row.text);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  } finally {
+    db.close();
+  }
+}
+
+export function seedKnowledgeGaps(
+  filename: string,
+  rows: readonly { scope: string; messageKey: string; messageId: string; question: string; recordedAt: number }[],
+): void {
+  const db = new DatabaseSync(filename);
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    const insertGap = db.prepare(
+      `INSERT INTO knowledge_gaps(
+        scope, message_key, message_id, sender_id, signal, question, reply_excerpt,
+        local_queries_json, tools_used_json, evidence_count, recorded_at, triage_status
+      ) VALUES(?,?,?,NULL,'unknown',?,NULL,'[]','[]',0,?,'open')`,
+    );
+    for (const row of rows) {
+      insertGap.run(row.scope, row.messageKey, row.messageId, row.question, row.recordedAt);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
   } finally {
     db.close();
   }

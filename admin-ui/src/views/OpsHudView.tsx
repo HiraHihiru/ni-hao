@@ -468,44 +468,37 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
       ) : null}
 
       {activeAlert ? (
-        <div
-          role="alert"
-          className={cn(
-            "flex flex-col gap-3 rounded-xl border px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between",
-            activeAlert.severity === "crimson"
-              ? "border-danger-border bg-danger-bg text-danger-text"
-              : "border-warn-border bg-warn-bg text-warn-text"
-          )}
-        >
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
-            <div className="min-w-0">
-              <div className="text-sm font-semibold">{activeAlert.title}</div>
-              <div className="mt-0.5 font-mono text-[11px] opacity-85">{activeAlert.detail}</div>
-            </div>
-          </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
-            {qqStatusEnabled ? (
+        <StatusBanner
+          tone={activeAlert.severity === "crimson" ? "error" : "warn"}
+          icon={<AlertTriangle className="mt-0.5 h-5 w-5" />}
+          title={<span className="text-sm">{activeAlert.title}</span>}
+          detail={<span className="font-mono">{activeAlert.detail}</span>}
+          actionsLayout="responsive"
+          className="rounded-xl px-4 py-3.5"
+          actions={
+            <>
+              {qqStatusEnabled ? (
+                <TactileButton
+                  size="sm"
+                  variant="outline"
+                  disabled={qqProbing}
+                  onClick={() => void loadQqStatus({ manual: true })}
+                >
+                  <RefreshCw className={cn("h-3.5 w-3.5", qqProbing && "animate-spin")} />
+                  {qqProbing ? "检测中..." : "重新检测"}
+                </TactileButton>
+              ) : null}
               <TactileButton
                 size="sm"
-                variant="outline"
-                disabled={qqProbing}
-                onClick={() => void loadQqStatus({ manual: true })}
+                variant={activeAlert.severity === "crimson" ? "destructive" : "amber"}
+                onClick={openOnebotWebUi}
               >
-                <RefreshCw className={cn("h-3.5 w-3.5", qqProbing && "animate-spin")} />
-                {qqProbing ? "检测中..." : "重新检测"}
+                <ExternalLink className="h-3.5 w-3.5" />
+                {effectiveOnebotUrl ? "打开协议端 WebUI" : "配置协议端 WebUI"}
               </TactileButton>
-            ) : null}
-            <TactileButton
-              size="sm"
-              variant={activeAlert.severity === "crimson" ? "destructive" : "amber"}
-              onClick={openOnebotWebUi}
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-              {effectiveOnebotUrl ? "打开协议端 WebUI" : "配置协议端 WebUI"}
-            </TactileButton>
-          </div>
-        </div>
+            </>
+          }
+        />
       ) : null}
 
       {/* 4-Column KPI Overview */}

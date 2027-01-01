@@ -118,14 +118,16 @@ function SourceRowActions({
 
   if (src.status === "verified") {
     return (
-      <button
+      <Button
         type="button"
+        variant="outline"
+        size="xs"
         disabled={busy}
         onClick={() => onOffline(src)}
-        className="cursor-pointer rounded-lg border border-default bg-surface px-2.5 py-1 text-xs font-medium text-secondary transition-colors hover:border-warn-border hover:bg-warn-bg hover:text-warn-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-1 focus-visible:ring-offset-canvas disabled:pointer-events-none disabled:opacity-50"
+        className="px-2.5 py-1 text-secondary hover:border-warn-control-border hover:bg-warn-bg hover:text-warn-text"
       >
         下线
-      </button>
+      </Button>
     );
   }
 
@@ -134,36 +136,42 @@ function SourceRowActions({
   if (confirming) {
     return (
       <>
-        <button
+        <Button
           type="button"
+          variant="destructive"
+          size="xs"
           disabled={busy}
           onClick={() => onConfirmDelete(src.sourceId, src.title)}
-          className="cursor-pointer rounded-lg border border-danger-border bg-danger-bg px-2.5 py-1 text-xs font-semibold text-danger-text transition-colors hover:border-danger-dot/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-1 focus-visible:ring-offset-canvas disabled:pointer-events-none disabled:opacity-50"
+          className="px-2.5 py-1 font-semibold"
         >
           {deleting ? "删除中..." : "确认删除"}
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
+          variant="outline"
+          size="xs"
           disabled={busy}
           onClick={onCancelDelete}
-          className="cursor-pointer rounded-lg border border-default bg-surface px-2.5 py-1 text-xs font-medium text-muted transition-colors hover:bg-hover hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-1 focus-visible:ring-offset-canvas disabled:pointer-events-none disabled:opacity-50"
+          className="px-2.5 py-1 text-muted hover:bg-hover hover:text-primary"
         >
           取消
-        </button>
+        </Button>
       </>
     );
   }
 
   return (
-    <button
+    <Button
       type="button"
+      variant="destructive"
+      size="xs"
       disabled={busy}
       onClick={() => onRequestDelete(src.sourceId)}
-      className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-danger-border bg-danger-bg px-2.5 py-1 text-xs font-medium text-danger-text transition-colors hover:border-danger-dot/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-1 focus-visible:ring-offset-canvas disabled:pointer-events-none disabled:opacity-50"
+      className="gap-1 px-2.5 py-1"
     >
       <Trash2 className="h-3.5 w-3.5" />
       删除
-    </button>
+    </Button>
   );
 }
 

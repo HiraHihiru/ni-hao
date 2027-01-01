@@ -4,7 +4,7 @@ import { Check } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const toggleButtonVariants = cva(
-  "inline-flex items-center justify-center gap-1.5 whitespace-nowrap border font-medium transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-canvas disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer",
+  "inline-flex items-center justify-center gap-1.5 whitespace-nowrap border font-medium transition-colors focus-ring disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer",
   {
     variants: {
       variant: {
@@ -33,7 +33,7 @@ const toggleButtonVariants = cva(
         variant: "pill",
         pressed: false,
         className:
-          "border-default bg-subtle text-secondary hover:bg-hover hover:text-primary",
+          "border-control-border bg-subtle text-secondary hover:bg-hover hover:text-primary",
       },
       {
         variant: "button",
@@ -45,13 +45,13 @@ const toggleButtonVariants = cva(
         variant: "button",
         pressed: false,
         className:
-          "border-default bg-surface text-primary hover:bg-subtle",
+          "border-control-border bg-surface text-primary hover:bg-subtle",
       },
       {
         variant: "segment",
         pressed: true,
         className:
-          "border-strong bg-surface text-primary font-semibold shadow-xs forced-colors:border-[Highlight]",
+          "border-accent bg-surface text-primary font-semibold shadow-xs forced-colors:border-[Highlight]",
       },
       {
         variant: "segment",
@@ -139,8 +139,8 @@ export function SegmentedControl<T extends string = string>({
       aria-label={ariaLabel}
       className={cn(
         isCard
-          ? "inline-grid gap-1.5 rounded-xl border border-default bg-surface p-1.5 shadow-[var(--shadow-card)]"
-          : "inline-flex rounded-lg border border-default bg-subtle p-0.5 text-xs",
+          ? "inline-grid gap-1.5 rounded-xl border border-control-border bg-surface p-1.5 shadow-[var(--shadow-card)]"
+          : "inline-flex rounded-lg border border-control-border bg-subtle p-0.5 text-xs",
         className
       )}
     >

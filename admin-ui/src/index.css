@@ -24,14 +24,17 @@
 
   --success-bg: #ecfdf3;
   --success-border: #abefc6;
+  --success-control-border: #2e8555;
   --success-text: #067647;
   --success-dot: #15803d;
   --warn-bg: #fffaeb;
   --warn-border: #fedf89;
+  --warn-control-border: #b86b00;
   --warn-text: #b54708;
   --warn-dot: #b45309;
   --danger-bg: #fef3f2;
   --danger-border: #fecdca;
+  --danger-control-border: #d94848;
   --danger-text: #b42318;
   --danger-dot: #dc2626;
   --info-bg: #eff6ff;
@@ -40,6 +43,7 @@
   --info-dot: #2563eb;
   --violet-bg: #f5f3ff;
   --violet-border: #ddd6fe;
+  --violet-control-border: #7c5ce6;
   --violet-text: #6d28d9;
   --violet-dot: #7c3aed;
 
@@ -72,14 +76,17 @@ html.dark {
 
   --success-bg: rgba(34, 197, 94, 0.12);
   --success-border: rgba(34, 197, 94, 0.28);
+  --success-control-border: #2f9e5b;
   --success-text: #86efac;
   --success-dot: #22c55e;
   --warn-bg: rgba(245, 158, 11, 0.12);
   --warn-border: rgba(245, 158, 11, 0.28);
+  --warn-control-border: #c98614;
   --warn-text: #fcd34d;
   --warn-dot: #f59e0b;
   --danger-bg: rgba(239, 68, 68, 0.12);
   --danger-border: rgba(239, 68, 68, 0.3);
+  --danger-control-border: #e05252;
   --danger-text: #fca5a5;
   --danger-dot: #ef4444;
   --info-bg: rgba(59, 130, 246, 0.12);
@@ -88,6 +95,7 @@ html.dark {
   --info-dot: #3b82f6;
   --violet-bg: rgba(139, 92, 246, 0.14);
   --violet-border: rgba(139, 92, 246, 0.3);
+  --violet-control-border: #8b6ff0;
   --violet-text: #c4b5fd;
   --violet-dot: #8b5cf6;
 
@@ -121,14 +129,17 @@ html.dark {
 
   --color-success-bg: var(--success-bg);
   --color-success-border: var(--success-border);
+  --color-success-control-border: var(--success-control-border);
   --color-success-text: var(--success-text);
   --color-success-dot: var(--success-dot);
   --color-warn-bg: var(--warn-bg);
   --color-warn-border: var(--warn-border);
+  --color-warn-control-border: var(--warn-control-border);
   --color-warn-text: var(--warn-text);
   --color-warn-dot: var(--warn-dot);
   --color-danger-bg: var(--danger-bg);
   --color-danger-border: var(--danger-border);
+  --color-danger-control-border: var(--danger-control-border);
   --color-danger-text: var(--danger-text);
   --color-danger-dot: var(--danger-dot);
   --color-info-bg: var(--info-bg);
@@ -137,8 +148,15 @@ html.dark {
   --color-info-dot: var(--info-dot);
   --color-violet-bg: var(--violet-bg);
   --color-violet-border: var(--violet-border);
+  --color-violet-control-border: var(--violet-control-border);
   --color-violet-text: var(--violet-text);
   --color-violet-dot: var(--violet-dot);
+}
+
+@layer components {
+  .focus-ring {
+    @apply focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-canvas;
+  }
 }
 
 @layer base {

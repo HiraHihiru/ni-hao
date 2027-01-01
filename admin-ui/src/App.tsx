@@ -258,7 +258,7 @@ function AdminShell() {
         <div className="space-y-2.5 border-t border-default p-3">
           <div className="min-w-0 px-1">
             <div className="text-[11px] text-muted">当前群聊</div>
-            <div className="truncate text-xs font-medium text-secondary" title={activeGroupLabel}>
+            <div className="break-words text-xs font-medium leading-snug text-secondary">
               {activeGroupLabel}
             </div>
           </div>

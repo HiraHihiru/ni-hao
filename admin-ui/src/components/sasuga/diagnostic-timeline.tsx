@@ -409,6 +409,13 @@ export interface StageTimelineProps {
 }
 
 export function StageTimeline({ stages, title = "处理阶段时间线" }: StageTimelineProps) {
+  const [expandedEvidenceIdx, setExpandedEvidenceIdx] = React.useState<Record<number, boolean>>({});
+  const evidenceRegionBaseId = React.useId();
+
+  React.useEffect(() => {
+    setExpandedEvidenceIdx({});
+  }, [stages]);
+
   if (stages.length === 0) return null;
 
   const maxDurationMs = Math.max(
@@ -497,6 +504,8 @@ export function StageTimeline({ stages, title = "处理阶段时间线" }: Stage
             Boolean(errorCat) ||
             Boolean(searchMeta?.provider) ||
             searchAttempts.length > 0;
+          const evidenceExpanded = Boolean(expandedEvidenceIdx[idx]);
+          const evidencePanelId = `${evidenceRegionBaseId}-evidence-${idx}`;
 
           return (
             <div key={idx} className="relative">
@@ -552,15 +561,31 @@ export function StageTimeline({ stages, title = "处理阶段时间线" }: Stage
                 {hasMetaChips ? (
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
                     {evidenceIds.length > 0 ? (
-                      <Badge
-                        variant="violet"
-                        title={evidenceIds.join(", ")}
-                        className="px-2 py-0 text-[10px] tabular-nums"
+                      <button
+                        type="button"
+                        aria-expanded={evidenceExpanded}
+                        aria-controls={evidencePanelId}
+                        onClick={() =>
+                          setExpandedEvidenceIdx((prev) => ({
+                            ...prev,
+                            [idx]: !prev[idx],
+                          }))
+                        }
+                        className="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-full border border-violet-border bg-violet-bg px-2 py-0.5 text-[10px] font-medium tabular-nums text-violet-text transition-colors hover:border-violet-dot/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
                       >
-                        {groupToolMarker
-                          ? `命中 ${evidenceIds.length} 条群消息`
-                          : `命中 ${evidenceIds.length} 条证据`}
-                      </Badge>
+                        <span>
+                          {groupToolMarker
+                            ? `命中 ${evidenceIds.length} 条群消息`
+                            : `命中 ${evidenceIds.length} 条证据`}
+                        </span>
+                        <ChevronDown
+                          aria-hidden="true"
+                          className={cn(
+                            "h-3 w-3 shrink-0 transition-transform",
+                            evidenceExpanded && "rotate-180"
+                          )}
+                        />
+                      </button>
                     ) : null}
                     {errorCat ? (
                       <Badge variant="crimson" className="px-2 py-0 text-[10px]">
@@ -589,6 +614,27 @@ export function StageTimeline({ stages, title = "处理阶段时间线" }: Stage
                         }`}
                       </Badge>
                     ))}
+                  </div>
+                ) : null}
+
+                {evidenceIds.length > 0 && evidenceExpanded ? (
+                  <div
+                    id={evidencePanelId}
+                    className="mt-2 rounded-md border border-violet-border bg-violet-bg/60 px-2.5 py-2 text-[11px] text-primary"
+                  >
+                    <div className="mb-1 text-[10px] font-medium text-violet-text">
+                      {groupToolMarker ? "命中的群消息 ID" : "命中的证据 ID"}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 font-mono text-[10px] tabular-nums">
+                      {evidenceIds.map((id, ei) => (
+                        <span
+                          key={`${id}-${ei}`}
+                          className="break-all rounded border border-violet-border/70 bg-surface px-1.5 py-0.5 text-primary"
+                        >
+                          {id}
+                        </span>
+                      ))}
+                    </div>
                   </div>
                 ) : null}
 

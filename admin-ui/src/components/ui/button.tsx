@@ -34,18 +34,68 @@ const buttonVariants = cva(
   }
 );
 
-export interface ButtonProps
-  extends React.ButtonHTMLAttributes<HTMLButtonElement>,
-    VariantProps<typeof buttonVariants> {}
+type ButtonVariantProps = VariantProps<typeof buttonVariants>;
 
-export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant, size, ...props }, ref) => (
-    <button
-      ref={ref}
-      className={cn(buttonVariants({ variant, size }), className)}
-      {...props}
-    />
-  )
+export interface ButtonAsButtonProps
+  extends React.ButtonHTMLAttributes<HTMLButtonElement>,
+    ButtonVariantProps {
+  href?: undefined;
+}
+
+export interface ButtonLinkProps
+  extends React.AnchorHTMLAttributes<HTMLAnchorElement>,
+    ButtonVariantProps {
+  href: string;
+  /** 是否默认在新标签页打开，默认为 true */
+  external?: boolean;
+}
+
+export type ButtonProps = ButtonAsButtonProps | ButtonLinkProps;
+
+function mergeExternalRel(rel?: string): string {
+  const tokens = new Set((rel ?? "").split(/\s+/).filter(Boolean));
+  tokens.add("noopener");
+  tokens.add("noreferrer");
+  return Array.from(tokens).join(" ");
+}
+
+export const ButtonLink = React.forwardRef<HTMLAnchorElement, ButtonLinkProps>(
+  ({ className, variant, size, external = true, target, rel, children, ...props }, ref) => {
+    const resolvedTarget = target ?? (external ? "_blank" : undefined);
+    const opensNewTab = resolvedTarget === "_blank";
+    const resolvedRel = opensNewTab ? mergeExternalRel(rel) : rel;
+
+    return (
+      <a
+        ref={ref}
+        target={resolvedTarget}
+        rel={resolvedRel}
+        className={cn(buttonVariants({ variant, size }), className)}
+        {...props}
+      >
+        {children}
+        {opensNewTab ? <span className="sr-only">（在新标签页打开）</span> : null}
+      </a>
+    );
+  }
+);
+ButtonLink.displayName = "ButtonLink";
+
+export const Button = React.forwardRef<HTMLButtonElement | HTMLAnchorElement, ButtonProps>(
+  (props, ref) => {
+    if (typeof props.href === "string") {
+      return <ButtonLink ref={ref as React.ForwardedRef<HTMLAnchorElement>} {...props} />;
+    }
+
+    const { className, variant, size, href: _href, ...buttonProps } = props;
+    return (
+      <button
+        ref={ref as React.ForwardedRef<HTMLButtonElement>}
+        className={cn(buttonVariants({ variant, size }), className)}
+        {...buttonProps}
+      />
+    );
+  }
 );
 Button.displayName = "Button";
 

@@ -285,14 +285,6 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
     pushToast({ tone: "success", title: "已保存协议端 WebUI 快捷地址", detail: valid });
   };
 
-  const openOnebotWebUi = () => {
-    if (!effectiveOnebotUrl) {
-      openOnebotConfig();
-      return;
-    }
-    window.open(effectiveOnebotUrl, "_blank", "noopener,noreferrer");
-  };
-
   const executeLifecycle = async (action: LifecycleAction) => {
     setActionBusy(action);
     try {
@@ -496,14 +488,26 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
                 {qqProbing ? "检测中..." : "重新检测"}
               </TactileButton>
             ) : null}
-            <TactileButton
-              size="sm"
-              variant={activeAlert.severity === "crimson" ? "destructive" : "amber"}
-              onClick={openOnebotWebUi}
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-              {effectiveOnebotUrl ? "打开协议端 WebUI" : "配置协议端 WebUI"}
-            </TactileButton>
+            {effectiveOnebotUrl ? (
+              <TactileButton
+                href={effectiveOnebotUrl}
+                size="sm"
+                variant={activeAlert.severity === "crimson" ? "destructive" : "amber"}
+              >
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                打开协议端 WebUI
+              </TactileButton>
+            ) : (
+              <TactileButton
+                type="button"
+                size="sm"
+                variant={activeAlert.severity === "crimson" ? "destructive" : "amber"}
+                onClick={openOnebotConfig}
+              >
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                配置协议端 WebUI
+              </TactileButton>
+            )}
           </div>
         </div>
       ) : null}
@@ -860,8 +864,8 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
         rightSlot={
           <div className="flex flex-wrap items-center gap-2">
             {effectiveOnebotUrl ? (
-              <TactileButton size="sm" variant="outline" onClick={openOnebotWebUi}>
-                <ExternalLink className="h-3.5 w-3.5" />
+              <TactileButton href={effectiveOnebotUrl} size="sm" variant="outline">
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                 打开协议端 WebUI
               </TactileButton>
             ) : null}

@@ -1859,9 +1859,9 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                                 variant="outline"
                                 disabled={readonly || idx === 0}
                                 onClick={() => moveSearchProvider(idx, -1)}
-                                aria-label="上移"
+                                aria-label={`上移 ${spMeta.name}`}
                               >
-                                <ChevronUp className="h-3.5 w-3.5" />
+                                <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
                               </TactileButton>
                               <TactileButton
                                 type="button"
@@ -1869,9 +1869,9 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                                 variant="outline"
                                 disabled={readonly || idx === searchProviders.length - 1}
                                 onClick={() => moveSearchProvider(idx, 1)}
-                                aria-label="下移"
+                                aria-label={`下移 ${spMeta.name}`}
                               >
-                                <ChevronDown className="h-3.5 w-3.5" />
+                                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                               </TactileButton>
                               <TactileButton
                                 type="button"
@@ -2463,14 +2463,11 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                       <div>
                         {tracingEnabled && phoenixOrigin ? (
                           <TactileButton
-                            type="button"
+                            href={phoenixOrigin}
                             size="sm"
                             variant="outline"
-                            onClick={() =>
-                              window.open(phoenixOrigin, "_blank", "noopener,noreferrer")
-                            }
                           >
-                            <ExternalLink className="h-3.5 w-3.5" />
+                            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                             打开 Phoenix UI
                           </TactileButton>
                         ) : null}

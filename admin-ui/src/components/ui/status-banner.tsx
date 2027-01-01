@@ -110,9 +110,12 @@ export function StatusBanner({
     </div>
   );
 
+  const live = role === "alert" ? "assertive" : "polite";
+
   return (
     <div
       role={role}
+      aria-live={live}
       aria-atomic="true"
       className={cn(
         isResponsiveActions

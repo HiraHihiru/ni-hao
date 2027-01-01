@@ -46,6 +46,7 @@ import {
 import { ScrollableRegion } from "@/components/ui/scrollable-region";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
+import { LiveStatus } from "@/components/ui/live-status";
 import {
   Sheet,
   SheetContent,
@@ -433,11 +434,14 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
               </div>
 
               <div className="p-3">
-                {loadingMessages && !recentMessages.length ? (
-                  <div className="py-10 text-center text-xs text-muted">
-                    正在读取群聊消息账本...
-                  </div>
-                ) : !recentMessages.length ? (
+                <LiveStatus
+                  variant="centered"
+                  loading={loadingMessages && !recentMessages.length}
+                  message={
+                    loadingMessages && !recentMessages.length ? "正在读取群聊消息账本..." : null
+                  }
+                />
+                {loadingMessages && !recentMessages.length ? null : !recentMessages.length ? (
                   <div className="py-10 text-center text-xs text-muted">
                     {stateFilter === "all"
                       ? "当前群暂无消息记录；可在上方输入 messageId 手动查询。"
@@ -531,6 +535,11 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
               </div>
 
               <div className="p-4">
+                <LiveStatus
+                  variant="centered"
+                  loading={diagnosing && !diagnosis}
+                  message={diagnosing && !diagnosis ? "正在获取消息诊断数据..." : null}
+                />
                 {!diagnosis && !diagnosing ? (
                   <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-default bg-subtle/40 px-6 py-14 text-center">
                     <Inbox className="h-8 w-8 text-muted" />
@@ -621,11 +630,7 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
                       </ScrollableRegion>
                     </details>
                   </div>
-                ) : (
-                  <div className="py-10 text-center text-xs text-muted">
-                    正在获取消息诊断数据...
-                  </div>
-                )}
+                ) : null}
               </div>
             </div>
           </div>
@@ -654,15 +659,21 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
             </div>
 
             <div className="p-4">
+              <LiveStatus
+                variant="centered"
+                loading={tracesEnabled && loadingTraces && !traces.length}
+                message={
+                  tracesEnabled && loadingTraces && !traces.length
+                    ? "正在扫描 Trace 目录..."
+                    : null
+                }
+                className="py-8"
+              />
               {!tracesEnabled ? (
                 <div className="py-6 text-center text-xs text-muted">
                   当前服务端未开启 Trace 文件查看能力。
                 </div>
-              ) : loadingTraces && !traces.length ? (
-                <div className="py-8 text-center text-xs text-muted">
-                  正在扫描 Trace 目录...
-                </div>
-              ) : !traces.length ? (
+              ) : loadingTraces && !traces.length ? null : !traces.length ? (
                 <div className="py-8 text-center text-xs text-muted">
                   暂无已记录的 Trace 文件。
                 </div>
@@ -778,9 +789,12 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
             </SheetDescription>
           </SheetHeader>
           <ScrollableRegion aria-label="Trace 详情内容" className="min-h-0 flex-1 overflow-auto pr-1">
-            {loadingTraceDetail ? (
-              <div className="py-10 text-center text-xs text-muted">正在加载脱敏 Trace...</div>
-            ) : (
+            <LiveStatus
+              variant="centered"
+              loading={loadingTraceDetail}
+              message={loadingTraceDetail ? "正在加载脱敏 Trace..." : null}
+            />
+            {loadingTraceDetail ? null : (
               <TraceDetailPanel detail={traceDetail as TraceDetailView | null} />
             )}
           </ScrollableRegion>

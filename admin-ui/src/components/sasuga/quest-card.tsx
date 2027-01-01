@@ -17,10 +17,14 @@ interface QuestCardProps {
     action: "approve" | "reject",
     overrides?: { title?: string; markdown?: string; visibility?: string }
   ) => Promise<void>;
+  onLoadDetail?: (itemId: string) => Promise<DreamQueueItem>;
 }
 
 function deriveDreamPreview(item: DreamQueueItem): { title: string; body: string } {
   const p = item.payload;
+  if (!p) {
+    return { title: item.title || item.id, body: item.preview || "" };
+  }
   if (item.kind === "source-tag-enrich") {
     const title = item.title || p?.sourceTitle || p?.sourceId || item.id;
     const lines: string[] = [];
@@ -67,13 +71,15 @@ const STATUS_LABELS: Record<string, string> = {
   rejected: "已拒绝",
 };
 
-export function QuestCard({ item, readonly, onReview }: QuestCardProps) {
+export function QuestCard({ item, readonly, onReview, onLoadDetail }: QuestCardProps) {
   const derived = deriveDreamPreview(item);
   const [editing, setEditing] = React.useState(false);
   const [title, setTitle] = React.useState(derived.title);
   const [markdown, setMarkdown] = React.useState(derived.body);
   const [visibility, setVisibility] = React.useState("private");
   const [busy, setBusy] = React.useState<"approve" | "reject" | null>(null);
+  const [loadingDetail, setLoadingDetail] = React.useState(false);
+  const [detailError, setDetailError] = React.useState<string | null>(null);
   const [stamp, setStamp] = React.useState<"APPROVED" | "REJECTED" | null>(null);
 
   React.useEffect(() => {
@@ -84,6 +90,36 @@ export function QuestCard({ item, readonly, onReview }: QuestCardProps) {
   }, [item]);
 
   const isTagEnrich = item.kind === "source-tag-enrich";
+  const isSummaryOnly = !item.payload;
+  const targetSourceId = item.payload?.targetSourceId ?? item.targetSourceId;
+  const mergeMode = item.payload?.mergeMode ?? item.mergeMode;
+
+  const ensureFullDetail = async (): Promise<boolean> => {
+    if (!isSummaryOnly || !onLoadDetail) return true;
+    setLoadingDetail(true);
+    setDetailError(null);
+    try {
+      const fullItem = await onLoadDetail(item.id);
+      const next = deriveDreamPreview(fullItem);
+      setTitle(next.title);
+      setMarkdown(next.body);
+      return true;
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : "加载完整内容失败");
+      return false;
+    } finally {
+      setLoadingDetail(false);
+    }
+  };
+
+  const handleToggleEdit = async () => {
+    if (editing) {
+      setEditing(false);
+      return;
+    }
+    const ok = await ensureFullDetail();
+    if (ok) setEditing(true);
+  };
 
   const handleAction = async (action: "approve" | "reject") => {
     setBusy(action);
@@ -142,9 +178,9 @@ export function QuestCard({ item, readonly, onReview }: QuestCardProps) {
               {KIND_LABELS[item.kind] ?? (item.kind || "候选提案")}
             </Badge>
             {(item.kind === "gap-fill-kb" || item.kind === "group-distill") &&
-            item.payload?.targetSourceId ? (
+            targetSourceId ? (
               <Badge variant="cyan">
-                合并更新: {item.payload.targetSourceId} ({item.payload.mergeMode ?? "append"})
+                合并更新: {targetSourceId} ({mergeMode ?? "append"})
               </Badge>
             ) : null}
             <span className="font-mono text-[11px] tabular-nums text-muted">
@@ -186,10 +222,27 @@ export function QuestCard({ item, readonly, onReview }: QuestCardProps) {
             {markdown ? (
               <div className="max-h-52 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-default bg-subtle p-3 text-xs leading-relaxed text-secondary">
                 {markdown}
+                {isSummaryOnly && item.previewTruncated ? "…" : ""}
               </div>
             ) : (
               <p className="text-xs italic text-muted">暂无草稿正文。</p>
             )}
+            {isSummaryOnly && item.previewTruncated && onLoadDetail ? (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-muted">预览已截断</span>
+                <button
+                  type="button"
+                  disabled={loadingDetail}
+                  onClick={() => void ensureFullDetail()}
+                  className="cursor-pointer text-xs font-medium text-accent-fg hover:underline disabled:opacity-50"
+                >
+                  {loadingDetail ? "正在加载全文..." : "展开全文"}
+                </button>
+              </div>
+            ) : null}
+            {detailError ? (
+              <p className="text-xs text-danger-text">加载完整内容失败：{detailError}</p>
+            ) : null}
           </div>
         )}
       </div>
@@ -213,11 +266,11 @@ export function QuestCard({ item, readonly, onReview }: QuestCardProps) {
             type="button"
             variant="outline"
             size="sm"
-            disabled={readonly || !isPending || busy !== null}
-            onClick={() => setEditing((v) => !v)}
+            disabled={readonly || !isPending || busy !== null || loadingDetail}
+            onClick={() => void handleToggleEdit()}
           >
             {editing ? <Eye className="h-3.5 w-3.5" /> : <Edit3 className="h-3.5 w-3.5" />}
-            {editing ? "预览" : "编辑草稿"}
+            {loadingDetail ? "加载中..." : editing ? "预览" : "编辑草稿"}
           </TactileButton>
         </div>
 

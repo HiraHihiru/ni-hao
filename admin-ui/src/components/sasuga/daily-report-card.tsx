@@ -21,6 +21,8 @@ export interface DreamReportLivePreview {
 
 interface DailyReportCardProps {
   reports: DreamReportItem[];
+  reportMarkdownByRunId?: Record<string, string>;
+  onLoadReport?: (runId: string) => Promise<string>;
   livePreview?: DreamReportLivePreview | null;
   loading?: boolean;
 }
@@ -39,13 +41,14 @@ type ReportEntry =
     }
   | {
       key: string;
+      runId: string;
       isLive: false;
       date: string;
       timestamp: number;
       mode: string;
       messagesProcessed: number;
       gapsProcessed: number;
-      markdown: string;
+      markdown?: string;
     };
 
 type MarkdownBlock =
@@ -197,12 +200,16 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 
 export function DailyReportCard({
   reports,
+  reportMarkdownByRunId,
+  onLoadReport,
   livePreview,
   loading = false,
 }: DailyReportCardProps) {
   const { pushToast } = useToast();
   const [viewMode, setViewMode] = React.useState<"formatted" | "raw">("formatted");
   const [copied, setCopied] = React.useState(false);
+  const [loadingRunId, setLoadingRunId] = React.useState<string | null>(null);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
 
   const entries = React.useMemo<ReportEntry[]>(() => {
     const list: ReportEntry[] = [];
@@ -221,20 +228,22 @@ export function DailyReportCard({
       });
     }
     for (const r of reports) {
-      if (!r.reportMarkdown?.trim()) continue;
+      const markdown = r.reportMarkdown ?? reportMarkdownByRunId?.[r.runId];
+      if (!markdown?.trim() && r.hasReport !== true) continue;
       list.push({
         key: `run:${r.runId}`,
+        runId: r.runId,
         isLive: false,
         date: r.date,
         timestamp: r.finishedAt || r.startedAt,
         mode: r.mode,
         messagesProcessed: r.messagesProcessed,
         gapsProcessed: r.gapsProcessed,
-        markdown: r.reportMarkdown,
+        markdown,
       });
     }
     return list;
-  }, [livePreview, reports]);
+  }, [livePreview, reportMarkdownByRunId, reports]);
 
   const [selectedKey, setSelectedKey] = React.useState<string | null>(null);
   const lastLiveIdRef = React.useRef<string | null>(null);
@@ -263,7 +272,36 @@ export function DailyReportCard({
     [entries, selectedKey]
   );
 
+  React.useEffect(() => {
+    if (!activeEntry || activeEntry.isLive || activeEntry.markdown || !onLoadReport) {
+      setLoadingRunId(null);
+      setLoadError(null);
+      return;
+    }
+    const targetRunId = activeEntry.runId;
+    let cancelled = false;
+    setLoadingRunId(targetRunId);
+    setLoadError(null);
+    void onLoadReport(targetRunId)
+      .catch((err) => {
+        if (!cancelled) {
+          setLoadError(err instanceof Error ? err.message : "加载日报失败");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingRunId((prev) => (prev === targetRunId ? null : prev));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeEntry, onLoadReport]);
+
   const activeMarkdown = activeEntry?.markdown ?? "";
+  const isLoadingActiveBody = Boolean(
+    activeEntry && !activeEntry.isLive && !activeMarkdown && loadingRunId === activeEntry.runId
+  );
   const parsedDoc = React.useMemo(
     () => (activeMarkdown ? parseReportMarkdown(activeMarkdown) : null),
     [activeMarkdown]
@@ -428,7 +466,15 @@ export function DailyReportCard({
 
           {/* Report Reader */}
           <div className="min-w-0 lg:col-span-8">
-            {viewMode === "raw" ? (
+            {isLoadingActiveBody ? (
+              <div className="rounded-xl border border-default bg-subtle/40 py-12 text-center text-xs text-muted">
+                正在加载日报正文...
+              </div>
+            ) : loadError && !activeMarkdown ? (
+              <div className="rounded-xl border border-danger-border bg-subtle/40 p-6 text-center text-xs text-danger-text">
+                加载日报正文失败：{loadError}
+              </div>
+            ) : viewMode === "raw" ? (
               <pre className="max-h-[520px] overflow-auto whitespace-pre-wrap break-words rounded-xl border border-default bg-subtle p-4 font-mono text-xs leading-relaxed text-secondary">
                 {activeMarkdown}
               </pre>

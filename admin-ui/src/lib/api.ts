@@ -1,7 +1,9 @@
 import type {
   ApiEnvelope,
   AuthSessionData,
+  DreamItemDetailResponse,
   DreamQueueResponse,
+  DreamReportDetailResponse,
   DreamReportsResponse,
   DreamScheduleResponse,
   GroupPreferencesUpdateInput,
@@ -221,12 +223,23 @@ export const api = {
       group?: string;
       status?: string;
       kind?: string;
+      view?: "summary" | "full";
       limit?: number;
       gapSinceHours?: number;
     }) => request<DreamQueueResponse>(`/api/dream/queue${buildQuery(params)}`),
 
-    reports: (params: { group?: string; limit?: number }) =>
+    itemDetail: (itemId: string, params?: { group?: string }) =>
+      request<DreamItemDetailResponse>(
+        `/api/dream/items/${encodeURIComponent(itemId)}${buildQuery(params ?? {})}`
+      ),
+
+    reports: (params: { group?: string; limit?: number; includeReport?: boolean }) =>
       request<DreamReportsResponse>(`/api/dream/reports${buildQuery(params)}`),
+
+    reportDetail: (runId: string, params?: { group?: string }) =>
+      request<DreamReportDetailResponse>(
+        `/api/dream/reports/${encodeURIComponent(runId)}${buildQuery(params ?? {})}`
+      ),
 
     run: (
       body: {

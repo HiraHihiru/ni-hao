@@ -62,20 +62,50 @@ function extractQueryTerms(raw: string): Set<string> {
   return terms;
 }
 
-function scoreWithWeights(value: string, terms: ReadonlySet<string>, weights: ReadonlyMap<string, number>): number {
-  const lower = value.toLocaleLowerCase();
+function sliceLower(text: string, lowerText: string | undefined, start: number, end: number): string {
+  return lowerText !== undefined ? lowerText.slice(start, end) : text.slice(start, end).toLocaleLowerCase();
+}
+
+function precomputeLowerText(text: string): string | undefined {
+  const lower = text.toLocaleLowerCase();
+  return lower.length === text.length ? lower : undefined;
+}
+
+function scoreLowerWithWeights(lower: string, weights: ReadonlyMap<string, number>): number {
   let total = 0;
-  for (const term of terms) {
-    if (lower.includes(term)) total += weights.get(term) ?? 0;
+  for (const [term, weight] of weights) {
+    if (lower.includes(term)) total += weight;
   }
   return total;
 }
 
-function buildWeights(windows: readonly string[], terms: ReadonlySet<string>): Map<string, number> {
-  return new Map([...terms].map(term => {
-    const df = windows.filter(win => win.includes(term)).length;
-    return [term, Math.log(1 + (windows.length - df + 0.5) / (df + 0.5)) * Math.min(term.length, 12)];
-  }));
+function scoreWithWeights(value: string, weights: ReadonlyMap<string, number>): number {
+  return scoreLowerWithWeights(value.toLocaleLowerCase(), weights);
+}
+
+function scoreWindowsAndBuildWeights(
+  lowerWindows: readonly string[],
+  terms: ReadonlySet<string>,
+): { weights: Map<string, number>; scores: Float64Array } {
+  const windowCount = lowerWindows.length;
+  const weights = new Map<string, number>();
+  const scores = new Float64Array(windowCount);
+  const matchedIndices: number[] = [];
+
+  for (const term of terms) {
+    matchedIndices.length = 0;
+    for (let i = 0; i < windowCount; i++) {
+      if (lowerWindows[i]!.includes(term)) matchedIndices.push(i);
+    }
+    const df = matchedIndices.length;
+    const weight = Math.log(1 + (windowCount - df + 0.5) / (df + 0.5)) * Math.min(term.length, 12);
+    weights.set(term, weight);
+    for (let j = 0; j < df; j++) {
+      const idx = matchedIndices[j]!;
+      scores[idx] = scores[idx]! + weight;
+    }
+  }
+  return { weights, scores };
 }
 
 export function pickFocusedPassage(
@@ -93,35 +123,26 @@ export function pickFocusedPassage(
   for (let offset = stride; offset < text.length; offset += stride) {
     windowStarts.push(Math.min(offset, maxStart));
   }
-  const lowerWindows = windowStarts.map(start => text.slice(start, start + segmentChars).toLocaleLowerCase());
-  const weights = buildWeights(lowerWindows, terms);
+  const lowerText = precomputeLowerText(text);
+  const lowerWindows = windowStarts.map(start => sliceLower(text, lowerText, start, start + segmentChars));
+  const { weights, scores } = scoreWindowsAndBuildWeights(lowerWindows, terms);
 
   let best: { offset: number; score: number; heading?: string } = {
     offset: 0,
-    score: scoreWithWeights(lowerWindows[0]!, terms, weights),
+    score: scores[0]!,
   };
   for (let i = 1; i < windowStarts.length; i++) {
-    const candidate = scoreWithWeights(lowerWindows[i]!, terms, weights);
+    const candidate = scores[i]!;
     if (candidate > best.score) best = { offset: windowStarts[i]!, score: candidate };
   }
   for (const section of sections ?? []) {
-    const headingScore = scoreWithWeights(section.title, terms, weights);
+    const headingScore = scoreWithWeights(section.title, weights);
     if (!headingScore) continue;
     const start = Math.min(section.offset, maxStart);
-    const candidate = scoreWithWeights(text.slice(start, start + segmentChars), terms, weights) + 2 * headingScore;
+    const candidate = scoreLowerWithWeights(sliceLower(text, lowerText, start, start + segmentChars), weights) + 2 * headingScore;
     if (candidate > best.score) best = { offset: start, score: candidate, heading: section.title };
   }
   return { offset: best.offset, ...(best.heading ? { heading: best.heading } : {}), matched: best.score > 0 };
-}
-
-function nearestHeading(sections: readonly DocumentSection[] | undefined, offset: number): string | undefined {
-  if (!sections?.length) return undefined;
-  let found: string | undefined;
-  for (const section of sections) {
-    if (section.offset <= offset) found = section.title;
-    else break;
-  }
-  return found;
 }
 
 export function findDocumentMatches(
@@ -144,16 +165,31 @@ export function findDocumentMatches(
       if (pos + stride >= text.length) break;
     }
   }
-  const lowerWindows = starts.map(start => text.slice(start, start + winSize).toLocaleLowerCase());
-  const weights = buildWeights(lowerWindows, terms);
+  const lowerText = precomputeLowerText(text);
+  const lowerWindows = starts.map(start => sliceLower(text, lowerText, start, start + winSize));
+  const { weights, scores } = scoreWindowsAndBuildWeights(lowerWindows, terms);
 
   const scored: Array<{ offset: number; score: number; heading?: string }> = [];
+  const sectionList = sections ?? [];
+  let sectionIdx = -1;
+  let activeHeading: string | undefined;
+  let headingBonus = 0;
   for (let i = 0; i < starts.length; i++) {
     const start = starts[i]!;
-    const heading = nearestHeading(sections, start);
-    const headingBonus = heading ? 0.5 * scoreWithWeights(heading, terms, weights) : 0;
-    const totalScore = scoreWithWeights(lowerWindows[i]!, terms, weights) + headingBonus;
-    if (totalScore > 0) scored.push({ offset: start, score: totalScore, ...(heading ? { heading } : {}) });
+    let advanced = false;
+    while (sectionIdx + 1 < sectionList.length && sectionList[sectionIdx + 1]!.offset <= start) {
+      sectionIdx++;
+      advanced = true;
+    }
+    if (advanced) {
+      const nextHeading = sectionList[sectionIdx]!.title;
+      if (nextHeading !== activeHeading) {
+        activeHeading = nextHeading;
+        headingBonus = activeHeading ? 0.5 * scoreWithWeights(activeHeading, weights) : 0;
+      }
+    }
+    const totalScore = scores[i]! + headingBonus;
+    if (totalScore > 0) scored.push({ offset: start, score: totalScore, ...(activeHeading ? { heading: activeHeading } : {}) });
   }
   scored.sort((a, b) => b.score - a.score || a.offset - b.offset);
 

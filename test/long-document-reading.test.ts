@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Assistant } from '../src/agent/assistant.ts';
 import { groupScope, type AgentAction, type AgentContext, type AnswerModel, type Evidence } from '../src/agent/domain.ts';
+import { extractMarkdownSections, findDocumentMatches, pickFocusedPassage } from '../src/knowledge/document-reader.ts';
 import { PublicHttpFetcher, TavilySearch } from '../src/knowledge/public-web.ts';
 import { SEARCH_BUDGET } from '../src/knowledge/search-budget.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
@@ -177,3 +178,81 @@ test('Assistant seeds public_search full pages into UrlReader and supports find 
   assert.equal(searchFeedback.candidates?.[0]?.url, 'https://example.org/long-article');
   assert.equal(searchFeedback.remainingPublicSearches, 2);
 });
+
+test('document-reader preserves offsets, headings, ordering, tie-breaking, and deduplication', () => {
+  const lead = '前言说明，没有任何标题。'.repeat(40);
+  const sec1Body = '普通背景段落。'.repeat(600) + 'ALPHA_TOKEN 出现在第一章结尾。' + '填充内容。'.repeat(900);
+  const sec2Body = '短节。';
+  const sec3Body = '第三章导语说明。'.repeat(50) + '这里包含 ALPHA_TOKEN 和 BETA_TOKEN，命中权重更高。' + '其余说明。'.repeat(1700);
+  const doc = [
+    lead,
+    '\n## 第一章 基础概览\n',
+    sec1Body,
+    '\n## 第二章 极短过渡\n',
+    sec2Body,
+    '\n## 第三章 ALPHA_TOKEN 专项配置\n',
+    sec3Body,
+  ].join('');
+  const sections = extractMarkdownSections(doc);
+  assert.ok(sections[0]!.offset > 0, 'first section should start after leading text');
+  assert.ok(doc.length > SEARCH_BUDGET.excerptChars);
+
+  // Higher-scoring section (body + heading bonus) ranks first, and matches are spaced >= 600 chars apart
+  const matches = findDocumentMatches(doc, sections, 'ALPHA_TOKEN BETA_TOKEN', 5);
+  assert.ok(matches.length >= 2);
+  assert.equal(matches[0]!.heading, '第三章 ALPHA_TOKEN 专项配置');
+  assert.ok(doc.slice(matches[0]!.offset, matches[0]!.end).includes('BETA_TOKEN'));
+  for (let i = 0; i < matches.length; i++) {
+    for (let j = i + 1; j < matches.length; j++) {
+      assert.ok(Math.abs(matches[i]!.offset - matches[j]!.offset) >= 600);
+    }
+  }
+
+  // Tie-breaking: identical windows at different offsets must return earlier offset first
+  const filler = '无关内容填充。'.repeat(1300);
+  const tiedDoc = `EQUAL_NEEDLE ${filler} EQUAL_NEEDLE ${filler}`;
+  const tiedMatches = findDocumentMatches(tiedDoc, undefined, 'EQUAL_NEEDLE', 5);
+  assert.equal(tiedMatches.length, 2);
+  assert.equal(tiedMatches[0]!.offset, 0);
+  assert.ok(tiedMatches[1]!.offset > tiedMatches[0]!.offset);
+  assert.equal(tiedMatches[0]!.heading, undefined);
+
+  // Empty sections array and first section starting after offset 0
+  const noSectionMatches = findDocumentMatches(doc, [], '前言说明', 3);
+  assert.equal(noSectionMatches[0]?.offset, 0);
+  assert.equal(noSectionMatches[0]?.heading, undefined);
+  const leadMatches = findDocumentMatches(doc, sections, '前言说明', 3);
+  assert.equal(leadMatches[0]?.offset, 0);
+  assert.equal(leadMatches[0]?.heading, undefined);
+
+  // pickFocusedPassage prefers section with matching heading + body and breaks ties toward earlier offset
+  const focused = pickFocusedPassage(doc, sections, 'ALPHA_TOKEN 专项配置');
+  assert.equal(focused.matched, true);
+  assert.equal(focused.heading, '第三章 ALPHA_TOKEN 专项配置');
+  assert.equal(focused.offset, sections[2]!.offset);
+
+  const tiedFocused = pickFocusedPassage(tiedDoc, [], 'EQUAL_NEEDLE');
+  assert.equal(tiedFocused.matched, true);
+  assert.equal(tiedFocused.offset, 0);
+});
+
+test('document-reader handles non-ASCII case folding when lowercasing changes UTF-16 length', () => {
+  // U+0130 ('İ') expands from 1 to 2 UTF-16 code units under toLocaleLowerCase()
+  const prefix = '\u0130stanbul '.repeat(90);
+  const marker = 'TARGET_UNICODEX_MARKER=7788';
+  const suffix = ' 后续说明文本。'.repeat(1200);
+  const doc = `${prefix}\n## \u0130ndex 章节\n${'章节背景描述。'.repeat(60)}${marker}${suffix}`;
+  assert.notEqual(doc.toLocaleLowerCase().length, doc.length);
+  assert.ok(doc.length > SEARCH_BUDGET.excerptChars);
+
+  const sections = extractMarkdownSections(doc);
+  const matches = findDocumentMatches(doc, sections, 'target_unicodex_marker', 3);
+  assert.equal(matches.length, 1);
+  assert.ok(doc.slice(matches[0]!.offset, matches[0]!.end).includes(marker));
+  assert.equal(matches[0]!.heading, '\u0130ndex 章节');
+
+  const focused = pickFocusedPassage(doc, sections, 'target_unicodex_marker');
+  assert.equal(focused.matched, true);
+  assert.ok(doc.slice(focused.offset, focused.offset + SEARCH_BUDGET.excerptChars).includes(marker));
+});
+

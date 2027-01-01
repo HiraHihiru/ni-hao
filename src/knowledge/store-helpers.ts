@@ -42,6 +42,7 @@ export function ensureKnowledgeStoreSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS source_scope ON sources(scope);
     CREATE INDEX IF NOT EXISTS chunks_source_id ON chunks(source_id);
     CREATE TABLE IF NOT EXISTS messages(key TEXT PRIMARY KEY, scope TEXT NOT NULL, message_id TEXT NOT NULL, question TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 1);
+    CREATE INDEX IF NOT EXISTS messages_scope ON messages(scope);
     CREATE INDEX IF NOT EXISTS messages_scope_message_id ON messages(scope, message_id);
     CREATE INDEX IF NOT EXISTS messages_scope_state ON messages(scope, state);
     CREATE INDEX IF NOT EXISTS messages_state_attempts ON messages(state, attempts);
@@ -200,17 +201,22 @@ export function listRecentGroupMessages(
   const countParams = stateFilter ? [group, stateFilter] : [group];
   const total = Number(db.prepare(`SELECT COUNT(*) AS total FROM messages ${whereClause}`).get(...countParams)?.total ?? 0);
   const rows = hasDiagnostics
-    ? db.prepare(`SELECT m.message_id, m.question, m.state, m.attempts,
+    ? db.prepare(`WITH page AS (
+        SELECT rowid, key, message_id, question, state, attempts
+        FROM messages
+        ${whereClause}
+        ORDER BY rowid DESC
+        LIMIT ? OFFSET ?
+      )
+      SELECT p.message_id, p.question, p.state, p.attempts,
         COUNT(d.sequence) AS stage_count,
         COALESCE(SUM(d.duration_ms), 0) AS total_duration_ms,
         MAX(d.recorded_at) AS last_recorded_at,
-        (SELECT d2.error_category FROM message_diagnostics d2 WHERE d2.message_key = m.key AND d2.error_category IS NOT NULL ORDER BY d2.sequence DESC LIMIT 1) AS last_error_category
-      FROM messages m
-      LEFT JOIN message_diagnostics d ON d.message_key = m.key
-      WHERE m.scope=?${stateFilter ? ' AND m.state=?' : ''}
-      GROUP BY m.rowid, m.key, m.message_id, m.question, m.state, m.attempts
-      ORDER BY m.rowid DESC
-      LIMIT ? OFFSET ?`).all(...countParams, limit, offset)
+        (SELECT d2.error_category FROM message_diagnostics d2 WHERE d2.message_key = p.key AND d2.error_category IS NOT NULL ORDER BY d2.sequence DESC LIMIT 1) AS last_error_category
+      FROM page p
+      LEFT JOIN message_diagnostics d ON d.message_key = p.key
+      GROUP BY p.rowid, p.key, p.message_id, p.question, p.state, p.attempts
+      ORDER BY p.rowid DESC`).all(...countParams, limit, offset)
     : db.prepare(`SELECT message_id, question, state, attempts FROM messages ${whereClause} ORDER BY rowid DESC LIMIT ? OFFSET ?`).all(...countParams, limit, offset);
   const items: RecentMessageRow[] = rows.map(row => ({
     messageId: String(row.message_id),

@@ -568,6 +568,7 @@ test('KnowledgeStore idempotently creates messages and conversations secondary i
     const second = new KnowledgeStore(dbPath);
     try {
       assert.deepEqual(listTableIndexes(dbPath, 'messages'), [
+        'messages_scope',
         'messages_scope_message_id',
         'messages_scope_state',
         'messages_state_attempts',
@@ -713,6 +714,167 @@ test('confirmSent scalar rowid cutoff preserves active processing/sending rows a
     assert.equal(store.state('42:101:m4'), 'sent');
   } finally {
     store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('listRecentMessages paginates in reverse order, filters by state/group, aggregates diagnostics, and works readonly on legacy DBs', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'recent-messages-cte-'));
+  const dbPath = join(dir, 'store.sqlite');
+  const legacyPath = join(dir, 'legacy.sqlite');
+  const store = new KnowledgeStore(dbPath);
+  try {
+    const otherGroup = groupScope('202');
+    const q1 = { key: '42:101:m1', group: GROUP, senderId: '7', messageId: 'm1', text: 'first question' };
+    const q2 = { key: '42:101:m2', group: GROUP, senderId: '7', messageId: 'm2', text: 'second question' };
+    const q3 = { key: '42:101:m3', group: GROUP, senderId: '7', messageId: 'm3', text: 'third question' };
+    const qOther = { key: '42:202:m9', group: otherGroup, senderId: '8', messageId: 'm9', text: 'other group' };
+
+    assert.equal(store.claim(q1, 1000), true);
+    assert.equal(store.transition(q1.key, 'processing', 'sending', 1001), true);
+    assert.equal(store.confirmSent(q1, '42', undefined, 1002), true);
+
+    assert.equal(store.claim(q2, 2000), true);
+    store.recordTrace(q2.key, { stage: 'supplement', result: 'failed', durationMs: 30, evidenceIds: [], errorCategory: 'supplement' });
+    store.recordTrace(q2.key, { stage: 'model', result: 'failed', durationMs: 45, evidenceIds: [], errorCategory: 'model' });
+    store.recordTrace(q2.key, { stage: 'send', result: 'ok', durationMs: 15, evidenceIds: [] });
+    assert.equal(store.transition(q2.key, 'processing', 'failed', 2005), true);
+
+    assert.equal(store.claim(q3, 3000), true);
+    assert.equal(store.claim(qOther, 4000), true);
+
+    const page1 = store.listRecentMessages(GROUP, { limit: 2, offset: 0 });
+    assert.equal(page1.total, 3);
+    assert.equal(page1.offset, 0);
+    assert.equal(page1.limit, 2);
+    assert.equal(page1.hasMore, true);
+    assert.deepEqual(page1.items.map(item => item.messageId), ['m3', 'm2']);
+
+    // Message with zero diagnostics
+    assert.deepEqual(page1.items[0], {
+      messageId: 'm3',
+      question: 'third question',
+      state: 'processing',
+      attempts: 1,
+      stageCount: 0,
+      totalDurationMs: 0,
+      lastRecordedAt: null,
+      lastErrorCategory: null,
+    });
+
+    // Message with multiple stages and multiple error categories picks latest non-null errorCategory
+    assert.equal(page1.items[1]!.messageId, 'm2');
+    assert.equal(page1.items[1]!.state, 'failed');
+    assert.equal(page1.items[1]!.stageCount, 3);
+    assert.equal(page1.items[1]!.totalDurationMs, 90);
+    assert.equal(typeof page1.items[1]!.lastRecordedAt, 'number');
+    assert.equal(page1.items[1]!.lastErrorCategory, 'model');
+
+    // Second page
+    const page2 = store.listRecentMessages(GROUP, { limit: 2, offset: 2 });
+    assert.equal(page2.total, 3);
+    assert.equal(page2.hasMore, false);
+    assert.deepEqual(page2.items.map(item => item.messageId), ['m1']);
+    assert.equal(page2.items[0]!.stageCount, 0);
+    assert.equal(page2.items[0]!.totalDurationMs, 0);
+    assert.equal(page2.items[0]!.lastRecordedAt, null);
+    assert.equal(page2.items[0]!.lastErrorCategory, null);
+
+    // Offset past total
+    const emptyPage = store.listRecentMessages(GROUP, { limit: 2, offset: 3 });
+    assert.equal(emptyPage.total, 3);
+    assert.equal(emptyPage.hasMore, false);
+    assert.deepEqual(emptyPage.items, []);
+
+    // State filtering
+    const failedOnly = store.listRecentMessages(GROUP, { state: 'failed', limit: 10, offset: 0 });
+    assert.equal(failedOnly.total, 1);
+    assert.equal(failedOnly.hasMore, false);
+    assert.deepEqual(failedOnly.items.map(item => item.messageId), ['m2']);
+    assert.equal(failedOnly.items[0]!.lastErrorCategory, 'model');
+  } finally {
+    store.close();
+  }
+
+  // Readonly legacy database without messages_scope index
+  try {
+    createLegacyUnindexedStoreDb(legacyPath, 1_800_000_000_000);
+    const readonlyLegacy = new KnowledgeStore(legacyPath, { readonly: true });
+    try {
+      const legacyPage = readonlyLegacy.listRecentMessages(GROUP, { limit: 10, offset: 0 });
+      assert.equal(legacyPage.total, 1);
+      assert.equal(legacyPage.hasMore, false);
+      assert.deepEqual(legacyPage.items, [{
+        messageId: 'legacy-1',
+        question: 'old question',
+        state: 'sent',
+        attempts: 1,
+        stageCount: 0,
+        totalDurationMs: 0,
+        lastRecordedAt: null,
+        lastErrorCategory: null,
+      }]);
+    } finally {
+      readonlyLegacy.close();
+    }
+
+    // EXPLAIN QUERY PLAN verifies CO-ROUTINE page runs before LEFT-JOIN and uses scope indexes
+    const unfilteredPlan = explainQueryPlan(
+      dbPath,
+      `WITH page AS (
+        SELECT rowid, key, message_id, question, state, attempts
+        FROM messages
+        WHERE scope=?
+        ORDER BY rowid DESC
+        LIMIT ? OFFSET ?
+      )
+      SELECT p.message_id, p.question, p.state, p.attempts,
+        COUNT(d.sequence) AS stage_count,
+        COALESCE(SUM(d.duration_ms), 0) AS total_duration_ms,
+        MAX(d.recorded_at) AS last_recorded_at,
+        (SELECT d2.error_category FROM message_diagnostics d2 WHERE d2.message_key = p.key AND d2.error_category IS NOT NULL ORDER BY d2.sequence DESC LIMIT 1) AS last_error_category
+      FROM page p
+      LEFT JOIN message_diagnostics d ON d.message_key = p.key
+      GROUP BY p.rowid, p.key, p.message_id, p.question, p.state, p.attempts
+      ORDER BY p.rowid DESC`,
+    );
+    const coRoutineIdx = unfilteredPlan.findIndex(d => d.includes('CO-ROUTINE page'));
+    const leftJoinIdx = unfilteredPlan.findIndex(d => d.includes('LEFT-JOIN'));
+    assert.ok(coRoutineIdx >= 0, `expected CO-ROUTINE page in plan: ${unfilteredPlan.join(' | ')}`);
+    assert.ok(leftJoinIdx > coRoutineIdx, `expected LEFT-JOIN after CO-ROUTINE page: ${unfilteredPlan.join(' | ')}`);
+    assert.ok(
+      unfilteredPlan.some(d => d.includes('SEARCH messages USING INDEX messages_scope')),
+      `expected messages_scope index in plan: ${unfilteredPlan.join(' | ')}`,
+    );
+
+    const filteredPlan = explainQueryPlan(
+      dbPath,
+      `WITH page AS (
+        SELECT rowid, key, message_id, question, state, attempts
+        FROM messages
+        WHERE scope=? AND state=?
+        ORDER BY rowid DESC
+        LIMIT ? OFFSET ?
+      )
+      SELECT p.message_id, p.question, p.state, p.attempts,
+        COUNT(d.sequence) AS stage_count,
+        COALESCE(SUM(d.duration_ms), 0) AS total_duration_ms,
+        MAX(d.recorded_at) AS last_recorded_at,
+        (SELECT d2.error_category FROM message_diagnostics d2 WHERE d2.message_key = p.key AND d2.error_category IS NOT NULL ORDER BY d2.sequence DESC LIMIT 1) AS last_error_category
+      FROM page p
+      LEFT JOIN message_diagnostics d ON d.message_key = p.key
+      GROUP BY p.rowid, p.key, p.message_id, p.question, p.state, p.attempts
+      ORDER BY p.rowid DESC`,
+    );
+    const filteredCoRoutineIdx = filteredPlan.findIndex(d => d.includes('CO-ROUTINE page'));
+    const filteredLeftJoinIdx = filteredPlan.findIndex(d => d.includes('LEFT-JOIN'));
+    assert.ok(filteredCoRoutineIdx >= 0, `expected CO-ROUTINE page in filtered plan: ${filteredPlan.join(' | ')}`);
+    assert.ok(filteredLeftJoinIdx > filteredCoRoutineIdx, `expected LEFT-JOIN after CO-ROUTINE page: ${filteredPlan.join(' | ')}`);
+    assert.ok(
+      filteredPlan.some(d => d.includes('SEARCH messages USING INDEX messages_scope_state')),
+      `expected messages_scope_state index in filtered plan: ${filteredPlan.join(' | ')}`,
+    );
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

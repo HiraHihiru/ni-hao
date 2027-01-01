@@ -27,7 +27,7 @@ export interface DreamModelConfig {
   readonly maxOutputTokens?: number;
 }
 
-function assertHttpsDreamEndpoint(baseUrl: string): void {
+export function assertHttpsDreamEndpoint(baseUrl: string): void {
   const parsedUrl = new URL(baseUrl);
   if (parsedUrl.protocol !== 'https:' || parsedUrl.username || parsedUrl.password) {
     throw new Error('Dream model endpoint must be HTTPS without credentials');

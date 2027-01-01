@@ -1,4 +1,5 @@
 import * as React from "react";
+import { AlertCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export interface FormFieldContextValue {
@@ -7,8 +8,10 @@ export interface FormFieldContextValue {
   descriptionId?: string;
   errorId?: string;
   invalid: boolean;
+  required: boolean;
   "aria-describedby"?: string;
   "aria-invalid"?: true;
+  "aria-required"?: true;
   "aria-labelledby": string;
 }
 
@@ -35,6 +38,8 @@ export interface FormFieldProps {
   labelSuffix?: React.ReactNode;
   description?: React.ReactNode;
   error?: React.ReactNode;
+  required?: boolean;
+  announceError?: boolean;
   hideLabel?: boolean;
   orientation?: "vertical" | "horizontal";
   id?: string;
@@ -50,6 +55,8 @@ export function FormField({
   labelSuffix,
   description,
   error,
+  required = false,
+  announceError = true,
   hideLabel = false,
   orientation = "vertical",
   id: explicitId,
@@ -76,11 +83,13 @@ export function FormField({
       descriptionId,
       errorId,
       invalid: hasError,
+      required,
       "aria-describedby": describedBy,
       "aria-invalid": hasError ? true : undefined,
+      "aria-required": required ? true : undefined,
       "aria-labelledby": labelId,
     }),
-    [id, labelId, descriptionId, errorId, hasError, describedBy]
+    [id, labelId, descriptionId, errorId, hasError, required, describedBy]
   );
 
   const renderedChildren =
@@ -93,8 +102,27 @@ export function FormField({
       className={cn(hideLabel && "sr-only", labelClassName)}
     >
       {label}
+      {required ? (
+        <span aria-hidden="true" className="ml-0.5 text-danger-text">
+          *
+        </span>
+      ) : null}
     </Label>
   );
+
+  const errorElement = hasError ? (
+    <p
+      id={errorId}
+      role={announceError ? "alert" : undefined}
+      className={cn(
+        "flex items-start gap-1 text-xs leading-snug text-danger-text",
+        errorClassName
+      )}
+    >
+      <AlertCircle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+      <span>{error}</span>
+    </p>
+  ) : null;
 
   if (orientation === "horizontal") {
     return (
@@ -117,15 +145,7 @@ export function FormField({
                   {description}
                 </p>
               ) : null}
-              {hasError ? (
-                <p
-                  id={errorId}
-                  role="alert"
-                  className={cn("text-xs text-danger-text", errorClassName)}
-                >
-                  {error}
-                </p>
-              ) : null}
+              {errorElement}
             </div>
           ) : (
             renderedChildren
@@ -155,15 +175,7 @@ export function FormField({
             {description}
           </p>
         ) : null}
-        {hasError ? (
-          <p
-            id={errorId}
-            role="alert"
-            className={cn("text-xs text-danger-text", errorClassName)}
-          >
-            {error}
-          </p>
-        ) : null}
+        {errorElement}
       </div>
     </FormFieldContext.Provider>
   );

@@ -13,6 +13,7 @@ export function SelectTrigger({
   id,
   "aria-describedby": ariaDescribedBy,
   "aria-invalid": ariaInvalid,
+  "aria-required": ariaRequired,
   ...props
 }: React.ComponentPropsWithoutRef<typeof SelectPrimitive.Trigger>) {
   const field = useFormField();
@@ -24,8 +25,9 @@ export function SelectTrigger({
       id={id ?? field?.id}
       aria-describedby={mergedDescribedBy}
       aria-invalid={ariaInvalid ?? field?.["aria-invalid"]}
+      aria-required={ariaRequired ?? field?.["aria-required"]}
       className={cn(
-        "inline-flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-control-border bg-surface px-3 text-[13px] text-primary shadow-xs hover:bg-subtle focus-visible:outline-hidden focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-canvas disabled:opacity-50 cursor-pointer",
+        "inline-flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-control-border bg-surface px-3 text-[13px] text-primary shadow-xs hover:bg-subtle focus-visible:outline-hidden focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-canvas aria-[invalid=true]:border-danger-dot aria-[invalid=true]:focus-visible:border-danger-dot disabled:opacity-50 cursor-pointer",
         className
       )}
       {...props}

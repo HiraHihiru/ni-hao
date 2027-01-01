@@ -39,6 +39,7 @@ import type {
   TestSearchResult,
 } from "@/types/api";
 import { api } from "@/lib/api";
+import { type FieldErrors, useFormValidation } from "@/lib/form-validation";
 import { cn, formatGroupDisplayName } from "@/lib/utils";
 import {
   applyVendorPresetFields,
@@ -58,6 +59,7 @@ import { GroupPreferencesPanel } from "@/components/sasuga/group-preferences-pan
 import { TactileButton } from "@/components/sasuga/tactile-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { FormErrorSummary } from "@/components/ui/form-error-summary";
 import { FormField } from "@/components/ui/form-field";
 import { ToggleButton } from "@/components/ui/toggle-button";
 import { Input } from "@/components/ui/input";
@@ -295,6 +297,29 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
   const [tracingEnabled, setTracingEnabled] = React.useState(false);
   const [traceEndpoint, setTraceEndpoint] = React.useState("http://127.0.0.1:16006/v1/traces");
 
+  const modelsValidation = useFormValidation<"model" | "baseUrl" | "apiKey">({
+    model: "settings-model-name",
+    baseUrl: "settings-model-base-url",
+    apiKey: "settings-model-api-key",
+  });
+  const onebotValidation = useFormValidation<"wsUrl" | "longReplyForwardThreshold">({
+    wsUrl: "settings-onebot-ws-url",
+    longReplyForwardThreshold: "settings-onebot-forward-threshold",
+  });
+  const accessValidation = useFormValidation<
+    "groupMessageRetentionDays" | "recentGroupMaxMinutes"
+  >({
+    groupMessageRetentionDays: "settings-access-retention-days",
+    recentGroupMaxMinutes: "settings-access-recent-minutes",
+  });
+  const directoriesValidation = useFormValidation<string>();
+  const manifestValidation = useFormValidation<"importManifestPath">({
+    importManifestPath: "settings-import-manifest-path",
+  });
+  const tracingValidation = useFormValidation<"traceEndpoint">({
+    traceEndpoint: "settings-trace-endpoint",
+  });
+
   const hydrateFromSettings = React.useCallback((data: ManagedSettingsView) => {
     setSettings(data);
 
@@ -382,10 +407,10 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
   React.useEffect(() => {
     if (group) {
       setPolicyGroup(group);
-    } else if (!policyGroup && (meta?.group || meta?.groups?.[0])) {
-      setPolicyGroup(meta.group || meta.groups?.[0] || "");
+    } else if (meta?.group || meta?.groups?.[0]) {
+      setPolicyGroup((prev) => prev || meta.group || meta.groups?.[0] || "");
     }
-  }, [group, meta, policyGroup]);
+  }, [group, meta]);
 
   const readonly = Boolean(meta?.readonly);
   const canLifecycle = Boolean(meta?.capabilities?.lifecycle) && !readonly;
@@ -409,6 +434,11 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
       prev.map((p) => (p.id === selectedProfile.id ? { ...p, ...patch } : p))
     );
     setModelProbe(null);
+    if ("model" in patch) modelsValidation.clearFieldError("model");
+    if ("baseUrl" in patch) modelsValidation.clearFieldError("baseUrl");
+    if ("apiKeyDraft" in patch || "clearApiKey" in patch) {
+      modelsValidation.clearFieldError("apiKey");
+    }
   };
 
   const handleAddProfile = () => {
@@ -438,6 +468,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
     };
     setProfiles((prev) => [...prev, next]);
     setSelectedProfileId(newId);
+    modelsValidation.clearAllErrors();
     if (!activeProfileId || !profiles.some((p) => p.id === activeProfileId)) {
       setActiveProfileId(newId);
     }
@@ -451,6 +482,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
     }
     const remaining = profiles.filter((p) => p.id !== id);
     setProfiles(remaining);
+    modelsValidation.clearAllErrors();
     if (selectedProfileId === id) {
       setSelectedProfileId(remaining[0]?.id ?? "");
     }
@@ -478,26 +510,28 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
 
   const handleTestModel = async () => {
     if (!selectedProfile) return;
-    if (!selectedProfile.baseUrl.trim() || !selectedProfile.model.trim()) {
-      pushToast({ tone: "error", title: "请填写 Base URL 和模型名称" });
-      return;
+    const errors: FieldErrors<"model" | "baseUrl" | "apiKey"> = {};
+    if (!selectedProfile.model.trim()) {
+      errors.model = "请填写模型名称";
+    }
+    if (!selectedProfile.baseUrl.trim()) {
+      errors.baseUrl = "请填写接口地址（Base URL）";
     }
     if (
       !selectedProfile.apiKeyDraft.trim() &&
       selectedEndpointChanged &&
       !selectedProfile.clearApiKey
     ) {
-      pushToast({
-        tone: "error",
-        title: "接口地址已变更，请先输入新接口的 API Key 再测试",
-        detail: "如需保留原接口密钥，请先点左侧「新增方案」独立建档",
-      });
+      errors.apiKey =
+        "接口地址已变更，请先输入新接口的 API Key 再测试（如需保留原密钥，请先点左侧「新增方案」）";
+    } else if (!selectedProfile.apiKeyDraft.trim() && selectedProfile.clearApiKey) {
+      errors.apiKey = "已标记清除原密钥，请先输入 API Key 再测试";
+    }
+    if (Object.keys(errors).length > 0) {
+      modelsValidation.setValidationErrors(errors);
       return;
     }
-    if (!selectedProfile.apiKeyDraft.trim() && selectedProfile.clearApiKey) {
-      pushToast({ tone: "error", title: "已标记清除原密钥，请先输入 API Key 再测试" });
-      return;
-    }
+    modelsValidation.clearAllErrors();
     setTestingModel(true);
     setModelProbe(null);
     try {
@@ -554,10 +588,34 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
   };
 
   const handleSaveModels = async (andRestart: boolean) => {
-    if (profiles.some((p) => !p.baseUrl.trim() || !p.model.trim())) {
-      pushToast({ tone: "error", title: "每个模型方案都必须填写 Base URL 与模型名称" });
+    const selectedInvalid =
+      selectedProfile && (!selectedProfile.baseUrl.trim() || !selectedProfile.model.trim())
+        ? selectedProfile
+        : null;
+    const invalidProfile =
+      selectedInvalid ?? profiles.find((p) => !p.baseUrl.trim() || !p.model.trim()) ?? null;
+    if (invalidProfile) {
+      const switchedProfile = invalidProfile.id !== selectedProfile?.id;
+      if (switchedProfile) {
+        setSelectedProfileId(invalidProfile.id);
+        setModelProbe(null);
+      }
+      const errors: FieldErrors<"model" | "baseUrl" | "apiKey"> = {};
+      if (!invalidProfile.model.trim()) {
+        errors.model = "请填写模型名称";
+      }
+      if (!invalidProfile.baseUrl.trim()) {
+        errors.baseUrl = "请填写接口地址（Base URL）";
+      }
+      modelsValidation.setValidationErrors(errors, {
+        summary: switchedProfile
+          ? `方案「${invalidProfile.name || invalidProfile.id}」缺少必填项，已自动切换至该方案`
+          : undefined,
+        deferFocus: switchedProfile,
+      });
       return;
     }
+    modelsValidation.clearAllErrors();
     setSaving(true);
     try {
       const resolvedActiveId = profiles.some((p) => p.id === activeProfileId)
@@ -642,9 +700,12 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
 
   const handleTestOnebot = async () => {
     if (!wsUrl.trim()) {
-      pushToast({ tone: "error", title: "请填写 OneBot WebSocket 地址" });
+      onebotValidation.setValidationErrors({
+        wsUrl: "请填写 OneBot WebSocket 地址",
+      });
       return;
     }
+    onebotValidation.clearFieldError("wsUrl");
     setTestingOnebot(true);
     setOnebotProbe(null);
     try {
@@ -666,15 +727,19 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
   };
 
   const handleSaveOnebot = async (andRestart: boolean) => {
+    const errors: FieldErrors<"wsUrl" | "longReplyForwardThreshold"> = {};
     if (onebotEnabled && !wsUrl.trim()) {
-      pushToast({ tone: "error", title: "启用 OneBot 时必须填写 WebSocket 地址" });
-      return;
+      errors.wsUrl = "启用 OneBot 时必须填写 WebSocket 地址";
     }
     const parsedThreshold = Number.parseInt(longReplyForwardThreshold.trim() || "1500", 10);
     if (!Number.isFinite(parsedThreshold) || parsedThreshold < 400 || parsedThreshold > 4000) {
-      pushToast({ tone: "error", title: "超长回复合并转发阈值需在 400–4000 字之间" });
+      errors.longReplyForwardThreshold = "超长回复合并转发阈值需在 400–4000 字之间";
+    }
+    if (Object.keys(errors).length > 0) {
+      onebotValidation.setValidationErrors(errors);
       return;
     }
+    onebotValidation.clearAllErrors();
     setSaving(true);
     try {
       const parsedGroups = parseCsvIds(groupsCsv);
@@ -712,17 +777,15 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
   };
 
   const handleSaveAccess = async () => {
+    const errors: FieldErrors<"groupMessageRetentionDays" | "recentGroupMaxMinutes"> = {};
     const retentionRaw = groupMessageRetentionDays.trim();
     const retentionDays = retentionRaw === "" ? 30 : Number(retentionRaw);
     if (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 365) {
-      pushToast({
-        tone: "error",
-        title: "群聊历史保留天数需为 1–365 之间的整数",
-      });
-      return;
+      errors.groupMessageRetentionDays = "群聊历史保留天数需为 1–365 之间的整数";
     }
 
     const cleanedGroupPolicies: Record<string, GroupAccessOverrideView> = {};
+    let invalidPolicyGroupId: string | null = null;
     for (const [gid, policy] of Object.entries(groupPolicies)) {
       if (!gid.trim() || !policy) continue;
       const entry: GroupAccessOverrideView = {};
@@ -741,11 +804,11 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
           policy.recentGroupMaxMinutes < 1 ||
           policy.recentGroupMaxMinutes > 1440
         ) {
-          pushToast({
-            tone: "error",
-            title: `群 ${formatGroupDisplayName(gid, meta?.groupAliases)} 的近期群聊窗口需为 1–1440 之间的整数分钟`,
-          });
-          return;
+          if (!invalidPolicyGroupId) {
+            invalidPolicyGroupId = gid;
+            errors.recentGroupMaxMinutes = `群 ${formatGroupDisplayName(gid, meta?.groupAliases)} 的近期群聊窗口需为 1–1440 之间的整数分钟`;
+          }
+          continue;
         }
         entry.recentGroupMaxMinutes = policy.recentGroupMaxMinutes;
       }
@@ -757,6 +820,21 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
       }
     }
 
+    if (Object.keys(errors).length > 0) {
+      const switchedGroup = Boolean(invalidPolicyGroupId && invalidPolicyGroupId !== policyGroup);
+      if (invalidPolicyGroupId && switchedGroup) {
+        setPolicyGroup(invalidPolicyGroupId);
+      }
+      accessValidation.setValidationErrors(errors, {
+        summary: switchedGroup
+          ? `群 ${formatGroupDisplayName(invalidPolicyGroupId!, meta?.groupAliases)} 的策略配置无效，已自动切换至该群`
+          : undefined,
+        deferFocus: switchedGroup && !errors.groupMessageRetentionDays,
+      });
+      return;
+    }
+
+    accessValidation.clearAllErrors();
     setSaving(true);
     try {
       const updated = await api.settings.updateAccess({
@@ -810,6 +888,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
 
   const clearGroupPolicy = (gid: string) => {
     if (!gid) return;
+    accessValidation.clearFieldError("recentGroupMaxMinutes");
     setGroupPolicies((prev) => {
       if (!(gid in prev)) return prev;
       const next = { ...prev };
@@ -838,9 +917,13 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
       !settings.directories.logDirectory ||
       !settings.directories.stateDirectory
     ) {
-      pushToast({ tone: "error", title: "缺少核心工作区目录信息" });
+      directoriesValidation.setValidationErrors(
+        {},
+        { summary: "缺少核心工作区目录信息，请先完成工作区初始化或导入 deployment.json" }
+      );
       return;
     }
+    directoriesValidation.clearAllErrors();
     setSaving(true);
     try {
       const updated = await api.settings.updateDirectories({
@@ -868,14 +951,13 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
   const handleSaveTracing = async (andRestart: boolean) => {
     const endpoint = traceEndpoint.trim() || "http://127.0.0.1:16006/v1/traces";
     if (tracingEnabled && !getLoopbackOrigin(endpoint)) {
-      pushToast({
-        tone: "error",
-        title: "Phoenix OTLP 端点无效",
-        detail:
-          "仅支持本机回环 http://127.0.0.1:<port>/v1/traces 或 http://[::1]:<port>/v1/traces",
+      tracingValidation.setValidationErrors({
+        traceEndpoint:
+          "Phoenix OTLP 端点无效：仅支持本机回环 http://127.0.0.1:<port>/v1/traces 或 http://[::1]:<port>/v1/traces",
       });
       return;
     }
+    tracingValidation.clearAllErrors();
     setSaving(true);
     try {
       const updated = await api.settings.updateTracing({
@@ -906,9 +988,12 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
 
   const handleImportManifest = async () => {
     if (!importManifestPath.trim()) {
-      pushToast({ tone: "error", title: "请输入 deployment.json 路径" });
+      manifestValidation.setValidationErrors({
+        importManifestPath: "请输入 deployment.json 路径",
+      });
       return;
     }
+    manifestValidation.clearAllErrors();
     setImportingManifest(true);
     try {
       const updated = await api.setup.importManifest({
@@ -1162,6 +1247,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                                   onClick={() => {
                                     setSelectedProfileId(p.id);
                                     setModelProbe(null);
+                                    modelsValidation.clearAllErrors();
                                   }}
                                   className="min-w-0 flex-1 cursor-pointer rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
                                 >
@@ -1249,7 +1335,13 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                                 className="bg-surface text-xs"
                               />
                             </FormField>
-                            <FormField label="模型名称">
+                            <FormField
+                              id={modelsValidation.getFieldId("model")}
+                              label="模型名称"
+                              required
+                              error={modelsValidation.errors.model}
+                              announceError={modelsValidation.announceFieldError}
+                            >
                               <Input
                                 value={selectedProfile.model}
                                 disabled={readonly}
@@ -1260,7 +1352,14 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                                 className="bg-surface font-mono text-xs"
                               />
                             </FormField>
-                            <FormField label="接口地址（Base URL）" className="sm:col-span-2">
+                            <FormField
+                              id={modelsValidation.getFieldId("baseUrl")}
+                              label="接口地址（Base URL）"
+                              required
+                              error={modelsValidation.errors.baseUrl}
+                              announceError={modelsValidation.announceFieldError}
+                              className="sm:col-span-2"
+                            >
                               <Input
                                 value={selectedProfile.baseUrl}
                                 disabled={readonly}
@@ -1279,12 +1378,15 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                             </FormField>
 
                             <FormField
+                              id={modelsValidation.getFieldId("apiKey")}
                               label={
                                 <>
                                   <KeyRound className="h-3.5 w-3.5 text-accent-fg" />
                                   API Key
                                 </>
                               }
+                              error={modelsValidation.errors.apiKey}
+                              announceError={modelsValidation.announceFieldError}
                               labelClassName="flex items-center gap-1.5"
                               labelSuffix={
                                 selectedProfile.apiKeyConfigured && !selectedProfile.clearApiKey ? (
@@ -1480,6 +1582,11 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                             ) : null}
                           </div>
 
+                          <FormErrorSummary
+                            errorCount={modelsValidation.errorCount}
+                            message={modelsValidation.summary}
+                          />
+
                           {/* 测试与保存按钮 */}
                           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                             <TactileButton
@@ -1575,7 +1682,10 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                       type="checkbox"
                       disabled={readonly}
                       checked={onebotEnabled}
-                      onChange={(e) => setOnebotEnabled(e.target.checked)}
+                      onChange={(e) => {
+                        setOnebotEnabled(e.target.checked);
+                        if (!e.target.checked) onebotValidation.clearFieldError("wsUrl");
+                      }}
                       className="h-4 w-4 accent-accent"
                     />
                   </label>
@@ -1590,13 +1700,20 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                         className="font-mono text-xs tabular-nums"
                       />
                     </FormField>
-                    <FormField label="OneBot WebSocket 地址">
+                    <FormField
+                      id={onebotValidation.getFieldId("wsUrl")}
+                      label="OneBot WebSocket 地址"
+                      required={onebotEnabled}
+                      error={onebotValidation.errors.wsUrl}
+                      announceError={onebotValidation.announceFieldError}
+                    >
                       <Input
                         value={wsUrl}
                         disabled={readonly}
                         onChange={(e) => {
                           setWsUrl(e.target.value);
                           setOnebotProbe(null);
+                          onebotValidation.clearFieldError("wsUrl");
                         }}
                         placeholder="ws://127.0.0.1:3001"
                         className="font-mono text-xs"
@@ -1688,7 +1805,10 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                           <span>超长回复自动合并转发（send_group_forward_msg）</span>
                         </label>
                         <FormField
+                          id={onebotValidation.getFieldId("longReplyForwardThreshold")}
                           label="触发字数阈值"
+                          error={onebotValidation.errors.longReplyForwardThreshold}
+                          announceError={onebotValidation.announceFieldError}
                           orientation="horizontal"
                           className="flex-row items-center gap-2 sm:gap-2"
                           labelClassName="shrink-0 font-normal text-secondary"
@@ -1700,7 +1820,10 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                             step={50}
                             value={longReplyForwardThreshold}
                             disabled={readonly || !longReplyForwardEnabled}
-                            onChange={(e) => setLongReplyForwardThreshold(e.target.value)}
+                            onChange={(e) => {
+                              setLongReplyForwardThreshold(e.target.value);
+                              onebotValidation.clearFieldError("longReplyForwardThreshold");
+                            }}
                             className="w-24 font-mono text-xs tabular-nums"
                           />
                           <span className="text-[11px] text-muted">字（400–4000）</span>
@@ -1711,6 +1834,11 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                       </p>
                     </div>
                   </div>
+
+                  <FormErrorSummary
+                    errorCount={onebotValidation.errorCount}
+                    message={onebotValidation.summary}
+                  />
 
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-default pt-4">
                     <TactileButton
@@ -2035,7 +2163,10 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                       </FormField>
 
                       <FormField
+                        id={accessValidation.getFieldId("groupMessageRetentionDays")}
                         label="群聊历史保留天数（天）"
+                        error={accessValidation.errors.groupMessageRetentionDays}
+                        announceError={accessValidation.announceFieldError}
                         description="1–365 天，默认 30 天；仅作用于群聊历史，个人历史固定 30 天。"
                         descriptionClassName="leading-relaxed"
                       >
@@ -2045,7 +2176,10 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                           max={365}
                           value={groupMessageRetentionDays}
                           disabled={readonly}
-                          onChange={(e) => setGroupMessageRetentionDays(e.target.value)}
+                          onChange={(e) => {
+                            setGroupMessageRetentionDays(e.target.value);
+                            accessValidation.clearFieldError("groupMessageRetentionDays");
+                          }}
                           placeholder="默认 30"
                           className="h-9 bg-surface font-mono text-xs tabular-nums"
                         />
@@ -2063,7 +2197,10 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                                 variant="pill"
                                 size="xs"
                                 disabled={readonly}
-                                onClick={() => setGroupMessageRetentionDays(String(days))}
+                                onClick={() => {
+                                  setGroupMessageRetentionDays(String(days));
+                                  accessValidation.clearFieldError("groupMessageRetentionDays");
+                                }}
                                 className="tabular-nums"
                               >
                                 {days}天
@@ -2100,7 +2237,10 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                         <Select
                           value={policyGroup}
                           disabled={policyGroupOptions.length === 0}
-                          onValueChange={(v) => setPolicyGroup(v)}
+                          onValueChange={(v) => {
+                            setPolicyGroup(v);
+                            accessValidation.clearFieldError("recentGroupMaxMinutes");
+                          }}
                         >
                           <SelectTrigger className="h-9 bg-surface text-xs">
                             <SelectValue placeholder="暂无可选群聊" />
@@ -2187,7 +2327,12 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                       </div>
 
                       <div className="grid gap-3.5 sm:grid-cols-2">
-                        <FormField label="近期群聊窗口（分钟）">
+                        <FormField
+                          id={accessValidation.getFieldId("recentGroupMaxMinutes")}
+                          label="近期群聊窗口（分钟）"
+                          error={accessValidation.errors.recentGroupMaxMinutes}
+                          announceError={accessValidation.announceFieldError}
+                        >
                           <Input
                             type="number"
                             min={1}
@@ -2205,6 +2350,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                                 "recentGroupMaxMinutes",
                                 raw === "" ? undefined : Number(raw)
                               );
+                              accessValidation.clearFieldError("recentGroupMaxMinutes");
                             }}
                             placeholder="留空继承全局（120）"
                             className="bg-surface font-mono text-xs tabular-nums"
@@ -2251,7 +2397,10 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                               pressed={isCurrent}
                               variant="pill"
                               size="xs"
-                              onClick={() => setPolicyGroup(gid)}
+                              onClick={() => {
+                                setPolicyGroup(gid);
+                                accessValidation.clearFieldError("recentGroupMaxMinutes");
+                              }}
                               className="px-2.5"
                             >
                               {formatGroupDisplayName(gid, meta?.groupAliases)}
@@ -2261,6 +2410,11 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                       </div>
                     ) : null}
                   </div>
+
+                  <FormErrorSummary
+                    errorCount={accessValidation.errorCount}
+                    message={accessValidation.summary}
+                  />
 
                   <div className="flex justify-end border-t border-default pt-4">
                     <TactileButton
@@ -2349,6 +2503,11 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                       </FormField>
                     </div>
 
+                    <FormErrorSummary
+                      errorCount={directoriesValidation.errorCount}
+                      message={directoriesValidation.summary}
+                    />
+
                     <div className="flex justify-end border-t border-default pt-4">
                       <TactileButton
                         type="button"
@@ -2362,7 +2521,11 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                     </div>
 
                     <FormField
+                      id={manifestValidation.getFieldId("importManifestPath")}
                       label="导入其他 deployment.json"
+                      required
+                      error={manifestValidation.errors.importManifestPath}
+                      announceError={manifestValidation.announceFieldError}
                       labelClassName="font-semibold text-primary"
                       className="space-y-2 rounded-xl border border-default bg-subtle/50 p-3.5"
                     >
@@ -2370,7 +2533,10 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                         <Input
                           value={importManifestPath}
                           disabled={readonly}
-                          onChange={(e) => setImportManifestPath(e.target.value)}
+                          onChange={(e) => {
+                            setImportManifestPath(e.target.value);
+                            manifestValidation.clearFieldError("importManifestPath");
+                          }}
                           placeholder="输入另一个 deployment.json 的完整路径"
                           className="flex-1 bg-surface font-mono text-xs"
                         />
@@ -2425,13 +2591,20 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                         type="checkbox"
                         disabled={readonly}
                         checked={tracingEnabled}
-                        onChange={(e) => setTracingEnabled(e.target.checked)}
+                        onChange={(e) => {
+                          setTracingEnabled(e.target.checked);
+                          if (!e.target.checked) tracingValidation.clearFieldError("traceEndpoint");
+                        }}
                         className="h-4 w-4 accent-accent"
                       />
                     </label>
 
                     <FormField
+                      id={tracingValidation.getFieldId("traceEndpoint")}
                       label="Phoenix OTLP 采集端点"
+                      required={tracingEnabled}
+                      error={tracingValidation.errors.traceEndpoint}
+                      announceError={tracingValidation.announceFieldError}
                       description={
                         <>
                           仅支持本机回环{" "}
@@ -2444,7 +2617,10 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                       <Input
                         value={traceEndpoint}
                         disabled={readonly}
-                        onChange={(e) => setTraceEndpoint(e.target.value)}
+                        onChange={(e) => {
+                          setTraceEndpoint(e.target.value);
+                          tracingValidation.clearFieldError("traceEndpoint");
+                        }}
                         placeholder="http://127.0.0.1:16006/v1/traces"
                         className="font-mono text-xs"
                       />
@@ -2458,6 +2634,11 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                         {captureDir || settings?.directories.captureDir || "—"}
                       </div>
                     </div>
+
+                    <FormErrorSummary
+                      errorCount={tracingValidation.errorCount}
+                      message={tracingValidation.summary}
+                    />
 
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-default pt-4">
                       <div>

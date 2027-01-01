@@ -28,6 +28,7 @@ import type {
   ReasoningEffort,
 } from "@/types/api";
 import { api } from "@/lib/api";
+import { type FieldErrors, useFormValidation } from "@/lib/form-validation";
 import { cn } from "@/lib/utils";
 import {
   applyVendorPresetFields,
@@ -42,6 +43,7 @@ import {
 } from "@/lib/settings-presets";
 import { HudFrame } from "@/components/sasuga/hud-frame";
 import { TactileButton } from "@/components/sasuga/tactile-button";
+import { FormErrorSummary } from "@/components/ui/form-error-summary";
 import { FormField } from "@/components/ui/form-field";
 import { StatusBeacon } from "@/components/sasuga/status-beacon";
 import { Badge } from "@/components/ui/badge";
@@ -126,6 +128,19 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
   const [submitting, setSubmitting] = React.useState(false);
   const [submitError, setSubmitError] = React.useState<string | null>(null);
 
+  const importValidation = useFormValidation<"manifestPath">({
+    manifestPath: "wizard-manifest-path",
+  });
+  const wizardValidation = useFormValidation<
+    "workspaceDir" | "model" | "baseUrl" | "apiKey" | "wsUrl"
+  >({
+    workspaceDir: "wizard-workspace-dir",
+    model: "wizard-model-name",
+    baseUrl: "wizard-base-url",
+    apiKey: "wizard-api-key",
+    wsUrl: "wizard-onebot-ws-url",
+  });
+
   React.useEffect(() => {
     if (!workspaceDir && (meta?.defaultWorkspaceDir || meta?.workspaceDir)) {
       setWorkspaceDir(meta?.defaultWorkspaceDir || meta?.workspaceDir || "");
@@ -145,14 +160,25 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
     setReasoningEffort(next.reasoningEffort);
     setVision(next.vision);
     setModelProbe(null);
+    if (next.baseUrl.trim()) wizardValidation.clearFieldError("baseUrl");
+    if (next.model.trim()) wizardValidation.clearFieldError("model");
+  };
+
+  const validateStep2Fields = (): boolean => {
+    const errors: FieldErrors<"workspaceDir" | "model" | "baseUrl" | "apiKey" | "wsUrl"> = {};
+    if (!model.trim()) errors.model = "请填写模型名称";
+    if (!baseUrl.trim()) errors.baseUrl = "请填写 API Base URL";
+    if (!apiKey.trim()) errors.apiKey = "请填写 API Key";
+    if (Object.keys(errors).length > 0) {
+      wizardValidation.setValidationErrors(errors);
+      return false;
+    }
+    wizardValidation.clearAllErrors();
+    return true;
   };
 
   const handleTestModel = async () => {
-    if (!baseUrl.trim() || !model.trim() || !apiKey.trim()) {
-      pushToast({
-        tone: "error",
-        title: "请先填写 Base URL、模型名称和 API Key",
-      });
+    if (!validateStep2Fields()) {
       return;
     }
     setTestingModel(true);
@@ -182,9 +208,12 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
 
   const handleTestOnebot = async () => {
     if (!wsUrl.trim()) {
-      pushToast({ tone: "error", title: "请填写 OneBot WebSocket 地址" });
+      wizardValidation.setValidationErrors({
+        wsUrl: "请填写 OneBot WebSocket 地址",
+      });
       return;
     }
+    wizardValidation.clearFieldError("wsUrl");
     setTestingOnebot(true);
     setOnebotProbe(null);
     try {
@@ -208,9 +237,12 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
   const handleImportManifest = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!manifestPath.trim()) {
-      pushToast({ tone: "error", title: "请输入 deployment.json 文件路径" });
+      importValidation.setValidationErrors({
+        manifestPath: "请输入 deployment.json 文件路径",
+      });
       return;
     }
+    importValidation.clearAllErrors();
     setImporting(true);
     try {
       await api.setup.importManifest({ manifestPath: manifestPath.trim() });
@@ -231,30 +263,27 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
     }
   };
 
-  const canProceedFromStep = (current: WizardStep): boolean => {
-    if (current === 1) return workspaceDir.trim().length > 0;
-    if (current === 2) {
-      return baseUrl.trim().length > 0 && model.trim().length > 0 && apiKey.trim().length > 0;
-    }
-    if (current === 3) {
-      if (!onebotEnabled) return true;
-      return wsUrl.trim().length > 0;
-    }
-    return true;
-  };
-
   const handleNext = () => {
-    if (!canProceedFromStep(step)) {
-      pushToast({
-        tone: "error",
-        title:
-          step === 1
-            ? "请填写工作区目录"
-            : step === 2
-              ? "请填写 Base URL、模型名称与 API Key"
-              : "请填写 OneBot WebSocket 地址",
-      });
-      return;
+    if (step === 1) {
+      if (!workspaceDir.trim()) {
+        wizardValidation.setValidationErrors({
+          workspaceDir: "请填写工作区根目录路径",
+        });
+        return;
+      }
+      wizardValidation.clearAllErrors();
+    } else if (step === 2) {
+      if (!validateStep2Fields()) {
+        return;
+      }
+    } else if (step === 3) {
+      if (onebotEnabled && !wsUrl.trim()) {
+        wizardValidation.setValidationErrors({
+          wsUrl: "请填写 OneBot WebSocket 地址",
+        });
+        return;
+      }
+      wizardValidation.clearAllErrors();
     }
     if (step < 4) setStep((s) => (s + 1) as WizardStep);
   };
@@ -339,7 +368,11 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
           surface="card"
           className="w-full grid-cols-2 sm:w-auto"
           value={mode}
-          onValueChange={setMode}
+          onValueChange={(nextMode) => {
+            setMode(nextMode);
+            importValidation.clearAllErrors();
+            wizardValidation.clearAllErrors();
+          }}
           options={[
             {
               value: "wizard",
@@ -360,19 +393,30 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
             subtitle="直接复用现有工作区与数据库配置，原外部配置保持只读不覆盖"
             status="neutral"
           >
-            <form onSubmit={handleImportManifest} className="space-y-4">
+            <form onSubmit={handleImportManifest} noValidate className="space-y-4">
               <FormField
+                id={importValidation.getFieldId("manifestPath")}
                 label="deployment.json 本地路径"
+                required
+                error={importValidation.errors.manifestPath}
+                announceError={importValidation.announceFieldError}
                 description="导入后将自动关联该清单中的数据库、日志目录与工作区配置。"
                 descriptionClassName="text-xs text-muted"
               >
                 <Input
                   value={manifestPath}
-                  onChange={(e) => setManifestPath(e.target.value)}
+                  onChange={(e) => {
+                    setManifestPath(e.target.value);
+                    importValidation.clearFieldError("manifestPath");
+                  }}
                   placeholder="例如：C:\Users\you\qqbot-workspace\deployment.json"
                   className="font-mono text-xs"
                 />
               </FormField>
+              <FormErrorSummary
+                errorCount={importValidation.errorCount}
+                message={importValidation.summary}
+              />
               <div className="flex justify-end">
                 <TactileButton type="submit" disabled={importing}>
                   {importing ? (
@@ -406,7 +450,10 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                         type="button"
                         aria-current={active ? "step" : undefined}
                         onClick={() => {
-                          if (item.step < step) setStep(item.step);
+                          if (item.step < step) {
+                            wizardValidation.clearAllErrors();
+                            setStep(item.step);
+                          }
                         }}
                         disabled={item.step > step}
                         className={cn(
@@ -473,13 +520,20 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
               >
                 <div className="space-y-4">
                   <FormField
+                    id={wizardValidation.getFieldId("workspaceDir")}
                     label="工作区根目录路径"
+                    required
+                    error={wizardValidation.errors.workspaceDir}
+                    announceError={wizardValidation.announceFieldError}
                     description="默认已为您预选本地工作区路径，可直接下一步或修改为自定义盘符目录。"
                     descriptionClassName="text-xs text-muted"
                   >
                     <Input
                       value={workspaceDir}
-                      onChange={(e) => setWorkspaceDir(e.target.value)}
+                      onChange={(e) => {
+                        setWorkspaceDir(e.target.value);
+                        wizardValidation.clearFieldError("workspaceDir");
+                      }}
                       placeholder="例如：C:\Users\yourname\.qqbot-workspace"
                       className="font-mono text-xs"
                     />
@@ -568,36 +622,55 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                         className="text-xs"
                       />
                     </FormField>
-                    <FormField label="模型名称">
+                    <FormField
+                      id={wizardValidation.getFieldId("model")}
+                      label="模型名称"
+                      required
+                      error={wizardValidation.errors.model}
+                      announceError={wizardValidation.announceFieldError}
+                    >
                       <Input
                         value={model}
                         onChange={(e) => {
                           setModel(e.target.value);
                           setModelProbe(null);
+                          wizardValidation.clearFieldError("model");
                         }}
                         placeholder={activeVendorPreset?.modelPlaceholder}
                         className="font-mono text-xs"
                       />
                     </FormField>
-                    <FormField label="API Base URL" className="sm:col-span-2">
+                    <FormField
+                      id={wizardValidation.getFieldId("baseUrl")}
+                      label="API Base URL"
+                      required
+                      error={wizardValidation.errors.baseUrl}
+                      announceError={wizardValidation.announceFieldError}
+                      className="sm:col-span-2"
+                    >
                       <Input
                         value={baseUrl}
                         onChange={(e) => {
                           setBaseUrl(e.target.value);
                           setVendor(inferVendorFromBaseUrl(e.target.value));
                           setModelProbe(null);
+                          wizardValidation.clearFieldError("baseUrl");
                         }}
                         placeholder={activeVendorPreset?.baseUrlPlaceholder}
                         className="font-mono text-xs"
                       />
                     </FormField>
                     <FormField
+                      id={wizardValidation.getFieldId("apiKey")}
                       label={
                         <>
                           <KeyRound className="h-3.5 w-3.5 text-accent-fg" />
                           API Key
                         </>
                       }
+                      required
+                      error={wizardValidation.errors.apiKey}
+                      announceError={wizardValidation.announceFieldError}
                       labelClassName="flex items-center gap-1.5"
                       className="sm:col-span-2"
                     >
@@ -607,6 +680,7 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                         onChange={(e) => {
                           setApiKey(e.target.value);
                           setModelProbe(null);
+                          wizardValidation.clearFieldError("apiKey");
                         }}
                         placeholder="sk-..."
                         autoComplete="off"
@@ -762,7 +836,10 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                     <button
                       type="button"
                       aria-pressed={!onebotEnabled}
-                      onClick={() => setOnebotEnabled(false)}
+                      onClick={() => {
+                        setOnebotEnabled(false);
+                        wizardValidation.clearFieldError("wsUrl");
+                      }}
                       className={cn(
                         "rounded-xl border p-4 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
                         !onebotEnabled
@@ -827,12 +904,19 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                             className="font-mono text-xs"
                           />
                         </FormField>
-                        <FormField label="OneBot WebSocket 地址">
+                        <FormField
+                          id={wizardValidation.getFieldId("wsUrl")}
+                          label="OneBot WebSocket 地址"
+                          required={onebotEnabled}
+                          error={wizardValidation.errors.wsUrl}
+                          announceError={wizardValidation.announceFieldError}
+                        >
                           <Input
                             value={wsUrl}
                             onChange={(e) => {
                               setWsUrl(e.target.value);
                               setOnebotProbe(null);
+                              wizardValidation.clearFieldError("wsUrl");
                             }}
                             placeholder="ws://127.0.0.1:3001"
                             className="font-mono text-xs"
@@ -1004,6 +1088,11 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
               </HudFrame>
             )}
 
+            <FormErrorSummary
+              errorCount={wizardValidation.errorCount}
+              message={wizardValidation.summary}
+            />
+
             {/* Wizard Navigation Footer */}
             <div className="flex items-center justify-between">
               <TactileButton
@@ -1011,7 +1100,10 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                 variant="outline"
                 size="sm"
                 disabled={step === 1 || submitting}
-                onClick={() => setStep((s) => Math.max(1, s - 1) as WizardStep)}
+                onClick={() => {
+                  wizardValidation.clearAllErrors();
+                  setStep((s) => Math.max(1, s - 1) as WizardStep);
+                }}
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
                 上一步

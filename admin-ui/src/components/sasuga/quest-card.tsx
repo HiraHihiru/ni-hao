@@ -4,6 +4,7 @@ import type { DreamQueueItem } from "@/types/api";
 import { Badge } from "@/components/ui/badge";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
+import { ScrollableRegion } from "@/components/ui/scrollable-region";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { TactileButton } from "@/components/sasuga/tactile-button";
@@ -220,10 +221,13 @@ export function QuestCard({ item, readonly, onReview, onLoadDetail }: QuestCardP
           <div className="mt-3 space-y-2">
             <h3 className="text-sm font-semibold leading-snug text-primary">{title}</h3>
             {markdown ? (
-              <div className="max-h-52 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-default bg-subtle p-3 text-xs leading-relaxed text-secondary">
+              <ScrollableRegion
+                aria-label="提案草稿正文"
+                className="max-h-52 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-default bg-subtle p-3 text-xs leading-relaxed text-secondary"
+              >
                 {markdown}
                 {isSummaryOnly && item.previewTruncated ? "…" : ""}
-              </div>
+              </ScrollableRegion>
             ) : (
               <p className="text-xs italic text-muted">暂无草稿正文。</p>
             )}

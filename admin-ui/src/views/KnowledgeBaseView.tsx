@@ -34,6 +34,7 @@ import {
 import { FileDropzone } from "@/components/ui/file-dropzone";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
+import { ScrollableRegion } from "@/components/ui/scrollable-region";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -199,6 +200,8 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
   const sourcesSeqRef = React.useRef(0);
   const detailSeqRef = React.useRef(0);
   const searchSeqRef = React.useRef(0);
+  const sheetReturnFocusRef = React.useRef<HTMLElement | null>(null);
+  const sourcesToolbarRef = React.useRef<HTMLDivElement | null>(null);
 
   // Import state
   const [importBusy, setImportBusy] = React.useState(false);
@@ -277,6 +280,11 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
 
   const openSourceDetail = async (sourceId: string) => {
     const reqId = ++detailSeqRef.current;
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    sheetReturnFocusRef.current =
+      active instanceof HTMLElement && active !== document.body && active !== document.documentElement
+        ? active
+        : null;
     setConfirmDeleteId(null);
     setDetailLoading(true);
     try {
@@ -392,6 +400,9 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
       const res = await api.kb.deleteSource(sourceId, { group });
       setConfirmDeleteId(null);
       if (selectedSource?.sourceId === sourceId) {
+        sheetReturnFocusRef.current =
+          sourcesToolbarRef.current?.querySelector<HTMLElement>("button") ?? null;
+        setSources((prev) => prev.filter((item) => item.sourceId !== sourceId));
         setSelectedSource(null);
       }
       pushToast({
@@ -587,7 +598,7 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
             subtitle="查看知识条目、可见范围、状态并执行下线或清理"
           >
             {/* Filter toolbar */}
-            <div className="mb-4 flex flex-wrap items-center gap-2.5">
+            <div ref={sourcesToolbarRef} className="mb-4 flex flex-wrap items-center gap-2.5">
               <div className="w-32">
                 <Select
                   value={statusFilter}
@@ -660,7 +671,10 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
             ) : (
               <>
                 {/* Desktop table */}
-                <div className="hidden overflow-x-auto md:block">
+                <ScrollableRegion
+                  aria-label="知识库资料列表"
+                  className="hidden overflow-x-auto md:block"
+                >
                   <DataTable className="text-sm">
                     <DataTableCaption srOnly>知识库资料列表</DataTableCaption>
                     <DataTableHeader>
@@ -728,7 +742,7 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                       })}
                     </DataTableBody>
                   </DataTable>
-                </div>
+                </ScrollableRegion>
 
                 {/* Mobile stacked cards */}
                 <div className="space-y-2.5 md:hidden">
@@ -1163,6 +1177,7 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
       {/* Source Detail Sheet */}
       <Sheet
         open={selectedSource !== null}
+        returnFocusTo={sheetReturnFocusRef}
         onOpenChange={(open) => {
           if (!open) {
             setSelectedSource(null);
@@ -1285,11 +1300,14 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                 </div>
               ) : null}
 
-              <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-default bg-subtle/60 p-4">
+              <ScrollableRegion
+                aria-label="资料正文内容"
+                className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-default bg-subtle/60 p-4"
+              >
                 <pre className="whitespace-pre-wrap font-mono text-xs leading-relaxed text-primary">
                   {detailText}
                 </pre>
-              </div>
+              </ScrollableRegion>
 
               {selectedSource.hasMore ? (
                 <div className="mt-3 flex justify-end">

@@ -43,6 +43,7 @@ import {
   DataTableRow,
   DataTableRowTrigger,
 } from "@/components/ui/data-table";
+import { ScrollableRegion } from "@/components/ui/scrollable-region";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
 import {
@@ -604,7 +605,11 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
                         <span>原始状态 JSON（stages / ledgerState / attempts / modelUsage）</span>
                         <ChevronDown className="h-4 w-4 text-muted transition-transform group-open:rotate-180" />
                       </summary>
-                      <pre className="max-h-80 overflow-auto border-t border-default bg-canvas p-3 font-mono text-[11px] leading-relaxed text-secondary">
+                      <ScrollableRegion
+                        as="pre"
+                        aria-label="消息诊断原始状态 JSON"
+                        className="max-h-80 overflow-auto border-t border-default bg-canvas p-3 font-mono text-[11px] leading-relaxed text-secondary"
+                      >
                         {JSON.stringify(
                           {
                             ledgerState: diagnosis.ledgerState,
@@ -616,7 +621,7 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
                           null,
                           2
                         )}
-                      </pre>
+                      </ScrollableRegion>
                     </details>
                   </div>
                 ) : (
@@ -666,7 +671,10 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
                 </div>
               ) : (
                 <>
-                  <div className="hidden overflow-x-auto md:block">
+                  <ScrollableRegion
+                    aria-label="Trace 文件列表"
+                    className="hidden overflow-x-auto md:block"
+                  >
                     <DataTable className="text-xs">
                       <DataTableCaption srOnly>Trace 文件列表</DataTableCaption>
                       <DataTableHeader>
@@ -716,7 +724,7 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
                         ))}
                       </DataTableBody>
                     </DataTable>
-                  </div>
+                  </ScrollableRegion>
 
                   <div className="space-y-2 md:hidden">
                     {traces.map((file) => (
@@ -772,13 +780,13 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
               脱敏后的链路追踪 JSON 详情，用于排查各阶段耗时与模型调用。
             </SheetDescription>
           </SheetHeader>
-          <div className="min-h-0 flex-1 overflow-auto pr-1">
+          <ScrollableRegion aria-label="Trace 详情内容" className="min-h-0 flex-1 overflow-auto pr-1">
             {loadingTraceDetail ? (
               <div className="py-10 text-center text-xs text-muted">正在加载脱敏 Trace...</div>
             ) : (
               <TraceDetailPanel detail={traceDetail as TraceDetailView | null} />
             )}
-          </div>
+          </ScrollableRegion>
         </SheetContent>
       </Sheet>
     </div>

@@ -4,6 +4,7 @@ import type { DreamReportItem } from "@/types/api";
 import { HudFrame } from "@/components/sasuga/hud-frame";
 import { TactileButton } from "@/components/sasuga/tactile-button";
 import { Badge } from "@/components/ui/badge";
+import { ScrollableRegion } from "@/components/ui/scrollable-region";
 import { SegmentedControl } from "@/components/ui/toggle-button";
 import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
@@ -475,9 +476,13 @@ export function DailyReportCard({
                 加载日报正文失败：{loadError}
               </div>
             ) : viewMode === "raw" ? (
-              <pre className="max-h-[520px] overflow-auto whitespace-pre-wrap break-words rounded-xl border border-default bg-subtle p-4 font-mono text-xs leading-relaxed text-secondary">
+              <ScrollableRegion
+                as="pre"
+                aria-label="日报原文 Markdown"
+                className="max-h-[520px] overflow-auto whitespace-pre-wrap break-words rounded-xl border border-default bg-subtle p-4 font-mono text-xs leading-relaxed text-secondary"
+              >
                 {activeMarkdown}
-              </pre>
+              </ScrollableRegion>
             ) : (
               <div className="min-w-0 space-y-3">
                 {parsedDoc?.title ? (

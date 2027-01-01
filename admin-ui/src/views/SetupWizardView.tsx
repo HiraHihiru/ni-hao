@@ -982,15 +982,13 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                     </div>
                   </div>
 
-                  <div className="flex items-start gap-2.5 rounded-lg border border-success-border bg-success-bg p-3.5 text-xs text-success-text">
-                    <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
-                    <div>
-                      <div className="font-semibold">Windows DPAPI 加密保护</div>
-                      <div className="mt-0.5 text-[11px] opacity-90">
-                        您的 API Key 与 OneBot Token 将使用当前系统用户凭据（DPAPI）加密保存于 secrets/ 目录，不会以明文形式写入配置或返回给前端。
-                      </div>
-                    </div>
-                  </div>
+                  <StatusBanner
+                    tone="success"
+                    icon={<ShieldCheck className="mt-0.5 h-4 w-4" />}
+                    title="Windows DPAPI 加密保护"
+                    detail="您的 API Key 与 OneBot Token 将使用当前系统用户凭据（DPAPI）加密保存于 secrets/ 目录，不会以明文形式写入配置或返回给前端。"
+                    className="p-3.5"
+                  />
 
                   {submitError ? (
                     <div

@@ -53,6 +53,7 @@ interface KnowledgeBaseViewProps {
 }
 
 const ACCEPTED_EXTENSIONS = ".pdf,.docx,.md,.txt,.markdown,.json,.csv,.log";
+const ACCEPTED_EXTENSIONS_DISPLAY = ACCEPTED_EXTENSIONS.split(",").join(", ");
 
 const STATUS_LABELS: Record<string, string> = {
   verified: "已启用",
@@ -565,7 +566,7 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
   return (
     <div className="space-y-4">
       <Tabs defaultValue="sources">
-        <TabsList className="w-full justify-start overflow-x-auto">
+        <TabsList className="w-full justify-start">
           <TabsTrigger value="sources">
             <BookOpen className="h-3.5 w-3.5" />
             资料列表 ({totalSources})
@@ -894,7 +895,7 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
               </div>
             ) : (
               <Tabs defaultValue="file">
-                <TabsList className="w-full justify-start overflow-x-auto">
+                <TabsList className="w-full justify-start">
                   <TabsTrigger value="file">
                     <UploadCloud className="h-3.5 w-3.5" />
                     上传文件
@@ -931,8 +932,8 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                         "拖拽文档到此处，或点击选择文件"
                       )}
                     </div>
-                    <div className="text-xs text-muted">
-                      支持格式：<span className="font-mono">{ACCEPTED_EXTENSIONS}</span>
+                    <div className="max-w-full break-words text-xs text-muted">
+                      支持格式：<span className="font-mono break-words">{ACCEPTED_EXTENSIONS_DISPLAY}</span>
                     </div>
                   </FileDropzone>
 

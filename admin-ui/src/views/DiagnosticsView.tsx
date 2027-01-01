@@ -342,14 +342,11 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
 
           {meta?.links?.phoenixUiUrl ? (
             <TactileButton
-              type="button"
+              href={meta.links.phoenixUiUrl}
               size="sm"
               variant="outline"
-              onClick={() =>
-                window.open(meta.links!.phoenixUiUrl!, "_blank", "noopener,noreferrer")
-              }
             >
-              <ExternalLink className="h-3.5 w-3.5" />
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
               打开 Phoenix UI
             </TactileButton>
           ) : null}

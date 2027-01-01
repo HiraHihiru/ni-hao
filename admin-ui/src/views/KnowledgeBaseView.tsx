@@ -1108,9 +1108,9 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                                   setQaRecords((prev) => prev.filter((_, i) => i !== idx))
                                 }
                                 className="shrink-0 text-danger-text hover:bg-danger-bg hover:text-danger-text"
-                                aria-label="删除问答组"
+                                aria-label={`删除问答组 #${idx + 1}`}
                               >
-                                <Trash2 className="h-3.5 w-3.5" />
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                               </Button>
                             ) : null}
                           </div>

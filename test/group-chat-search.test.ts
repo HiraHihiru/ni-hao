@@ -9,7 +9,7 @@ import { parseAccessConfig, parseGroupMessageRetentionDays, resolveGroupAccess }
 import { SEARCH_BUDGET } from '../src/knowledge/search-budget.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
 import { memoryScope } from '../src/memory/memory.ts';
-import { explainQueryPlan } from './fixtures/sqlite-plan.ts';
+import { capturePreparedSql, explainQueryPlan, hasSqliteStat1 } from './fixtures/sqlite-plan.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NOW = Date.UTC(2026, 11, 28, 12, 0, 0);
@@ -441,18 +441,23 @@ test('EXPLAIN QUERY PLAN drives group_messages_fts as outer scan and bounds anch
   const dbPath = join(dir, 'knowledge.sqlite');
   const store = new KnowledgeStore(dbPath);
   const g1 = groupScope('101');
+  let capturedSql: string[] = [];
   try {
     store.groupMessages.record({ group: g1, messageId: 'm1', senderId: '1001', senderName: 'Alice', text: '讨论 8443 灰度发布' }, NOW - 60_000);
+    capturedSql = capturePreparedSql(() => {
+      const res = store.groupMessages.searchHistory(g1, 'curr', '7', NOW, { query: '8443', timeZone: 'UTC' });
+      assert.equal(res.totalMatchedAnchors, 1);
+    });
   } finally {
     store.close();
   }
 
   try {
-    const ftsPlan = explainQueryPlan(
-      dbPath,
-      "SELECT g.rowid AS rowid,g.message_id,g.sender_id,g.sender_name,g.is_bot,g.reply_to_id,g.text,g.media_summary,g.received_at,p.rowid AS reply_rowid FROM group_messages_fts CROSS JOIN group_messages g ON g.rowid=group_messages_fts.rowid LEFT JOIN group_messages p ON p.scope=g.scope AND p.message_id=g.reply_to_id WHERE group_messages_fts MATCH ? AND g.scope=? AND g.message_id<>? AND g.received_at>=? AND g.received_at<=? AND NOT (g.is_bot=1 AND COALESCE(g.reply_to_id,'')=?) ORDER BY bm25(group_messages_fts), g.received_at DESC LIMIT 60",
-    );
-    assert.match(ftsPlan[0] ?? '', /^SCAN group_messages_fts VIRTUAL TABLE INDEX /u);
+    assert.equal(hasSqliteStat1(dbPath), false);
+    const ftsSql = capturedSql.find(sql => sql.includes('group_messages_fts MATCH'));
+    assert.ok(ftsSql, 'expected group_messages_fts MATCH query to be prepared');
+    const ftsPlan = explainQueryPlan(dbPath, ftsSql);
+    assert.match(ftsPlan[0] ?? '', /^SCAN group_messages_fts VIRTUAL TABLE INDEX 0:M1\b/u);
     assert.match(ftsPlan[1] ?? '', /^SEARCH g USING INTEGER PRIMARY KEY \(rowid=\?\)/u);
     assert.equal(ftsPlan.some(d => d.includes('group_messages_scope_time')), false);
 

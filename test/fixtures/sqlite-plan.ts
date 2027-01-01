@@ -47,6 +47,30 @@ export function explainQueryPlan(filename: string, sql: string): string[] {
   }
 }
 
+export function hasSqliteStat1(filename: string): boolean {
+  const db = new DatabaseSync(filename, { readOnly: true });
+  try {
+    return db.prepare("SELECT 1 FROM sqlite_schema WHERE name='sqlite_stat1'").get() !== undefined;
+  } finally {
+    db.close();
+  }
+}
+
+export function capturePreparedSql(action: () => void): string[] {
+  const captured: string[] = [];
+  const originalPrepare = DatabaseSync.prototype.prepare;
+  DatabaseSync.prototype.prepare = function patchedPrepare(this: DatabaseSync, sql: string) {
+    captured.push(sql);
+    return originalPrepare.call(this, sql);
+  };
+  try {
+    action();
+  } finally {
+    DatabaseSync.prototype.prepare = originalPrepare;
+  }
+  return captured;
+}
+
 export function countTableRows(filename: string, table: 'messages' | 'conversations'): number {
   const db = new DatabaseSync(filename, { readOnly: true });
   try {

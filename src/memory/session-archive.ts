@@ -210,7 +210,7 @@ export class SessionArchiveStore {
     const expr = ftsExpression(normalized);
     const byId = new Map<string, SessionSummary>();
     if (expr) {
-      const ftsRows = this.db.prepare('SELECT s.id,s.value,bm25(session_summaries_fts) AS rank FROM session_summaries_fts JOIN session_summaries s ON s.rowid=session_summaries_fts.rowid WHERE session_summaries_fts MATCH ? AND s.scope=? AND s.archived_at>=? AND s.archived_at<=? ORDER BY rank,s.archived_at DESC LIMIT 20').all(expr, key, after, before);
+      const ftsRows = this.db.prepare('SELECT s.id,s.value,bm25(session_summaries_fts) AS rank FROM session_summaries_fts CROSS JOIN session_summaries s ON s.rowid=session_summaries_fts.rowid WHERE session_summaries_fts MATCH ? AND s.scope=? AND s.archived_at>=? AND s.archived_at<=? ORDER BY rank,s.archived_at DESC LIMIT 20').all(expr, key, after, before);
       for (const row of ftsRows) {
         const parsed = this.parseRow(row);
         if (!parsed) continue;
@@ -372,7 +372,7 @@ export function hybridSearchHistoryRows(
   const expr = ftsExpression(normalized);
   const excludeCount = excludeIds?.length ?? 0;
   if (expr) {
-    const ftsRows = db.prepare(`SELECT i.*,bm25(memory_fts) AS rank FROM memory_fts JOIN ${table} i ON i.rowid=memory_fts.rowid WHERE memory_fts MATCH ? AND ${baseCond}i.scope=? AND i.confirmed_at>=? AND i.confirmed_at<=? ORDER BY rank,i.confirmed_at DESC,i.id DESC LIMIT ?`).all(expr, scopeKeyValue, after, before, Math.max((limit + excludeCount) * 2, 24));
+    const ftsRows = db.prepare(`SELECT i.*,bm25(memory_fts) AS rank FROM memory_fts CROSS JOIN ${table} i ON i.rowid=memory_fts.rowid WHERE memory_fts MATCH ? AND ${baseCond}i.scope=? AND i.confirmed_at>=? AND i.confirmed_at<=? ORDER BY rank,i.confirmed_at DESC,i.id DESC LIMIT ?`).all(expr, scopeKeyValue, after, before, Math.max((limit + excludeCount) * 2, 24));
     for (const row of ftsRows) {
       const id = String(row.id);
       byId.set(id, row);

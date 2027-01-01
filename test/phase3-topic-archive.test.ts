@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { Assistant } from '../src/agent/assistant.ts';
 import {
@@ -9,7 +12,8 @@ import {
 } from '../src/agent/domain.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
 import { memoryScope } from '../src/memory/memory.ts';
-import { hybridRankCandidates, IDLE_ARCHIVE_MS } from '../src/memory/session-archive.ts';
+import { buildArchivedTopicSummary, hybridRankCandidates, IDLE_ARCHIVE_MS } from '../src/memory/session-archive.ts';
+import { capturePreparedSql, explainQueryPlan, hasSqliteStat1 } from './fixtures/sqlite-plan.ts';
 
 const group = groupScope('101');
 
@@ -603,5 +607,74 @@ test('Phase 3++: consecutive history_search calls on a shared topic exclude alre
     assert.equal(recalledCount, 6);
   } finally {
     store.close();
+  }
+});
+
+test('EXPLAIN QUERY PLAN drives session_summaries_fts and memory_fts as outer scans without sqlite_stat1', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qqbot-archive-eqp-'));
+  const dbPath = join(dir, 'knowledge.sqlite');
+  const nowMs = 1_800_000_000_000;
+  const scope = memoryScope('42', { key: 'k', group, messageId: 'm-eqp', senderId: '7', text: 'x' })!;
+  const store = new KnowledgeStore(dbPath);
+  let archiveSqls: string[] = [];
+  let historySqls: string[] = [];
+  try {
+    const question = {
+      key: 'op-eqp-1',
+      group,
+      messageId: 'm-eqp-1',
+      senderId: '7',
+      text: '如何排查 EQP_HIST_8443 网关超时',
+    };
+    store.memory.receive(scope, question, nowMs - 10_000);
+    store.memory.settle(
+      scope,
+      question,
+      'confirmed-answer',
+      { text: '已确认 EQP_HIST_8443 排查步骤', messageId: 'r-eqp-1', evidenceIds: [], semantic: true },
+      nowMs - 5_000,
+    );
+    const summary = buildArchivedTopicSummary(
+      scope,
+      {
+        history: [
+          { role: 'user', text: '讨论 EQP_SUM_9912 灰度回滚方案' },
+          { role: 'assistant', text: '已归档 EQP_SUM_9912 灰度回滚方案与阈值。' },
+        ],
+      },
+      'manual-reset',
+      nowMs - 2_000,
+    );
+    assert.ok(summary);
+    store.memory.archiveTopic(scope, summary);
+
+    archiveSqls = capturePreparedSql(() => {
+      const hits = store.memory.searchArchivedTopics(scope, 'EQP_SUM_9912', {}, nowMs);
+      assert.equal(hits.length, 1);
+    });
+    historySqls = capturePreparedSql(() => {
+      const hits = store.memory.search(scope, 'EQP_HIST_8443', {}, nowMs);
+      assert.equal(hits.length, 1);
+    });
+  } finally {
+    store.close();
+  }
+
+  try {
+    assert.equal(hasSqliteStat1(dbPath), false);
+
+    const summaryFtsSql = archiveSqls.find(sql => sql.includes('session_summaries_fts MATCH'));
+    assert.ok(summaryFtsSql, 'expected session_summaries_fts MATCH query to be prepared');
+    const summaryPlan = explainQueryPlan(dbPath, summaryFtsSql);
+    assert.match(summaryPlan[0] ?? '', /^SCAN session_summaries_fts VIRTUAL TABLE INDEX 0:M1\b/u);
+    assert.match(summaryPlan[1] ?? '', /^SEARCH s USING INTEGER PRIMARY KEY \(rowid=\?\)/u);
+
+    const memoryFtsSql = historySqls.find(sql => sql.includes('memory_fts MATCH'));
+    assert.ok(memoryFtsSql, 'expected memory_fts MATCH query to be prepared');
+    const memoryPlan = explainQueryPlan(dbPath, memoryFtsSql);
+    assert.match(memoryPlan[0] ?? '', /^SCAN memory_fts VIRTUAL TABLE INDEX 0:M1\b/u);
+    assert.match(memoryPlan[1] ?? '', /^SEARCH i USING INTEGER PRIMARY KEY \(rowid=\?\)/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

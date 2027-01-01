@@ -41,6 +41,10 @@ export interface ScopedInspection extends Inspection {
   total: ScopedCounts;
 }
 
+interface InspectDatabaseOptions {
+  readonly integrityCheck?: boolean;
+}
+
 function openReadOnly(filename: string): DatabaseSync {
   return new DatabaseSync(filename, { readOnly: true, timeout: 5000 });
 }
@@ -76,9 +80,9 @@ function readMessageStates(db: DatabaseSync, scope?: string): Record<MessageStat
   return states;
 }
 
-function readInspection(db: DatabaseSync): Inspection {
+function readInspection(db: DatabaseSync, integrityCheck = true): Inspection {
   assertAppSchema(db);
-  assertIntegrity(db);
+  if (integrityCheck) assertIntegrity(db);
   return {
     integrity: 'ok',
     sources: countRows(db, 'sources'),
@@ -88,15 +92,19 @@ function readInspection(db: DatabaseSync): Inspection {
   };
 }
 
-export function inspectDatabase(filename: string): Inspection {
+export function inspectDatabase(filename: string, options: InspectDatabaseOptions = {}): Inspection {
   const db = openReadOnly(resolve(filename));
-  try { return readInspection(db); } finally { db.close(); }
+  try { return readInspection(db, options.integrityCheck ?? true); } finally { db.close(); }
 }
 
-export function inspectDatabaseForScope(filename: string, scope: string): ScopedInspection {
+export function inspectDatabaseForScope(
+  filename: string,
+  scope: string,
+  options: InspectDatabaseOptions = {},
+): ScopedInspection {
   const db = openReadOnly(resolve(filename));
   try {
-    const total = readInspection(db);
+    const total = readInspection(db, options.integrityCheck ?? true);
     const sources = Number(db.prepare('SELECT COUNT(*) AS total FROM sources WHERE scope = ?').get(scope)?.total);
     const chunks = Number(
       db.prepare('SELECT COUNT(*) AS total FROM chunks c JOIN sources s ON s.id = c.source_id WHERE s.scope = ?')

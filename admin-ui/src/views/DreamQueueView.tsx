@@ -19,6 +19,7 @@ import {
 import { QuestCard } from "@/components/sasuga/quest-card";
 import { TactileButton } from "@/components/sasuga/tactile-button";
 import { Badge } from "@/components/ui/badge";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -56,6 +57,7 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
   const [cursor, setCursor] = React.useState<DreamGroupCursorView | null>(null);
   const [modelInfo, setModelInfo] = React.useState<DreamModelInfoView | null>(null);
   const [resettingCursor, setResettingCursor] = React.useState(false);
+  const [confirmResetCursorOpen, setConfirmResetCursorOpen] = React.useState(false);
   const [runningDream, setRunningDream] = React.useState(false);
   const [runError, setRunError] = React.useState<string | null>(null);
   const [elapsedSec, setElapsedSec] = React.useState(0);
@@ -214,6 +216,7 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
     setItemDetails({});
     setItems([]);
     setCursor(null);
+    setConfirmResetCursorOpen(false);
     setOpenGaps(0);
     reportCacheRef.current = {};
     setReportMarkdownByRunId({});
@@ -363,8 +366,10 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
 
   const handleResetCursor = async () => {
     setResettingCursor(true);
+    let succeeded = false;
     try {
       await api.dream.resetCursor(group);
+      succeeded = true;
       pushToast({
         tone: "info",
         title: "已重置群消息增量游标",
@@ -379,6 +384,9 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
       });
     } finally {
       setResettingCursor(false);
+      if (succeeded) {
+        setConfirmResetCursorOpen(false);
+      }
     }
   };
 
@@ -657,7 +665,7 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
                   size="sm"
                   variant="outline"
                   disabled={readonly || resettingCursor || !cursor}
-                  onClick={() => void handleResetCursor()}
+                  onClick={() => setConfirmResetCursorOpen(true)}
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   {resettingCursor ? "重置中..." : "重置游标"}
@@ -1099,6 +1107,27 @@ export function DreamQueueView({ group, meta, refreshTick }: DreamQueueViewProps
           />
         </TabsContent>
       </Tabs>
+
+      <ConfirmDialog
+        open={confirmResetCursorOpen}
+        onOpenChange={setConfirmResetCursorOpen}
+        title="确认重置群消息增量游标"
+        description={
+          <>
+            即将重置群 <span className="font-medium text-primary">{groupDisplayName}</span> 当前位于{" "}
+            <code className="font-mono text-xs tabular-nums">
+              #{cursor?.lastMessageId ?? cursor?.lastRowId ?? "—"}
+            </code>{" "}
+            的增量游标。重置后，下次 Dream 运行将从回溯窗口起点重新扫描群消息。
+          </>
+        }
+        confirmLabel="确认重置游标"
+        busyLabel="重置中..."
+        cancelLabel="取消"
+        confirmVariant="amber"
+        busy={resettingCursor}
+        onConfirm={handleResetCursor}
+      />
     </div>
   );
 }

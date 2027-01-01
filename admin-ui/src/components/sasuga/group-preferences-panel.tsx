@@ -14,6 +14,7 @@ import { api } from "@/lib/api";
 import { cn, formatGroupDisplayName } from "@/lib/utils";
 import { TactileButton } from "@/components/sasuga/tactile-button";
 import { Badge } from "@/components/ui/badge";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { FormField } from "@/components/ui/form-field";
 import {
   Select,
@@ -134,6 +135,7 @@ export function GroupPreferencesPanel({
   );
   const [loading, setLoading] = React.useState<boolean>(true);
   const [saving, setSaving] = React.useState<boolean>(false);
+  const [confirmClearOpen, setConfirmClearOpen] = React.useState<boolean>(false);
   const [loadError, setLoadError] = React.useState<string | null>(null);
   const [prefView, setPrefView] = React.useState<GroupPreferencesView | null>(null);
   const [defaultPersona, setDefaultPersona] = React.useState<string>("");
@@ -164,6 +166,7 @@ export function GroupPreferencesPanel({
   React.useEffect(() => {
     let cancelled = false;
     const targetGroup = selectedGroup;
+    setConfirmClearOpen(false);
     setPrefView(null);
     setDefaultPersona("");
     setHardPolicy("");
@@ -256,12 +259,14 @@ export function GroupPreferencesPanel({
     if (saveBlocked) return;
     const targetGroup = selectedGroup;
     setSaving(true);
+    let succeeded = false;
     try {
       const saved = await api.settings.saveGroupPreferences({
         ...(targetGroup ? { group: targetGroup } : {}),
         defaultPersona: "",
         hardPolicy: "",
       });
+      succeeded = true;
       if (activeGroupRef.current === targetGroup) {
         setPrefView(saved);
         setDefaultPersona(saved.defaultPersona ?? "");
@@ -280,6 +285,9 @@ export function GroupPreferencesPanel({
       });
     } finally {
       setSaving(false);
+      if (succeeded) {
+        setConfirmClearOpen(false);
+      }
     }
   };
 
@@ -524,7 +532,7 @@ export function GroupPreferencesPanel({
                 size="sm"
                 variant="destructive"
                 disabled={saveBlocked}
-                onClick={() => void handleClearAndSave()}
+                onClick={() => setConfirmClearOpen(true)}
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 清空并保存
@@ -533,6 +541,25 @@ export function GroupPreferencesPanel({
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={confirmClearOpen}
+        onOpenChange={setConfirmClearOpen}
+        title="确认清空并保存群偏好"
+        description={
+          <>
+            即将立即清空群 <span className="font-medium text-primary">{activeGroupLabel}</span> 在
+            SQLite 中持久化的 <code className="font-mono text-xs">defaultPersona</code>（群默认人设）与{" "}
+            <code className="font-mono text-xs">hardPolicy</code>（群硬性规范），并恢复为默认行为。此操作将直接覆盖已保存配置。
+          </>
+        }
+        confirmLabel="确认清空并保存"
+        busyLabel="清空中..."
+        cancelLabel="取消"
+        confirmVariant="destructive"
+        busy={saving}
+        onConfirm={handleClearAndSave}
+      />
     </section>
   );
 }

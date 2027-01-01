@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { GroupMessageStore } from '../../src/memory/group-messages.ts';
 
 export function createLegacyUnindexedStoreDb(filename: string, now: number): void {
   const db = new DatabaseSync(filename);
@@ -75,6 +76,58 @@ export function countTableRows(filename: string, table: 'messages' | 'conversati
   const db = new DatabaseSync(filename, { readOnly: true });
   try {
     return Number(db.prepare(`SELECT COUNT(*) AS total FROM ${table}`).get()?.total ?? 0);
+  } finally {
+    db.close();
+  }
+}
+
+export function deleteGroupMessagesFtsRows(filename: string, rowIds?: readonly number[]): void {
+  const db = new DatabaseSync(filename);
+  try {
+    if (!rowIds) {
+      db.exec('DELETE FROM group_messages_fts');
+    } else {
+      const stmt = db.prepare('DELETE FROM group_messages_fts WHERE rowid=?');
+      for (const rowId of rowIds) stmt.run(rowId);
+    }
+  } finally {
+    db.close();
+  }
+}
+
+export function insertOrphanGroupMessageFtsRow(filename: string, rowId: number, tokens: string): void {
+  const db = new DatabaseSync(filename);
+  try {
+    db.prepare('INSERT OR REPLACE INTO group_messages_fts(rowid,tokens) VALUES(?,?)').run(rowId, tokens);
+  } finally {
+    db.close();
+  }
+}
+
+export function countGroupMessagesFtsRows(filename: string): { messages: number; fts: number } {
+  const db = new DatabaseSync(filename, { readOnly: true });
+  try {
+    const messages = Number(db.prepare('SELECT COUNT(*) AS total FROM group_messages').get()?.total ?? 0);
+    const fts = Number(db.prepare('SELECT COUNT(*) AS total FROM group_messages_fts').get()?.total ?? 0);
+    return { messages, fts };
+  } finally {
+    db.close();
+  }
+}
+
+export function openGroupMessageStoreInsideTransaction(filename: string): { stayedInTransaction: boolean } {
+  const db = new DatabaseSync(filename);
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      new GroupMessageStore(db);
+      const stayedInTransaction = db.isTransaction;
+      db.exec('COMMIT');
+      return { stayedInTransaction };
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK');
+      throw error;
+    }
   } finally {
     db.close();
   }

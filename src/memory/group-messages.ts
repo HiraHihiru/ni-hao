@@ -30,8 +30,10 @@ import {
 } from './group-message-window.ts';
 import {
   backfillGroupMessagesFts,
-  getGroupChatHistorySummary,
   indexGroupMessageFts,
+} from './group-message-fts.ts';
+import {
+  getGroupChatHistorySummary,
   searchGroupMessages,
   type GroupChatHistorySummary,
   type GroupChatSearchOptions,

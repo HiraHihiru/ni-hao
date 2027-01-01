@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync } from 'node:fs';
+import { lstat, readFile } from 'node:fs/promises';
 import { extname, isAbsolute } from 'node:path';
 import type { GroupFileLoadResult, GroupScope, IncomingFileRef } from '../agent/domain.ts';
 import { maxBytesForExtension, SUPPORTED_GROUP_FILE_EXTENSIONS } from '../knowledge/file-parser.ts';
@@ -18,15 +18,32 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function readSafeLocalFile(filePath: string, maxBytes: number): { ok: true; bytes: Uint8Array } | { ok: false; code: 'too-large' } | undefined {
+function timeoutResult(fileName: string): GroupFileLoadResult {
+  return {
+    ok: false,
+    code: 'timeout',
+    message: `群文件“${fileName}”获取超时（客户端可能仍在后台拉取缓存），请稍等片刻后重试。`,
+  };
+}
+
+async function readSafeLocalFile(
+  filePath: string,
+  maxBytes: number,
+  signal?: AbortSignal,
+): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; code: 'too-large' } | undefined> {
+  if (signal?.aborted) return undefined;
   if (!filePath || filePath.includes('\0') || filePath.startsWith('\\\\') || filePath.startsWith('//') || !isAbsolute(filePath)) {
     return undefined;
   }
   try {
-    const stat = lstatSync(filePath);
+    const stat = await lstat(filePath);
+    if (signal?.aborted) return undefined;
     if (!stat.isFile() || stat.size <= 0) return undefined;
     if (stat.size > maxBytes) return { ok: false, code: 'too-large' };
-    const bytes = new Uint8Array(readFileSync(filePath));
+    const raw = await readFile(filePath, signal ? { signal } : undefined);
+    const bytes = raw.byteOffset === 0 && raw.byteLength === raw.buffer.byteLength
+      ? new Uint8Array(raw.buffer)
+      : new Uint8Array(raw);
     if (bytes.byteLength <= 0) return undefined;
     if (bytes.byteLength > maxBytes) return { ok: false, code: 'too-large' };
     return { ok: true, bytes };
@@ -71,20 +88,24 @@ export async function loadOneBotGroupFile(options: {
     };
   }
 
+  if (options.signal?.aborted) return timeoutResult(options.ref.name);
+
   const deadline = Date.now() + (options.timeoutMs ?? DEFAULT_FILE_TIMEOUT_MS);
   let candidateUrl = httpUrl(options.ref.url);
   let timedOut = false;
 
   try {
     const info = await options.client.getFile(options.ref.fileId);
+    if (options.signal?.aborted) return timeoutResult(options.ref.name);
     if (!info.ok && info.reason === 'timeout') {
       timedOut = true;
     } else if (info.ok && isRecord(info.data)) {
       if (typeof info.data.file === 'string') {
-        const local = readSafeLocalFile(info.data.file, maxBytes);
+        const local = await readSafeLocalFile(info.data.file, maxBytes, options.signal);
         if (local?.ok) return { ok: true, bytes: local.bytes, fileName: options.ref.name };
         if (local) return { ok: false, code: 'too-large', message: `群文件“${options.ref.name}”体积超过上限。` };
       }
+      if (options.signal?.aborted) return timeoutResult(options.ref.name);
       if (typeof info.data.base64 === 'string') {
         const decoded = decodeBase64File(info.data.base64, maxBytes);
         if (decoded?.ok) return { ok: true, bytes: decoded.bytes, fileName: options.ref.name };
@@ -99,7 +120,9 @@ export async function loadOneBotGroupFile(options: {
     // Fall back to get_group_file_url below
   }
 
-  if (!candidateUrl && !options.signal?.aborted) {
+  if (options.signal?.aborted) return timeoutResult(options.ref.name);
+
+  if (!candidateUrl) {
     try {
       const fallback = await options.client.getGroupFileUrl(options.group, options.ref.fileId, options.ref.busid);
       if (!fallback.ok && fallback.reason === 'timeout') {
@@ -113,14 +136,10 @@ export async function loadOneBotGroupFile(options: {
     }
   }
 
+  if (options.signal?.aborted) return timeoutResult(options.ref.name);
+
   if (!candidateUrl) {
-    if (timedOut) {
-      return {
-        ok: false,
-        code: 'timeout',
-        message: `群文件“${options.ref.name}”获取超时（客户端可能仍在后台拉取缓存），请稍等片刻后重试。`,
-      };
-    }
+    if (timedOut) return timeoutResult(options.ref.name);
     return {
       ok: false,
       code: 'expired',

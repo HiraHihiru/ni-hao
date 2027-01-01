@@ -1,7 +1,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { crc32, deflateRawSync } from 'node:zlib';
@@ -743,4 +743,146 @@ test('parseGroupEvent accepts non-numeric replyToId, rejects whitespace/control-
 
   assert.deepEqual(resolvedReplyIds, ['file-msg-101']);
   assert.deepEqual(roundSnapshots[0]?.reply?.file, { ref: 'F1', name: 'report.pdf', size: 1024 });
+});
+
+test('loadOneBotGroupFile reads local files asynchronously without blocking event-loop timers and enforces symlink, size, and abort contracts', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'qqbot-groupfile-async-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const payload = Buffer.alloc(1024 * 1024, 0x61);
+  const localMd = join(dir, 'async-notes.md');
+  writeFileSync(localMd, payload);
+
+  const oversizedMd = join(dir, 'too-big.md');
+  writeFileSync(oversizedMd, Buffer.alloc(4 * 1024 * 1024 + 16, 0x62));
+
+  let remoteFetchCount = 0;
+  const fakeFetcher = PublicHttpFetcher.forTesting(
+    async () => [{ address: '93.184.216.34', family: 4 }],
+    (_options, onResponse) => {
+      remoteFetchCount++;
+      const remoteBody = Buffer.from('# Remote Fallback\n\nLoaded via HTTPS.', 'utf8');
+      return {
+        once() {},
+        destroy() {},
+        end() {
+          queueMicrotask(() => onResponse({
+            statusCode: 200,
+            headers: { 'content-type': 'text/plain' },
+            body: { async *[Symbol.asyncIterator]() { yield remoteBody; } },
+            destroy() {},
+          }));
+        },
+      };
+    },
+  );
+
+  // 1. Local file read yields to event-loop timers instead of blocking synchronously
+  const order: string[] = [];
+  const pendingRead = loadOneBotGroupFile({
+    client: {
+      async getFile() {
+        return { ok: true, retcode: 0, echo: '1', data: { file: localMd } };
+      },
+      async getGroupFileUrl() {
+        return { ok: false, reason: 'rejected', retcode: 404 };
+      },
+    },
+    fetcher: fakeFetcher,
+    group,
+    ref: { fileId: 'f-async', name: 'async-notes.md' },
+  }).then(res => {
+    order.push('loaded');
+    return res;
+  });
+  setImmediate(() => order.push('timer'));
+  const asyncRes = await pendingRead;
+  assert.equal(asyncRes.ok, true);
+  if (asyncRes.ok) assert.equal(asyncRes.bytes.byteLength, payload.byteLength);
+  assert.equal(order[0], 'timer');
+  assert.equal(order[1], 'loaded');
+  assert.equal(remoteFetchCount, 0);
+
+  // 2. Oversized local file is rejected with too-large without falling back to remote URL
+  const tooLargeRes = await loadOneBotGroupFile({
+    client: {
+      async getFile() {
+        return {
+          ok: true,
+          retcode: 0,
+          echo: '2',
+          data: { file: oversizedMd, url: 'https://multimedia.nt.qq.com.cn/fallback.md' },
+        };
+      },
+      async getGroupFileUrl() {
+        return { ok: false, reason: 'rejected', retcode: 404 };
+      },
+    },
+    fetcher: fakeFetcher,
+    group,
+    ref: { fileId: 'f-big', name: 'too-big.md' },
+  });
+  assert.equal(tooLargeRes.ok, false);
+  if (!tooLargeRes.ok) assert.equal(tooLargeRes.code, 'too-large');
+  assert.equal(remoteFetchCount, 0);
+
+  // 3. Symlink local path is rejected and falls back to remote URL
+  const linkMd = join(dir, 'link.md');
+  let symlinkCreated = false;
+  try {
+    symlinkSync(localMd, linkMd, 'file');
+    symlinkCreated = true;
+  } catch (err) {
+    if (process.platform !== 'win32' || (err as NodeJS.ErrnoException).code !== 'EPERM') throw err;
+  }
+  if (symlinkCreated) {
+    const symlinkRes = await loadOneBotGroupFile({
+      client: {
+        async getFile() {
+          return {
+            ok: true,
+            retcode: 0,
+            echo: '3',
+            data: { file: linkMd, url: 'https://multimedia.nt.qq.com.cn/symlink-fallback.md' },
+          };
+        },
+        async getGroupFileUrl() {
+          return { ok: false, reason: 'rejected', retcode: 404 };
+        },
+      },
+      fetcher: fakeFetcher,
+      group,
+      ref: { fileId: 'f-link', name: 'link.md' },
+    });
+    assert.equal(symlinkRes.ok, true);
+    if (symlinkRes.ok) assert.ok(Buffer.from(symlinkRes.bytes).toString('utf8').includes('Remote Fallback'));
+    assert.equal(remoteFetchCount, 1);
+  }
+
+  // 4. Aborted signal skips remote fallback and returns timeout
+  const controller = new AbortController();
+  const fetchesBeforeAbort = remoteFetchCount;
+  const abortedRes = await loadOneBotGroupFile({
+    client: {
+      async getFile() {
+        controller.abort();
+        return {
+          ok: true,
+          retcode: 0,
+          echo: '4',
+          data: { file: localMd, url: 'https://multimedia.nt.qq.com.cn/aborted.md' },
+        };
+      },
+      async getGroupFileUrl() {
+        return { ok: true, retcode: 0, echo: '5', data: { url: 'https://multimedia.nt.qq.com.cn/aborted2.md' } };
+      },
+    },
+    fetcher: fakeFetcher,
+    group,
+    ref: { fileId: 'f-abort', name: 'async-notes.md', url: 'https://multimedia.nt.qq.com.cn/ref.md' },
+    signal: controller.signal,
+  });
+  assert.equal(abortedRes.ok, false);
+  if (!abortedRes.ok) assert.equal(abortedRes.code, 'timeout');
+  assert.equal(remoteFetchCount, fetchesBeforeAbort);
 });

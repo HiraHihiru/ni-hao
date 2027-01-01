@@ -76,16 +76,42 @@ export function getGroupChatHistorySummary(
 ): GroupChatHistorySummary | undefined {
   if (!hasTable) return undefined;
   const cutoff = Math.max(0, now - retentionMs);
-  const row = excludeMessageId
-    ? db.prepare(
-      'SELECT COUNT(*) AS cnt, MIN(received_at) AS min_ts, MAX(received_at) AS max_ts FROM group_messages WHERE scope=? AND message_id<>? AND received_at>=? AND received_at<=?',
-    ).get(group, excludeMessageId, cutoff, now)
-    : db.prepare(
-      'SELECT COUNT(*) AS cnt, MIN(received_at) AS min_ts, MAX(received_at) AS max_ts FROM group_messages WHERE scope=? AND received_at>=? AND received_at<=?',
-    ).get(group, cutoff, now);
-  const cnt = Number(row?.cnt ?? 0);
-  if (!cnt || row?.min_ts === null || row?.max_ts === null) return undefined;
-  return { totalMessages: cnt, earliestAt: Number(row!.min_ts), latestAt: Number(row!.max_ts) };
+  const row = db.prepare(
+    'SELECT COUNT(*) AS cnt, MIN(received_at) AS min_ts, MAX(received_at) AS max_ts FROM group_messages WHERE scope=? AND received_at>=? AND received_at<=?',
+  ).get(group, cutoff, now);
+  let cnt = Number(row?.cnt ?? 0);
+  if (!cnt || row?.min_ts === null || row?.min_ts === undefined || row?.max_ts === null || row?.max_ts === undefined) {
+    return undefined;
+  }
+  let earliestAt = Number(row.min_ts);
+  let latestAt = Number(row.max_ts);
+  if (excludeMessageId) {
+    const excluded = db.prepare(
+      'SELECT received_at FROM group_messages WHERE scope=? AND message_id=?',
+    ).get(group, excludeMessageId);
+    if (excluded && excluded.received_at !== null && excluded.received_at !== undefined) {
+      const excludedAt = Number(excluded.received_at);
+      if (excludedAt >= cutoff && excludedAt <= now) {
+        cnt -= 1;
+        if (cnt <= 0) return undefined;
+        if (excludedAt === earliestAt) {
+          const nextMin = db.prepare(
+            'SELECT received_at FROM group_messages WHERE scope=? AND received_at>=? AND received_at<=? AND message_id<>? ORDER BY received_at ASC LIMIT 1',
+          ).get(group, cutoff, now, excludeMessageId);
+          if (!nextMin || nextMin.received_at === null || nextMin.received_at === undefined) return undefined;
+          earliestAt = Number(nextMin.received_at);
+        }
+        if (excludedAt === latestAt) {
+          const nextMax = db.prepare(
+            'SELECT received_at FROM group_messages WHERE scope=? AND received_at>=? AND received_at<=? AND message_id<>? ORDER BY received_at DESC LIMIT 1',
+          ).get(group, cutoff, now, excludeMessageId);
+          if (!nextMax || nextMax.received_at === null || nextMax.received_at === undefined) return undefined;
+          latestAt = Number(nextMax.received_at);
+        }
+      }
+    }
+  }
+  return { totalMessages: cnt, earliestAt, latestAt };
 }
 
 function mapRawRow(row: Record<string, SQLOutputValue>): RawMsgRow {

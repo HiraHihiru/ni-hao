@@ -560,3 +560,160 @@ test('reopening writable KnowledgeStore preserves synced FTS search, backfills m
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('historySummary computes exact counts and bounds across earliest, middle, latest, timestamp-tied, out-of-window, missing, and sole exclusions', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qqbot-gchat-summary-'));
+  const dbPath = join(dir, 'knowledge.sqlite');
+  const g1 = groupScope('101');
+  const g2 = groupScope('102');
+  const gSole = groupScope('103');
+  const gAllTied = groupScope('104');
+  const tOld = NOW - 10 * DAY_MS;
+  const t1 = NOW - 5 * DAY_MS;
+  const t2 = NOW - 3 * DAY_MS;
+  const t3 = NOW - 1 * DAY_MS;
+  const tFuture = NOW + 60_000;
+
+  const store = new KnowledgeStore(dbPath, { groupMessageRetentionDays: 7 });
+  try {
+    // Out-of-window messages (before cutoff and after NOW)
+    store.groupMessages.record({ group: g1, messageId: 'expired', senderId: '1', text: 'expired' }, tOld);
+    store.groupMessages.record({ group: g1, messageId: 'future', senderId: '1', text: 'future' }, tFuture);
+
+    // In-window messages: unique earliest (t1), middle (t2), and latest (t3)
+    store.groupMessages.record({ group: g1, messageId: 'm-early', senderId: '1', text: 'earliest' }, t1);
+    store.groupMessages.record({ group: g1, messageId: 'm-mid', senderId: '2', text: 'middle' }, t2);
+    store.groupMessages.record({ group: g1, messageId: 'm-late', senderId: '3', text: 'latest' }, t3);
+    // Cross-group message with colliding ID should not affect g1
+    store.groupMessages.record({ group: g2, messageId: 'other-only', senderId: '9', text: 'other group' }, t2);
+
+    assert.deepEqual(store.groupMessages.historySummary(g1, NOW), {
+      totalMessages: 3, earliestAt: t1, latestAt: t3,
+    });
+    assert.deepEqual(store.groupMessages.historySummary(g1, NOW, 'm-early'), {
+      totalMessages: 2, earliestAt: t2, latestAt: t3,
+    });
+    assert.deepEqual(store.groupMessages.historySummary(g1, NOW, 'm-mid'), {
+      totalMessages: 2, earliestAt: t1, latestAt: t3,
+    });
+    assert.deepEqual(store.groupMessages.historySummary(g1, NOW, 'm-late'), {
+      totalMessages: 2, earliestAt: t1, latestAt: t2,
+    });
+    assert.deepEqual(store.groupMessages.historySummary(g1, NOW, 'expired'), {
+      totalMessages: 3, earliestAt: t1, latestAt: t3,
+    });
+    assert.deepEqual(store.groupMessages.historySummary(g1, NOW, 'future'), {
+      totalMessages: 3, earliestAt: t1, latestAt: t3,
+    });
+    assert.deepEqual(store.groupMessages.historySummary(g1, NOW, 'missing-id'), {
+      totalMessages: 3, earliestAt: t1, latestAt: t3,
+    });
+    assert.deepEqual(store.groupMessages.historySummary(g1, NOW, 'other-only'), {
+      totalMessages: 3, earliestAt: t1, latestAt: t3,
+    });
+
+    // Timestamp-tied earliest and latest boundaries
+    store.groupMessages.record({ group: g1, messageId: 'm-early-tie', senderId: '4', text: 'earliest tie' }, t1);
+    store.groupMessages.record({ group: g1, messageId: 'm-late-tie', senderId: '5', text: 'latest tie' }, t3);
+    assert.deepEqual(store.groupMessages.historySummary(g1, NOW, 'm-early'), {
+      totalMessages: 4, earliestAt: t1, latestAt: t3,
+    });
+    assert.deepEqual(store.groupMessages.historySummary(g1, NOW, 'm-late'), {
+      totalMessages: 4, earliestAt: t1, latestAt: t3,
+    });
+
+    // Sole in-window message returns undefined when excluded (even if expired rows exist)
+    store.groupMessages.record({ group: gSole, messageId: 'sole-old', senderId: '1', text: 'old' }, tOld);
+    store.groupMessages.record({ group: gSole, messageId: 'sole-cur', senderId: '1', text: 'sole' }, t2);
+    assert.deepEqual(store.groupMessages.historySummary(gSole, NOW), {
+      totalMessages: 1, earliestAt: t2, latestAt: t2,
+    });
+    assert.equal(store.groupMessages.historySummary(gSole, NOW, 'sole-cur'), undefined);
+
+    // All in-window messages share the exact same timestamp
+    store.groupMessages.record({ group: gAllTied, messageId: 'tie-1', senderId: '1', text: 'a' }, t2);
+    store.groupMessages.record({ group: gAllTied, messageId: 'tie-2', senderId: '2', text: 'b' }, t2);
+    assert.deepEqual(store.groupMessages.historySummary(gAllTied, NOW, 'tie-1'), {
+      totalMessages: 1, earliestAt: t2, latestAt: t2,
+    });
+  } finally {
+    store.close();
+  }
+
+  // Readonly store returns identical results
+  const roStore = new KnowledgeStore(dbPath, { readonly: true, groupMessageRetentionDays: 7 });
+  try {
+    assert.deepEqual(roStore.groupMessages.historySummary(g1, NOW, 'm-late'), {
+      totalMessages: 4, earliestAt: t1, latestAt: t3,
+    });
+    assert.equal(roStore.groupMessages.historySummary(gSole, NOW, 'sole-cur'), undefined);
+  } finally {
+    roStore.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('EXPLAIN QUERY PLAN for historySummary uses COVERING INDEX group_messages_scope_time without full-row aggregate scans', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qqbot-gchat-summary-eqp-'));
+  const dbPath = join(dir, 'knowledge.sqlite');
+  const g1 = groupScope('101');
+  let capturedMiddleSql: string[] = [];
+  let capturedLatestSql: string[] = [];
+  const store = new KnowledgeStore(dbPath);
+  try {
+    store.groupMessages.record({ group: g1, messageId: 'm1', senderId: '1001', text: 'first' }, NOW - 3 * DAY_MS);
+    store.groupMessages.record({ group: g1, messageId: 'm2', senderId: '1002', text: 'middle' }, NOW - 2 * DAY_MS);
+    store.groupMessages.record({ group: g1, messageId: 'm3', senderId: '1003', text: 'latest' }, NOW - 1 * DAY_MS);
+
+    capturedMiddleSql = capturePreparedSql(() => {
+      const summary = store.groupMessages.historySummary(g1, NOW, 'm2');
+      assert.deepEqual(summary, { totalMessages: 2, earliestAt: NOW - 3 * DAY_MS, latestAt: NOW - 1 * DAY_MS });
+    });
+
+    capturedLatestSql = capturePreparedSql(() => {
+      const summary = store.groupMessages.historySummary(g1, NOW, 'm3');
+      assert.deepEqual(summary, { totalMessages: 2, earliestAt: NOW - 3 * DAY_MS, latestAt: NOW - 2 * DAY_MS });
+    });
+  } finally {
+    store.close();
+  }
+
+  try {
+    const aggSql = capturedMiddleSql.find(sql => sql.includes('COUNT(*)') && sql.includes('MIN(received_at)'));
+    assert.ok(aggSql, 'expected covering aggregate SQL to be prepared');
+    assert.equal(aggSql.includes('message_id<>?'), false, 'aggregate query must not filter message_id<>?');
+    const aggPlan = explainQueryPlan(dbPath, aggSql);
+    assert.ok(
+      aggPlan.some(d => d.includes('USING COVERING INDEX group_messages_scope_time')),
+      `expected COVERING INDEX group_messages_scope_time, got: ${aggPlan.join(' | ')}`,
+    );
+
+    const lookupSql = capturedMiddleSql.find(sql => sql.includes('WHERE scope=? AND message_id=?'));
+    assert.ok(lookupSql, 'expected primary-key lookup SQL for excludeMessageId');
+    const lookupPlan = explainQueryPlan(dbPath, lookupSql);
+    assert.ok(
+      lookupPlan.some(d => d.includes('USING INDEX sqlite_autoindex_group_messages_1')),
+      `expected primary-key index lookup, got: ${lookupPlan.join(' | ')}`,
+    );
+    assert.equal(capturedMiddleSql.some(sql => sql.includes('ORDER BY received_at')), false);
+
+    const boundarySql = capturedLatestSql.find(sql => sql.includes('ORDER BY received_at DESC LIMIT 1'));
+    assert.ok(boundarySql, 'expected bounded boundary recompute SQL when excluding latest message');
+    const boundaryPlan = explainQueryPlan(dbPath, boundarySql);
+    assert.ok(
+      boundaryPlan.some(d => d.includes('USING INDEX group_messages_scope_time')),
+      `expected group_messages_scope_time for boundary lookup, got: ${boundaryPlan.join(' | ')}`,
+    );
+    assert.equal(boundaryPlan.some(d => d.includes('USE TEMP B-TREE')), false);
+    for (const sql of [...capturedMiddleSql, ...capturedLatestSql]) {
+      const plan = explainQueryPlan(dbPath, sql);
+      assert.equal(
+        plan.some(d => d.includes('SCAN group_messages')),
+        false,
+        `unexpected full-table scan for "${sql}": ${plan.join(' | ')}`,
+      );
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

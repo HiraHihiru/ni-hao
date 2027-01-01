@@ -1,8 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
-import { KnowledgeStore } from '../knowledge/store.ts';
 import { resolveMcpGroup, type QqbotMcpConfig } from '../mcp/config.ts';
-import type { QqbotMcpDeps } from '../mcp/shared.ts';
+import { type QqbotMcpDeps, withReadonlyKnowledgeStore, withWritableKnowledgeStore } from '../mcp/shared.ts';
 import { GROUP_PERSONA_MAX_CHARS, GROUP_POLICY_MAX_CHARS } from '../memory/group-preferences.ts';
 import type { QqbotAdminConfig } from './config.ts';
 import { HttpError, readJsonBody, sendOk } from './http-utils.ts';
@@ -27,15 +26,19 @@ function resolveGroup(config: QqbotAdminConfig & QqbotMcpConfig, requested?: str
   }
 }
 
-function handleGet(config: QqbotAdminConfig & QqbotMcpConfig, url: URL, res: ServerResponse): void {
+function handleGet(
+  config: QqbotAdminConfig & QqbotMcpConfig,
+  deps: QqbotMcpDeps,
+  url: URL,
+  res: ServerResponse,
+): void {
   const targetGroup = resolveGroup(config, url.searchParams.get('group') ?? undefined);
-  const store = new KnowledgeStore(config.database, { readonly: true });
-  try {
-    const record = store.groupPreferences.get(targetGroup);
-    sendOk(res, { ...record, limits: LIMITS });
-  } finally {
-    store.close();
-  }
+  const record = withReadonlyKnowledgeStore(
+    config.database,
+    store => store.groupPreferences.get(targetGroup),
+    deps.readonlyPool,
+  );
+  sendOk(res, { ...record, limits: LIMITS });
 }
 
 async function handlePut(
@@ -49,17 +52,16 @@ async function handlePut(
   }
   const body = updateGroupPreferencesSchema.parse(await readJsonBody(req, 16_384));
   const targetGroup = resolveGroup(config, body.group);
-  const store = new KnowledgeStore(config.database);
-  try {
-    const record = store.groupPreferences.set(
+  const record = await withWritableKnowledgeStore(
+    config.database,
+    store => store.groupPreferences.set(
       targetGroup,
       { defaultPersona: body.defaultPersona, hardPolicy: body.hardPolicy },
       (deps.now ?? Date.now)(),
-    );
-    sendOk(res, { ...record, limits: LIMITS });
-  } finally {
-    store.close();
-  }
+    ),
+    deps.readonlyPool,
+  );
+  sendOk(res, { ...record, limits: LIMITS });
 }
 
 export function createGroupPreferencesRouter(state: MutableAdminState, deps: QqbotMcpDeps) {
@@ -72,7 +74,7 @@ export function createGroupPreferencesRouter(state: MutableAdminState, deps: Qqb
   ): Promise<boolean> {
     if (pathname !== '/api/settings/group-preferences') return false;
     if (method === 'GET') {
-      handleGet(requireReadyConfig(state), url, res);
+      handleGet(requireReadyConfig(state), deps, url, res);
       return true;
     }
     if (method === 'PUT') {

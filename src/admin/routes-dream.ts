@@ -211,20 +211,20 @@ async function handleRun(
         signal: ac.signal, ...(deps.now ? { now: deps.now() } : {}),
       });
       return { ...report, modelMode: body.demo ? 'synthetic-offline-demo' : 'live-dream-model', modelSource, modelName, modelProfileLabel };
-    });
+    }, deps.readonlyPool);
   } finally {
     res.off('close', onClose);
   }
   sendOk(res, data);
 }
 
-async function handleResetCursor(config: ReadyAdminConfig, req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function handleResetCursor(config: ReadyAdminConfig, deps: QqbotMcpDeps, req: IncomingMessage, res: ServerResponse): Promise<void> {
   assertWritable(config);
   const body = resetCursorSchema.parse(await readJsonBody(req, 8192));
   const targetGroup = resolveGroup(config, body.group);
   await withWritableDreamStores(config.database, (_store, dreamStore) => {
     dreamStore.resetGroupCursor(targetGroup);
-  });
+  }, deps.readonlyPool);
   sendOk(res, { group: targetGroup, reset: true });
 }
 
@@ -292,7 +292,7 @@ async function handleReview(
       ...(config.evalDraftsDir ? { outPath: config.evalDraftsDir } : {}),
       ...(deps.now ? { now: deps.now() } : {}),
     });
-  });
+  }, deps.readonlyPool);
   sendOk(res, data);
 }
 
@@ -315,21 +315,21 @@ export function createDreamRouter(
     res: ServerResponse,
   ): Promise<boolean> {
     if (method === 'GET' && pathname === '/api/dream/queue') { handleDreamQueue(requireReadyConfig(state), deps, url, res); return true; }
-    if (method === 'GET' && pathname === '/api/dream/reports') { handleListDreamReports(requireReadyConfig(state), url, res); return true; }
+    if (method === 'GET' && pathname === '/api/dream/reports') { handleListDreamReports(requireReadyConfig(state), deps, url, res); return true; }
     if (method === 'GET' && pathname.slice(0, 19) === '/api/dream/reports/') {
       const runId = pathname.slice(19);
       if (!runId || runId.indexOf('/') !== -1) return false;
-      handleGetDreamReport(requireReadyConfig(state), runId, url, res);
+      handleGetDreamReport(requireReadyConfig(state), deps, runId, url, res);
       return true;
     }
     if (method === 'GET' && pathname.slice(0, 17) === '/api/dream/items/') {
       const itemId = pathname.slice(17);
       if (!itemId || itemId.indexOf('/') !== -1) return false;
-      handleGetDreamItem(requireReadyConfig(state), itemId, url, res);
+      handleGetDreamItem(requireReadyConfig(state), deps, itemId, url, res);
       return true;
     }
     if (method === 'POST' && pathname === '/api/dream/run') { await handleRun(requireReadyConfig(state), deps, cipher, req, res); return true; }
-    if (method === 'POST' && pathname === '/api/dream/cursor/reset') { await handleResetCursor(requireReadyConfig(state), req, res); return true; }
+    if (method === 'POST' && pathname === '/api/dream/cursor/reset') { await handleResetCursor(requireReadyConfig(state), deps, req, res); return true; }
     if (method === 'GET' && pathname === '/api/dream/schedule') { handleGetSchedule(requireReadyConfig(state), deps, options, url, res); return true; }
     if (method === 'PUT' && pathname === '/api/dream/schedule') { await handlePutSchedule(requireReadyConfig(state), deps, options, req, res); return true; }
     if (method === 'POST' && pathname.slice(0, 17) === '/api/dream/items/' && pathname.slice(-7) === '/review') {

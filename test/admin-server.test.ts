@@ -23,11 +23,33 @@ import { configureCapture } from '../src/ops/turn-capture.ts';
 const group = groupScope('101');
 const baseNow = 1_800_000_000_000;
 
+const cleanupStacks = new WeakMap<TestContext, Array<() => void | Promise<void>>>();
+
+function deferCleanup(t: TestContext, fn: () => void | Promise<void>): void {
+  let stack = cleanupStacks.get(t);
+  if (!stack) {
+    stack = [];
+    cleanupStacks.set(t, stack);
+    t.after(async () => {
+      let firstError: unknown;
+      for (const cleanup of stack!.reverse()) {
+        try {
+          await cleanup();
+        } catch (error) {
+          firstError ??= error;
+        }
+      }
+      if (firstError !== undefined) throw firstError;
+    });
+  }
+  stack.push(fn);
+}
+
 function makeTempFixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'qqbot-admin-'));
   const dbPath = join(dir, 'knowledge.sqlite');
   const uiDir = join(dir, 'ui');
-  t.after(() => {
+  deferCleanup(t, () => {
     rmSync(dir, { recursive: true, force: true });
   });
   return { dir, dbPath, uiDir };
@@ -41,7 +63,7 @@ async function startTestServer(
   let effectiveConfig = config;
   if (!config.stateFilePath) {
     const tmpStateDir = mkdtempSync(join(tmpdir(), 'qqbot-admin-state-'));
-    t.after(() => {
+    deferCleanup(t, () => {
       rmSync(tmpStateDir, { recursive: true, force: true });
     });
     effectiveConfig = { ...config, stateFilePath: join(tmpStateDir, 'admin-state.json') };
@@ -54,7 +76,7 @@ async function startTestServer(
       resolvePromise();
     });
   });
-  t.after(async () => {
+  deferCleanup(t, async () => {
     await new Promise<void>(resolvePromise => {
       server.close(() => resolvePromise());
     });

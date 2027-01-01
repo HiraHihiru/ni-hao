@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { extname, isAbsolute, relative, resolve } from 'node:path';
 import { configuredMcpGroups, resolveMcpGroup } from '../mcp/config.ts';
 import type { QqbotMcpDeps } from '../mcp/shared.ts';
+import { McpReadonlyStorePool } from '../mcp/store-pool.ts';
 import { createAdminAuthGuard } from './auth.ts';
 import type { QqbotAdminConfig } from './config.ts';
 import { createDreamScheduler } from './dream-runtime.ts';
@@ -103,30 +104,80 @@ function serveStaticUi(uiDir: string, pathname: string, method: string, res: Ser
   res.end(method === 'HEAD' ? undefined : body);
 }
 
+function buildMetaPayload(
+  cur: QqbotAdminConfig,
+  url: URL,
+  authRequired: boolean,
+  deps: QqbotAdminDeps,
+) {
+  const onebotEnabled = cur.onebotEnabled ?? true;
+  const requestedGroup = url.searchParams.get('group')?.trim() || undefined;
+  let resolvedGroup = cur.group;
+  if (cur.group && requestedGroup) {
+    try {
+      resolvedGroup = resolveMcpGroup(
+        { group: cur.group, groups: cur.groups, groupAliases: cur.groupAliases },
+        requestedGroup,
+      );
+    } catch {
+      resolvedGroup = cur.group;
+    }
+  }
+  return {
+    setupRequired: Boolean(cur.setupRequired),
+    defaultWorkspaceDir: cur.defaultWorkspaceDir ?? defaultWorkspaceDir(),
+    ...(cur.workspaceDir ? { workspaceDir: cur.workspaceDir } : {}),
+    ...(cur.manifestPath ? { manifestPath: cur.manifestPath } : {}),
+    group: resolvedGroup,
+    groups: cur.group ? configuredMcpGroups({ group: cur.group, groups: cur.groups }) : [],
+    ...(cur.groupAliases ? { groupAliases: cur.groupAliases } : {}),
+    readonly: cur.readonly,
+    authRequired,
+    onebotEnabled,
+    capabilities: {
+      settings: !cur.readonly,
+      lifecycle: Boolean(cur.manifestPath && !cur.readonly && onebotEnabled),
+      backup: Boolean(cur.backupDir && !cur.readonly),
+      inventory: Boolean(cur.inventoryPath),
+      traces: Boolean(cur.captureDir),
+      qqStatus: Boolean(deps.probeQqStatus || cur.onebotWsUrl),
+    },
+    links: {
+      ...(cur.onebotWebuiUrl ? { onebotWebuiUrl: cur.onebotWebuiUrl } : {}),
+      ...(cur.phoenixUiUrl ? { phoenixUiUrl: cur.phoenixUiUrl } : {}),
+    },
+  };
+}
+
 export function createAdminServer(config: QqbotAdminConfig, deps: QqbotAdminDeps = {}): Server {
   const state: MutableAdminState = { config };
   const auth = createAdminAuthGuard(config.token, config.host);
   const cipher = deps.cipher ?? createWindowsDpapiCipher();
+  const readonlyPool = deps.readonlyPool ?? new McpReadonlyStorePool();
+  const scopedDeps: QqbotAdminDeps = { ...deps, readonlyPool };
   const dreamScheduler = createDreamScheduler({
     state,
-    deps,
+    deps: scopedDeps,
     cipher,
-    pollIntervalMs: deps.dreamPollIntervalMs,
+    pollIntervalMs: scopedDeps.dreamPollIntervalMs,
   });
   const routeSettings = createSettingsRouter(state, {
-    ...deps,
+    ...scopedDeps,
     cipher,
-    onConfigChanged: () => dreamScheduler.refresh(),
+    onConfigChanged: () => {
+      readonlyPool.invalidate();
+      dreamScheduler.refresh();
+    },
   });
-  const routeGroupPreferences = createGroupPreferencesRouter(state, deps);
+  const routeGroupPreferences = createGroupPreferencesRouter(state, scopedDeps);
   const routeOps = createOpsRouter({
     state,
-    deps,
-    runOpsLifecycle: deps.runOpsLifecycle,
-    probeQqStatus: deps.probeQqStatus,
+    deps: scopedDeps,
+    runOpsLifecycle: scopedDeps.runOpsLifecycle,
+    probeQqStatus: scopedDeps.probeQqStatus,
   });
-  const routeKb = createKbRouter(state, deps, { cipher, tagGenerator: deps.tagGenerator });
-  const routeDream = createDreamRouter(state, deps, {
+  const routeKb = createKbRouter(state, scopedDeps, { cipher, tagGenerator: scopedDeps.tagGenerator });
+  const routeDream = createDreamRouter(state, scopedDeps, {
     cipher,
     scheduler: dreamScheduler,
   });
@@ -161,44 +212,7 @@ export function createAdminServer(config: QqbotAdminConfig, deps: QqbotAdminDeps
     auth.requireAuthenticated(req);
 
     if (method === 'GET' && pathname === '/api/meta') {
-      const cur = state.config;
-      const onebotEnabled = cur.onebotEnabled ?? true;
-      const requestedGroup = url.searchParams.get('group')?.trim() || undefined;
-      let resolvedGroup = cur.group;
-      if (cur.group && requestedGroup) {
-        try {
-          resolvedGroup = resolveMcpGroup(
-            { group: cur.group, groups: cur.groups, groupAliases: cur.groupAliases },
-            requestedGroup,
-          );
-        } catch {
-          resolvedGroup = cur.group;
-        }
-      }
-      sendOk(res, {
-        setupRequired: Boolean(cur.setupRequired),
-        defaultWorkspaceDir: cur.defaultWorkspaceDir ?? defaultWorkspaceDir(),
-        ...(cur.workspaceDir ? { workspaceDir: cur.workspaceDir } : {}),
-        ...(cur.manifestPath ? { manifestPath: cur.manifestPath } : {}),
-        group: resolvedGroup,
-        groups: cur.group ? configuredMcpGroups({ group: cur.group, groups: cur.groups }) : [],
-        ...(cur.groupAliases ? { groupAliases: cur.groupAliases } : {}),
-        readonly: cur.readonly,
-        authRequired: auth.authRequired,
-        onebotEnabled,
-        capabilities: {
-          settings: !cur.readonly,
-          lifecycle: Boolean(cur.manifestPath && !cur.readonly && onebotEnabled),
-          backup: Boolean(cur.backupDir && !cur.readonly),
-          inventory: Boolean(cur.inventoryPath),
-          traces: Boolean(cur.captureDir),
-          qqStatus: Boolean(deps.probeQqStatus || cur.onebotWsUrl),
-        },
-        links: {
-          ...(cur.onebotWebuiUrl ? { onebotWebuiUrl: cur.onebotWebuiUrl } : {}),
-          ...(cur.phoenixUiUrl ? { phoenixUiUrl: cur.phoenixUiUrl } : {}),
-        },
-      });
+      sendOk(res, buildMetaPayload(state.config, url, auth.authRequired, deps));
       return;
     }
 
@@ -220,6 +234,12 @@ export function createAdminServer(config: QqbotAdminConfig, deps: QqbotAdminDeps
       }
     });
   });
-  server.on('close', () => dreamScheduler.stop());
+  server.on('close', () => {
+    try {
+      dreamScheduler.stop();
+    } finally {
+      readonlyPool.close();
+    }
+  });
   return server;
 }

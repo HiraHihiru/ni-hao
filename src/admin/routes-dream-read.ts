@@ -93,12 +93,13 @@ export function handleDreamQueue(config: ReadyAdminConfig, deps: QqbotMcpDeps, u
       cursor: dreamStore.getGroupCursor(targetGroup) ?? null,
       lastRun: dreamStore.lastRun(targetGroup, { includeReport: false }) ?? null,
     };
-  });
+  }, deps.readonlyPool);
   sendOk(res, { ...data, modelInfo: inspectDreamModelSummary(config, deps.env ?? process.env) });
 }
 
 export function handleGetDreamItem(
   config: ReadyAdminConfig,
+  deps: QqbotMcpDeps,
   rawId: string,
   url: URL,
   res: ServerResponse,
@@ -107,14 +108,19 @@ export function handleGetDreamItem(
   const targetGroup = resolveGroup(config, url.searchParams.get('group') ?? undefined);
   const item = withReadonlyDreamStores(config.database, (_store, dreamStore) =>
     dreamStore.getItem(targetGroup, itemId),
-  );
+  deps.readonlyPool);
   if (!item) {
     throw new HttpError(404, 'NOT_FOUND', `Dream item not found: ${itemId}`);
   }
   sendOk(res, { group: targetGroup, item });
 }
 
-export function handleListDreamReports(config: ReadyAdminConfig, url: URL, res: ServerResponse): void {
+export function handleListDreamReports(
+  config: ReadyAdminConfig,
+  deps: QqbotMcpDeps,
+  url: URL,
+  res: ServerResponse,
+): void {
   const targetGroup = resolveGroup(config, url.searchParams.get('group') ?? undefined);
   const rawLimit = parseOptionalIntParam(url.searchParams.get('limit'), 'limit');
   const limit = Math.max(1, Math.min(30, rawLimit ?? 15));
@@ -123,12 +129,13 @@ export function handleListDreamReports(config: ReadyAdminConfig, url: URL, res: 
     dreamStore
       .listRuns(targetGroup, { limit, withReportOnly: true, includeReport })
       .map(run => formatRunReport(run, includeReport)),
-  );
+  deps.readonlyPool);
   sendOk(res, { group: targetGroup, count: items.length, items });
 }
 
 export function handleGetDreamReport(
   config: ReadyAdminConfig,
+  deps: QqbotMcpDeps,
   rawRunId: string,
   url: URL,
   res: ServerResponse,
@@ -137,7 +144,7 @@ export function handleGetDreamReport(
   const targetGroup = resolveGroup(config, url.searchParams.get('group') ?? undefined);
   const run = withReadonlyDreamStores(config.database, (_store, dreamStore) =>
     dreamStore.getRun(targetGroup, runId, { includeReport: true }),
-  );
+  deps.readonlyPool);
   if (!run || !run.reportMarkdown) {
     throw new HttpError(404, 'NOT_FOUND', `Dream report not found: ${runId}`);
   }

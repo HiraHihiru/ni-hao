@@ -4,6 +4,8 @@ import type { DreamReportItem } from "@/types/api";
 import { HudFrame } from "@/components/sasuga/hud-frame";
 import { TactileButton } from "@/components/sasuga/tactile-button";
 import { Badge } from "@/components/ui/badge";
+import { LiveStatus } from "@/components/ui/live-status";
+import { StatusBanner } from "@/components/ui/status-banner";
 import { SegmentedControl } from "@/components/ui/toggle-button";
 import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
@@ -299,6 +301,7 @@ export function DailyReportCard({
   }, [activeEntry, onLoadReport]);
 
   const activeMarkdown = activeEntry?.markdown ?? "";
+  const isInitialLoading = loading && entries.length === 0;
   const isLoadingActiveBody = Boolean(
     activeEntry && !activeEntry.isLive && !activeMarkdown && loadingRunId === activeEntry.runId
   );
@@ -378,11 +381,12 @@ export function DailyReportCard({
         </div>
       }
     >
-      {loading && entries.length === 0 ? (
-        <div className="py-10 text-center text-xs text-muted">
-          正在加载群日报记录...
-        </div>
-      ) : entries.length === 0 ? (
+      <LiveStatus
+        variant="centered"
+        loading={isInitialLoading}
+        message={isInitialLoading ? "正在加载群日报记录..." : null}
+      />
+      {isInitialLoading ? null : entries.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-default bg-subtle/50 px-4 py-10 text-center">
           <FileText className="h-5 w-5 text-muted" />
           <p className="text-xs text-secondary">
@@ -466,14 +470,19 @@ export function DailyReportCard({
 
           {/* Report Reader */}
           <div className="min-w-0 lg:col-span-8">
-            {isLoadingActiveBody ? (
-              <div className="rounded-xl border border-default bg-subtle/40 py-12 text-center text-xs text-muted">
-                正在加载日报正文...
-              </div>
-            ) : loadError && !activeMarkdown ? (
-              <div className="rounded-xl border border-danger-border bg-subtle/40 p-6 text-center text-xs text-danger-text">
-                加载日报正文失败：{loadError}
-              </div>
+            <LiveStatus
+              variant="centered"
+              loading={isLoadingActiveBody}
+              message={isLoadingActiveBody ? "正在加载日报正文..." : null}
+              className="rounded-xl border border-default bg-subtle/40 py-12"
+            />
+            {isLoadingActiveBody ? null : loadError && !activeMarkdown ? (
+              <StatusBanner
+                tone="error"
+                className="rounded-xl p-4"
+                title="加载日报正文失败"
+                detail={loadError}
+              />
             ) : viewMode === "raw" ? (
               <pre className="max-h-[520px] overflow-auto whitespace-pre-wrap break-words rounded-xl border border-default bg-subtle p-4 font-mono text-xs leading-relaxed text-secondary">
                 {activeMarkdown}

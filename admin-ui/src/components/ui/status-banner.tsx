@@ -76,9 +76,12 @@ export function StatusBanner({
         ? "status"
         : style.defaultRole;
 
+  const live = role === "alert" ? "assertive" : "polite";
+
   return (
     <div
       role={role}
+      aria-live={live}
       aria-atomic="true"
       className={cn(
         "flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs",

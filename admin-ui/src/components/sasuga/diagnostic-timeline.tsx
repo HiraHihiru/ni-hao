@@ -29,6 +29,7 @@ import {
   DataTableHeader,
   DataTableRow,
 } from "@/components/ui/data-table";
+import { useOptionalToast } from "@/components/ui/toast";
 
 interface StageMeta {
   label: string;
@@ -666,9 +667,19 @@ export interface TraceDetailPanelProps {
 }
 
 export function TraceDetailPanel({ detail }: TraceDetailPanelProps) {
+  const toast = useOptionalToast();
   const [copied, setCopied] = React.useState(false);
   const [rawJsonOpen, setRawJsonOpen] = React.useState(false);
   const rawJsonPanelId = React.useId();
+  const copyTimerRef = React.useRef<number | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   if (!detail) {
     return <div className="py-8 text-center text-xs text-muted">暂无 Trace 摘要数据</div>;
@@ -681,11 +692,26 @@ export function TraceDetailPanel({ detail }: TraceDetailPanelProps) {
 
   const handleCopy = async () => {
     try {
+      if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+        throw new Error("Clipboard API unavailable");
+      }
       await navigator.clipboard.writeText(rawJson);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
+      toast?.pushToast({
+        tone: "success",
+        title: "Trace 摘要 JSON 已复制",
+      });
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1500);
     } catch {
       setCopied(false);
+      toast?.pushToast({
+        tone: "error",
+        title: "复制失败",
+        detail: "浏览器未授予剪贴板权限，请展开“脱敏原始摘要 JSON”手动复制",
+      });
     }
   };
 

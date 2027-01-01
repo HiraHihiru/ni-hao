@@ -34,6 +34,7 @@ import {
 import { FileDropzone } from "@/components/ui/file-dropzone";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
+import { LiveStatus } from "@/components/ui/live-status";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -196,6 +197,8 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
   const [searchClearance, setSearchClearance] = React.useState("private");
   const [searchResults, setSearchResults] = React.useState<KbSearchResultItem[]>([]);
   const [searching, setSearching] = React.useState(false);
+  const [lastSearchQuery, setLastSearchQuery] = React.useState<string | null>(null);
+  const [searchCompleted, setSearchCompleted] = React.useState(false);
   const sourcesSeqRef = React.useRef(0);
   const detailSeqRef = React.useRef(0);
   const searchSeqRef = React.useRef(0);
@@ -233,6 +236,8 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
     setConfirmDeleteId(null);
     setSearchResults([]);
     setSearching(false);
+    setLastSearchQuery(null);
+    setSearchCompleted(false);
     setSources([]);
     setTotalSources(0);
     setHasMoreSources(false);
@@ -413,20 +418,25 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!searchQuery.trim()) return;
+    const trimmedQuery = searchQuery.trim();
+    if (!trimmedQuery) return;
     const reqId = ++searchSeqRef.current;
+    setLastSearchQuery(trimmedQuery);
+    setSearchCompleted(false);
     setSearching(true);
     try {
       const res = await api.kb.search({
         group,
-        query: searchQuery.trim(),
+        query: trimmedQuery,
         limit: 8,
         clearance: searchClearance,
       });
       if (searchSeqRef.current !== reqId) return;
       setSearchResults(res.results);
+      setSearchCompleted(true);
     } catch (err) {
       if (searchSeqRef.current !== reqId) return;
+      setSearchCompleted(false);
       pushToast({
         tone: "error",
         title: "知识检索失败",
@@ -649,11 +659,13 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
               </div>
             </div>
 
-            {loadingSources && !sources.length ? (
-              <div className="py-10 text-center text-sm text-muted">
-                正在加载知识库索引...
-              </div>
-            ) : !sources.length ? (
+            <LiveStatus
+              variant="centered"
+              loading={loadingSources && !sources.length}
+              message={loadingSources && !sources.length ? "正在加载知识库索引..." : null}
+              className="text-sm"
+            />
+            {loadingSources && !sources.length ? null : !sources.length ? (
               <div className="rounded-lg border border-dashed border-default bg-subtle/40 py-10 text-center text-sm text-muted">
                 当前筛选条件下暂无知识条目。
               </div>
@@ -852,6 +864,21 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                 {searching ? "检索中..." : "检索"}
               </TactileButton>
             </form>
+
+            <LiveStatus
+              variant="compact"
+              loading={searching}
+              message={
+                searching
+                  ? `正在检索“${lastSearchQuery ?? searchQuery.trim()}”...`
+                  : searchCompleted
+                    ? searchResults.length > 0
+                      ? `检索完成：共命中 ${searchResults.length} 条知识片段`
+                      : `检索完成：未找到与“${lastSearchQuery ?? ""}”匹配的知识片段`
+                    : null
+              }
+              className="mt-4"
+            />
 
             <div className="mt-5 space-y-3">
               {searchResults.map((res) => (

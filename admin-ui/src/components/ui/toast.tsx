@@ -222,3 +222,7 @@ export function useToast() {
   }
   return ctx;
 }
+
+export function useOptionalToast(): ToastContextValue | null {
+  return React.useContext(ToastContext);
+}

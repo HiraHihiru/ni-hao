@@ -456,10 +456,10 @@ export function DiagnosticsView({ group, meta, refreshTick }: DiagnosticsViewPro
                           aria-current={selected ? "true" : undefined}
                           onClick={() => handleSelectRecentMessage(item)}
                           className={cn(
-                            "w-full cursor-pointer rounded-lg border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+                            "w-full cursor-pointer rounded-lg border p-3 text-left transition-colors focus-ring",
                             selected
                               ? "border-accent-border border-l-[3px] border-l-accent bg-accent-soft forced-colors:border-[Highlight]"
-                              : "border-default bg-subtle/50 hover:border-strong hover:bg-hover"
+                              : "border-control-border bg-subtle/50 hover:border-strong hover:bg-hover"
                           )}
                         >
                           <div className="flex items-center justify-between gap-2">

@@ -410,7 +410,7 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                         }}
                         disabled={item.step > step}
                         className={cn(
-                          "flex min-w-0 items-center gap-2.5 rounded-lg border px-2 py-1 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+                          "flex min-w-0 items-center gap-2.5 rounded-lg border px-2 py-1 text-left transition-colors focus-ring",
                           active
                             ? "border-accent-border bg-accent-soft/60 forced-colors:border-[Highlight]"
                             : "border-transparent",
@@ -530,10 +530,10 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                           aria-pressed={selected}
                           onClick={() => selectVendor(preset.id)}
                           className={cn(
-                            "rounded-xl border p-3.5 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+                            "rounded-xl border p-3.5 text-left transition-colors cursor-pointer focus-ring",
                             selected
                               ? "border-accent border-l-[3px] border-l-accent bg-accent-soft forced-colors:border-[Highlight]"
-                              : "border-default bg-subtle hover:border-strong hover:bg-hover"
+                              : "border-control-border bg-subtle hover:border-strong hover:bg-hover"
                           )}
                         >
                           <div className="flex items-center justify-between gap-2">
@@ -622,7 +622,7 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                       aria-expanded={showAdvancedModel}
                       aria-controls="wizard-advanced-model-panel"
                       onClick={() => setShowAdvancedModel((v) => !v)}
-                      className="flex w-full items-center justify-between px-3.5 py-2.5 text-xs font-medium text-secondary hover:text-primary cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                      className="flex w-full items-center justify-between rounded-lg px-3.5 py-2.5 text-xs font-medium text-secondary hover:text-primary cursor-pointer focus-ring"
                     >
                       <span>进阶模型参数（工具模式、推理强度、输出上限、视觉支持）</span>
                       {showAdvancedModel ? (
@@ -764,10 +764,10 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                       aria-pressed={!onebotEnabled}
                       onClick={() => setOnebotEnabled(false)}
                       className={cn(
-                        "rounded-xl border p-4 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+                        "rounded-xl border p-4 text-left transition-colors cursor-pointer focus-ring",
                         !onebotEnabled
                           ? "border-accent border-l-[3px] border-l-accent bg-accent-soft forced-colors:border-[Highlight]"
-                          : "border-default bg-subtle hover:border-strong hover:bg-hover"
+                          : "border-control-border bg-subtle hover:border-strong hover:bg-hover"
                       )}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -792,10 +792,10 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                       aria-pressed={onebotEnabled}
                       onClick={() => setOnebotEnabled(true)}
                       className={cn(
-                        "rounded-xl border p-4 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+                        "rounded-xl border p-4 text-left transition-colors cursor-pointer focus-ring",
                         onebotEnabled
                           ? "border-accent border-l-[3px] border-l-accent bg-accent-soft forced-colors:border-[Highlight]"
-                          : "border-default bg-subtle hover:border-strong hover:bg-hover"
+                          : "border-control-border bg-subtle hover:border-strong hover:bg-hover"
                       )}
                     >
                       <div className="flex items-center justify-between gap-2">

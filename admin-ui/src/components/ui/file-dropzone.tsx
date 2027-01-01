@@ -61,7 +61,7 @@ export const FileDropzone = React.forwardRef<HTMLInputElement, FileDropzoneProps
           "relative flex cursor-pointer flex-col items-center justify-center gap-2.5 rounded-xl border-2 border-dashed p-8 text-center transition-colors focus-within:ring-2 focus-within:ring-focus-ring focus-within:ring-offset-2 focus-within:ring-offset-canvas",
           dragOver
             ? (dragOverClassName ?? "border-accent bg-accent-soft")
-            : "border-strong bg-subtle/50 hover:border-accent",
+            : "border-control-border bg-subtle/50 hover:border-accent",
           disabled && "pointer-events-none cursor-not-allowed opacity-50",
           labelClassName ?? className
         )}

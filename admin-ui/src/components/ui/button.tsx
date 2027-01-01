@@ -3,18 +3,19 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg text-[13px] font-medium transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-canvas disabled:pointer-events-none disabled:opacity-50 cursor-pointer",
+  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg text-[13px] font-medium transition-colors focus-ring disabled:pointer-events-none disabled:opacity-50 cursor-pointer",
   {
     variants: {
       variant: {
         default: "bg-accent text-white shadow-xs hover:bg-accent-hover",
         emerald:
-          "border border-success-border bg-success-bg text-success-text hover:border-success-dot/60",
-        amber: "border border-warn-border bg-warn-bg text-warn-text hover:border-warn-dot/60",
+          "border border-success-control-border bg-success-bg text-success-text hover:border-success-dot",
+        amber:
+          "border border-warn-control-border bg-warn-bg text-warn-text hover:border-warn-dot",
         destructive:
-          "border border-danger-border bg-danger-bg text-danger-text hover:border-danger-dot/60",
+          "border border-danger-control-border bg-danger-bg text-danger-text hover:border-danger-dot",
         violet:
-          "border border-violet-border bg-violet-bg text-violet-text hover:border-violet-dot/60",
+          "border border-violet-control-border bg-violet-bg text-violet-text hover:border-violet-dot",
         outline: "border border-control-border bg-surface text-primary shadow-xs hover:bg-subtle",
         ghost: "border border-transparent text-secondary hover:bg-hover hover:text-primary",
       },

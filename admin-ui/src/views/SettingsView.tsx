@@ -1014,7 +1014,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                   aria-current={active ? "page" : undefined}
                   onClick={() => setActiveTab(sec.id)}
                   className={cn(
-                    "flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+                    "flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors focus-ring",
                     active
                       ? "border-accent-border border-l-[3px] border-l-accent bg-accent-soft text-accent-fg forced-colors:border-[Highlight]"
                       : "border-transparent text-secondary hover:bg-hover hover:text-primary"
@@ -1153,7 +1153,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                                   "flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 transition-colors",
                                   selected
                                     ? "border-accent-border border-l-[3px] border-l-accent bg-accent-soft forced-colors:border-[Highlight]"
-                                    : "border-default bg-subtle/50 hover:border-strong hover:bg-hover"
+                                    : "border-control-border bg-subtle/50 hover:border-strong hover:bg-hover"
                                 )}
                               >
                                 <button
@@ -1163,7 +1163,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                                     setSelectedProfileId(p.id);
                                     setModelProbe(null);
                                   }}
-                                  className="min-w-0 flex-1 cursor-pointer rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                                  className="min-w-0 flex-1 cursor-pointer rounded-md text-left focus-ring"
                                 >
                                   <div className="flex items-center gap-1.5 truncate text-xs font-semibold text-primary">
                                     {selected ? (
@@ -1361,7 +1361,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                               aria-expanded={showAdvancedModel}
                               aria-controls="settings-advanced-model-panel"
                               onClick={() => setShowAdvancedModel((v) => !v)}
-                              className="flex w-full cursor-pointer items-center justify-between px-3.5 py-2.5 text-xs font-medium text-secondary hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                              className="flex w-full cursor-pointer items-center justify-between rounded-lg px-3.5 py-2.5 text-xs font-medium text-secondary hover:text-primary focus-ring"
                             >
                               <span>
                                 高级参数（工具模式、推理强度、最大输出、超时与视觉能力）
@@ -1562,7 +1562,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                 </header>
 
                 <div className="space-y-4 p-5">
-                  <label className="flex cursor-pointer items-center justify-between rounded-xl border border-default bg-subtle px-4 py-3">
+                  <label className="flex cursor-pointer items-center justify-between rounded-xl border border-control-border bg-subtle px-4 py-3">
                     <div>
                       <div className="text-xs font-semibold text-primary">
                         启用 OneBot v11 协议端
@@ -1788,7 +1788,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                 </header>
 
                 <div className="space-y-5 p-5">
-                  <label className="flex cursor-pointer items-center justify-between rounded-xl border border-default bg-subtle px-4 py-3">
+                  <label className="flex cursor-pointer items-center justify-between rounded-xl border border-control-border bg-subtle px-4 py-3">
                     <div>
                       <div className="text-xs font-semibold text-primary">启用联网补充搜索</div>
                       <div className="mt-0.5 text-xs text-muted">
@@ -1841,7 +1841,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                             </div>
 
                             <div className="flex flex-wrap items-center gap-2">
-                              <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-default bg-surface px-2.5 py-1 text-xs text-secondary">
+                              <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-control-border bg-surface px-2.5 py-1 text-xs text-secondary">
                                 <input
                                   type="checkbox"
                                   disabled={readonly}
@@ -2412,7 +2412,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                   </header>
 
                   <div className="space-y-4 p-5">
-                    <label className="flex cursor-pointer items-center justify-between rounded-xl border border-default bg-subtle px-4 py-3">
+                    <label className="flex cursor-pointer items-center justify-between rounded-xl border border-control-border bg-subtle px-4 py-3">
                       <div>
                         <div className="text-xs font-semibold text-primary">
                           启用 Phoenix / OpenTelemetry 轨迹采集

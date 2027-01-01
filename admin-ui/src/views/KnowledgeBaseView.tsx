@@ -16,6 +16,7 @@ import type {
   MetaData,
 } from "@/types/api";
 import { api } from "@/lib/api";
+import { type FieldErrors, useFormValidation } from "@/lib/form-validation";
 import { arrayBufferToBase64 } from "@/lib/utils";
 import { HudFrame } from "@/components/sasuga/hud-frame";
 import { TactileButton } from "@/components/sasuga/tactile-button";
@@ -32,6 +33,7 @@ import {
   DataTableRowTrigger,
 } from "@/components/ui/data-table";
 import { FileDropzone } from "@/components/ui/file-dropzone";
+import { FormErrorSummary } from "@/components/ui/form-error-summary";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
 import { LiveStatus } from "@/components/ui/live-status";
@@ -236,6 +238,19 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
   const [qaRecords, setQaRecords] = React.useState<Array<{ question: string; answer: string }>>([
     { question: "", answer: "" },
   ]);
+
+  const mdValidation = useFormValidation<"key" | "title" | "body">({
+    key: "kb-md-key",
+    title: "kb-md-title",
+    body: "kb-md-body",
+  });
+  const urlsValidation = useFormValidation<"urls">({
+    urls: "kb-urls-input",
+  });
+  const qaValidation = useFormValidation<string>({
+    key: "kb-qa-key",
+    title: "kb-qa-title",
+  });
 
   React.useEffect(() => {
     sourcesSeqRef.current++;
@@ -508,7 +523,15 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
 
   const handleImportMarkdown = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!mdKey.trim() || !mdTitle.trim() || !mdBody.trim()) return;
+    const errors: FieldErrors<"key" | "title" | "body"> = {};
+    if (!mdKey.trim()) errors.key = "请输入唯一标识 Key";
+    if (!mdTitle.trim()) errors.title = "请输入文档标题";
+    if (!mdBody.trim()) errors.body = "请输入 Markdown 正文内容";
+    if (Object.keys(errors).length > 0) {
+      mdValidation.setValidationErrors(errors);
+      return;
+    }
+    mdValidation.clearAllErrors();
     setImportBusy(true);
     try {
       const res = await api.kb.importMarkdown({
@@ -545,7 +568,13 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
       .split(/\r?\n/)
       .map((u) => u.trim())
       .filter(Boolean);
-    if (!urls.length) return;
+    if (!urls.length) {
+      urlsValidation.setValidationErrors({
+        urls: "请至少输入一条有效的网页链接",
+      });
+      return;
+    }
+    urlsValidation.clearAllErrors();
     setImportBusy(true);
     try {
       await api.kb.importUrls({ group, urls });
@@ -565,8 +594,40 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
 
   const handleImportQa = async (e: React.FormEvent) => {
     e.preventDefault();
+    const errors: FieldErrors<string> = {};
+    if (!qaKey.trim()) errors.key = "请输入问答包标识 Key";
+    if (!qaTitle.trim()) errors.title = "请输入问答包标题";
+
     const valid = qaRecords.filter((r) => r.question.trim() && r.answer.trim());
-    if (!qaKey.trim() || !qaTitle.trim() || !valid.length) return;
+    qaRecords.forEach((rec, idx) => {
+      const hasQuestion = rec.question.trim().length > 0;
+      const hasAnswer = rec.answer.trim().length > 0;
+      if (hasQuestion && !hasAnswer) {
+        errors[`kb-qa-answer-${idx}`] = `请填写问答组 #${idx + 1} 的回答`;
+      } else if (!hasQuestion && hasAnswer) {
+        errors[`kb-qa-question-${idx}`] = `请填写问答组 #${idx + 1} 的问题`;
+      }
+    });
+
+    if (valid.length === 0 && qaRecords.length > 0) {
+      if (!qaRecords[0].question.trim() && !errors["kb-qa-question-0"]) {
+        errors["kb-qa-question-0"] = "请至少填写一组完整问答的问题";
+      }
+      if (!qaRecords[0].answer.trim() && !errors["kb-qa-answer-0"]) {
+        errors["kb-qa-answer-0"] = "请至少填写一组完整问答的回答";
+      }
+    }
+
+    if (Object.keys(errors).length > 0) {
+      const firstErrorKey =
+        (errors.key && "key") ||
+        (errors.title && "title") ||
+        Object.keys(errors)[0];
+      qaValidation.setValidationErrors(errors, { focusKey: firstErrorKey });
+      return;
+    }
+
+    qaValidation.clearAllErrors();
     setImportBusy(true);
     try {
       await api.kb.importQa({
@@ -1027,22 +1088,38 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                 </TabsContent>
 
                 <TabsContent value="markdown" className="pt-2">
-                  <form onSubmit={handleImportMarkdown} className="space-y-4">
+                  <form onSubmit={handleImportMarkdown} noValidate className="space-y-4">
                     <div className="grid gap-3 sm:grid-cols-3">
-                      <FormField label="唯一标识 Key">
+                      <FormField
+                        id={mdValidation.getFieldId("key")}
+                        label="唯一标识 Key"
+                        required
+                        error={mdValidation.errors.key}
+                        announceError={mdValidation.announceFieldError}
+                      >
                         <Input
                           placeholder="唯一标识 Key（如 deploy-guide）"
                           value={mdKey}
-                          onChange={(e) => setMdKey(e.target.value)}
-                          required
+                          onChange={(e) => {
+                            setMdKey(e.target.value);
+                            mdValidation.clearFieldError("key");
+                          }}
                         />
                       </FormField>
-                      <FormField label="文档标题">
+                      <FormField
+                        id={mdValidation.getFieldId("title")}
+                        label="文档标题"
+                        required
+                        error={mdValidation.errors.title}
+                        announceError={mdValidation.announceFieldError}
+                      >
                         <Input
                           placeholder="文档标题"
                           value={mdTitle}
-                          onChange={(e) => setMdTitle(e.target.value)}
-                          required
+                          onChange={(e) => {
+                            setMdTitle(e.target.value);
+                            mdValidation.clearFieldError("title");
+                          }}
                         />
                       </FormField>
                       <FormField label="可见范围">
@@ -1057,13 +1134,21 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                         </Select>
                       </FormField>
                     </div>
-                    <FormField label="Markdown 正文">
+                    <FormField
+                      id={mdValidation.getFieldId("body")}
+                      label="Markdown 正文"
+                      required
+                      error={mdValidation.errors.body}
+                      announceError={mdValidation.announceFieldError}
+                    >
                       <Textarea
                         placeholder="# 输入 Markdown 正文..."
                         className="min-h-[180px] font-mono text-xs"
                         value={mdBody}
-                        onChange={(e) => setMdBody(e.target.value)}
-                        required
+                        onChange={(e) => {
+                          setMdBody(e.target.value);
+                          mdValidation.clearFieldError("body");
+                        }}
                       />
                     </FormField>
                     <label className="flex cursor-pointer items-center gap-2 text-xs text-secondary">
@@ -1075,6 +1160,10 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                       />
                       AI 生成检索别名（可选：调用 Dream 模型生成同义词与常见问法；未配置或超时自动降级为原文入库）
                     </label>
+                    <FormErrorSummary
+                      errorCount={mdValidation.errorCount}
+                      message={mdValidation.summary}
+                    />
                     <TactileButton type="submit" disabled={importBusy}>
                       {importBusy ? "导入中..." : "导入 Markdown"}
                     </TactileButton>
@@ -1082,16 +1171,28 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                 </TabsContent>
 
                 <TabsContent value="urls" className="pt-2">
-                  <form onSubmit={handleImportUrls} className="space-y-4">
-                    <FormField label="网页链接列表（每行一条）">
+                  <form onSubmit={handleImportUrls} noValidate className="space-y-4">
+                    <FormField
+                      id={urlsValidation.getFieldId("urls")}
+                      label="网页链接列表（每行一条）"
+                      required
+                      error={urlsValidation.errors.urls}
+                      announceError={urlsValidation.announceFieldError}
+                    >
                       <Textarea
                         placeholder="每行输入一个网页链接，例如：&#10;https://example.com/docs&#10;https://example.com/faq"
                         className="min-h-[150px] font-mono text-xs"
                         value={urlsInput}
-                        onChange={(e) => setUrlsInput(e.target.value)}
-                        required
+                        onChange={(e) => {
+                          setUrlsInput(e.target.value);
+                          urlsValidation.clearFieldError("urls");
+                        }}
                       />
                     </FormField>
+                    <FormErrorSummary
+                      errorCount={urlsValidation.errorCount}
+                      message={urlsValidation.summary}
+                    />
                     <TactileButton type="submit" disabled={importBusy}>
                       {importBusy ? "抓取中..." : "导入网页"}
                     </TactileButton>
@@ -1099,22 +1200,38 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                 </TabsContent>
 
                 <TabsContent value="qa" className="pt-2">
-                  <form onSubmit={handleImportQa} className="space-y-4">
+                  <form onSubmit={handleImportQa} noValidate className="space-y-4">
                     <div className="grid gap-3 sm:grid-cols-3">
-                      <FormField label="问答包标识 Key">
+                      <FormField
+                        id={qaValidation.getFieldId("key")}
+                        label="问答包标识 Key"
+                        required
+                        error={qaValidation.errors.key}
+                        announceError={qaValidation.announceFieldError}
+                      >
                         <Input
                           placeholder="问答包标识 Key"
                           value={qaKey}
-                          onChange={(e) => setQaKey(e.target.value)}
-                          required
+                          onChange={(e) => {
+                            setQaKey(e.target.value);
+                            qaValidation.clearFieldError("key");
+                          }}
                         />
                       </FormField>
-                      <FormField label="问答包标题">
+                      <FormField
+                        id={qaValidation.getFieldId("title")}
+                        label="问答包标题"
+                        required
+                        error={qaValidation.errors.title}
+                        announceError={qaValidation.announceFieldError}
+                      >
                         <Input
                           placeholder="问答包标题"
                           value={qaTitle}
-                          onChange={(e) => setQaTitle(e.target.value)}
-                          required
+                          onChange={(e) => {
+                            setQaTitle(e.target.value);
+                            qaValidation.clearFieldError("title");
+                          }}
                         />
                       </FormField>
                       <FormField label="可见范围">
@@ -1145,9 +1262,10 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                                 type="button"
                                 variant="ghost"
                                 size="icon-sm"
-                                onClick={() =>
-                                  setQaRecords((prev) => prev.filter((_, i) => i !== idx))
-                                }
+                                onClick={() => {
+                                  setQaRecords((prev) => prev.filter((_, i) => i !== idx));
+                                  qaValidation.clearAllErrors();
+                                }}
                                 className="shrink-0 text-danger-text hover:bg-danger-bg hover:text-danger-text"
                                 aria-label={`删除问答组 #${idx + 1}`}
                               >
@@ -1155,36 +1273,57 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                               </Button>
                             ) : null}
                           </div>
-                          <FormField label={`问答组 #${idx + 1} 问题`} className="space-y-1">
+                          <FormField
+                            id={`kb-qa-question-${idx}`}
+                            label={`问答组 #${idx + 1} 问题`}
+                            required={idx === 0}
+                            error={qaValidation.errors[`kb-qa-question-${idx}`]}
+                            announceError={qaValidation.announceFieldError}
+                            className="space-y-1"
+                          >
                             <Input
                               placeholder="问题"
                               value={rec.question}
-                              onChange={(e) =>
+                              onChange={(e) => {
                                 setQaRecords((prev) =>
                                   prev.map((r, i) =>
                                     i === idx ? { ...r, question: e.target.value } : r
                                   )
-                                )
-                              }
+                                );
+                                qaValidation.clearFieldError(`kb-qa-question-${idx}`);
+                              }}
                             />
                           </FormField>
-                          <FormField label={`问答组 #${idx + 1} 回答`} className="space-y-1">
+                          <FormField
+                            id={`kb-qa-answer-${idx}`}
+                            label={`问答组 #${idx + 1} 回答`}
+                            required={idx === 0}
+                            error={qaValidation.errors[`kb-qa-answer-${idx}`]}
+                            announceError={qaValidation.announceFieldError}
+                            className="space-y-1"
+                          >
                             <Textarea
                               placeholder="回答"
                               className="min-h-[76px]"
                               value={rec.answer}
-                              onChange={(e) =>
+                              onChange={(e) => {
                                 setQaRecords((prev) =>
                                   prev.map((r, i) =>
                                     i === idx ? { ...r, answer: e.target.value } : r
                                   )
-                                )
-                              }
+                                );
+                                qaValidation.clearFieldError(`kb-qa-answer-${idx}`);
+                              }}
                             />
                           </FormField>
                         </div>
                       ))}
                     </div>
+
+                    <FormErrorSummary
+                      errorCount={qaValidation.errorCount}
+                      message={qaValidation.summary}
+                    />
 
                     <div className="flex flex-wrap gap-2">
                       <TactileButton

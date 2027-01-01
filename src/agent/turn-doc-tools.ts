@@ -1,7 +1,7 @@
 import { compactToc, findDocumentMatches, pickFocusedPassage } from '../knowledge/document-reader.ts';
 import { parseGroupFileBytes } from '../knowledge/file-parser.ts';
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
-import type { UrlReadEvidence } from '../knowledge/url-reader.ts';
+import type { ReadUrlResult, UrlReadEvidence } from '../knowledge/url-reader.ts';
 import { hasAllowedSessionWebUrl } from '../memory/evidence-index.ts';
 import { capturePort } from '../ops/turn-capture.ts';
 import { SEARCH_EXCERPT_LOCATOR, type AgentFeedback, type AgentToolAction, type Evidence, type IncomingFileRef, type ResolvedReplyContext } from './domain.ts';
@@ -64,22 +64,30 @@ export function seedSupplementPages(state: TurnState, evidence: readonly Evidenc
   return pages;
 }
 
-export async function runReadUrl(
+export type PendingUrlRead = {
+  readonly url: string;
+  readonly offset: number;
+  readonly effectiveFocus?: string;
+  readonly effectiveFind?: string;
+  readonly promise: Promise<ReadUrlResult>;
+};
+
+type StartReadUrlOutcome =
+  | { readonly kind: 'immediate'; readonly feedback: AgentFeedback; readonly lastToolResult: TurnState['lastToolResult'] }
+  | { readonly kind: 'pending'; readonly pending: PendingUrlRead };
+
+export function startReadUrl(
   state: TurnState,
   action: Extract<AgentToolAction, { kind: 'read-url' }>,
   focus?: string,
-): Promise<{ page?: UrlReadEvidence; feedback?: AgentFeedback; lastToolResult?: TurnState['lastToolResult'] }> {
+): StartReadUrlOutcome {
   let url: string;
   try {
     const parsed = new URL(action.url);
     parsed.hash = '';
     url = parsed.href;
   } catch {
-    const lastToolResult = 'denied' as const;
-    const feedback: AgentFeedback = { code: 'tool-result', message: '网页地址格式无效。' };
-    state.lastToolResult = lastToolResult;
-    state.feedback = feedback;
-    return { feedback, lastToolResult };
+    return { kind: 'immediate', feedback: { code: 'tool-result', message: '网页地址格式无效。' }, lastToolResult: 'denied' };
   }
   const allowed = state.urls.includes(url)
     || state.contextualUrls.has(url)
@@ -90,30 +98,39 @@ export async function runReadUrl(
   const effectiveFind = action.find;
   const key = JSON.stringify(effectiveFind ? [url, action.offset ?? 0, 'find', effectiveFind] : effectiveFocus ? [url, action.offset ?? 0, 'focus', effectiveFocus] : [url, action.offset ?? 0]);
   if (state.urlReadCount >= SEARCH_BUDGET.urlReads) {
-    const lastToolResult = 'budget-exhausted' as const;
-    const feedback: AgentFeedback = { code: 'tool-result', message: `本轮网页读取次数已达上限（${SEARCH_BUDGET.urlReads} 次），请依据已读取内容作答或澄清。` };
-    state.lastToolResult = lastToolResult;
-    state.feedback = feedback;
-    return { feedback, lastToolResult };
+    return {
+      kind: 'immediate',
+      feedback: { code: 'tool-result', message: `本轮网页读取次数已达上限（${SEARCH_BUDGET.urlReads} 次），请依据已读取内容作答或澄清。` },
+      lastToolResult: 'budget-exhausted',
+    };
   }
   if (state.toolPolicy.publicWeb === 'forbidden' || !allowed || state.urlReads.has(key)) {
-    const lastToolResult = 'denied' as const;
-    const feedback: AgentFeedback = { code: 'tool-result', message: '网页读取被拒绝：只允许本轮用户给出的链接、本轮公开检索返回的链接或会话 recentSources 中未污染的公开链接，且不得重复同一段。' };
-    state.lastToolResult = lastToolResult;
-    state.feedback = feedback;
-    return { feedback, lastToolResult };
+    return {
+      kind: 'immediate',
+      feedback: { code: 'tool-result', message: '网页读取被拒绝：只允许本轮用户给出的链接、本轮公开检索返回的链接或会话 recentSources 中未污染的公开链接，且不得重复同一段。' },
+      lastToolResult: 'denied',
+    };
   }
   state.urlReads.add(key);
   state.urlReadCount++;
   if (!state.toolsUsed.includes('read-url')) state.toolsUsed.push('read-url');
-  const input = { url, offset: action.offset ?? 0, ...(effectiveFocus ? { focus: effectiveFocus } : {}), ...(effectiveFind ? { find: effectiveFind } : {}) };
-  const result = await cancellable(
+  const offset = action.offset ?? 0;
+  const input = { url, offset, ...(effectiveFocus ? { focus: effectiveFocus } : {}), ...(effectiveFind ? { find: effectiveFind } : {}) };
+  const promise = cancellable(
     () => capturePort('url-read', input, () => state.urlReader.read(input.url, input.offset, state.deadlineSignal, effectiveFocus, effectiveFind)),
     state.deadlineSignal,
   );
+  return { kind: 'pending', pending: { url, offset, effectiveFocus, effectiveFind, promise } };
+}
+
+export function commitReadUrl(
+  state: TurnState,
+  pending: PendingUrlRead,
+  result: ReadUrlResult,
+): { page?: UrlReadEvidence; feedback?: AgentFeedback; lastToolResult?: TurnState['lastToolResult'] } {
   assertTurnCurrent(state);
-  if (effectiveFocus || effectiveFind) {
-    state.urlReads.add(JSON.stringify([url, result.kind === 'evidence' ? result.offset : input.offset]));
+  if (pending.effectiveFocus || pending.effectiveFind) {
+    state.urlReads.add(JSON.stringify([pending.url, result.kind === 'evidence' ? result.offset : pending.offset]));
   }
   const lastToolResult = result.kind;
   state.lastToolResult = lastToolResult;
@@ -149,7 +166,7 @@ export async function runReadUrl(
     return { page: result, feedback, lastToolResult };
   }
   if (result.code !== 'offset-out-of-range') state.urlReadFailure = result.code;
-  const hasExcerpt = state.evidence.some(item => item.kind === 'web' && item.locator === SEARCH_EXCERPT_LOCATOR && normalizeAllowedWebUrl(item.url) === url);
+  const hasExcerpt = state.evidence.some(item => item.kind === 'web' && item.locator === SEARCH_EXCERPT_LOCATOR && normalizeAllowedWebUrl(item.url) === pending.url);
   const feedback: AgentFeedback = {
     code: 'tool-result',
     message: hasExcerpt
@@ -158,6 +175,21 @@ export async function runReadUrl(
   };
   state.feedback = feedback;
   return { feedback, lastToolResult };
+}
+
+export async function runReadUrl(
+  state: TurnState,
+  action: Extract<AgentToolAction, { kind: 'read-url' }>,
+  focus?: string,
+): Promise<{ page?: UrlReadEvidence; feedback?: AgentFeedback; lastToolResult?: TurnState['lastToolResult'] }> {
+  const started = startReadUrl(state, action, focus);
+  if (started.kind === 'immediate') {
+    state.lastToolResult = started.lastToolResult;
+    state.feedback = started.feedback;
+    return { feedback: started.feedback, lastToolResult: started.lastToolResult };
+  }
+  const result = await started.pending.promise;
+  return commitReadUrl(state, started.pending, result);
 }
 
 async function resolveAndParseGroupFile(state: TurnState, ref: IncomingFileRef): Promise<CachedGroupFile> {

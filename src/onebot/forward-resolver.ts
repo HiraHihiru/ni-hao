@@ -113,28 +113,33 @@ function extractNodeList(data: unknown): unknown[] | undefined {
   return undefined;
 }
 
-async function fetchForwardNodes(
+type FetchForwardOutcome = {
+  nodes?: unknown[];
+  seenKey?: string;
+  code?: 'timeout' | 'unavailable' | 'empty' | 'failed' | 'duplicate' | 'cap-exceeded';
+};
+
+async function fetchForwardNodesRaw(
   state: WalkState,
   candidateIds: readonly (string | undefined)[],
-): Promise<{ nodes?: unknown[]; code?: 'timeout' | 'unavailable' | 'empty' | 'failed' }> {
+): Promise<FetchForwardOutcome> {
   const uniqueIds = [...new Set(candidateIds.filter((id): id is string => Boolean(id)))];
   if (!uniqueIds.length) return { code: 'failed' };
   let lastCode: 'timeout' | 'unavailable' | 'empty' | 'failed' = 'failed';
   for (const id of uniqueIds) {
     const seenKey = `fw:${id}`;
-    if (state.seen.has(seenKey)) {
-      state.warnings.push('检测到重复合并转发节点，已跳过。');
-      return { nodes: [] };
-    }
+    if (state.seen.has(seenKey)) return { code: 'duplicate' };
     const leftMs = state.deadline - state.now();
     if (state.signal?.aborted || leftMs <= 0) return { code: 'timeout' };
-    if (state.calls >= MAX_FORWARD_CALLS) {
-      state.truncated = true;
-      state.warnings.push('嵌套转发调用次数已达上限，剩余内容未展开。');
-      return { code: 'failed' };
-    }
+    if (state.calls >= MAX_FORWARD_CALLS) return { code: 'cap-exceeded' };
     state.calls++;
-    const res = await state.client.getForwardMsg(id, Math.min(FORWARD_CALL_TIMEOUT_MS, leftMs));
+    let res: OneBotActionResult;
+    try {
+      res = await state.client.getForwardMsg(id, Math.min(FORWARD_CALL_TIMEOUT_MS, leftMs));
+    } catch {
+      lastCode = 'failed';
+      continue;
+    }
     if (!res.ok) {
       lastCode = res.reason === 'timeout' ? 'timeout' : res.reason === 'unavailable' ? 'unavailable' : 'failed';
       continue;
@@ -144,13 +149,71 @@ async function fetchForwardNodes(
       lastCode = 'empty';
       continue;
     }
-    state.seen.add(seenKey);
-    return { nodes: list };
+    return { nodes: list, seenKey };
   }
   return { code: lastCode };
 }
 
-async function renderSegment(state: WalkState, segment: unknown, depth: number): Promise<string> {
+function applyFetchOutcome(
+  state: WalkState,
+  outcome: FetchForwardOutcome,
+): { nodes?: unknown[]; code?: 'timeout' | 'unavailable' | 'empty' | 'failed' } {
+  if (outcome.code === 'duplicate') {
+    state.warnings.push('检测到重复合并转发节点，已跳过。');
+    return { nodes: [] };
+  }
+  if (outcome.code === 'cap-exceeded') {
+    state.truncated = true;
+    state.warnings.push('嵌套转发调用次数已达上限，剩余内容未展开。');
+    return { code: 'failed' };
+  }
+  if (outcome.nodes && outcome.seenKey) {
+    if (state.seen.has(outcome.seenKey)) {
+      state.warnings.push('检测到重复合并转发节点，已跳过。');
+      return { nodes: [] };
+    }
+    state.seen.add(outcome.seenKey);
+    return { nodes: outcome.nodes };
+  }
+  return { code: outcome.code };
+}
+
+function extractNodePayload(rawNode: Record<string, unknown>): unknown {
+  const node = rawNode.type === 'node' && isRecord(rawNode.data) ? rawNode.data : rawNode;
+  return Array.isArray(node.message) ? node.message
+    : Array.isArray(node.content) ? node.content
+      : node.message ?? node.content;
+}
+
+function prefetchSiblingForwards(state: WalkState, list: readonly unknown[]): Map<unknown, Promise<FetchForwardOutcome>> {
+  const prefetched = new Map<unknown, Promise<FetchForwardOutcome>>();
+  const batchClaimed = new Set<string>();
+  for (const rawNode of list) {
+    if (!isRecord(rawNode)) continue;
+    const payload = extractNodePayload(rawNode);
+    if (!Array.isArray(payload)) continue;
+    for (const seg of payload) {
+      if (!isRecord(seg)) continue;
+      const type = String(seg.type ?? '');
+      const data = isRecord(seg.data) ? seg.data : {};
+      const nested = parseForwardSegment(seg);
+      if (!nested || (type === 'forward' && Array.isArray(data.content) && data.content.length > 0)) continue;
+      const uniqueIds = [...new Set([nested.forwardId, nested.resid, nested.messageId].filter((id): id is string => Boolean(id)))];
+      if (!uniqueIds.length) continue;
+      if (uniqueIds.some(id => state.seen.has(`fw:${id}`) || batchClaimed.has(`fw:${id}`))) continue;
+      for (const id of uniqueIds) batchClaimed.add(`fw:${id}`);
+      prefetched.set(seg, fetchForwardNodesRaw(state, uniqueIds));
+    }
+  }
+  return prefetched;
+}
+
+async function renderSegment(
+  state: WalkState,
+  segment: unknown,
+  depth: number,
+  prefetched?: ReadonlyMap<unknown, Promise<FetchForwardOutcome>>,
+): Promise<string> {
   if (!isRecord(segment)) return '';
   const type = String(segment.type ?? '');
   const data = isRecord(segment.data) ? segment.data : {};
@@ -180,7 +243,10 @@ async function renderSegment(state: WalkState, segment: unknown, depth: number):
       return renderNodeList(state, data.content, depth + 1);
     }
     if (!nested) return appendText(state, '[嵌套转发缺少标识，未展开]');
-    const fetched = await fetchForwardNodes(state, [nested.forwardId, nested.resid, nested.messageId]);
+    const raw = prefetched?.has(segment)
+      ? await prefetched.get(segment)!
+      : await fetchForwardNodesRaw(state, [nested.forwardId, nested.resid, nested.messageId]);
+    const fetched = applyFetchOutcome(state, raw);
     if (!fetched.nodes?.length) return appendText(state, '[嵌套转发读取失败或为空]');
     return renderNodeList(state, fetched.nodes, depth + 1);
   }
@@ -188,6 +254,9 @@ async function renderSegment(state: WalkState, segment: unknown, depth: number):
 }
 
 async function renderNodeList(state: WalkState, list: readonly unknown[], depth: number): Promise<string> {
+  const prefetched = depth < MAX_FORWARD_DEPTH && state.remaining > 0 && !state.signal?.aborted && state.now() < state.deadline
+    ? prefetchSiblingForwards(state, list)
+    : undefined;
   const lines: string[] = [];
   for (const rawNode of list) {
     if (state.remaining <= 0 || state.signal?.aborted || state.now() >= state.deadline) {
@@ -206,14 +275,12 @@ async function renderNodeList(state: WalkState, list: readonly unknown[], depth:
     state.nodeCount++;
     const prefix = appendText(state, `${lines.length ? '\n' : ''}[${senderName}]: `);
     if (!prefix) break;
-    const payload = Array.isArray(node.message) ? node.message
-      : Array.isArray(node.content) ? node.content
-        : node.message ?? node.content;
+    const payload = extractNodePayload(rawNode);
     let body = '';
     if (Array.isArray(payload)) {
       for (const seg of payload) {
         if (state.remaining <= 0) break;
-        body += await renderSegment(state, seg, depth);
+        body += await renderSegment(state, seg, depth, prefetched);
       }
     } else if (typeof payload === 'string') {
       body = appendText(state, payload);
@@ -246,7 +313,7 @@ export async function resolveForwardMessage(options: {
     remaining: maxChars,
     truncated: false,
   };
-  const root = await fetchForwardNodes(state, [options.ref.messageId, options.ref.forwardId, options.ref.resid]);
+  const root = applyFetchOutcome(state, await fetchForwardNodesRaw(state, [options.ref.messageId, options.ref.forwardId, options.ref.resid]));
   if (!root.nodes) {
     const code = root.code ?? 'failed';
     const message = code === 'timeout' ? '合并转发读取超时，请稍后重试或粘贴关键内容。'

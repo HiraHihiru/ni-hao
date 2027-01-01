@@ -27,6 +27,7 @@ import {
   type TurnState,
   type TurnTraceFn,
 } from './turn-state.ts';
+import { commitReadUrl, startReadUrl, type PendingUrlRead } from './turn-doc-tools.ts';
 import { executeToolAction, executeToolBatch } from './turn-tools.ts';
 import { isAgentToolAction, recordAssistantGroupReply } from './turn-group-context.ts';
 import { executeTerminalAction } from './turn-terminals.ts';
@@ -131,21 +132,97 @@ async function dispatchAgentAction(state: TurnState, action: AgentAction): Promi
   } catch (error) { state.toolFailure = { error }; state.finished = true; return { done: true }; }
 }
 
-export async function runAgentLoop(state: TurnState, model: AnswerModel, promptTurn?: PromptTurn): Promise<void> {
-  for (const url of state.urls) {
-    if (state.toolPolicy.publicWeb === 'forbidden') break;
-    state.bootstrapSteps++;
-    const { page } = await dispatchAgentAction(state, { kind: 'read-url', url });
-    if (state.finished) break;
-    if (page) {
-      for (const offset of overviewOffsets(page, Math.floor(2 / state.urls.length))) {
-        state.bootstrapSteps++;
-        await dispatchAgentAction(state, { kind: 'read-url', url, offset });
-        if (state.finished) break;
-      }
-    }
-    if (state.finished) break;
+async function executeBootstrapReadBatch(
+  state: TurnState,
+  actions: readonly Extract<AgentAction, { kind: 'read-url' }>[],
+): Promise<Array<{ url: string; page?: UrlReadEvidence }>> {
+  const pages: Array<{ url: string; page?: UrlReadEvidence }> = [];
+  if (!actions.length) return pages;
+  try {
+    assertTurnCurrent(state);
+  } catch (error) {
+    state.toolFailure = { error };
+    state.finished = true;
+    return pages;
   }
+  state.feedback = undefined;
+  state.lastToolResults = undefined;
+  const entries: Array<
+    | { url: string; kind: 'immediate'; feedback: NonNullable<TurnState['feedback']>; lastToolResult: TurnState['lastToolResult'] }
+    | { url: string; kind: 'pending'; pending: PendingUrlRead }
+  > = [];
+  for (const action of actions) {
+    state.bootstrapSteps++;
+    if (state.toolReserveMs > 0 && state.turnDeadlineAt - Date.now() <= state.toolReserveMs) {
+      entries.push({
+        url: action.url,
+        kind: 'immediate',
+        lastToolResult: 'budget-exhausted',
+        feedback: {
+          code: 'tool-result',
+          message: '本轮剩余时间不足以继续执行新的检索或读取工具，请立即依据目前已获取的证据直接作答；如证据仍不足请如实说明缺失项。',
+        },
+      });
+      continue;
+    }
+    const started = startReadUrl(state, action);
+    if (started.kind === 'immediate') {
+      entries.push({ url: action.url, kind: 'immediate', feedback: started.feedback, lastToolResult: started.lastToolResult });
+    } else {
+      entries.push({ url: action.url, kind: 'pending', pending: started.pending });
+    }
+  }
+  const settled = await Promise.allSettled(
+    entries.map(entry => (entry.kind === 'pending' ? entry.pending.promise : Promise.resolve(undefined))),
+  );
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    const result = settled[i]!;
+    if (result.status === 'rejected') {
+      state.toolFailure = { error: result.reason };
+      state.finished = true;
+      return pages;
+    }
+    if (entry.kind === 'immediate') {
+      state.lastToolResult = entry.lastToolResult;
+      state.feedback = entry.feedback;
+      pages.push({ url: entry.url });
+      continue;
+    }
+    try {
+      const committed = commitReadUrl(state, entry.pending, result.value!);
+      pages.push({ url: entry.url, ...(committed.page ? { page: committed.page } : {}) });
+    } catch (error) {
+      state.toolFailure = { error };
+      state.finished = true;
+      return pages;
+    }
+  }
+  return pages;
+}
+
+async function runBootstrapUrlReads(state: TurnState): Promise<void> {
+  if (!state.urls.length || state.toolPolicy.publicWeb === 'forbidden') return;
+  const initialPages = await executeBootstrapReadBatch(
+    state,
+    state.urls.map(url => ({ kind: 'read-url' as const, url })),
+  );
+  if (state.finished) return;
+  const slots = Math.floor(2 / state.urls.length);
+  const overviewActions: Array<Extract<AgentAction, { kind: 'read-url' }>> = [];
+  for (const item of initialPages) {
+    if (!item.page) continue;
+    for (const offset of overviewOffsets(item.page, slots)) {
+      overviewActions.push({ kind: 'read-url', url: item.url, offset });
+    }
+  }
+  if (overviewActions.length > 0) {
+    await executeBootstrapReadBatch(state, overviewActions);
+  }
+}
+
+export async function runAgentLoop(state: TurnState, model: AnswerModel, promptTurn?: PromptTurn): Promise<void> {
+  await runBootstrapUrlReads(state);
   if (state.urls.length && state.toolPolicy.publicWeb === 'allowed' && !state.evidence.length && !state.toolFailure) {
     state.text = `未能读取你提供的网页，原因：${describeUrlReadFailure(state.urlReadFailure)}。未能获取网页原文，当前没有可用依据确认你问的内容，也不会凭空猜测。请检查链接或直接提供正文。`;
     state.terminalOutcome = 'failed';

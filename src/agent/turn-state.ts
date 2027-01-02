@@ -15,7 +15,7 @@ import type { FailureDetail } from '../model/model-failure.ts';
 import { extractUngroundedEmails, extractUrls } from './answer-evidence.ts';
 import { mergeEvidence, normalizeAllowedWebUrl, reconcileEvictedEvidence } from './evidence-merge.ts';
 export { mergeEvidence, normalizeAllowedWebUrl };
-import type { AgentFeedback, AgentToolPolicy, Evidence, ForwardLoadResult, IncomingFileRef, IncomingForwardRef, IncomingImageRef, MediaPort, PublicModelInfo, Question, ResolvedImage, ResolvedReplyContext, SourceCatalogSummary, Supplement, ToolCallResult, TraceEvent } from './domain.ts';
+import type { AgentFeedback, AgentToolPolicy, Evidence, ForwardLoadResult, IncomingFileRef, IncomingForwardRef, IncomingImageRef, MediaPort, PublicModelInfo, Question, ResolvedImage, ResolvedReplyContext, SourceCatalogSummary, SourceMapEntry, Supplement, ToolCallResult, TraceEvent } from './domain.ts';
 import type { ParsedGroupDocument } from '../knowledge/file-parser.ts';
 import type { conversationReplies, publicCapabilities } from './task-context.ts';
 
@@ -67,7 +67,7 @@ export interface TurnState {
   readonly recentGroupTaintMode: RecentGroupTaintMode;
   readonly recentGroupActivity?: import('../memory/group-messages.ts').RecentGroupActivity;
   readonly groupChatHistory?: Readonly<{ totalMessages: number; earliestDate: string; latestDate: string }>;
-  readonly sourceCatalog?: SourceCatalogSummary;
+  readonly sourceCatalog?: SourceCatalogSummary; readonly sourceMap?: readonly SourceMapEntry[]; readonly privateMapTexts: readonly string[];
   readonly privateCatalogTitles: readonly string[];
   readonly supportsVision: boolean;
   readonly replyContext?: ResolvedReplyContext;
@@ -88,7 +88,7 @@ export interface TurnState {
   recentGroupAliases: Map<string, string>; recentGroupContext: string[]; toolsUsed: string[]; urlCoverage: UrlCoverage;
   localQueries: Set<string>; publicQueries: Set<string>; allowedSearchUrls: Set<string>; seenPublicCandidates: Set<string>; historyQueries: Set<string>; historyReads: Set<string>;
   selfInfoQueries: Set<string>; urlReads: Set<string>; urlReadCount: number; seenUrlTocs: Set<string>;
-  localSourceReads: { count: number; keys: Set<string>; seenTocs: Set<string> };
+  localSourceReads: { count: number; keys: Set<string>; seenTocs: Set<string>; ranges: Map<string, Array<[number, number]>> };
   groupFiles: Map<string, IncomingFileRef>; groupFileReadKeys: Set<string>; groupFileReadCount: number;
   parsedGroupFiles: Map<string, Promise<CachedGroupFile>>; groupFileTexts: string[];
   groupForwards: Map<string, IncomingForwardRef>; forwardReadKeys: Set<string>; forwardReadCount: number;
@@ -131,7 +131,7 @@ export interface CreateTurnStateInput {
   groupChatSearchPolicy?: 'allowed' | 'forbidden';
   recentGroupActivity?: import('../memory/group-messages.ts').RecentGroupActivity;
   groupChatHistory?: Readonly<{ totalMessages: number; earliestDate: string; latestDate: string }>;
-  sourceCatalog?: SourceCatalogSummary;
+  sourceCatalog?: SourceCatalogSummary; sourceMap?: readonly SourceMapEntry[]; privateMapTexts?: readonly string[];
   privateCatalogTitles?: readonly string[];
   supportsVision?: boolean;
   replyContext?: ResolvedReplyContext;
@@ -182,7 +182,7 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     recentGroupMaxMinutes: input.recentGroupMaxMinutes ?? DEFAULT_RECENT_GROUP_MAX_MINUTES,
     recentGroupTaintMode: input.recentGroupTaintMode ?? 'balanced',
     recentGroupActivity: input.recentGroupActivity, groupChatHistory: input.groupChatHistory,
-    sourceCatalog: input.sourceCatalog,
+    sourceCatalog: input.sourceCatalog, sourceMap: input.sourceMap, privateMapTexts: input.privateMapTexts ?? [],
     privateCatalogTitles: input.privateCatalogTitles ?? [],
     supportsVision: input.supportsVision ?? true,
     replyContext: input.replyContext,
@@ -233,7 +233,7 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     urlReads: new Set<string>(),
     urlReadCount: 0,
     seenUrlTocs: new Set<string>(),
-    localSourceReads: { count: 0, keys: new Set<string>(), seenTocs: new Set<string>() },
+    localSourceReads: { count: 0, keys: new Set<string>(), seenTocs: new Set<string>(), ranges: new Map<string, Array<[number, number]>>() },
     groupFiles: input.groupFiles ?? new Map<string, IncomingFileRef>(),
     groupFileReadKeys: new Set<string>(),
     groupFileReadCount: 0,

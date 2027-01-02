@@ -82,6 +82,7 @@ type PromptExecution = Pick<
   | 'recentGroupActivity'
   | 'groupChatHistory'
   | 'sourceCatalog'
+  | 'sourceMap'
 >;
 
 export class PromptTurn {
@@ -227,6 +228,7 @@ export class PromptTurn {
       ...(includeTurnStatic && execution.recentGroupActivity ? { recentGroupActivity: execution.recentGroupActivity } : {}),
       ...(includeTurnStatic && execution.groupChatHistory ? { groupChatHistory: execution.groupChatHistory } : {}),
       ...(includeTurnStatic && execution.sourceCatalog ? { sourceCatalog: execution.sourceCatalog.total > 0 ? execution.sourceCatalog : { total: 0 } } : {}),
+      ...(includeTurnStatic && execution.sourceMap?.length ? { sourceMap: execution.sourceMap } : {}),
       ...(includeTurnStatic && this.input.groupPreferences?.hardPolicy ? { activeGroupPolicy: this.input.groupPreferences.hardPolicy } : {}),
       ...(includeTurnStatic && this.input.groupPreferences?.defaultPersona ? { activeGroupPersona: this.input.groupPreferences.defaultPersona } : {}),
       ...(activePreferences ? { activePreferences } : {}),

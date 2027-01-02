@@ -71,6 +71,7 @@ async function requestAgentAction(state: TurnState, model: AnswerModel, promptTu
       ...(state.replies.length ? { replies: state.replies } : {}),
       ...(state.recentGroupActivity && !state.recentGroupContextFetched ? { recentGroupActivity: state.recentGroupActivity } : {}),
       ...(state.sourceCatalog ? { sourceCatalog: state.sourceCatalog } : {}),
+      ...(state.sourceMap?.length ? { sourceMap: state.sourceMap } : {}),
       ...(state.evidenceAliases.size ? { evidenceAliases: Object.fromEntries(state.evidenceAliases) } : {}),
       ...(state.evictedEvidence.size ? { evictedEvidenceIds: [...state.evictedEvidence.keys()] } : {}),
       ...(state.replyContext ? { replyContext: state.replyContext } : {}),
@@ -112,7 +113,12 @@ async function dispatchAgentAction(state: TurnState, action: AgentAction): Promi
     assertTurnCurrent(state);
     if (action.kind === 'invalid') {
       state.lastActionInvalid = true;
-      state.feedback = { code: 'invalid-action', message: '上一步动作无效。请按工具 schema 修正参数或使用允许的动作，不能把无效动作当成没有资料。' };
+      state.feedback = {
+        code: 'invalid-action',
+        message: action.failure?.code === 'output-limit'
+          ? '上一步因思考或输出过长被截断。请大幅压缩推理篇幅，直接调用工具或立即用简洁的 reply_* 工具作答。'
+          : '上一步动作无效。请按工具 schema 修正参数或使用允许的动作，不能把无效动作当成没有资料。',
+      };
       state.text = failureReply(action.failure ?? state.failure ?? { kind: 'format', code: 'invalid-action' });
       return { done: false };
     }

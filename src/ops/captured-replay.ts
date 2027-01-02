@@ -64,6 +64,13 @@ const supplementSchema = z.union([
     .refine(value => value.failure === undefined || (sanitizeFailure(value.failure)?.kind === 'supplement' && sameCaptured(sanitizeFailure(value.failure), value.failure))),
 ]);
 
+const localDocOutlineSchema = z.object({
+  sourceId: z.string().min(1).max(64),
+  title: z.string().max(160),
+  chars: z.number().int().nonnegative(),
+  sections: z.array(z.object({ title: z.string().min(1).max(160), offset: z.number().int().nonnegative() }).strict()).max(100),
+}).strict();
+
 export function validateTranscript(body: CaptureBody): void {
   for (const entry of body.entries) {
     if (('result' in entry) === ('failure' in entry)) throw new Error('Invalid captured dependency result');
@@ -86,6 +93,7 @@ export function validateTranscript(body: CaptureBody): void {
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'recent-group-context') z.union([z.array(recentGroupMessageSchema).max(20), recentGroupPageSchema]).parse(entry.result);
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'local-candidates') z.array(localCandidatePreviewSchema).max(12).parse(entry.result);
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'source-links') z.array(linkedSourceHintSchema).max(12).parse(entry.result);
+      else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'local-doc-outlines') z.array(localDocOutlineSchema).max(8).parse(entry.result);
       else z.array(evidenceSchema).max(8).parse(entry.result);
     }
     else if (entry.port === 'supplement') supplementSchema.parse(entry.result);
@@ -93,6 +101,19 @@ export function validateTranscript(body: CaptureBody): void {
     else if (entry.port === 'compact') sessionCompactionDraftSchema.parse(entry.result);
     else sendResultSchema.parse(entry.result);
   }
+}
+
+function hasRetrieveTarget(body: ReturnType<typeof readCapture>, target: string): boolean {
+  return body.entries.some(e => e.port === 'retrieve' && e.input && typeof e.input === 'object' && 'target' in e.input && e.input.target === target);
+}
+
+function wireSourceLinkAndOutlineStubs(store: KnowledgeStore, body: ReturnType<typeof readCapture>, transcript: Transcript): void {
+  store.listNeighborLinks = hasRetrieveTarget(body, 'source-links')
+    ? (group, sourceIds, options) => transcript.consume('retrieve', { target: 'source-links', group, sourceIds: [...sourceIds], ...(options?.clearance && options.clearance !== 'private' ? { clearance: options.clearance } : {}) })
+    : () => [];
+  store.localDocOutlines = hasRetrieveTarget(body, 'local-doc-outlines')
+    ? (group, sourceIds, clearance = 'private') => transcript.consume('retrieve', { target: 'local-doc-outlines', group, sourceIds: [...sourceIds], ...(clearance !== 'private' ? { clearance } : {}) })
+    : () => [];
 }
 
 export async function replayCapture(filename: string): Promise<{ status: 'matched'; runId: string; replayOf: string; checks: string[] }> {
@@ -123,14 +144,11 @@ export async function replayCapture(filename: string): Promise<{ status: 'matche
     store.resolveReadableSource = (group, source, clearance = 'private') => transcript.consume('retrieve', { target: 'resolve-local-source', group, source, ...(clearance !== 'private' ? { clearance } : {}) });
     store.readLocalSourceDocument = (group, sourceId, clearance = 'private') => transcript.consume('retrieve', { target: 'read-local-source', group, sourceId, ...(clearance !== 'private' ? { clearance } : {}) });
     store.retrieveCandidatePreviews = (group, question, options) => transcript.consume('retrieve', { target: 'local-candidates', group, question, ...(options?.clearance && options.clearance !== 'private' ? { clearance: options.clearance } : {}) });
-    const hasSourceLinksCapture = body.entries.some(e => e.port === 'retrieve' && e.input && typeof e.input === 'object' && 'target' in e.input && e.input.target === 'source-links');
-    store.listNeighborLinks = hasSourceLinksCapture
-      ? (group, sourceIds, options) => transcript.consume('retrieve', { target: 'source-links', group, sourceIds: [...sourceIds], ...(options?.clearance && options.clearance !== 'private' ? { clearance: options.clearance } : {}) })
-      : () => [];
+    wireSourceLinkAndOutlineStubs(store, body, transcript);
     const firstAct = body.entries.find(entry => entry.port === 'act');
     const actContext = firstAct && typeof firstAct.input === 'object' && firstAct.input !== null
       && 'context' in firstAct.input && typeof firstAct.input.context === 'object' && firstAct.input.context !== null
-      ? (firstAct.input.context as { recentGroupActivity?: ReturnType<KnowledgeStore['groupMessages']['recentActivity']>; groupChatHistory?: { totalMessages: number; earliestDate: string; latestDate: string }; sourceCatalog?: { total: number; titles: string[] } })
+      ? (firstAct.input.context as { recentGroupActivity?: ReturnType<KnowledgeStore['groupMessages']['recentActivity']>; groupChatHistory?: { totalMessages: number; earliestDate: string; latestDate: string }; sourceCatalog?: { total: number; titles: string[] }; sourceMap?: readonly import('../agent/domain.ts').SourceMapEntry[] })
       : undefined;
     store.groupMessages.recentActivity = () => actContext?.recentGroupActivity;
     store.groupMessages.historySummary = () => actContext?.groupChatHistory
@@ -146,6 +164,7 @@ export async function replayCapture(filename: string): Promise<{ status: 'matche
       ...(options.limit !== undefined ? { limit: options.limit } : {}),
     });
     store.turnSourceCatalog = () => actContext?.sourceCatalog ? { total: actContext.sourceCatalog.total, titles: [...actContext.sourceCatalog.titles] } : { total: 0, titles: [] };
+    store.turnSourceMap = () => actContext?.sourceMap ? { entries: actContext.sourceMap.map(e => ({ ...e })), privateTexts: [] } : undefined;
     store.memory.archiveHint = () => body.archiveHint;
     store.groupMessages.recentContext = (group, _currentMessageId, _currentSenderId, _now, options) => transcript.consume('retrieve', { target: 'recent-group-context', group, ...(options?.minutes !== undefined ? { minutes: options.minutes } : {}), ...(options?.limit !== undefined ? { limit: options.limit } : {}) });
     store.groupMessages.recentContextPage = (group, _currentMessageId, _currentSenderId, _now, options) => {

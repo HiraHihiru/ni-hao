@@ -202,6 +202,113 @@ test('auth enforces login cookie, Bearer token, logout, and CSRF Origin guard', 
   assert.ok(clearedCookie.includes('Max-Age=0'));
 });
 
+test('auth issues distinct revocable sessions per login, enforces server-side expiry, and bounds active sessions', async t => {
+  const { dbPath, uiDir } = makeTempFixture(t);
+  new KnowledgeStore(dbPath).close();
+  const token = 'super-secret-admin-token';
+  let currentNow = baseNow;
+  const { baseUrl } = await startTestServer(
+    t,
+    {
+      database: dbPath,
+      group,
+      readonly: false,
+      host: '127.0.0.1',
+      port: 0,
+      uiDir,
+      token,
+    },
+    { now: () => currentNow },
+  );
+
+  async function login(): Promise<string> {
+    const res = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+    });
+    assert.equal(res.status, 200);
+    const setCookie = res.headers.get('set-cookie') ?? '';
+    assert.ok(setCookie.includes('qqbot_admin_session='));
+    assert.ok(setCookie.includes('HttpOnly'));
+    assert.ok(setCookie.includes('SameSite=Strict'));
+    return setCookie.split(';')[0]!;
+  }
+
+  const cookie1 = await login();
+  const cookie2 = await login();
+  assert.notEqual(cookie1, cookie2);
+
+  // Logout cookie1 revokes cookie1 immediately without affecting cookie2
+  const logout1 = await fetch(`${baseUrl}/api/auth/logout`, {
+    method: 'POST',
+    headers: { Cookie: cookie1 },
+  });
+  assert.equal(logout1.status, 200);
+  assert.ok((logout1.headers.get('set-cookie') ?? '').includes('Max-Age=0'));
+
+  const sessionAfterLogout1 = await (await fetch(`${baseUrl}/api/auth/session`, {
+    headers: { Cookie: cookie1 },
+  })).json() as { ok: boolean; data: { authenticated: boolean } };
+  assert.equal(sessionAfterLogout1.ok, true);
+  assert.equal(sessionAfterLogout1.data.authenticated, false);
+
+  const metaAfterLogout1 = await fetch(`${baseUrl}/api/meta`, {
+    headers: { Cookie: cookie1 },
+  });
+  assert.equal(metaAfterLogout1.status, 401);
+  assert.equal(((await metaAfterLogout1.json()) as { code?: string }).code, 'UNAUTHORIZED');
+
+  // Concurrent session cookie2 remains valid
+  const session2Valid = await (await fetch(`${baseUrl}/api/auth/session`, {
+    headers: { Cookie: cookie2 },
+  })).json() as { ok: boolean; data: { authenticated: boolean } };
+  assert.equal(session2Valid.ok, true);
+  assert.equal(session2Valid.data.authenticated, true);
+  const meta2Valid = await fetch(`${baseUrl}/api/meta`, {
+    headers: { Cookie: cookie2 },
+  });
+  assert.equal(meta2Valid.status, 200);
+
+  // Logout without cookie or with unknown cookie remains idempotent and returns 200
+  const logoutNoCookie = await fetch(`${baseUrl}/api/auth/logout`, { method: 'POST' });
+  assert.equal(logoutNoCookie.status, 200);
+  const logoutUnknownCookie = await fetch(`${baseUrl}/api/auth/logout`, {
+    method: 'POST',
+    headers: { Cookie: 'qqbot_admin_session=nonexistent-session-id' },
+  });
+  assert.equal(logoutUnknownCookie.status, 200);
+
+  // Server-side expiry rejects cookie2 once TTL has elapsed
+  currentNow += 43_200 * 1000 + 1;
+  const expiredSession = await (await fetch(`${baseUrl}/api/auth/session`, {
+    headers: { Cookie: cookie2 },
+  })).json() as { ok: boolean; data: { authenticated: boolean } };
+  assert.equal(expiredSession.ok, true);
+  assert.equal(expiredSession.data.authenticated, false);
+
+  const expiredMeta = await fetch(`${baseUrl}/api/meta`, {
+    headers: { Cookie: cookie2 },
+  });
+  assert.equal(expiredMeta.status, 401);
+  assert.equal(((await expiredMeta.json()) as { code?: string }).code, 'UNAUTHORIZED');
+
+  // Bounded session cap evicts oldest active session when 256 limit is exceeded
+  const oldestCookie = await login();
+  let newestCookie = oldestCookie;
+  for (let i = 0; i < 256; i++) {
+    newestCookie = await login();
+  }
+  const evictedMeta = await fetch(`${baseUrl}/api/meta`, {
+    headers: { Cookie: oldestCookie },
+  });
+  assert.equal(evictedMeta.status, 401);
+  const keptMeta = await fetch(`${baseUrl}/api/meta`, {
+    headers: { Cookie: newestCookie },
+  });
+  assert.equal(keptMeta.status, 200);
+});
+
 test('readonly mode blocks all mutating endpoints with 403 READONLY', async t => {
   const { dir, dbPath, uiDir } = makeTempFixture(t);
   const { baseUrl } = await startTestServer(t, {

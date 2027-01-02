@@ -10,6 +10,7 @@ import type { AgentAction, AgentToolAction, AnswerModel } from './domain.ts';
 import { canDiscussReply } from './task-context.ts';
 import { formatReplyText } from './reply-text.ts';
 import { formatModelBody, renderAnswer, renderClarify, renderRecalled } from './reply-assembly.ts';
+import { collectPublicSearchContexts } from './turn-private-context.ts';
 import {
   assertTurnCurrent,
   cancellable,
@@ -343,8 +344,9 @@ export async function runSinglePassTurn(state: TurnState, model: AnswerModel): P
   const supStarted = performance.now();
   state.trace('supplement', 'started', supStarted);
   const supplement = state.supplement;
+  const { publicContext, privateContext } = collectPublicSearchContexts(state);
   let result;
-  try { result = await cancellable(() => capturePort('supplement', { question: state.publicOrigin }, () => supplement.retrieve(state.publicOrigin, undefined, state.deadlineSignal)), state.deadlineSignal); }
+  try { result = await cancellable(() => capturePort('supplement', { question: state.publicOrigin }, () => supplement.retrieve(state.publicOrigin, undefined, state.deadlineSignal, state.seenPublicCandidates, publicContext, privateContext)), state.deadlineSignal); }
   catch (error) {
     const detail = state.classifyFailure(error);
     state.trace('supplement', detail.kind === 'cancelled' ? 'cancelled' : 'failed', supStarted, [], detail.kind === 'cancelled' ? 'cancelled' : 'supplement', detail);

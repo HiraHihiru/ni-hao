@@ -1,8 +1,41 @@
 import type { LookupAddress, LookupOneOptions } from 'node:dns';
 import { request as httpsRequest, type RequestOptions } from 'node:https';
-import type { LookupFunction } from 'node:net';
-import { Readable } from 'node:stream';
+import { isIP, type LookupFunction } from 'node:net';
+import { pipeline, Readable, Transform } from 'node:stream';
+import {
+  constants as zlibConstants,
+  createBrotliDecompress,
+  createGunzip,
+  createInflate,
+  createZstdDecompress,
+} from 'node:zlib';
 import type { ResolvedProbeAddress } from './workspace-store-helpers.ts';
+
+const DEFAULT_MAX_PROBE_RESPONSE_BYTES = 4 * 1024 * 1024;
+const MAX_CONTENT_ENCODING_LAYERS = 2;
+
+interface PinnedProbeIncomingResponse extends Readable {
+  readonly statusCode?: number;
+  readonly statusMessage?: string;
+  readonly headers: Record<string, string | string[] | undefined>;
+}
+
+interface PinnedProbeClientRequest {
+  once(event: 'error', listener: (error: Error) => void): unknown;
+  end(body?: Buffer): unknown;
+  destroy(error?: Error): unknown;
+}
+
+type PinnedHttpsRequester = (
+  options: RequestOptions,
+  callback: (res: PinnedProbeIncomingResponse) => void,
+) => PinnedProbeClientRequest;
+
+type LookupCallback = (
+  err: NodeJS.ErrnoException | null,
+  address: string | LookupAddress[],
+  family?: number,
+) => void;
 
 function normalizePinnedHost(hostname: string): string {
   const lower = hostname.toLowerCase();
@@ -26,18 +59,33 @@ function requestedFamily(options: number | LookupOneOptions | undefined): 4 | 6 
   return undefined;
 }
 
+function isRedirectStatus(status: number): boolean {
+  return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
+}
+
+type PinnedLookupFunction = LookupFunction & {
+  (hostname: string, callback: (err: NodeJS.ErrnoException | null, address: string, family: number) => void): void;
+};
+
 export function createPinnedLookup(
   expectedHostname: string,
   addresses: readonly ResolvedProbeAddress[],
-): LookupFunction {
+): PinnedLookupFunction {
   const expected = normalizePinnedHost(expectedHostname);
-  const pinned = addresses.map(entry => ({ address: entry.address, family: entry.family }));
+  const pinned = [
+    ...addresses.filter(entry => entry.family === 4),
+    ...addresses.filter(entry => entry.family === 6),
+  ].map(entry => ({ address: entry.address, family: entry.family }));
 
   return ((
     hostname: string,
-    options: number | LookupOneOptions | undefined,
-    callback: (err: NodeJS.ErrnoException | null, address: string | LookupAddress[], family?: number) => void,
+    optionsOrCallback: number | LookupOneOptions | LookupCallback | undefined,
+    maybeCallback?: LookupCallback,
   ) => {
+    const options = typeof optionsOrCallback === 'function' ? undefined : optionsOrCallback;
+    const callback = typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback;
+    if (!callback) return;
+
     const wantsAll = typeof options === 'object' && options !== null && Boolean(options.all);
     if (normalizePinnedHost(hostname) !== expected) {
       callback(createLookupError('ENOTFOUND', 'Unexpected DNS lookup for unvalidated hostname'), wantsAll ? [] : '', 4);
@@ -55,7 +103,7 @@ export function createPinnedLookup(
     }
     const first = matched[0]!;
     callback(null, first.address, first.family);
-  }) as LookupFunction;
+  }) as PinnedLookupFunction;
 }
 
 async function encodeFetchBody(body: BodyInit | null | undefined): Promise<Buffer | undefined> {
@@ -70,10 +118,14 @@ async function encodeFetchBody(body: BodyInit | null | undefined): Promise<Buffe
 
 function toNodeHeaders(source: HeadersInit | undefined): Record<string, string> {
   const out: Record<string, string> = {};
-  if (!source) return out;
-  new Headers(source).forEach((value, key) => {
-    out[key] = value;
-  });
+  if (source) {
+    new Headers(source).forEach((value, key) => {
+      out[key] = value;
+    });
+  }
+  if (!('accept-encoding' in out)) {
+    out['accept-encoding'] = 'identity';
+  }
   return out;
 }
 
@@ -93,12 +145,126 @@ function abortError(signal: AbortSignal): unknown {
   return signal.reason ?? new DOMException('The operation was aborted', 'AbortError');
 }
 
+function parseContentEncodings(raw: string | string[] | undefined): string[] {
+  if (!raw) return [];
+  const joined = Array.isArray(raw) ? raw.join(',') : raw;
+  const layers = joined
+    .split(',')
+    .map(token => token.trim().toLowerCase())
+    .filter(token => token.length > 0 && token !== 'identity');
+  if (layers.length > MAX_CONTENT_ENCODING_LAYERS) {
+    throw new TypeError('Too many content-encoding layers');
+  }
+  return layers;
+}
+
+function createDecompressor(encoding: string): Transform {
+  if (encoding === 'gzip' || encoding === 'x-gzip') {
+    return createGunzip({ flush: zlibConstants.Z_SYNC_FLUSH });
+  }
+  if (encoding === 'deflate') {
+    return createInflate({ flush: zlibConstants.Z_SYNC_FLUSH });
+  }
+  if (encoding === 'br') {
+    return createBrotliDecompress({ flush: zlibConstants.BROTLI_OPERATION_FLUSH });
+  }
+  if (encoding === 'zstd') {
+    return createZstdDecompress();
+  }
+  throw new TypeError(`Unsupported content-encoding: ${encoding}`);
+}
+
+function createBoundedTransform(maxBytes: number): Transform {
+  let total = 0;
+  return new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      total += chunk.byteLength;
+      if (total > maxBytes) {
+        callback(new TypeError('Pinned HTTPS probe response exceeded byte limit'));
+        return;
+      }
+      callback(null, chunk);
+    },
+  });
+}
+
+function buildResponseStream(
+  res: PinnedProbeIncomingResponse,
+  encodings: readonly string[],
+  maxBytes: number,
+): { output: Transform; webBody: ReadableStream<Uint8Array> } {
+  const transforms = [
+    ...encodings.slice().reverse().map(createDecompressor),
+    createBoundedTransform(maxBytes),
+  ];
+  const output = transforms[transforms.length - 1]!;
+  // Attach Readable.toWeb before pipeline so stream errors reject the consumer instead of firing unhandled.
+  const webBody = Readable.toWeb(output) as ReadableStream<Uint8Array>;
+  pipeline([res, ...transforms], () => {});
+  return { output, webBody };
+}
+
+function toAbortErrorInstance(signal: AbortSignal | undefined): Error {
+  const reason = signal ? abortError(signal) : new DOMException('The operation was aborted', 'AbortError');
+  return reason instanceof Error ? reason : new Error(String(reason));
+}
+
+function createResponseFromIncoming(
+  res: PinnedProbeIncomingResponse,
+  status: number,
+  maxResponseBytes: number,
+  signal: AbortSignal | undefined,
+): Response {
+  const isNullBody = status === 101 || status === 204 || status === 205 || status === 304;
+  if (isNullBody) {
+    res.resume();
+    return new Response(null, {
+      status,
+      statusText: res.statusMessage ?? '',
+      headers: toWebHeaders(res.headers),
+    });
+  }
+
+  const encodings = parseContentEncodings(res.headers['content-encoding']);
+  const { output, webBody } = buildResponseStream(res, encodings, maxResponseBytes);
+
+  if (signal) {
+    const onStreamAbort = () => {
+      const error = toAbortErrorInstance(signal);
+      output.destroy(error);
+      res.destroy(error);
+    };
+    const cleanup = () => signal.removeEventListener('abort', onStreamAbort);
+    signal.addEventListener('abort', onStreamAbort, { once: true });
+    output.once('close', cleanup);
+    res.once('close', cleanup);
+  }
+
+  const responseHeaders = toWebHeaders(res.headers);
+  if (encodings.length > 0) {
+    responseHeaders.delete('content-encoding');
+    responseHeaders.delete('content-length');
+  }
+  return new Response(webBody, {
+    status,
+    statusText: res.statusMessage ?? '',
+    headers: responseHeaders,
+  });
+}
+
 export function createPinnedHttpsFetch(
   expectedHostname: string,
   addresses: readonly ResolvedProbeAddress[],
+  options?: {
+    readonly maxResponseBytes?: number;
+    readonly request?: PinnedHttpsRequester;
+  },
 ): typeof fetch {
   const expected = normalizePinnedHost(expectedHostname);
   const pinnedLookup = createPinnedLookup(expectedHostname, addresses);
+  const dial: PinnedHttpsRequester = options?.request ?? httpsRequest;
+  const maxResponseBytes = options?.maxResponseBytes ?? DEFAULT_MAX_PROBE_RESPONSE_BYTES;
+  const servername = isIP(expected) === 0 ? expected : undefined;
 
   return (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
@@ -126,17 +292,25 @@ export function createPinnedHttpsFetch(
         path: `${url.pathname}${url.search}`,
         method,
         headers,
-        servername: expected,
+        ...(servername !== undefined ? { servername } : {}),
         lookup: pinnedLookup,
       };
 
-      const req = httpsRequest(requestOptions, res => {
+      const onPreHeaderAbort = () => {
+        if (settled) return;
+        settled = true;
+        const reason = signal ? abortError(signal) : new DOMException('The operation was aborted', 'AbortError');
+        req.destroy(toAbortErrorInstance(signal));
+        reject(reason);
+      };
+
+      const req = dial(requestOptions, res => {
         if (settled) {
           res.destroy();
           return;
         }
         const status = res.statusCode ?? 500;
-        if (redirectMode === 'error' && status >= 300 && status < 400 && res.headers.location) {
+        if (redirectMode !== 'manual' && isRedirectStatus(status) && Boolean(res.headers.location)) {
           settled = true;
           signal?.removeEventListener('abort', onPreHeaderAbort);
           res.destroy();
@@ -145,33 +319,13 @@ export function createPinnedHttpsFetch(
         }
         settled = true;
         signal?.removeEventListener('abort', onPreHeaderAbort);
-
-        const onStreamAbort = () => {
-          const reason = signal ? abortError(signal) : new DOMException('The operation was aborted', 'AbortError');
-          res.destroy(reason instanceof Error ? reason : new Error(String(reason)));
-        };
-        if (signal) {
-          signal.addEventListener('abort', onStreamAbort, { once: true });
-          res.once('close', () => signal.removeEventListener('abort', onStreamAbort));
+        try {
+          resolve(createResponseFromIncoming(res, status, maxResponseBytes, signal));
+        } catch (error) {
+          res.destroy();
+          reject(error);
         }
-
-        const isNullBody = status === 101 || status === 204 || status === 205 || status === 304;
-        if (isNullBody) res.resume();
-        const webBody = isNullBody ? null : (Readable.toWeb(res) as ReadableStream<Uint8Array>);
-        resolve(new Response(webBody, {
-          status,
-          statusText: res.statusMessage ?? '',
-          headers: toWebHeaders(res.headers),
-        }));
       });
-
-      const onPreHeaderAbort = () => {
-        if (settled) return;
-        settled = true;
-        const reason = signal ? abortError(signal) : new DOMException('The operation was aborted', 'AbortError');
-        req.destroy(reason instanceof Error ? reason : new Error(String(reason)));
-        reject(reason);
-      };
 
       signal?.addEventListener('abort', onPreHeaderAbort, { once: true });
       req.once('error', error => {

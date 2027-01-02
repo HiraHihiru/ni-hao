@@ -488,3 +488,116 @@ test('structural headings reject relative timestamps and IP stamps, and output-l
   assert.ok(feedbacks[0]?.includes('被截断') && feedbacks[0]?.includes('压缩推理'));
   assert.ok(!feedbacks[0]?.includes('按工具 schema 修正参数'));
 });
+
+test('repeated and paged ALL-CAPS PDF running headers are filtered from sourceMap and sections while real headings remain', async t => {
+  const store = new KnowledgeStore(':memory:');
+  t.after(() => store.close());
+
+  const pdfText = [
+    'JOURNAL OF LAW',
+    '',
+    'I. INTRODUCTION',
+    'Opening paragraph of the legal paper. '.repeat(80),
+    '',
+    '286 HANSPETER NEUHOLD',
+    'Middle page text content. '.repeat(80),
+    '',
+    'PERMANENT NEUTRALITY AND NON-ALIGNMENT 287',
+    'More legal discussion text. '.repeat(80),
+    '',
+    'JOURNAL OF LAW',
+    '',
+    'DISASTER RECOVERY',
+    'Real ALL-CAPS section body. '.repeat(80),
+    '',
+    'PERMANENT NEUTRALITY AND NON-ALIGNMENT 289',
+    '',
+    'PART 1',
+    'Final section body. '.repeat(60),
+  ].join('\n');
+  const single = store.importSource(group, {
+    key: 'pdf-paper',
+    title: 'PDF Paper',
+    kind: 'local',
+    visibility: 'public',
+    status: 'verified',
+    text: pdfText,
+  });
+
+  let singleHeadings: string[] = [];
+  let singleSections: Array<{ title: string }> = [];
+  const singleAssistant = new Assistant({
+    store,
+    model: {
+      promptIdentity: PROMPT_FORMAT,
+      publicInfo: { provider: 'synthetic', configuredModel: 'pdf-hdr-test' },
+      async answer() { return { kind: 'unknown' }; },
+      async act(_q, _e, step, context) {
+        if (step === 1) {
+          const map = context.sourceMap as Array<{ sourceId: string; headings?: string[] }> | undefined;
+          singleHeadings = map?.find(e => e.sourceId === single.sourceId)?.headings ?? [];
+          return { kind: 'read-local-source', source: single.sourceId, offset: 0 };
+        }
+        const fb = JSON.parse(context.feedback?.message ?? '{}') as { sections?: Array<{ title: string }> };
+        singleSections = fb.sections ?? [];
+        return { kind: 'chat', text: 'ok' };
+      },
+    },
+    groups: new Set([group]),
+    selfId: '42',
+    transport: { async send() { return { kind: 'confirmed', messageId: 'm-pdf-1' }; } },
+    now: () => baseNow,
+  });
+  await singleAssistant.handle(msg(8, '检查 PDF 页眉过滤'));
+  assert.ok(singleHeadings.includes('I. INTRODUCTION'));
+  for (const noisy of ['286 HANSPETER NEUHOLD', 'PERMANENT NEUTRALITY AND NON-ALIGNMENT 287', 'PERMANENT NEUTRALITY AND NON-ALIGNMENT 289', 'JOURNAL OF LAW']) {
+    assert.ok(!singleHeadings.includes(noisy), `sourceMap should exclude ${noisy}`);
+    assert.ok(!singleSections.some(s => s.title === noisy), `sections should exclude ${noisy}`);
+  }
+  assert.ok(singleSections.some(s => s.title === 'I. INTRODUCTION'));
+  assert.ok(singleSections.some(s => s.title === 'DISASTER RECOVERY'));
+  assert.ok(singleSections.some(s => s.title === 'PART 1'));
+
+  // Multi-part KB: shared ALL-CAPS running header appearing across >= 3 parts is dropped from sourceMap
+  const multiStore = new KnowledgeStore(':memory:');
+  t.after(() => multiStore.close());
+  for (let i = 1; i <= 4; i++) {
+    multiStore.importSource(group, {
+      key: `part-${i}`,
+      title: `Annual Report Part ${i}`,
+      kind: 'local',
+      visibility: 'public',
+      status: 'verified',
+      text: [
+        'ANNUAL REPORT HEADER',
+        '',
+        `I. SECTION ${i}`,
+        `Report content for part ${i}. `.repeat(140),
+      ].join('\n'),
+    });
+  }
+  let multiMap: readonly { title: string; headings?: readonly string[] }[] = [];
+  const multiAssistant = new Assistant({
+    store: multiStore,
+    model: {
+      promptIdentity: PROMPT_FORMAT,
+      publicInfo: { provider: 'synthetic', configuredModel: 'pdf-hdr-multi' },
+      async answer() { return { kind: 'unknown' }; },
+      async act(_q, _e, _s, context) {
+        multiMap = context.sourceMap ?? [];
+        return { kind: 'chat', text: 'ok' };
+      },
+    },
+    groups: new Set([group]),
+    selfId: '42',
+    transport: { async send() { return { kind: 'confirmed', messageId: 'm-pdf-2' }; } },
+    now: () => baseNow,
+  });
+  await multiAssistant.handle(msg(9, '检查跨分片页眉过滤'));
+  assert.equal(multiMap.length, 4);
+  for (let i = 1; i <= 4; i++) {
+    const entry = multiMap.find(e => e.title === `Annual Report Part ${i}`)!;
+    assert.ok(!entry.headings?.includes('ANNUAL REPORT HEADER'));
+    assert.ok(entry.headings?.includes(`I. SECTION ${i}`));
+  }
+});

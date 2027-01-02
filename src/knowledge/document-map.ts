@@ -27,6 +27,8 @@ const ROMAN_HEADING_RE = /^[IVX]{1,5}[.)]\s+\S/u;
 const TITLE_START_RE = /^[A-Z\p{Script=Han}]/u;
 const HAS_LETTER_RE = /\p{L}/u;
 const SYNTHETIC_ANCHOR_RE = /^\[\d{1,3}%\] /u;
+const PAGED_HEADER_PREFIX_RE = /^\d{1,4}\s+[A-Z]/u;
+const PAGED_HEADER_SUFFIX_RE = /(?:[A-Z]\s+\d{2,4}|[:\-\u2013\u2014]\s*\d{1,4})$/u;
 
 const MAP_SERIALIZED_BUDGET = 2400;
 const SECTION_INDEX_BUDGET = 2400;
@@ -53,8 +55,21 @@ function isAllCapsHeading(trimmed: string): boolean {
   return upper >= 3;
 }
 
+function isPagedAllCapsHeader(trimmed: string): boolean {
+  return PAGED_HEADER_PREFIX_RE.test(trimmed) || PAGED_HEADER_SUFFIX_RE.test(trimmed);
+}
+
+function normalizeRunningHeaderKey(title: string): string {
+  return title
+    .replace(/^\d{1,4}\s+|\s+\d{1,4}$/gu, '')
+    .replace(/[:\-\u2013\u2014\s]+/gu, ' ')
+    .trim()
+    .toLocaleLowerCase();
+}
+
 function collectStructuralHeadings(lines: readonly string[]): DocumentSection[] {
-  const sections: DocumentSection[] = [];
+  const candidates: Array<{ title: string; offset: number; allCaps: boolean; key?: string }> = [];
+  const allCapsCounts = new Map<string, number>();
   let offset = 0;
   let prevBlank = true;
   for (const line of lines) {
@@ -68,15 +83,21 @@ function collectStructuralHeadings(lines: readonly string[]): DocumentSection[] 
       const decimal = trimmed.length <= 90 && DECIMAL_HEADING_RE.test(trimmed);
       const roman = trimmed.length <= 90 && ROMAN_HEADING_RE.test(trimmed);
       const allCaps = prevBlank && isAllCapsHeading(trimmed);
-      if (decimal || roman || allCaps) {
-        sections.push({ title: trimmed.slice(0, 100), offset });
-        if (sections.length >= 100) break;
+      if (decimal || roman || (allCaps && !isPagedAllCapsHeader(trimmed))) {
+        const isOnlyAllCaps = !decimal && !roman && allCaps;
+        const key = isOnlyAllCaps ? normalizeRunningHeaderKey(trimmed) : undefined;
+        if (key) allCapsCounts.set(key, (allCapsCounts.get(key) ?? 0) + 1);
+        candidates.push({ title: trimmed.slice(0, 100), offset, allCaps: isOnlyAllCaps, key });
+        if (candidates.length >= 120) break;
       }
     }
     prevBlank = trimmed.length === 0;
     offset += line.length + 1;
   }
-  return sections;
+  return candidates
+    .filter(item => !item.allCaps || !item.key || (allCapsCounts.get(item.key) ?? 0) < 2)
+    .slice(0, 100)
+    .map(({ title, offset: itemOffset }) => ({ title, offset: itemOffset }));
 }
 
 function collectStandaloneTitleLines(lines: readonly string[]): DocumentSection[] {
@@ -266,19 +287,38 @@ export function buildGroupSourceMap(
   }
 
   const gistMax = rows.length > 10 ? 55 : 90;
-  const privateTexts: string[] = [];
-  let entries: SourceMapEntry[] = rows.map(row => {
+  const draftRows = rows.map(row => {
     const sourceId = String(row.id);
     const title = sanitizeCatalogTitle(String(row.title));
     const docChunks = bySource.get(sourceId) ?? [];
-    const sampleText = docChunks.slice(0, 4).map(c => String(c.text)).join('\n\n').slice(0, 16_000);
+    const sampleText = docChunks.map(c => String(c.text)).join('\n\n').slice(0, 16_000);
     const headings = distinctHeadingsFromChunks(docChunks, sampleText);
     const gist = sanitizeSummaryText(sampleText.slice(0, 400), gistMax);
     const chars = Number(row.total_chars ?? 0);
-    if (rowVisibility(row) === 'private') {
-      privateTexts.push(title, ...headings, ...(gist ? [gist] : []));
+    return { sourceId, title, chars, headings, gist, isPrivate: rowVisibility(row) === 'private' };
+  });
+
+  const isCrossDocCandidate = (h: string) => isAllCapsHeading(h) && !ROMAN_HEADING_RE.test(h) && !DECIMAL_HEADING_RE.test(h);
+  const crossDocAllCapsCounts = new Map<string, number>();
+  for (const row of draftRows) {
+    const seenKeys = new Set<string>();
+    for (const h of row.headings) {
+      if (!isCrossDocCandidate(h)) continue;
+      const key = h.trim().toLocaleLowerCase();
+      if (key && !seenKeys.has(key)) {
+        seenKeys.add(key);
+        crossDocAllCapsCounts.set(key, (crossDocAllCapsCounts.get(key) ?? 0) + 1);
+      }
     }
-    return { sourceId, title, chars, ...(headings.length ? { headings } : {}), gist };
+  }
+
+  const privateTexts: string[] = [];
+  let entries: SourceMapEntry[] = draftRows.map(row => {
+    const filteredHeadings = row.headings.filter(h => !isCrossDocCandidate(h) || (crossDocAllCapsCounts.get(h.trim().toLocaleLowerCase()) ?? 0) < 3);
+    if (row.isPrivate) {
+      privateTexts.push(row.title, ...filteredHeadings, ...(row.gist ? [row.gist] : []));
+    }
+    return { sourceId: row.sourceId, title: row.title, chars: row.chars, ...(filteredHeadings.length ? { headings: filteredHeadings } : {}), gist: row.gist };
   });
 
   if (JSON.stringify(entries).length > MAP_SERIALIZED_BUDGET) {

@@ -127,8 +127,10 @@ export class OneBotMediaResolver implements MediaPort {
     try {
       const res = await this.client.getMsg(messageId);
       if (!res.ok || !isRecord(res.data)) return { images: [] };
-      if (expectedGroup && (res.data.message_type !== undefined || res.data.group_id !== undefined)) {
-        const rawGroup = res.data.group_id === undefined ? undefined : String(res.data.group_id);
+      if (expectedGroup) {
+        const rawGroup = typeof res.data.group_id === 'string' || typeof res.data.group_id === 'number'
+          ? String(res.data.group_id)
+          : undefined;
         if (res.data.message_type !== 'group' || rawGroup !== expectedGroup) return { images: [] };
       }
       const parsed = parseMessageSegments(res.data.message, messageId);

@@ -129,6 +129,7 @@ export function assertUrl(raw: string, label: string, allowedProtocols: readonly
 }
 
 export type DnsLookupFn = (hostname: string) => Promise<readonly { readonly address: string; readonly family: number }[]>;
+export type ResolvedProbeAddress = Readonly<{ address: string; family: 4 | 6 }>;
 
 function normalizeHost(hostname: string): string {
   const lower = hostname.toLowerCase();
@@ -202,23 +203,31 @@ export async function assertProbeTargetPublic(
   rawUrl: string,
   label: string,
   options?: { readonly allowLoopback?: boolean; readonly lookup?: DnsLookupFn },
-): Promise<void> {
+): Promise<readonly ResolvedProbeAddress[]> {
   const url = assertPublicHostnameSyntax(rawUrl, label, options);
   const host = normalizeHost(url.hostname);
   const unbracketed = unbracketHost(host);
-  if (isIP(unbracketed) !== 0) return;
-  if (options?.allowLoopback && isLoopbackHostname(host)) return;
+  if (isIP(unbracketed) !== 0) return [];
+  if (options?.allowLoopback && isLoopbackHostname(host)) return [];
   const resolveHost: DnsLookupFn = options?.lookup
     ?? (target => dnsLookup(target, { all: true, verbatim: true }));
   const addresses = await resolveHost(unbracketed);
   if (addresses.length === 0) {
     throw new Error(`${label} hostname could not be resolved`);
   }
+  const seen = new Set<string>();
+  const validated: ResolvedProbeAddress[] = [];
   for (const entry of addresses) {
-    if (entry.family !== isIP(entry.address) || (!isPublicIp(entry.address) && !isFakeIpAddress(entry.address))) {
+    const family = isIP(entry.address);
+    if ((family !== 4 && family !== 6) || entry.family !== family || (!isPublicIp(entry.address) && !isFakeIpAddress(entry.address))) {
       throw new Error(`${label} resolves to a non-public IP address`);
     }
+    if (!seen.has(entry.address)) {
+      seen.add(entry.address);
+      validated.push({ address: entry.address, family });
+    }
   }
+  return validated;
 }
 
 function assertValidProbeUrl(raw: string, label: string, protocols: readonly string[], allowPathTrim = false): string {

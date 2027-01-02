@@ -1,10 +1,12 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, request as httpRequest } from 'node:http';
 import { createConnection, createServer as createNetServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { Assistant } from '../src/agent/assistant.ts';
 import { groupScope } from '../src/agent/domain.ts';
@@ -2661,6 +2663,137 @@ test('probeModelConnectivity allows TUN FakeIP DNS results for hostnames while s
     ),
   );
   assert.equal(literalFetchCalled, false);
+});
+
+test('probeModelConnectivity and probeOneBotQqStatus pin validated DNS results against DNS rebinding', t => {
+  const { dir } = makeTempFixture(t);
+  const preloadPath = join(dir, 'rebind-preload.mjs');
+  const scriptPath = join(dir, 'rebind-check.mjs');
+
+  writeFileSync(preloadPath, [
+    "import dns from 'node:dns';",
+    "import dnsPromises from 'node:dns/promises';",
+    "import { Socket } from 'node:net';",
+    "import { syncBuiltinESMExports } from 'node:module';",
+    'const counts = new Map();',
+    'const dialed = [];',
+    'globalThis.__rebindTelemetry = { counts, dialed };',
+    'function resolveRebind(hostname) {',
+    "  const key = String(hostname).toLowerCase().replace(/\\.$/, '');",
+    "  if (key !== 'rebind-model.test' && key !== 'rebind-onebot.test') return undefined;",
+    '  const next = (counts.get(key) ?? 0) + 1;',
+    '  counts.set(key, next);',
+    "  return next === 1 ? { address: '93.184.216.34', family: 4 } : { address: '127.0.0.1', family: 4 };",
+    '}',
+    'const origLookup = dns.lookup;',
+    'dns.lookup = function patchedLookup(hostname, options, callback) {',
+    '  const cb = typeof options === "function" ? options : callback;',
+    '  const opts = typeof options === "function" ? {} : (options ?? {});',
+    '  const entry = resolveRebind(hostname);',
+    '  if (entry) {',
+    '    if (opts && opts.all) { cb(null, [entry]); return; }',
+    '    cb(null, entry.address, entry.family);',
+    '    return;',
+    '  }',
+    '  return origLookup.call(this, hostname, options, callback);',
+    '};',
+    'const origPromiseLookup = dnsPromises.lookup;',
+    'dnsPromises.lookup = async function patchedPromiseLookup(hostname, options) {',
+    '  const entry = resolveRebind(hostname);',
+    '  if (entry) {',
+    '    if (options && typeof options === "object" && options.all) return [entry];',
+    '    return entry;',
+    '  }',
+    '  return origPromiseLookup.call(this, hostname, options);',
+    '};',
+    'const origConnect = Socket.prototype.connect;',
+    'Socket.prototype.connect = function patchedConnect(...args) {',
+    '  const first = Array.isArray(args[0]) ? args[0][0] : args[0];',
+    '  if (first && typeof first === "object" && typeof first.lookup === "function") {',
+    '    const innerLookup = first.lookup;',
+    '    first.lookup = (host, opts, cb) => {',
+    '      innerLookup(host, opts, (err, addr, fam) => {',
+    '        if (!err) {',
+    '          const list = Array.isArray(addr) ? addr.map(a => a.address) : [addr];',
+    '          for (const ip of list) dialed.push({ host, ip, servername: first.servername ?? null });',
+    "          if (list.includes('93.184.216.34')) {",
+    "            const refused = new Error('Simulated public endpoint refusal');",
+    "            refused.code = 'ECONNREFUSED';",
+    '            cb(refused);',
+    '            return;',
+    '          }',
+    '        }',
+    '        cb(err, addr, fam);',
+    '      });',
+    '    };',
+    '  }',
+    '  return Reflect.apply(origConnect, this, args);',
+    '};',
+    'syncBuiltinESMExports();',
+  ].join('\n'), 'utf8');
+
+  const modelProbeUrl = pathToFileURL(join(process.cwd(), 'src/admin/model-probe.ts')).href;
+  const qqStatusUrl = pathToFileURL(join(process.cwd(), 'src/admin/qq-status.ts')).href;
+  writeFileSync(scriptPath, [
+    "import { createServer } from 'node:net';",
+    `import { probeModelConnectivity } from ${JSON.stringify(modelProbeUrl)};`,
+    `import { probeOneBotQqStatus } from ${JSON.stringify(qqStatusUrl)};`,
+    'let internalHits = 0;',
+    'const server = createServer(socket => { internalHits++; socket.destroy(); });',
+    "await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));",
+    'const { port } = server.address();',
+    'const modelResult = await probeModelConnectivity({',
+    '  baseUrl: `https://rebind-model.test:${port}/v1`,',
+    "  model: 'gpt-4o-mini',",
+    "  apiKey: 'sk-rebind-test',",
+    '  timeoutMs: 3000,',
+    '});',
+    'const onebotResult = await probeOneBotQqStatus(`wss://rebind-onebot.test:${port}/ws`, "explicit-token", {',
+    '  allowLoopback: true,',
+    '  timeoutMs: 3000,',
+    '});',
+    'await new Promise(resolve => server.close(resolve));',
+    'const { counts, dialed } = globalThis.__rebindTelemetry;',
+    'console.log(JSON.stringify({',
+    '  internalHits,',
+    "  modelLookups: counts.get('rebind-model.test') ?? 0,",
+    "  onebotLookups: counts.get('rebind-onebot.test') ?? 0,",
+    '  dialed,',
+    '  modelCode: modelResult.code,',
+    '  onebotState: onebotResult.state,',
+    '}));',
+  ].join('\n'), 'utf8');
+
+  const childEnv = { ...process.env };
+  delete childEnv.NODE_OPTIONS;
+  delete childEnv.QQBOT_VERIFY_NETWORK_LOG;
+  delete childEnv.QQBOT_VERIFY_NETWORK;
+
+  const raw = execFileSync(
+    process.execPath,
+    ['--import', pathToFileURL(preloadPath).href, scriptPath],
+    { encoding: 'utf8', env: childEnv, timeout: 15_000 },
+  );
+  const summary = JSON.parse(raw.trim()) as {
+    internalHits: number;
+    modelLookups: number;
+    onebotLookups: number;
+    dialed: Array<{ host: string; ip: string; servername: string | null }>;
+    modelCode: string;
+    onebotState: string;
+  };
+
+  assert.equal(summary.internalHits, 0);
+  assert.equal(summary.modelLookups, 1);
+  assert.equal(summary.onebotLookups, 1);
+  assert.equal(summary.modelCode, 'network');
+  assert.equal(summary.onebotState, 'unreachable');
+  const modelDials = summary.dialed.filter(d => d.host === 'rebind-model.test');
+  const onebotDials = summary.dialed.filter(d => d.host === 'rebind-onebot.test');
+  assert.ok(modelDials.length >= 1);
+  assert.ok(onebotDials.length >= 1);
+  assert.ok(modelDials.every(d => d.ip === '93.184.216.34'));
+  assert.ok(onebotDials.every(d => d.ip === '93.184.216.34'));
 });
 
 test('GET /api/dream/queue omits lastRun.reportMarkdown while preserving queue metadata and reports endpoint', async t => {

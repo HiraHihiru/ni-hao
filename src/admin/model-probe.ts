@@ -2,7 +2,8 @@ import { OpenAIModel } from '../model/model.ts';
 import { ModelFailureError } from '../model/model-failure.ts';
 import { safeErrorMessage } from '../mcp/shared.ts';
 import { HttpError } from './http-utils.ts';
-import { assertProbeTargetPublic, type DnsLookupFn } from './workspace-store-helpers.ts';
+import { createPinnedHttpsFetch } from './probe-transport.ts';
+import { assertProbeTargetPublic, type DnsLookupFn, type ResolvedProbeAddress } from './workspace-store-helpers.ts';
 
 export type ModelProbeCode =
   | 'ok'
@@ -160,11 +161,17 @@ export async function probeModelConnectivity(
   const timeoutMs = input.timeoutMs ?? 15_000;
   const maxOutputTokens = Math.max(256, Math.min(input.maxOutputTokens ?? 256, 32_768));
 
+  let pinnedAddresses: readonly ResolvedProbeAddress[];
   try {
-    await assertProbeTargetPublic(input.baseUrl, 'baseUrl', { lookup: deps.lookup });
+    pinnedAddresses = await assertProbeTargetPublic(input.baseUrl, 'baseUrl', { lookup: deps.lookup });
   } catch (error) {
     throw new HttpError(400, 'VALIDATION_ERROR', safeErrorMessage(error));
   }
+
+  const transportFetch = deps.fetch
+    ?? (pinnedAddresses.length > 0
+      ? createPinnedHttpsFetch(new URL(input.baseUrl).hostname, pinnedAddresses)
+      : undefined);
 
   let provider = 'openai';
   try {
@@ -178,7 +185,7 @@ export async function probeModelConnectivity(
         maxOutputTokens,
         timeoutMs,
       },
-      deps.fetch,
+      transportFetch,
     );
     provider = model.publicInfo.provider;
     await model.act(

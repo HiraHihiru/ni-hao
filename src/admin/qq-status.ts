@@ -1,7 +1,8 @@
 import WebSocket from 'ws';
 import { safeErrorMessage } from '../mcp/shared.ts';
 import { HttpError } from './http-utils.ts';
-import { assertProbeTargetPublic, type DnsLookupFn } from './workspace-store-helpers.ts';
+import { createPinnedLookup } from './probe-transport.ts';
+import { assertProbeTargetPublic, type DnsLookupFn, type ResolvedProbeAddress } from './workspace-store-helpers.ts';
 
 export type QqOnlineState =
   | 'online'
@@ -77,6 +78,35 @@ function closeSocketSafely(socket: WebSocket): void {
   }
 }
 
+function statusFailure(
+  checkedAt: string,
+  state: QqOnlineState,
+  reason: string,
+): QqOnlineStatus {
+  return {
+    configured: true,
+    checkedAt,
+    state,
+    online: null,
+    good: null,
+    reason,
+  };
+}
+
+function buildOneBotWsOptions(
+  wsUrl: string,
+  token: string | undefined,
+  pinnedAddresses: readonly ResolvedProbeAddress[],
+): WebSocket.ClientOptions {
+  return {
+    followRedirects: false,
+    ...(token && token.length > 0 ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+    ...(pinnedAddresses.length > 0
+      ? { lookup: createPinnedLookup(new URL(wsUrl).hostname, pinnedAddresses) }
+      : {}),
+  };
+}
+
 export async function probeOneBotQqStatus(
   wsUrl: string,
   token?: string,
@@ -90,8 +120,9 @@ export async function probeOneBotQqStatus(
   const checkedAt = new Date((options?.now ?? Date.now)()).toISOString();
   const timeoutMs = options?.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
 
+  let pinnedAddresses: readonly ResolvedProbeAddress[];
   try {
-    await assertProbeTargetPublic(wsUrl, 'wsUrl', {
+    pinnedAddresses = await assertProbeTargetPublic(wsUrl, 'wsUrl', {
       allowLoopback: options?.allowLoopback ?? true,
       lookup: options?.lookup,
     });
@@ -113,44 +144,21 @@ export async function probeOneBotQqStatus(
     };
 
     try {
-      socket = token && token.length > 0
-        ? new WebSocket(wsUrl, { headers: { Authorization: `Bearer ${token}` } })
-        : new WebSocket(wsUrl);
+      socket = new WebSocket(wsUrl, buildOneBotWsOptions(wsUrl, token, pinnedAddresses));
     } catch {
-      resolvePromise({
-        configured: true,
-        checkedAt,
-        state: 'error',
-        online: null,
-        good: null,
-        reason: 'Failed to initialize OneBot WebSocket client',
-      });
+      resolvePromise(statusFailure(checkedAt, 'error', 'Failed to initialize OneBot WebSocket client'));
       return;
     }
 
     timer = setTimeout(() => {
-      finish({
-        configured: true,
-        checkedAt,
-        state: 'timeout',
-        online: null,
-        good: null,
-        reason: 'OneBot get_status timed out',
-      });
+      finish(statusFailure(checkedAt, 'timeout', 'OneBot get_status timed out'));
     }, timeoutMs);
 
     socket.once('open', () => {
       try {
         socket.send(JSON.stringify({ action: 'get_status', echo: STATUS_ECHO }));
       } catch {
-        finish({
-          configured: true,
-          checkedAt,
-          state: 'unreachable',
-          online: null,
-          good: null,
-          reason: 'Failed to send get_status request',
-        });
+        finish(statusFailure(checkedAt, 'unreachable', 'Failed to send get_status request'));
       }
     });
 
@@ -162,38 +170,21 @@ export async function probeOneBotQqStatus(
     socket.once('unexpected-response', (_req, res) => {
       res.resume();
       const authRejected = res.statusCode === 401 || res.statusCode === 403;
-      finish({
-        configured: true,
+      finish(statusFailure(
         checkedAt,
-        state: authRejected ? 'auth-failed' : 'unreachable',
-        online: null,
-        good: null,
-        reason: authRejected
+        authRejected ? 'auth-failed' : 'unreachable',
+        authRejected
           ? 'OneBot handshake rejected (401/403)'
           : `OneBot endpoint returned HTTP ${res.statusCode ?? 0}`,
-      });
+      ));
     });
 
     socket.once('error', () => {
-      finish({
-        configured: true,
-        checkedAt,
-        state: 'unreachable',
-        online: null,
-        good: null,
-        reason: 'Cannot connect to OneBot WebSocket endpoint',
-      });
+      finish(statusFailure(checkedAt, 'unreachable', 'Cannot connect to OneBot WebSocket endpoint'));
     });
 
     socket.once('close', () => {
-      finish({
-        configured: true,
-        checkedAt,
-        state: 'unreachable',
-        online: null,
-        good: null,
-        reason: 'OneBot WebSocket closed before status response',
-      });
+      finish(statusFailure(checkedAt, 'unreachable', 'OneBot WebSocket closed before status response'));
     });
   });
 }

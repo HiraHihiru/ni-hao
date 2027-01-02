@@ -57,6 +57,8 @@ export function resolveOpenAIDeadlines(
   };
 }
 
+export type OpenAITransportApi = 'responses' | 'chat-completions';
+
 export function isOpenCodeGoBaseUrl(baseUrl: string): boolean {
   try {
     const parsed = new URL(baseUrl);
@@ -64,6 +66,22 @@ export function isOpenCodeGoBaseUrl(baseUrl: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function openAITransportApi(baseUrl: string): OpenAITransportApi {
+  return isOpenCodeGoBaseUrl(baseUrl) ? 'chat-completions' : 'responses';
+}
+
+export function openAIChatCompatibleOptions(
+  config: Pick<ModelConfig, 'reasoningEffort'>,
+  options?: { parallelToolCalls?: boolean },
+) {
+  return {
+    opencodeGo: {
+      reasoningEffort: config.reasoningEffort ?? 'none',
+      ...(options?.parallelToolCalls ? { parallel_tool_calls: true } : {}),
+    },
+  };
 }
 
 export function openAIProviderHeaders(baseUrl: string, sessionId?: string): Record<string, string> | undefined {
@@ -81,9 +99,7 @@ export function responsesCompatibility(config: Pick<ModelConfig, 'baseUrl' | 're
   if (isOpenCodeGoBaseUrl(config.baseUrl)) {
     return {
       provider: 'opencode-go',
-      reasoning: config.reasoningEffort && config.reasoningEffort !== 'none'
-        ? { reasoningEffort: config.reasoningEffort }
-        : {},
+      reasoning: { reasoningEffort: config.reasoningEffort ?? 'none', forceReasoning: true },
     } as const;
   }
   return { provider: 'openai', reasoning: { reasoningEffort: config.reasoningEffort ?? 'low' } } as const;
@@ -91,11 +107,20 @@ export function responsesCompatibility(config: Pick<ModelConfig, 'baseUrl' | 're
 
 export function candidateRequestSettings(provider: 'openai' | 'commandcode', config: Pick<ModelConfig, 'baseUrl' | 'toolMode' | 'structuredOutput' | 'timeoutMs' | 'firstEventTimeoutMs' | 'progressTimeoutMs' | 'reasoningEffort' | 'maxOutputTokens'>) {
   const openai = provider === 'openai';
+  const transportApi = openai ? openAITransportApi(config.baseUrl) : undefined;
   const deadlines = openai
     ? resolveOpenAIDeadlines(config)
     : { timeoutMs: config.timeoutMs ?? DEFAULT_MODEL_TIMEOUT_MS, firstEventTimeoutMs: config.firstEventTimeoutMs, progressTimeoutMs: config.progressTimeoutMs };
   const common = openai
-    ? { streaming: true, ...STREAM_REQUEST_LIMITS, store: false, ...responsesCompatibility(config).reasoning, ...(config.toolMode === 'native' ? NATIVE_REQUEST_OPTIONS : {}) }
+    ? transportApi === 'chat-completions'
+      ? {
+        streaming: true,
+        ...STREAM_REQUEST_LIMITS,
+        api: 'chat-completions',
+        reasoningEffort: config.reasoningEffort ?? 'none',
+        ...(config.toolMode === 'native' ? NATIVE_REQUEST_OPTIONS : {}),
+      }
+      : { streaming: true, ...STREAM_REQUEST_LIMITS, store: false, ...responsesCompatibility(config).reasoning, ...(config.toolMode === 'native' ? NATIVE_REQUEST_OPTIONS : {}) }
     : { streaming: false, reasoningEffort: null, structuredOutput: 'schema' };
   return {
     settings: {

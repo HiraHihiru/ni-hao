@@ -5,7 +5,7 @@ import { capturePort, observe, sdkTelemetry } from '../ops/turn-capture.ts';
 import { ModelFailureError } from './model-failure.ts';
 import { classifyFormatFailure } from './model-helpers.ts';
 import { activeModelRequest, ModelRequestProgress } from './model-progress.ts';
-import { COMPACTION_REQUEST_LIMITS, STREAM_REQUEST_LIMITS, responsesCompatibility, type ModelConfig } from './model-settings.ts';
+import { COMPACTION_REQUEST_LIMITS, STREAM_REQUEST_LIMITS, openAIChatCompatibleOptions, openAITransportApi, responsesCompatibility, type ModelConfig } from './model-settings.ts';
 import { modelUsage, reportModelUsage } from './model-usage.ts';
 import { compactionInstructions } from './prompts.ts';
 
@@ -53,13 +53,15 @@ export async function runOpenAICompaction(
               observe({ type: 'model-output', text });
               reportModelUsage(modelUsage('openai', usage, performance.now() - started, 'compaction'));
             },
-            providerOptions: {
-              openai: {
-                store: false,
-                ...responsesCompatibility({ baseUrl: config.baseUrl }).reasoning,
-                promptCacheKey: `${config.promptCacheKey ?? defaultCacheKey}:compaction`,
+            providerOptions: openAITransportApi(config.baseUrl) === 'chat-completions'
+              ? openAIChatCompatibleOptions({ reasoningEffort: 'none' })
+              : {
+                openai: {
+                  store: false,
+                  ...responsesCompatibility({ baseUrl: config.baseUrl }).reasoning,
+                  promptCacheKey: `${config.promptCacheKey ?? defaultCacheKey}:compaction`,
+                },
               },
-            },
             abortSignal,
           });
           const [value, finishReason] = await Promise.all([streamed.output, streamed.finishReason]);

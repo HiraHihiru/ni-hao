@@ -1,3 +1,4 @@
+import { advanceFenceState, type FenceState } from './markdown-fence.ts';
 import { SEARCH_BUDGET } from './search-budget.ts';
 
 export type DocumentSection = Readonly<{
@@ -15,15 +16,20 @@ export type DocumentMatch = Readonly<{
 export function extractMarkdownSections(text: string): DocumentSection[] {
   const sections: DocumentSection[] = [];
   let offset = 0;
+  let fence: FenceState | undefined;
   for (const line of text.split('\n')) {
-    const trimmed = line.trim();
-    let hashes = 0;
-    while (hashes < trimmed.length && hashes < 7 && trimmed[hashes] === '#') hashes++;
-    if (hashes >= 1 && hashes <= 6 && (trimmed[hashes] === ' ' || trimmed[hashes] === '\t')) {
-      const title = trimmed.slice(hashes + 1).trim().slice(0, 100);
-      if (title) {
-        sections.push({ title, offset });
-        if (sections.length >= 100) break;
+    const step = advanceFenceState(fence, line);
+    fence = step.next;
+    if (!step.inFence) {
+      const trimmed = line.trim();
+      let hashes = 0;
+      while (hashes < trimmed.length && hashes < 7 && trimmed[hashes] === '#') hashes++;
+      if (hashes >= 1 && hashes <= 6 && (trimmed[hashes] === ' ' || trimmed[hashes] === '\t')) {
+        const title = trimmed.slice(hashes + 1).trim().slice(0, 100);
+        if (title) {
+          sections.push({ title, offset });
+          if (sections.length >= 100) break;
+        }
       }
     }
     offset += line.length + 1;

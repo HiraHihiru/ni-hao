@@ -3,6 +3,7 @@ import type { GroupScope, SourceMapEntry } from '../agent/domain.ts';
 import type { ChannelClearance, SourceVisibility } from '../boundary/access.ts';
 import { extractHeading } from './chunk-fts.ts';
 import { compactToc, extractMarkdownSections, type DocumentSection } from './document-reader.ts';
+import { advanceFenceState, type FenceState } from './markdown-fence.ts';
 import { SEARCH_BUDGET } from './search-budget.ts';
 import { sanitizeCatalogTitle, sourceVisibilityFilter } from './source-policy.ts';
 import { DEFAULT_CHUNK_HEADING, localPassageCharLimit } from './store-helpers.ts';
@@ -72,10 +73,14 @@ function collectStructuralHeadings(lines: readonly string[]): DocumentSection[] 
   const allCapsCounts = new Map<string, number>();
   let offset = 0;
   let prevBlank = true;
+  let fence: FenceState | undefined;
   for (const line of lines) {
+    const step = advanceFenceState(fence, line);
+    fence = step.next;
     const trimmed = line.trim();
     if (
-      trimmed.length >= 3
+      !step.inFence
+      && trimmed.length >= 3
       && trimmed.length <= 100
       && !TRAILING_PROSE_PUNCT.test(trimmed)
       && HAS_LETTER_RE.test(trimmed)
@@ -91,7 +96,7 @@ function collectStructuralHeadings(lines: readonly string[]): DocumentSection[] 
         if (candidates.length >= 120) break;
       }
     }
-    prevBlank = trimmed.length === 0;
+    prevBlank = !step.inFence && trimmed.length === 0;
     offset += line.length + 1;
   }
   return candidates
@@ -104,22 +109,27 @@ function collectStandaloneTitleLines(lines: readonly string[]): DocumentSection[
   const sections: DocumentSection[] = [];
   let offset = 0;
   let prevLen = 0;
+  let fence: FenceState | undefined;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
+    const step = advanceFenceState(fence, line);
+    fence = step.next;
     const trimmed = line.trim();
-    const nextTrimmed = i + 1 < lines.length ? lines[i + 1]!.trim() : '';
-    const words = trimmed ? trimmed.split(/\s+/u).length : 0;
-    if (
-      trimmed.length >= 4
-      && trimmed.length <= 72
-      && words <= 10
-      && TITLE_START_RE.test(trimmed)
-      && !TRAILING_PROSE_PUNCT.test(trimmed)
-      && (prevLen === 0 || prevLen >= 120)
-      && nextTrimmed.length >= 100
-    ) {
-      sections.push({ title: trimmed.slice(0, 100), offset });
-      if (sections.length >= 100) break;
+    if (!step.inFence) {
+      const nextTrimmed = i + 1 < lines.length ? lines[i + 1]!.trim() : '';
+      const words = trimmed ? trimmed.split(/\s+/u).length : 0;
+      if (
+        trimmed.length >= 4
+        && trimmed.length <= 72
+        && words <= 10
+        && TITLE_START_RE.test(trimmed)
+        && !TRAILING_PROSE_PUNCT.test(trimmed)
+        && (prevLen === 0 || prevLen >= 120)
+        && nextTrimmed.length >= 100
+      ) {
+        sections.push({ title: trimmed.slice(0, 100), offset });
+        if (sections.length >= 100) break;
+      }
     }
     prevLen = trimmed.length;
     offset += line.length + 1;

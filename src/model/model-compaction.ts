@@ -3,7 +3,7 @@ import { generateText, Output, streamText } from 'ai';
 import { sessionCompactionDraftSchema, type CompactionRequest, type SessionCompactionDraft } from '../memory/compaction.ts';
 import { capturePort, observe, sdkTelemetry } from '../ops/turn-capture.ts';
 import { ModelFailureError } from './model-failure.ts';
-import { classifyFormatFailure } from './model-helpers.ts';
+import { assertStopFinishReason, classifyFormatFailure, classifyStreamFormatFailure } from './model-helpers.ts';
 import { activeModelRequest, ModelRequestProgress } from './model-progress.ts';
 import { COMPACTION_REQUEST_LIMITS, STREAM_REQUEST_LIMITS, openAIChatCompatibleOptions, openAITransportApi, responsesCompatibility, type ModelConfig } from './model-settings.ts';
 import { modelUsage, reportModelUsage } from './model-usage.ts';
@@ -37,6 +37,7 @@ export async function runOpenAICompaction(
       const payload = buildCompactionPayload(request);
       const result = await capturePort('compact', { payload }, async () => {
         let streamError: unknown;
+        let streamFinishReason: PromiseLike<string> | undefined;
         const started = performance.now();
         try {
           abortSignal.throwIfAborted();
@@ -64,16 +65,17 @@ export async function runOpenAICompaction(
               },
             abortSignal,
           });
+          streamFinishReason = streamed.finishReason;
           const [value, finishReason] = await Promise.all([streamed.output, streamed.finishReason]);
           if (streamError) throw streamError;
-          if (finishReason !== 'stop') throw new ModelFailureError({ kind: 'request', code: 'stream' });
+          assertStopFinishReason(finishReason);
           return value;
         } catch (caught) {
           if (activeModelRequest.getStore()?.timeoutReason) throw new ModelFailureError({ kind: 'request', code: 'timeout' });
           if (abortSignal.aborted) throw new ModelFailureError({ kind: 'cancelled', code: 'cancelled' });
           const error = streamError ?? caught;
           if (error instanceof ModelFailureError) throw error;
-          const format = classifyFormatFailure(error);
+          const format = await classifyStreamFormatFailure(error, streamFinishReason);
           if (format) throw new ModelFailureError(format);
           throw new ModelFailureError({ kind: 'request', code: 'request-failed' });
         }
@@ -109,6 +111,7 @@ export async function runCommandCodeCompaction(
             onFinish: ({ usage }) => reportModelUsage(modelUsage('commandcode', usage, performance.now() - started, 'compaction')),
             abortSignal,
           });
+          if (generated.finishReason === 'length') throw new ModelFailureError({ kind: 'format', code: 'output-limit' });
           return generated.output;
         } catch (error) {
           if (activeModelRequest.getStore()?.timeoutReason) throw new ModelFailureError({ kind: 'request', code: 'timeout' });

@@ -62,8 +62,32 @@ export function classifyFormatFailure(error: unknown): FailureDetail | undefined
   }
   if (NoOutputGeneratedError.isInstance(error)) return { kind: 'format', code: 'no-output' };
   if (error instanceof SyntaxError) return { kind: 'format', code: 'invalid-json' };
-  if (NoObjectGeneratedError.isInstance(error)) return { kind: 'format', code: error.text?.trim() ? 'invalid-action' : 'no-output' };
+  if (NoObjectGeneratedError.isInstance(error)) {
+    if (error.finishReason === 'length') return { kind: 'format', code: 'output-limit' };
+    return { kind: 'format', code: error.text?.trim() ? 'invalid-action' : 'no-output' };
+  }
   return undefined;
+}
+
+export function assertStopFinishReason(finishReason: string): void {
+  if (finishReason === 'stop') return;
+  throw new ModelFailureError(
+    finishReason === 'length'
+      ? { kind: 'format', code: 'output-limit' }
+      : { kind: 'request', code: 'stream' },
+  );
+}
+
+export async function classifyStreamFormatFailure(
+  error: unknown,
+  streamFinishReason: PromiseLike<string> | undefined,
+): Promise<FailureDetail | undefined> {
+  const format = classifyFormatFailure(error);
+  if (!format) return undefined;
+  if (format.code !== 'output-limit' && (await Promise.resolve(streamFinishReason).catch(() => undefined)) === 'length') {
+    return { kind: 'format', code: 'output-limit' };
+  }
+  return format;
 }
 
 const TIMEOUT_ERROR_CODES = new Set([

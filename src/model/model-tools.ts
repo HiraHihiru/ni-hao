@@ -203,7 +203,7 @@ function normalizeAgentActionDetailed(value: unknown, evidence: readonly Evidenc
   const current = answer.kind === 'answered' ? evidence : context.recalled ?? [];
   const byHandle = new Map(current.map(item => [promptHandle(turn, item.id), item.id]));
   const aliasByHandle = answer.kind === 'answered'
-    ? resolveAliasHandleMap(turn, new Set(evidence.map(item => item.id)), context.evidenceAliases)
+    ? resolveAliasHandleMap(turn, new Set([...evidence.map(item => item.id), ...(context.evictedEvidenceIds ?? [])]), context.evidenceAliases)
     : undefined;
   const evictedByHandle = answer.kind === 'answered' && context.evictedEvidenceIds?.length
     ? new Map(context.evictedEvidenceIds.map(id => [promptHandle(turn, id), id]))

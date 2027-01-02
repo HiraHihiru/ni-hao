@@ -324,8 +324,8 @@ export function describeUrlReadFailure(code?: string): string {
 
 export function addEvidence(state: TurnState, added: readonly Evidence[], aliasUrlsById?: ReadonlyMap<string, readonly string[]>): Evidence[] {
   const next = mergeEvidence(state.evidence, added, {
-    count: SEARCH_BUDGET.evidenceCount - state.recalled.length,
-    chars: SEARCH_BUDGET.evidenceChars - state.recalled.reduce((size, hit) => size + hit.question.length + hit.reply.length, 0),
+    count: SEARCH_BUDGET.evidenceCount,
+    chars: SEARCH_BUDGET.evidenceChars,
   }, {
     aliasUrlsById,
     onReplace: (oldId, newId) => { state.evidenceAliases.set(oldId, newId); state.evictedEvidence.delete(oldId); },

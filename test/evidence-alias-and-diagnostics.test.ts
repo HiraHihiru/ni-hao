@@ -428,7 +428,7 @@ test('budget eviction drops lowest-ranked tail excerpts first while keeping evic
   const store = new KnowledgeStore(':memory:');
   const group = groupScope('101');
   const sent: string[] = [];
-  const excerpts = Array.from({ length: 10 }, (_, idx) => ({
+  const excerpts = Array.from({ length: 11 }, (_, idx) => ({
     id: `web-excerpt:${String(idx).padStart(24, '0')}`,
     kind: 'web' as const,
     title: `摘要 ${idx}`,
@@ -485,8 +485,8 @@ test('budget eviction drops lowest-ranked tail excerpts first while keeping evic
       id: 'ans_evicted',
       name: 'reply_answer',
       input: {
-        text: '根据第 9 条摘要，关键参数为 val-9。',
-        evidenceIds: [`${turn}/${excerpts[9]!.id}`],
+        text: '根据第 10 条摘要，关键参数为 val-10。',
+        evidenceIds: [`${turn}/${excerpts[10]!.id}`],
       },
     }]);
   });
@@ -539,15 +539,15 @@ test('budget eviction drops lowest-ranked tail excerpts first while keeping evic
     const res = await assistant.handle(makeAtEvent(101, 21, 7, '查一下 TypeScript 参数和扩展文档'));
     assert.equal(res.kind, 'replied');
     const finalReply = sent.at(-1)!;
-    assert.match(finalReply, /val-9/u);
-    assert.match(finalReply, /摘要 9 \| 搜索摘要/u);
+    assert.match(finalReply, /val-10/u);
+    assert.match(finalReply, /摘要 10 \| 搜索摘要/u);
 
     const diag = store.diagnostics(group, '21') ?? [];
     assert.equal(diag.filter(ev => ev.result === 'invalid').length, 0);
     const finalModel = diag.filter(ev => ev.stage === 'model' && ev.result === 'started').at(-1);
     assert.ok(finalModel, 'expected final model started trace');
     assert.ok(finalModel.evidenceIds.includes(excerpts[0]!.id), 'top-ranked excerpt[0] must remain active');
-    assert.ok(!finalModel.evidenceIds.includes(excerpts[9]!.id), 'tail excerpt[9] should be evicted first');
+    assert.ok(!finalModel.evidenceIds.includes(excerpts[10]!.id), 'tail excerpt[10] should be evicted first');
   } finally {
     store.close();
   }
@@ -630,4 +630,44 @@ test('reply_answer citing a historyId reports cross-kind error with latest evide
   } finally {
     store.close();
   }
+});
+
+test('reply_answer citing aliased web-excerpt handle resolves to evicted replacement page without invalid-evidence-id', async () => {
+  const turnPrefix = '0123456789abcdef';
+  const excerptId = 'web:excerpt:1';
+  const pageId = 'web:page:1';
+  const model = new OpenAIModel(modelConfig, async () => nativeResponse([{
+    id: 'ans_evicted_alias',
+    name: 'reply_answer',
+    input: {
+      text: '完整网页确认发布版本号为 v4.2.0。',
+      evidenceIds: [`${turnPrefix}/${excerptId}`],
+    },
+  }]));
+
+  const action = await model.forTurn().act!(
+    '当前发布版本号是多少？',
+    [{
+      id: 'local:doc:1',
+      kind: 'local',
+      title: '其他本地资料',
+      locator: '0-20',
+      text: '无关背景内容。',
+    }],
+    2,
+    {
+      toolPolicy: { publicWeb: 'allowed' },
+      toolsUsed: ['search', 'read-url'],
+      maxSteps: 8,
+      evidenceAliases: { [excerptId]: pageId },
+      evictedEvidenceIds: [pageId],
+      prompt: {
+        turn: turnPrefix,
+        blocks: [{ json: JSON.stringify({ kind: 'round', turn: turnPrefix, question: '当前发布版本号是多少？' }), checkpoint: false }],
+      },
+    },
+  );
+
+  assert.equal(action.kind, 'answered');
+  assert.deepEqual(action.evidenceIds, [pageId]);
 });

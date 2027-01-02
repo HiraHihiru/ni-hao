@@ -272,3 +272,150 @@ test('OpenAIModel recovers from finish_reason=length with output-limit feedback 
   const serializedStep2 = JSON.stringify(step2Messages);
   assert.ok(serializedStep2.includes('输出上限而被截断'));
 });
+
+test('read_local_source retains newly read passage and increments count when 12 recalled history hits are loaded', async t => {
+  const store = new KnowledgeStore(':memory:');
+  t.after(() => store.close());
+
+  store.importSource(group, {
+    key: 'handbook-12',
+    title: '研发规范手册',
+    kind: 'local',
+    visibility: 'private',
+    status: 'verified',
+    text: '# 发布规范\n关键审批码为 LOCAL_PASSAGE_TOKEN_12，所有上线均需记录。',
+  });
+
+  const sent: string[] = [];
+  let phase: 'seed' | 'main' = 'seed';
+  let seedIdx = 0;
+  let mainStep = 0;
+  const contexts: AgentContext[] = [];
+  const evidences: Array<readonly Evidence[]> = [];
+
+  const model: AnswerModel = {
+    async answer() { return { kind: 'unknown' }; },
+    async act(_q, evidence, _step, context) {
+      if (phase === 'seed') {
+        seedIdx++;
+        return { kind: 'chat', text: `已记录第 ${seedIdx} 条历史主题 topic_${seedIdx}。` };
+      }
+      contexts.push(structuredClone(context));
+      evidences.push(evidence);
+      mainStep++;
+      if (mainStep === 1) return { kind: 'history-search', query: '' };
+      if (mainStep === 2) return { kind: 'history-search', query: 'batch_early' };
+      if (mainStep === 3) return { kind: 'read-local-source', source: '研发规范手册', offset: 0 };
+      const readItem = evidence.find(item => item.text.includes('LOCAL_PASSAGE_TOKEN_12'));
+      assert.ok(readItem, 'newly read local passage must be retained even with 12 recalled history hits');
+      return { kind: 'answered', text: '关键审批码为 LOCAL_PASSAGE_TOKEN_12。', evidenceIds: [readItem.id] } satisfies AgentAction;
+    },
+  };
+
+  const app = new Assistant({
+    store,
+    model,
+    groups: new Set([group]),
+    selfId: '42',
+    transport: { async send(_q, reply) { sent.push(reply); return { kind: 'confirmed', messageId: `m-hist-${sent.length}` }; } },
+  });
+
+  for (let i = 1; i <= 12; i++) {
+    const tag = i <= 4 ? 'batch_early' : 'batch_recent';
+    const seedRes = await app.handle(msg(100 + i, `记录一下 ${tag} 的第 ${i} 条事项`));
+    assert.equal(seedRes.kind, 'replied');
+  }
+
+  phase = 'main';
+  const res = await app.handle(msg(200, '回顾之前记录并查一下研发规范手册的审批码'));
+  assert.equal(res.kind, 'replied');
+  assert.ok(sent.at(-1)?.includes('LOCAL_PASSAGE_TOKEN_12'));
+
+  assert.equal(contexts[2]?.recalled?.length, 12);
+  assert.equal(contexts[3]?.recalled?.length, 12);
+  assert.equal(evidences[3]?.some(item => item.text.includes('LOCAL_PASSAGE_TOKEN_12')), true);
+  const readFeedback = JSON.parse(contexts[3]?.feedback?.message ?? '{}') as { status?: string; remainingLocalSourceReads?: number };
+  assert.equal(readFeedback.status, 'ok');
+  assert.equal(readFeedback.remainingLocalSourceReads, SEARCH_BUDGET.localSourceReads - 1);
+  assert.equal(contexts[3]?.remainingLocalSourceReads, SEARCH_BUDGET.localSourceReads - 1);
+
+  const openAi = new OpenAIModel(
+    { apiKey: 'test-key', model: 'deepseek-v4.1-flash', baseUrl: 'https://opencode.ai/inference/go/openai/v1', toolMode: 'native' },
+    async () => chatSseToolResponse('call_ok', 'reply_unknown', { text: 'ok' }),
+  );
+  const validated = await openAi.forTurn().act!(
+    '回顾并核对规范',
+    evidences[3]!,
+    4,
+    { ...contexts[3]!, prompt: undefined },
+  );
+  assert.equal(validated.kind, 'unknown');
+});
+
+test('read_local_source returns budget-exhausted without consuming read count or marking range covered when 12 non-evictable items fill evidence', async t => {
+  const store = new KnowledgeStore(':memory:');
+  t.after(() => store.close());
+
+  store.importSource(group, {
+    key: 'full-budget-doc',
+    title: '满槽位测试文档',
+    kind: 'local',
+    visibility: 'public',
+    status: 'verified',
+    text: '这是一段在证据槽位已满时无法写入的本地文档内容。',
+  });
+
+  const nonEvictableWeb = Array.from({ length: SEARCH_BUDGET.evidenceCount }, (_, idx) => ({
+    id: `web:full:${idx + 1}`,
+    kind: 'web' as const,
+    title: `完整网页 ${idx + 1}`,
+    locator: '正文',
+    url: `https://example.org/full-${idx + 1}`,
+    text: `第 ${idx + 1} 篇完整网页正文内容。`,
+  }));
+
+  const contexts: AgentContext[] = [];
+  const evidences: Array<readonly Evidence[]> = [];
+  const model: AnswerModel = {
+    async answer() { return { kind: 'unknown' }; },
+    async act(_q, evidence, step, context) {
+      contexts.push(structuredClone(context));
+      evidences.push(evidence);
+      if (step === 1) return { kind: 'search', query: 'twelve full web pages' };
+      if (step === 2) return { kind: 'read-local-source', source: '满槽位测试文档', offset: 0 };
+      if (step === 3) return { kind: 'read-local-source', source: '满槽位测试文档', offset: 0 };
+      return { kind: 'unknown', text: '证据预算已满，暂无法继续读取。' };
+    },
+  };
+
+  const app = new Assistant({
+    store,
+    model,
+    supplement: {
+      async retrieve() {
+        return { kind: 'evidence', evidence: nonEvictableWeb };
+      },
+    },
+    groups: new Set([group]),
+    selfId: '42',
+    publicWeb: 'allowed',
+    transport: { async send() { return { kind: 'confirmed', messageId: 'm-full' }; } },
+  });
+
+  const res = await app.handle(msg(300, '查一下网页再读满槽位测试文档'));
+  assert.equal(res.kind, 'replied');
+
+  assert.equal(evidences[1]?.length, SEARCH_BUDGET.evidenceCount);
+  assert.equal(evidences[2]?.length, SEARCH_BUDGET.evidenceCount);
+  assert.equal(evidences[2]?.some(item => item.title === '满槽位测试文档'), false);
+
+  const firstAttempt = JSON.parse(contexts[2]?.feedback?.message ?? '{}') as { status?: string; remainingLocalSourceReads?: number };
+  assert.equal(firstAttempt.status, 'budget-exhausted');
+  assert.equal(firstAttempt.remainingLocalSourceReads, SEARCH_BUDGET.localSourceReads);
+  assert.equal(contexts[2]?.remainingLocalSourceReads, SEARCH_BUDGET.localSourceReads);
+
+  const secondAttempt = JSON.parse(contexts[3]?.feedback?.message ?? '{}') as { status?: string; remainingLocalSourceReads?: number };
+  assert.equal(secondAttempt.status, 'budget-exhausted');
+  assert.equal(secondAttempt.remainingLocalSourceReads, SEARCH_BUDGET.localSourceReads);
+  assert.equal(contexts[3]?.remainingLocalSourceReads, SEARCH_BUDGET.localSourceReads);
+});

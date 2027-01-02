@@ -4,6 +4,7 @@ import type { GroupScope } from '../agent/domain.ts';
 import type { ChannelClearance, SourceStatus, SourceType, SourceVisibility } from '../boundary/access.ts';
 import { assertPublicSourceSafe, sanitizeCatalogTitle, sourceVisibilityFilter } from './source-policy.ts';
 import { extractHeading, replaceSourceChunks } from './chunk-fts.ts';
+import { getSourceColumns } from './db-meta-cache.ts';
 import { SEARCH_BUDGET } from './search-budget.ts';
 import type { DocumentSection } from './document-reader.ts';
 import { extractDocumentSections } from './document-map.ts';
@@ -56,7 +57,7 @@ interface SourceSchemaCols {
 }
 
 function sourceCols(db: DatabaseSync): SourceSchemaCols {
-  const names = new Set(db.prepare('PRAGMA table_info(sources)').all().map(row => String(row.name)));
+  const names = getSourceColumns(db);
   return {
     visibility: names.has('visibility'),
     status: names.has('status'),

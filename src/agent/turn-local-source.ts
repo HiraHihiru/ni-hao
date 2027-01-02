@@ -241,15 +241,19 @@ export function runReadLocalSource(
     );
   }
 
-  const doc = captureRetrieve(
-    {
-      target: 'read-local-source',
-      group: state.question.group,
-      sourceId: resolved.sourceId,
-      ...(state.channelClearance !== 'private' ? { clearance: state.channelClearance } : {}),
-    },
-    () => state.store.readLocalSourceDocument(state.question.group, resolved.sourceId, state.channelClearance),
-  );
+  let doc = state.localSourceReads.docs.get(resolved.sourceId);
+  if (!state.localSourceReads.docs.has(resolved.sourceId)) {
+    doc = captureRetrieve(
+      {
+        target: 'read-local-source',
+        group: state.question.group,
+        sourceId: resolved.sourceId,
+        ...(state.channelClearance !== 'private' ? { clearance: state.channelClearance } : {}),
+      },
+      () => state.store.readLocalSourceDocument(state.question.group, resolved.sourceId, state.channelClearance),
+    );
+    state.localSourceReads.docs.set(resolved.sourceId, doc);
+  }
   if (!doc) return setToolJsonFeedback(state, 'empty', { status: 'not-found', source: action.source });
 
   const segmentChars = SEARCH_BUDGET.excerptChars;

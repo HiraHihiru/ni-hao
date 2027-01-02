@@ -88,7 +88,7 @@ export interface TurnState {
   recentGroupAliases: Map<string, string>; recentGroupContext: string[]; toolsUsed: string[]; urlCoverage: UrlCoverage;
   localQueries: Set<string>; publicQueries: Set<string>; allowedSearchUrls: Set<string>; seenPublicCandidates: Set<string>; historyQueries: Set<string>; historyReads: Set<string>;
   selfInfoQueries: Set<string>; urlReads: Set<string>; urlReadCount: number; seenUrlTocs: Set<string>;
-  localSourceReads: { count: number; keys: Set<string>; seenTocs: Set<string>; ranges: Map<string, Array<[number, number]>> };
+  localSourceReads: { count: number; keys: Set<string>; seenTocs: Set<string>; ranges: Map<string, Array<[number, number]>>; docs: Map<string, ReturnType<KnowledgeStore['readLocalSourceDocument']>> };
   groupFiles: Map<string, IncomingFileRef>; groupFileReadKeys: Set<string>; groupFileReadCount: number;
   parsedGroupFiles: Map<string, Promise<CachedGroupFile>>; groupFileTexts: string[];
   groupForwards: Map<string, IncomingForwardRef>; forwardReadKeys: Set<string>; forwardReadCount: number;
@@ -233,7 +233,7 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     urlReads: new Set<string>(),
     urlReadCount: 0,
     seenUrlTocs: new Set<string>(),
-    localSourceReads: { count: 0, keys: new Set<string>(), seenTocs: new Set<string>(), ranges: new Map<string, Array<[number, number]>>() },
+    localSourceReads: { count: 0, keys: new Set<string>(), seenTocs: new Set<string>(), ranges: new Map<string, Array<[number, number]>>(), docs: new Map() },
     groupFiles: input.groupFiles ?? new Map<string, IncomingFileRef>(),
     groupFileReadKeys: new Set<string>(),
     groupFileReadCount: 0,

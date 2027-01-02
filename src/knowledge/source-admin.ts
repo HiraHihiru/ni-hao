@@ -4,10 +4,10 @@ import type { GroupScope } from '../agent/domain.ts';
 import type { ChannelClearance, SourceStatus, SourceType, SourceVisibility } from '../boundary/access.ts';
 import { assertPublicSourceSafe, sanitizeCatalogTitle, sourceVisibilityFilter } from './source-policy.ts';
 import { extractHeading, replaceSourceChunks } from './chunk-fts.ts';
-import { SEARCH_BUDGET } from './search-budget.ts';
 import type { DocumentSection } from './document-reader.ts';
 import { extractDocumentSections } from './document-map.ts';
-import { chunks, DEFAULT_CHUNK_HEADING } from './store-helpers.ts';
+import { buildBoundedLocalDocument, reconstructMarkdownWithSections } from './local-doc-reconstruction.ts';
+import { chunks } from './store-helpers.ts';
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 
@@ -182,32 +182,6 @@ export function updateGroupSourceContent(
   return { updated: true, title: nextTitle, visibility: nextVisibility, status: update.status, chunks: parts.length, origin: meta.origin };
 }
 
-function reconstructMarkdownWithSections(
-  chunkRows: readonly Record<string, unknown>[],
-): { text: string; sections: DocumentSection[] } {
-  const parts: string[] = [];
-  const sections: DocumentSection[] = [];
-  let offset = 0;
-  let lastHeading: string | undefined;
-  for (const row of chunkRows) {
-    const heading = extractHeading(String(row.locator));
-    const chunkText = String(row.text);
-    const prefix = parts.length > 0 ? '\n\n' : '';
-    offset += prefix.length;
-    if (heading && heading !== lastHeading) {
-      lastHeading = heading;
-      sections.push({ title: heading, offset });
-      const header = chunkText.startsWith('# ') ? '' : `# ${heading}\n\n`;
-      parts.push(`${prefix}${header}${chunkText}`);
-      offset += header.length + chunkText.length;
-    } else {
-      parts.push(`${prefix}${chunkText}`);
-      offset += chunkText.length;
-    }
-  }
-  return { text: parts.join(''), sections };
-}
-
 export function listSourceChunks(
   db: DatabaseSync,
   group: GroupScope,
@@ -308,14 +282,7 @@ export function readLocalSourceDocument(
   const row = db.prepare(`SELECT ${selectCols(cols)} FROM sources WHERE id=? AND scope=?${clause}`).get(sourceId, group);
   if (!row) return undefined;
   const chunkRows = db.prepare('SELECT text, locator FROM chunks WHERE source_id=? ORDER BY rowid').all(sourceId);
-  const { text: fullText, sections: rawSections } = reconstructMarkdownWithSections(chunkRows);
-  const totalChars = fullText.length;
-  const truncated = totalChars > SEARCH_BUDGET.documentMaxChars;
-  const text = truncated ? fullText.slice(0, SEARCH_BUDGET.documentMaxChars) : fullText;
-  const hasExplicitChunkHeading = rawSections.length >= 2
-    || (rawSections.length === 1 && rawSections[0]!.offset === 0 && chunkRows.some(r => extractHeading(String(r.locator)) !== DEFAULT_CHUNK_HEADING));
-  const resolvedSections = hasExplicitChunkHeading ? rawSections : extractDocumentSections(text);
-  const sections = resolvedSections.length > 0 ? resolvedSections : rawSections;
+  const { text, sections, totalChars, truncated } = buildBoundedLocalDocument(chunkRows, extractDocumentSections);
   const meta = decodeRowMeta(row);
   return {
     sourceId: String(row.id),
@@ -325,7 +292,7 @@ export function readLocalSourceDocument(
     url: meta.url,
     origin: meta.origin,
     text,
-    sections: sections.filter(section => section.offset < text.length),
+    sections,
     totalChars,
     truncated,
   };

@@ -878,3 +878,101 @@ test('listRecentMessages paginates in reverse order, filters by state/group, agg
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('localDocOutlines offsets match readLocalSourceDocument heading positions on multi-section documents', () => {
+  const store = new KnowledgeStore(':memory:');
+  try {
+    const sections = Array.from({ length: 15 }, (_, idx) => {
+      const n = idx + 1;
+      const body = `第 ${n} 节正文内容：` + `架构说明与实施细节_${n}_`.repeat(30);
+      return `# 第 ${n} 节：模块设计\n\n${body}`;
+    });
+    const imported = store.importSource(GROUP, {
+      key: 'multi-section-guide',
+      title: '多章节系统设计手册',
+      kind: 'local',
+      visibility: 'private',
+      status: 'verified',
+      text: sections.join('\n\n'),
+    });
+    const shortDoc = store.importSource(GROUP, {
+      key: 'short-note',
+      title: '简短笔记',
+      kind: 'local',
+      visibility: 'public',
+      status: 'verified',
+      text: '# 概览\n\n这是一段较短的文档内容。',
+    });
+
+    const outlines = store.localDocOutlines(GROUP, [imported.sourceId, shortDoc.sourceId], 'private');
+    assert.equal(outlines.length, 1);
+    const outline = outlines[0]!;
+    const doc = store.readLocalSourceDocument(GROUP, imported.sourceId, 'private');
+    assert.ok(doc);
+    assert.equal(outline.sourceId, imported.sourceId);
+    assert.equal(outline.chars, doc.text.length);
+    assert.ok(outline.sections.length > 0);
+    for (const section of outline.sections) {
+      const match = doc.sections.find(item => item.title === section.title && item.offset === section.offset);
+      assert.ok(match, `expected matching section for ${section.title} at offset ${section.offset}`);
+      assert.ok(
+        doc.text.slice(section.offset).startsWith(`# ${section.title}\n\n`),
+        `expected doc slice at ${section.offset} to start with heading ${section.title}`,
+      );
+    }
+
+    assert.equal(store.localDocOutlines(GROUP, [imported.sourceId], 'public').length, 0);
+  } finally {
+    store.close();
+  }
+});
+
+test('localDocOutlines bounds chars and section offsets at documentMaxChars while readSourceFullMarkdown stays untruncated', () => {
+  const store = new KnowledgeStore(':memory:');
+  try {
+    const sections = Array.from({ length: 25 }, (_, idx) => {
+      const n = idx + 1;
+      const body = `section-${n}-body ` + `detail-${n}-`.repeat(900) + ` tail-marker-section-${n}`;
+      return `# 第 ${n} 节：超长章节\n\n${body}`;
+    });
+    const imported = store.importSource(GROUP, {
+      key: 'oversized-manual',
+      title: '超长技术手册',
+      kind: 'local',
+      visibility: 'public',
+      status: 'verified',
+      text: sections.join('\n\n'),
+    });
+
+    const doc = store.readLocalSourceDocument(GROUP, imported.sourceId, 'public');
+    assert.ok(doc);
+    assert.equal(doc.truncated, true);
+    assert.equal(doc.text.length, SEARCH_BUDGET.documentMaxChars);
+    assert.ok(doc.totalChars > SEARCH_BUDGET.documentMaxChars);
+
+    const outlines = store.localDocOutlines(GROUP, [imported.sourceId], 'public');
+    assert.equal(outlines.length, 1);
+    const outline = outlines[0]!;
+    assert.ok(outline.chars <= SEARCH_BUDGET.documentMaxChars);
+    assert.equal(outline.chars, doc.text.length);
+    assert.ok(outline.sections.length > 0);
+    for (const section of outline.sections) {
+      assert.ok(section.offset < doc.text.length, `offset ${section.offset} must be < ${doc.text.length}`);
+      const match = doc.sections.find(item => item.title === section.title && item.offset === section.offset);
+      assert.ok(match, `expected matching bounded section for ${section.title} at offset ${section.offset}`);
+      assert.ok(
+        doc.text.slice(section.offset).startsWith(`# ${section.title}\n\n`),
+        `expected doc slice at ${section.offset} to start with heading ${section.title}`,
+      );
+    }
+
+    const fullMarkdown = store.readSourceFullMarkdown(GROUP, imported.sourceId);
+    assert.ok(fullMarkdown);
+    assert.equal(fullMarkdown.text.length, doc.totalChars);
+    assert.ok(fullMarkdown.text.length > SEARCH_BUDGET.documentMaxChars);
+    assert.ok(fullMarkdown.text.includes('# 第 25 节：超长章节'));
+    assert.ok(fullMarkdown.text.includes('tail-marker-section-25'));
+  } finally {
+    store.close();
+  }
+});

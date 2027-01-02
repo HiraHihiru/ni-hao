@@ -218,7 +218,13 @@ test('resolveForwardMessage supports fallback IDs, 3-level nesting cap, dedup, c
   }
 });
 
-test('OneBotMediaResolver.resolveReply rejects cross-group replies and expands same-group forward previews', async () => {
+test('OneBotMediaResolver.resolveReply rejects cross-group or unverified replies and expands same-group forward previews', async () => {
+  const secretSegments = [
+    { type: 'text', data: { text: 'other scope secret' } },
+    { type: 'image', data: { file: 'secret.png' } },
+    { type: 'file', data: { file_id: 'secret-file-1', file: 'secret.pdf' } },
+    { type: 'forward', data: { id: 'fwd-secret' } },
+  ];
   const resolver = new OneBotMediaResolver({
     client: {
       async getMsg(id) {
@@ -227,7 +233,52 @@ test('OneBotMediaResolver.resolveReply rejects cross-group replies and expands s
             ok: true,
             echo: 'e1',
             retcode: 0,
-            data: { message_type: 'group', group_id: 999, message: [{ type: 'text', data: { text: 'other group secret' } }] },
+            data: { message_type: 'group', group_id: 999, message: secretSegments },
+          };
+        }
+        if (id === 'missing-both') {
+          return {
+            ok: true,
+            echo: 'e-missing-both',
+            retcode: 0,
+            data: { message: secretSegments },
+          };
+        }
+        if (id === 'missing-message-type') {
+          return {
+            ok: true,
+            echo: 'e-missing-type',
+            retcode: 0,
+            data: { group_id: 101, message: secretSegments },
+          };
+        }
+        if (id === 'missing-group-id') {
+          return {
+            ok: true,
+            echo: 'e-missing-group',
+            retcode: 0,
+            data: { message_type: 'group', message: secretSegments },
+          };
+        }
+        if (id === 'private-dm') {
+          return {
+            ok: true,
+            echo: 'e-private',
+            retcode: 0,
+            data: { message_type: 'private', group_id: 101, message: secretSegments },
+          };
+        }
+        if (id === 'same-group-str') {
+          return {
+            ok: true,
+            echo: 'e-str',
+            retcode: 0,
+            data: {
+              message_type: 'group',
+              group_id: '101',
+              sender: { user_id: 9, card: '产品同学' },
+              message: [{ type: 'text', data: { text: '字符串群号也能正常解析' } }],
+            },
           };
         }
         return {
@@ -262,8 +313,17 @@ test('OneBotMediaResolver.resolveReply rejects cross-group replies and expands s
     selfId: '42',
   });
 
-  const denied = await resolver.resolveReply('cross-group', '7', undefined, groupScope('101'));
-  assert.equal(denied.reply, undefined);
+  for (const deniedId of ['cross-group', 'missing-both', 'missing-message-type', 'missing-group-id', 'private-dm']) {
+    const denied = await resolver.resolveReply(deniedId, '7', undefined, groupScope('101'));
+    assert.equal(denied.reply, undefined, `expected ${deniedId} to fail closed`);
+    assert.equal(denied.images.length, 0, `expected ${deniedId} to return no images`);
+    assert.equal(denied.files, undefined, `expected ${deniedId} to return no files`);
+    assert.equal(denied.forwards, undefined, `expected ${deniedId} to return no forwards`);
+  }
+
+  const okStr = await resolver.resolveReply('same-group-str', '7', undefined, groupScope('101'));
+  assert(okStr.reply);
+  assert.equal(okStr.reply.text, '字符串群号也能正常解析');
 
   const ok = await resolver.resolveReply('same-group-fwd', '7', undefined, groupScope('101'));
   assert(ok.reply);

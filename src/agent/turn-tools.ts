@@ -3,8 +3,6 @@ import { sanitizeSearchMeta, SafePublicQuery } from '../knowledge/public-web.ts'
 import { isPrivateEvidence } from '../knowledge/source-policy.ts';
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
 import type { UrlReadEvidence } from '../knowledge/url-reader.ts';
-import { compactionPrivateTexts } from '../memory/compaction.ts';
-import { evidenceIndexPrivateTexts } from '../memory/evidence-index.ts';
 import { sanitizeFailure, sanitizePageFailures } from '../model/model-failure.ts';
 import type { AgentFeedback, AgentToolAction, Evidence, ToolCallResult } from './domain.ts';
 import { renderCapabilities, renderPreferences, renderPublicInfo } from './task-context.ts';
@@ -14,6 +12,7 @@ import { runGroupChatSearch, runRecentGroupContext } from './turn-group-context.
 import { runHistoryRead, runHistorySearch } from './turn-history-tools.ts';
 import { collectHitDocOutlines, collectNeighborLinks, runReadLocalSource } from './turn-local-source.ts';
 import { runReadRecentImage } from './turn-media.ts';
+import { collectPublicSearchContexts, recordPrivateContextTexts } from './turn-private-context.ts';
 import { addEvidence, cancellable, createRepairHelper, describePublicQueryDenial, normalizeAllowedWebUrl, recordSuppressedFailure } from './turn-state.ts';
 import type { TurnState } from './turn-state.ts';
 
@@ -113,14 +112,15 @@ function runLocalSearch(state: TurnState, action: Extract<AgentToolAction, { kin
     )
     : [];
   for (const candidate of moreCandidates) {
-    if (candidate.visibility === 'private' && !state.privateCatalogTitles.includes(candidate.title)) {
-      (state.privateCatalogTitles as string[]).push(candidate.title);
+    if (candidate.visibility === 'private') {
+      recordPrivateContextTexts(state, [candidate.title, candidate.heading, candidate.snippet]);
     }
   }
   const hitSourceIds = [...new Set(localEvidence.map(e => e.id.split(':', 1)[0] ?? '').filter(Boolean))];
+  const privateHitSourceIds = new Set(localEvidence.filter(isPrivateEvidence).map(e => e.id.split(':', 1)[0] ?? '').filter(Boolean));
   const linkedSources = collectNeighborLinks(state, hitSourceIds, seenSourceIds);
   const allHitsComplete = localEvidence.length > 0 && state.store.areLocalEvidenceDocsComplete(state.question.group, localEvidence);
-  const docOutlines = collectHitDocOutlines(state, hitSourceIds, allHitsComplete);
+  const docOutlines = collectHitDocOutlines(state, hitSourceIds, allHitsComplete, privateHitSourceIds);
   const hasFollowupCandidates = moreCandidates.length > 0 || linkedSources.length > 0;
   const followupHint = '若 moreCandidates 或 linkedSources 中有匹配或替代/冲突/补充条目，请优先调 read_local_source(source=<sourceId>) 精读。';
   const completeHint = allHitsComplete
@@ -137,38 +137,6 @@ function runLocalSearch(state: TurnState, action: Extract<AgentToolAction, { kin
   state.lastToolResult = localEvidence.length ? 'evidence' : 'empty';
   state.feedback = { code: 'tool-result', message: JSON.stringify({ status: localEvidence.length ? 'ok' : 'empty', matched: localEvidence.length, newlyAdded, totalEvidence: state.evidence.length, remainingLocalSearches, consecutiveEmpty: state.consecutiveEmptyLocalSearches, ...emptyCatalogHint, ...completeHint, ...moreCandidatesHint, ...linkedSourcesHint, ...(docOutlines.length > 0 ? { docOutlines } : {}) }) };
   return {};
-}
-
-function collectPublicSearchContexts(state: TurnState): {
-  publicContext: string[];
-  privateContext: string[];
-  sensitiveSources: string[];
-} {
-  const publicContext = state.evidence.filter(item => !isPrivateEvidence(item)).flatMap(item => [item.title, item.text]);
-  const taintedHistory = state.conversation.history.filter(turn => turn.taint === 'private').map(turn => turn.text);
-  const privateContext: string[] = [
-    ...state.evidence.filter(isPrivateEvidence).flatMap(item => [item.title, item.text]),
-    ...state.recalled.flatMap(item => [item.question, item.reply]),
-    ...(state.recentGroupTaintMode === 'strict' ? state.recentGroupContext : []),
-    ...state.preferences.flatMap(item => (item.text.match(/[a-z0-9][a-z0-9_-]{2,}/giu) ?? []).filter(token => /_/u.test(token))),
-    ...(state.conversation.pending
-      ? state.conversation.pending.taint === 'private'
-        ? [state.conversation.pending.localTask ?? '', state.conversation.pending.prompt, ...state.conversation.pending.options].filter(Boolean)
-        : [state.conversation.pending.localTask ?? '', ...state.conversation.pending.options].filter(Boolean)
-      : []),
-    ...taintedHistory,
-    ...compactionPrivateTexts(state.conversation.compaction),
-    ...evidenceIndexPrivateTexts(state.conversation.recentEvidence),
-    ...state.recalledTopics.flatMap(topic => [topic.topic, topic.summary, ...topic.decisions]),
-    ...state.groupFileTexts,
-    ...state.forwardTexts,
-    ...state.privateCatalogTitles, ...state.privateMapTexts,
-  ];
-  const sensitiveSources = [
-    ...(state.replyContext?.text ? [state.replyContext.text] : []),
-    ...(state.recentGroupTaintMode !== 'strict' ? state.recentGroupContext : []),
-  ];
-  return { publicContext, privateContext, sensitiveSources };
 }
 
 async function runPublicSearch(state: TurnState, action: Extract<AgentToolAction, { kind: 'search' }>): Promise<ToolExecutionResult> {

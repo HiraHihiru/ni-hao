@@ -49,6 +49,7 @@ export interface TurnState {
   readonly conversation: ReturnType<KnowledgeStore['readConversation']>;
   readonly resolvedConversation: ReturnType<typeof resolveConversation>;
   readonly preferences: ReturnType<KnowledgeStore['memory']['preferences']>;
+  readonly groupPreferences?: Readonly<{ defaultPersona?: string; hardPolicy?: string }>;
   readonly carriedPendingTaint: boolean;
   readonly publicWebForbidden: boolean;
   readonly toolPolicy: AgentToolPolicy;
@@ -68,7 +69,7 @@ export interface TurnState {
   readonly recentGroupActivity?: import('../memory/group-messages.ts').RecentGroupActivity;
   readonly groupChatHistory?: Readonly<{ totalMessages: number; earliestDate: string; latestDate: string }>;
   readonly sourceCatalog?: SourceCatalogSummary; readonly sourceMap?: readonly SourceMapEntry[]; readonly privateMapTexts: readonly string[];
-  readonly privateCatalogTitles: readonly string[];
+  readonly privateCatalogTitles: readonly string[]; privateToolTexts: string[];
   readonly supportsVision: boolean;
   readonly replyContext?: ResolvedReplyContext;
   images: ResolvedImage[];
@@ -114,6 +115,7 @@ export interface CreateTurnStateInput {
   conversation: ReturnType<KnowledgeStore['readConversation']>;
   resolvedConversation: ReturnType<typeof resolveConversation>;
   preferences: ReturnType<KnowledgeStore['memory']['preferences']>;
+  groupPreferences?: Readonly<{ defaultPersona?: string; hardPolicy?: string }>;
   memoryRevision: number;
   memoryNow: number;
   signal?: AbortSignal;
@@ -165,6 +167,7 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     conversation: input.conversation,
     resolvedConversation: input.resolvedConversation,
     preferences: input.preferences,
+    groupPreferences: input.groupPreferences,
     carriedPendingTaint: input.conversation.pending?.taint === 'private',
     publicWebForbidden,
     toolPolicy: { publicWeb: publicWebForbidden ? 'forbidden' : 'allowed', groupChatSearch: input.groupChatSearchPolicy ?? 'allowed' },
@@ -184,6 +187,7 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     recentGroupActivity: input.recentGroupActivity, groupChatHistory: input.groupChatHistory,
     sourceCatalog: input.sourceCatalog, sourceMap: input.sourceMap, privateMapTexts: input.privateMapTexts ?? [],
     privateCatalogTitles: input.privateCatalogTitles ?? [],
+    privateToolTexts: [],
     supportsVision: input.supportsVision ?? true,
     replyContext: input.replyContext,
     images: [...(input.images ?? [])],

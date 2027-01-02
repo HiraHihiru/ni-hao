@@ -229,7 +229,7 @@ export class Assistant {
       selfId: this.options.selfId, store, supplement, media: this.options.media, urlReader: this.options.urlReader, timeZone: this.options.timeZone,
       optionsPublicWeb: groupAccess.publicWeb ?? this.options.publicWeb, webDirectivePublicWeb: webDirective?.publicWeb, question, effectiveText,
       localQuestion: resolvedConversation.localQuestion, publicOrigin: resolvedConversation.publicOrigin, scope, conversation,
-      resolvedConversation, preferences: ingress.preferences, memoryRevision: ingress.memoryRevision, memoryNow, signal, deadlineSignal, turnDeadlineAt, toolReserveMs,
+      resolvedConversation, preferences: ingress.preferences, groupPreferences, memoryRevision: ingress.memoryRevision, memoryNow, signal, deadlineSignal, turnDeadlineAt, toolReserveMs,
       initialText: mediaRes.fatal ? mediaRes.notice! : ingress.commandText ?? '现有证据不足以支持可靠答案，暂时不知道。',
       urls: requestedUrls(effectiveText), replies: conversationReplies(question.key, conversation),
       self: model.publicInfo ? { ...model.publicInfo, capabilities: publicCapabilities(Boolean(supplement), supportsVision) } : undefined,

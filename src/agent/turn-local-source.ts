@@ -1,9 +1,12 @@
+import type { SourceVisibility } from '../boundary/access.ts';
 import { buildSectionIndex } from '../knowledge/document-map.ts';
 import { findDocumentMatches, pickFocusedPassage, type DocumentMatch } from '../knowledge/document-reader.ts';
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
+import { isPrivateEvidence } from '../knowledge/source-policy.ts';
 import type { UrlReadEvidence } from '../knowledge/url-reader.ts';
 import { captureRetrieve } from '../ops/turn-capture.ts';
 import type { AgentToolAction, Evidence } from './domain.ts';
+import { recordPrivateContextTexts } from './turn-private-context.ts';
 import { addEvidence, type TurnState } from './turn-state.ts';
 
 type Range = [number, number];
@@ -127,9 +130,10 @@ export function collectNeighborLinks(
     }),
   );
   for (const link of links) {
-    if (link.visibility === 'private' && !state.privateCatalogTitles.includes(link.title)) {
-      (state.privateCatalogTitles as string[]).push(link.title);
-    }
+    recordPrivateContextTexts(state, [
+      link.visibility === 'private' ? link.title : undefined,
+      link.note,
+    ]);
   }
   return links.map(({ sourceId, title, relation, direction, viaSourceId, note }) => ({
     sourceId,
@@ -145,10 +149,11 @@ export function collectHitDocOutlines(
   state: TurnState,
   hitSourceIds: readonly string[],
   allHitsComplete: boolean,
+  privateHitSourceIds?: ReadonlySet<string>,
 ) {
   const uniqueIds = [...new Set(hitSourceIds.filter(Boolean))];
   if (allHitsComplete || uniqueIds.length === 0) return [];
-  return captureRetrieve(
+  const outlines = captureRetrieve(
     {
       target: 'local-doc-outlines',
       group: state.question.group,
@@ -157,6 +162,28 @@ export function collectHitDocOutlines(
     },
     () => state.store.localDocOutlines(state.question.group, uniqueIds, state.channelClearance),
   );
+  const privateIds = privateHitSourceIds ?? new Set(
+    [...state.evidence, ...state.evictedEvidence.values()]
+      .filter(isPrivateEvidence)
+      .map(item => item.id.split(':', 1)[0] ?? '')
+      .filter(Boolean),
+  );
+  for (const outline of outlines) {
+    if (privateIds.has(outline.sourceId)) {
+      recordPrivateContextTexts(state, [outline.title, ...outline.sections.map(section => section.title)]);
+    }
+  }
+  return outlines;
+}
+
+function recordPrivateMatches(
+  state: TurnState,
+  isPrivate: boolean,
+  title: string,
+  matches: readonly DocumentMatch[] | undefined,
+): void {
+  if (!isPrivate || !matches?.length) return;
+  recordPrivateContextTexts(state, [title, ...matches.flatMap(match => [match.heading, match.snippet])]);
 }
 
 function setToolJsonFeedback(state: TurnState, result: TurnState['lastToolResult'], payload: Record<string, unknown>): { page?: UrlReadEvidence } {
@@ -168,7 +195,7 @@ function setToolJsonFeedback(state: TurnState, result: TurnState['lastToolResult
 function handleSkippedLocalRead(
   state: TurnState,
   action: Extract<AgentToolAction, { kind: 'read-local-source' }>,
-  doc: { sourceId: string; title: string; text: string },
+  doc: { sourceId: string; title: string; text: string; visibility: SourceVisibility },
   offset: number,
   sliceEnd: number,
   passage: { matched?: boolean; noMatchAfterOffset?: boolean },
@@ -177,6 +204,7 @@ function handleSkippedLocalRead(
   const remainingBefore = Math.max(0, SEARCH_BUDGET.localSourceReads - state.localSourceReads.count);
   const alreadyCovered = isRangeCovered(state.localSourceReads.ranges, doc.sourceId, offset, sliceEnd);
   if (action.find && passage.matched === false && (passage.noMatchAfterOffset || alreadyCovered)) {
+    recordPrivateMatches(state, doc.visibility === 'private', doc.title, matches);
     const unreadRanges = computeUnreadRanges(state.localSourceReads.ranges, doc.sourceId, doc.text.length);
     setToolJsonFeedback(state, 'empty', {
       status: 'no-match',
@@ -191,6 +219,7 @@ function handleSkippedLocalRead(
     return true;
   }
   if (!alreadyCovered) return false;
+  recordPrivateMatches(state, doc.visibility === 'private', doc.title, matches);
   const unreadRanges = computeUnreadRanges(state.localSourceReads.ranges, doc.sourceId, doc.text.length);
   setToolJsonFeedback(state, 'denied', {
     status: 'already-covered',
@@ -291,6 +320,13 @@ export function runReadLocalSource(
   state.localSourceReads.seenTocs.add(doc.sourceId);
   const unreadRanges = computeUnreadRanges(state.localSourceReads.ranges, doc.sourceId, doc.text.length);
   const annotatedMatches = matches?.map(m => (m.offset >= offset && m.offset < end ? { ...m, inSlice: true } : m));
+  const sectionIndex = emitSections ? buildSectionIndex(doc.text, doc.sections, SEARCH_BUDGET.tocSectionsLimit) : undefined;
+  if (doc.visibility === 'private') {
+    if (sectionIndex?.length) {
+      recordPrivateContextTexts(state, sectionIndex.flatMap(section => [section.title, section.summary]));
+    }
+    recordPrivateMatches(state, true, doc.title, annotatedMatches);
+  }
 
   return setToolJsonFeedback(state, 'evidence', {
     status: 'ok',
@@ -302,7 +338,7 @@ export function runReadLocalSource(
     truncated: doc.truncated,
     remainingLocalSourceReads: Math.max(0, SEARCH_BUDGET.localSourceReads - state.localSourceReads.count),
     ...(passage.matched !== undefined ? { focusMatched: passage.matched } : {}),
-    ...(emitSections ? { sections: buildSectionIndex(doc.text, doc.sections, SEARCH_BUDGET.tocSectionsLimit) } : {}),
+    ...(sectionIndex ? { sections: sectionIndex } : {}),
     ...(annotatedMatches ? { matches: annotatedMatches } : {}),
     ...(unreadRanges.length > 0 ? { unreadRanges } : {}),
     ...(linkedSources.length > 0 ? { linkedSources } : {}),

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { ChannelClearance } from '../boundary/access.ts';
 import { taintSchema } from './compaction.ts';
 
 const RECENT_EVIDENCE_MAX_ITEMS = 10;
@@ -125,9 +126,15 @@ export function hasAllowedSessionWebUrl(entries: readonly EvidenceIndexEntry[] |
   return entries.some(entry => entry.kind === 'web' && entry.taint !== 'private' && entry.url === canonicalUrl);
 }
 
-export function recentSourcesForControl(entries: readonly EvidenceIndexEntry[] | undefined) {
+export function recentSourcesForControl(
+  entries: readonly EvidenceIndexEntry[] | undefined,
+  channelClearance: ChannelClearance = 'private',
+) {
   if (!entries?.length) return [];
-  return entries.map(entry => ({
+  const visible = channelClearance === 'public'
+    ? entries.filter(entry => entry.taint !== 'private')
+    : entries;
+  return visible.map(entry => ({
     kind: entry.kind,
     title: entry.title,
     ...(entry.url ? { url: entry.url } : {}),

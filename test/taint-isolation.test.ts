@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Assistant } from '../src/agent/assistant.ts';
 import { groupScope, type AgentAction, type AgentContext, type AnswerModel, type Evidence, type MediaPort } from '../src/agent/domain.ts';
+import { PromptTurn, type PromptRequest } from '../src/agent/prompt-context.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
+import { conversationSchema, type ConversationState } from '../src/memory/conversation.ts';
 
 const group = groupScope('101');
 const baseNow = 1_800_000_000_000;
@@ -234,4 +236,216 @@ runTaintScenario({
     if (step === 3) return { kind: 'read-recent-image', imageRef: 'I1' };
     return undefined;
   },
+});
+
+test('PromptTurn filters private recentSources under public clearance and invalidates promptEpoch on clearance change', () => {
+  const baseExecution = { toolPolicy: { publicWeb: 'allowed' as const }, step: 1, toolsUsed: [] as const, lastActionInvalid: false };
+  const conversation: ConversationState = {
+    history: [],
+    recentEvidence: [
+      { kind: 'local', title: '绝密内部工资表', taint: 'private', recordedAt: 2000 },
+      { kind: 'web', title: '公开 API 手册', url: 'https://example.org/manual', recordedAt: 1000 },
+    ],
+  };
+
+  const publicTurn = new PromptTurn({
+    format: 'qqbot-context-v9',
+    revision: 0,
+    channelClearance: 'public',
+    key: '42:101:pub-1',
+    question: '查一下手册',
+    preferences: [],
+    conversation,
+  });
+  const pubReq = publicTurn.request([], [], baseExecution);
+  const pubControl = JSON.parse(pubReq.blocks.at(-1)!.json) as { recentSources?: Array<{ title: string; taint?: string }> };
+  assert.deepEqual(pubControl.recentSources?.map(s => s.title), ['公开 API 手册']);
+
+  const privateTurn = new PromptTurn({
+    format: 'qqbot-context-v9',
+    revision: 0,
+    channelClearance: 'private',
+    key: '42:101:priv-1',
+    question: '查一下内部资料',
+    preferences: [],
+    conversation,
+  });
+  const privReq = privateTurn.request([], [], baseExecution);
+  const privControl = JSON.parse(privReq.blocks.at(-1)!.json) as { recentSources?: Array<{ title: string; taint?: string }> };
+  assert.deepEqual(privControl.recentSources?.map(s => s.title), ['绝密内部工资表', '公开 API 手册']);
+
+  // Confirm private turn -> epoch records channelClearance: 'private'
+  const convAfterPriv: ConversationState = {
+    history: [
+      { role: 'user', text: '查一下内部资料' },
+      { role: 'assistant', text: '已核对内部资料。' },
+    ],
+    recentEvidence: conversation.recentEvidence,
+  };
+  const privEpoch = privateTurn.confirmed('已核对内部资料。', convAfterPriv);
+  assert.ok(privEpoch);
+  assert.equal(privEpoch.channelClearance, 'private');
+
+  // Same clearance ('private') reuses epoch (2 round blocks)
+  const reusedPriv = new PromptTurn({
+    format: 'qqbot-context-v9',
+    revision: 0,
+    channelClearance: 'private',
+    key: '42:101:priv-2',
+    question: '继续问私有问题',
+    preferences: [],
+    conversation: { ...convAfterPriv, promptEpoch: privEpoch },
+  }).request([], [], baseExecution);
+  assert.equal(reusedPriv.blocks.filter(b => (JSON.parse(b.json) as { kind: string }).kind === 'round').length, 2);
+
+  // Switching 'private' -> 'public' invalidates cached epoch (1 round block)
+  const switchedToPub = new PromptTurn({
+    format: 'qqbot-context-v9',
+    revision: 0,
+    channelClearance: 'public',
+    key: '42:101:pub-2',
+    question: '切换到公开通道提问',
+    preferences: [],
+    conversation: { ...convAfterPriv, promptEpoch: privEpoch },
+  });
+  const switchedToPubReq = switchedToPub.request([], [], baseExecution);
+  assert.equal(switchedToPubReq.blocks.filter(b => (JSON.parse(b.json) as { kind: string }).kind === 'round').length, 1);
+
+  // Confirm public turn -> epoch records channelClearance: 'public'
+  const convAfterPub: ConversationState = {
+    history: [
+      ...convAfterPriv.history,
+      { role: 'user', text: '切换到公开通道提问' },
+      { role: 'assistant', text: '仅基于公开资料回答。' },
+    ],
+    recentEvidence: conversation.recentEvidence,
+  };
+  const pubEpoch = switchedToPub.confirmed('仅基于公开资料回答。', convAfterPub);
+  assert.ok(pubEpoch);
+  assert.equal(pubEpoch.channelClearance, 'public');
+
+  // Same clearance ('public') reuses epoch (2 round blocks)
+  const reusedPub = new PromptTurn({
+    format: 'qqbot-context-v9',
+    revision: 0,
+    channelClearance: 'public',
+    key: '42:101:pub-3',
+    question: '继续公开提问',
+    preferences: [],
+    conversation: { ...convAfterPub, promptEpoch: pubEpoch },
+  }).request([], [], baseExecution);
+  assert.equal(reusedPub.blocks.filter(b => (JSON.parse(b.json) as { kind: string }).kind === 'round').length, 2);
+
+  // Switching 'public' -> 'private' invalidates cached epoch (1 round block)
+  const switchedToPriv = new PromptTurn({
+    format: 'qqbot-context-v9',
+    revision: 0,
+    channelClearance: 'private',
+    key: '42:101:priv-3',
+    question: '切回私有通道',
+    preferences: [],
+    conversation: { ...convAfterPub, promptEpoch: pubEpoch },
+  }).request([], [], baseExecution);
+  assert.equal(switchedToPriv.blocks.filter(b => (JSON.parse(b.json) as { kind: string }).kind === 'round').length, 1);
+
+  // Legacy persisted promptEpoch without channelClearance is valid in schema and treated as 'private'
+  const { channelClearance: _omitted, ...legacyEpoch } = privEpoch;
+  assert.equal(conversationSchema.safeParse({ ...convAfterPriv, promptEpoch: legacyEpoch }).success, true);
+  const pubWithLegacy = new PromptTurn({
+    format: 'qqbot-context-v9',
+    revision: 0,
+    channelClearance: 'public',
+    key: '42:101:pub-legacy',
+    question: '公开轮次遇到旧版缓存',
+    preferences: [],
+    conversation: { ...convAfterPriv, promptEpoch: legacyEpoch },
+  }).request([], [], baseExecution);
+  assert.equal(pubWithLegacy.blocks.filter(b => (JSON.parse(b.json) as { kind: string }).kind === 'round').length, 1);
+
+  const privWithLegacy = new PromptTurn({
+    format: 'qqbot-context-v9',
+    revision: 0,
+    channelClearance: 'private',
+    key: '42:101:priv-legacy',
+    question: '私有轮次遇到旧版缓存',
+    preferences: [],
+    conversation: { ...convAfterPriv, promptEpoch: legacyEpoch },
+  }).request([], [], baseExecution);
+  assert.equal(privWithLegacy.blocks.filter(b => (JSON.parse(b.json) as { kind: string }).kind === 'round').length, 2);
+});
+
+test('Assistant passes channelClearance into PromptTurn so switching from private to public drops private recentSources and rebuilds promptEpoch', async t => {
+  const store = new KnowledgeStore(':memory:');
+  t.after(() => store.close());
+
+  store.importSource(group, {
+    key: 'secret-doc',
+    title: '内部保密薪酬制度',
+    kind: 'local',
+    visibility: 'private',
+    text: '内部保密薪酬制度正文：仅限管理员查阅。',
+  });
+
+  const capturedPrompts: PromptRequest[] = [];
+  const makeModel = (): AnswerModel => ({
+    promptIdentity: 'qqbot-context-v9',
+    async answer() { return { kind: 'unknown' }; },
+    async act(_q, evidence, step, ctx) {
+      if (ctx.prompt) capturedPrompts.push(structuredClone(ctx.prompt));
+      if (step === 1 && capturedPrompts.length === 1) return { kind: 'local-search', query: '内部保密薪酬制度' };
+      if (evidence.length) return { kind: 'answered', text: '已查阅内部保密薪酬制度。', evidenceIds: [evidence[0]!.id] };
+      return { kind: 'chat', text: '公开通道仅答公开信息。' };
+    },
+  });
+
+  let now = baseNow;
+  const privateApp = new Assistant({
+    store,
+    model: makeModel(),
+    groups: new Set([group]),
+    selfId: '42',
+    now: () => now,
+    access: { channelClearance: 'private' },
+    transport: { async send() { return { kind: 'confirmed', messageId: 'm-priv' }; } },
+  });
+
+  const res1 = await privateApp.handle({
+    post_type: 'message',
+    message_type: 'group',
+    self_id: 42,
+    group_id: 101,
+    user_id: 7,
+    message_id: 901,
+    message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '查一下内部保密薪酬制度' } }],
+  });
+  assert.equal(res1.kind, 'replied');
+
+  now += 2_000;
+  const publicApp = new Assistant({
+    store,
+    model: makeModel(),
+    groups: new Set([group]),
+    selfId: '42',
+    now: () => now,
+    access: { channelClearance: 'public' },
+    transport: { async send() { return { kind: 'confirmed', messageId: 'm-pub' }; } },
+  });
+
+  const res2 = await publicApp.handle({
+    post_type: 'message',
+    message_type: 'group',
+    self_id: 42,
+    group_id: 101,
+    user_id: 7,
+    message_id: 902,
+    message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '公开渠道问候一下' } }],
+  });
+  assert.equal(res2.kind, 'replied');
+
+  const publicPrompt = capturedPrompts.at(-1);
+  assert.ok(publicPrompt);
+  const roundBlocks = publicPrompt.blocks.filter(b => (JSON.parse(b.json) as { kind: string }).kind === 'round');
+  assert.equal(roundBlocks.length, 1);
+  const control = JSON.parse(publicPrompt.blocks.at(-1)!.json) as { recentSources?: Array<{ title: string; taint?: string }> };
+  assert.equal(control.recentSources, undefined);
 });

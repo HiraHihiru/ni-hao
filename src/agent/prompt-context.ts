@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { ChannelClearance } from '../boundary/access.ts';
 import type { AgentContext, Evidence, ResolvedReplyContext } from './domain.ts';
 import { EPOCH_MAX_ROUNDS, PROMPT_EPOCH_CHARS, PROMPT_REQUEST_CHARS, type ConversationState, type PromptBlock, type PromptEpoch } from '../memory/conversation.ts';
 import { recentSourcesForControl } from '../memory/evidence-index.ts';
@@ -92,13 +93,14 @@ export class PromptTurn {
   private markers: number;
   private lastArchivedTopicsJson?: string;
   readonly turn: string;
-  private input: { format: string; revision: number; groupRevision?: number; key: string; question: string; preferences: readonly Preference[]; groupPreferences?: Readonly<{ defaultPersona?: string; hardPolicy?: string }>; conversation: ConversationState; archiveHint?: ArchiveHint; replyContext?: ResolvedReplyContext; files?: readonly { ref: string; name: string; size?: number }[]; forwards?: readonly { ref: string; summary?: string }[]; imageCount?: number; mediaWarnings?: readonly string[] };
+  private input: { format: string; revision: number; groupRevision?: number; channelClearance?: ChannelClearance; key: string; question: string; preferences: readonly Preference[]; groupPreferences?: Readonly<{ defaultPersona?: string; hardPolicy?: string }>; conversation: ConversationState; archiveHint?: ArchiveHint; replyContext?: ResolvedReplyContext; files?: readonly { ref: string; name: string; size?: number }[]; forwards?: readonly { ref: string; summary?: string }[]; imageCount?: number; mediaWarnings?: readonly string[] };
 
   constructor(input: PromptTurn['input']) {
     this.input = input;
     this.turn = digest(input.key).slice(0, 16);
+    const clearance: ChannelClearance = input.channelClearance ?? 'private';
     const epoch = input.conversation.promptEpoch;
-    const valid = epoch && epoch.format === input.format && epoch.revision === input.revision && (epoch.groupRevision ?? 0) === (input.groupRevision ?? 0) && epoch.rounds < EPOCH_MAX_ROUNDS && epoch.history === historyDigest(input.conversation);
+    const valid = epoch && epoch.format === input.format && epoch.revision === input.revision && (epoch.groupRevision ?? 0) === (input.groupRevision ?? 0) && (epoch.channelClearance ?? 'private') === clearance && epoch.rounds < EPOCH_MAX_ROUNDS && epoch.history === historyDigest(input.conversation);
     this.blocks = valid ? epoch.blocks.map(item => ({ ...item })) : [];
     this.rounds = valid ? epoch.rounds + 1 : 1;
     this.markers = this.blocks.filter(item => item.checkpoint).length;
@@ -194,7 +196,7 @@ export class PromptTurn {
           .map(id => promptHandle(this.turn, id))
       : [];
     const recentSources = includeTurnStatic
-      ? recentSourcesForControl(this.input.conversation.recentEvidence)
+      ? recentSourcesForControl(this.input.conversation.recentEvidence, this.input.channelClearance ?? 'private')
       : [];
     const rawArchivedTopics = execution.recalledTopics?.length
       ? execution.recalledTopics.map(item => ({
@@ -245,7 +247,8 @@ export class PromptTurn {
       if (JSON.parse(rawBlocks[i]!.json).kind === 'round') lastRound = i;
     }
     const blocks = rawBlocks.map((block, index) => ({ json: block.json, checkpoint: index === lastRound }));
-    const epoch: PromptEpoch = { format: this.input.format, revision: this.input.revision, ...(this.input.groupRevision ? { groupRevision: this.input.groupRevision } : {}), rounds: this.rounds, history: historyDigest(conversation), blocks };
+    const channelClearance: ChannelClearance = this.input.channelClearance ?? 'private';
+    const epoch: PromptEpoch = { format: this.input.format, revision: this.input.revision, ...(this.input.groupRevision ? { groupRevision: this.input.groupRevision } : {}), channelClearance, rounds: this.rounds, history: historyDigest(conversation), blocks };
     return blocks.length <= 128 && JSON.stringify(epoch).length <= PROMPT_EPOCH_CHARS ? epoch : undefined;
   }
 }

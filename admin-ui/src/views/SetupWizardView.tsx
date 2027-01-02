@@ -48,6 +48,7 @@ import { FormField } from "@/components/ui/form-field";
 import { StatusBeacon } from "@/components/sasuga/status-beacon";
 import { Badge } from "@/components/ui/badge";
 import { BrandMark } from "@/components/ui/brand-mark";
+import { CheckboxField } from "@/components/ui/checkbox-field";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -767,15 +768,13 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                         </FormField>
 
                         <div className="flex items-end pb-1">
-                          <label className="flex items-center gap-2 text-xs text-primary cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={vision}
-                              onChange={(e) => setVision(e.target.checked)}
-                              className="h-4 w-4 rounded border-strong bg-surface accent-[var(--accent)]"
-                            />
+                          <CheckboxField
+                            checked={vision}
+                            onChange={(e) => setVision(e.target.checked)}
+                            inputClassName="border-strong bg-surface accent-[var(--accent)]"
+                          >
                             启用图片/多模态识别 (vision)
-                          </label>
+                          </CheckboxField>
                         </div>
                       </div>
                     ) : null}

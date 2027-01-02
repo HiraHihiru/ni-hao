@@ -59,6 +59,7 @@ import { GroupPreferencesPanel } from "@/components/sasuga/group-preferences-pan
 import { TactileButton } from "@/components/sasuga/tactile-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { CheckboxField } from "@/components/ui/checkbox-field";
 import { FormErrorSummary } from "@/components/ui/form-error-summary";
 import { FormField } from "@/components/ui/form-field";
 import { ToggleButton } from "@/components/ui/toggle-button";
@@ -1565,18 +1566,15 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                                   />
                                 </FormField>
                                 <div className="sm:col-span-2">
-                                  <label className="flex cursor-pointer items-center gap-2 text-xs text-primary">
-                                    <input
-                                      type="checkbox"
-                                      disabled={readonly}
-                                      checked={selectedProfile.vision}
-                                      onChange={(e) =>
-                                        updateSelectedProfile({ vision: e.target.checked })
-                                      }
-                                      className="h-4 w-4 accent-accent"
-                                    />
+                                  <CheckboxField
+                                    disabled={readonly}
+                                    checked={selectedProfile.vision}
+                                    onChange={(e) =>
+                                      updateSelectedProfile({ vision: e.target.checked })
+                                    }
+                                  >
                                     启用视觉 / 图片理解能力
-                                  </label>
+                                  </CheckboxField>
                                 </div>
                               </div>
                             ) : null}
@@ -1794,16 +1792,15 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                     </FormField>
                     <div className="rounded-md border border-default bg-inset/50 p-3 sm:col-span-2">
                       <div className="flex flex-wrap items-center justify-between gap-3">
-                        <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-primary">
-                          <input
-                            type="checkbox"
-                            checked={longReplyForwardEnabled}
-                            disabled={readonly}
-                            onChange={(e) => setLongReplyForwardEnabled(e.target.checked)}
-                            className="h-4 w-4 rounded border-default accent-emerald-500"
-                          />
-                          <span>超长回复自动合并转发（send_group_forward_msg）</span>
-                        </label>
+                        <CheckboxField
+                          checked={longReplyForwardEnabled}
+                          disabled={readonly}
+                          onChange={(e) => setLongReplyForwardEnabled(e.target.checked)}
+                          className="font-medium"
+                          inputClassName="accent-emerald-500"
+                        >
+                          超长回复自动合并转发（send_group_forward_msg）
+                        </CheckboxField>
                         <FormField
                           id={onebotValidation.getFieldId("longReplyForwardThreshold")}
                           label="触发字数阈值"

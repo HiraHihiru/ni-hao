@@ -1,4 +1,5 @@
 import { createOpenAI } from '@ai-sdk/openai';
+import { openAIProviderHeaders } from '../src/model/model-settings.ts';
 import {
   APICallError,
   generateText,
@@ -191,7 +192,8 @@ export function makeOpenAiJudge(options: OpenAiJudgeOptions): JudgeInvoker {
   if (!Number.isFinite(retryBaseMs) || retryBaseMs < 0) {
     throw new Error('INVALID_RETRY_OPTIONS: retryBaseMs must be a finite non-negative number');
   }
-  const provider = createOpenAI({ apiKey: options.apiKey, ...(options.baseURL ? { baseURL: options.baseURL } : {}) });
+  const headers = options.baseURL ? openAIProviderHeaders(options.baseURL, 'qqbot-eval-judge') : undefined;
+  const provider = createOpenAI({ apiKey: options.apiKey, ...(options.baseURL ? { baseURL: options.baseURL } : {}), ...(headers ? { headers } : {}) });
   let structuredOutputDisabled = options.structuredOutput === 'off';
 
   return async input => {

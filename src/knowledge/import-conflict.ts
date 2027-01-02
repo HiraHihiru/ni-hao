@@ -3,7 +3,7 @@ import { Output, streamText } from 'ai';
 import { z } from 'zod';
 import type { GroupScope } from '../agent/domain.ts';
 import type { ChannelClearance } from '../boundary/access.ts';
-import { responsesCompatibility, STREAM_REQUEST_LIMITS } from '../model/model-settings.ts';
+import { openAIProviderHeaders, responsesCompatibility, STREAM_REQUEST_LIMITS } from '../model/model-settings.ts';
 import { assertHttpsDreamEndpoint, type DreamModelConfig } from '../ops/dream-model.ts';
 import { redactForDream } from '../ops/dream-redact.ts';
 import type { KnowledgeStore } from './store.ts';
@@ -66,9 +66,11 @@ function createOpenAIConflictClassifier(
   request: typeof fetch = fetch,
 ): ConflictClassifier {
   assertHttpsDreamEndpoint(config.baseUrl);
+  const headers = openAIProviderHeaders(config.baseUrl, 'qqbot-import-conflict');
   const provider = createOpenAI({
     baseURL: config.baseUrl.replace(/\/$/, ''),
     apiKey: config.apiKey,
+    ...(headers ? { headers } : {}),
     fetch: (input, init) => request(input, { ...init, redirect: 'error' }),
   });
   const effectiveTimeout = timeoutMs ?? DEFAULT_TIMEOUT_MS;

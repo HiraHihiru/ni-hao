@@ -21,6 +21,8 @@ import { readUrlResultSchema } from '../knowledge/url-reader.ts';
 
 const evidenceSchema = z.object({ id: z.string().max(100), title: z.string().max(200), locator: z.string().max(300), text: z.string().max(100000), kind: z.enum(['web', 'local']), url: z.url().optional(), visibility: z.enum(['private', 'public']).optional(), origin: z.string().max(1000).optional() }).strict();
 const recentGroupFileRefSchema = z.object({ ref: z.string().max(16), name: z.string().max(160), size: z.number().int().nonnegative().optional() }).strict();
+const recentGroupImageRefSchema = z.object({ ref: z.string().max(16) }).strict();
+const recentGroupForwardRefSchema = z.object({ ref: z.string().max(16), summary: z.string().max(80).optional() }).strict();
 const recentGroupMessageSchema = z.object({
   ref: z.string().max(32).optional(),
   replyTo: z.string().max(32).optional(),
@@ -28,6 +30,8 @@ const recentGroupMessageSchema = z.object({
   text: z.string().max(2000),
   media: z.string().max(80).optional(),
   file: recentGroupFileRefSchema.optional(),
+  images: z.array(recentGroupImageRefSchema).max(2).optional(),
+  forward: recentGroupForwardRefSchema.optional(),
   minutesAgo: z.number().int().nonnegative(),
 }).strict();
 const recentGroupPageSchema = z.object({
@@ -35,6 +39,28 @@ const recentGroupPageSchema = z.object({
   windowMinutes: z.number().int().positive(),
   hasMore: z.boolean(),
   nextCursor: z.string().max(64).optional(),
+}).strict();
+const groupChatSearchMessageSchema = z.object({
+  ref: z.string().max(32),
+  rowId: z.number().int().nonnegative(),
+  time: z.string().max(32),
+  speaker: z.string().max(80),
+  text: z.string().max(2000),
+  isHit: z.boolean().optional(),
+  replyTo: z.string().max(32).optional(),
+  media: z.string().max(80).optional(),
+}).strict();
+const groupChatSearchSegmentSchema = z.object({
+  segmentId: z.string().max(32),
+  hitRefs: z.array(z.string().max(32)).max(60),
+  messages: z.array(groupChatSearchMessageSchema).max(60),
+}).strict();
+const groupChatSearchResultSchema = z.object({
+  segments: z.array(groupChatSearchSegmentSchema).max(12),
+  hitRowIds: z.array(z.number().int().nonnegative()).max(60),
+  returnedRowIds: z.array(z.number().int().nonnegative()).max(120),
+  totalMatchedAnchors: z.number().int().nonnegative(),
+  fallbackUsed: z.enum(['none', 'or-terms', 'seen-anchors', 'scan']),
 }).strict();
 const pageFailures = z.unknown().optional().refine(value => value === undefined || sameCaptured(sanitizePageFailures(value), value));
 const resolveLocalSourceSchema = z.discriminatedUnion('kind', [
@@ -91,6 +117,7 @@ export function validateTranscript(body: CaptureBody): void {
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'resolve-local-source') resolveLocalSourceSchema.parse(entry.result);
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'read-local-source') { if (entry.result !== undefined) localSourceDocumentSchema.parse(entry.result); }
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'recent-group-context') z.union([z.array(recentGroupMessageSchema).max(20), recentGroupPageSchema]).parse(entry.result);
+      else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'group-chat-search') groupChatSearchResultSchema.parse(entry.result);
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'local-candidates') z.array(localCandidatePreviewSchema).max(12).parse(entry.result);
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'source-links') z.array(linkedSourceHintSchema).max(12).parse(entry.result);
       else if (entry.input && typeof entry.input === 'object' && 'target' in entry.input && entry.input.target === 'local-doc-outlines') z.array(localDocOutlineSchema).max(8).parse(entry.result);
@@ -114,6 +141,53 @@ function wireSourceLinkAndOutlineStubs(store: KnowledgeStore, body: ReturnType<t
   store.localDocOutlines = hasRetrieveTarget(body, 'local-doc-outlines')
     ? (group, sourceIds, clearance = 'private') => transcript.consume('retrieve', { target: 'local-doc-outlines', group, sourceIds: [...sourceIds], ...(clearance !== 'private' ? { clearance } : {}) })
     : () => [];
+}
+
+type CapturedActContext = {
+  recentGroupActivity?: ReturnType<KnowledgeStore['groupMessages']['recentActivity']>;
+  groupChatHistory?: { totalMessages: number; earliestDate: string; latestDate: string };
+  sourceCatalog?: { total: number; titles: string[] };
+  sourceMap?: readonly import('../agent/domain.ts').SourceMapEntry[];
+};
+
+function wireGroupMessageStubs(store: KnowledgeStore, actContext: CapturedActContext | undefined, transcript: Transcript): void {
+  store.groupMessages.recentActivity = () => actContext?.recentGroupActivity;
+  store.groupMessages.historySummary = () => actContext?.groupChatHistory
+    ? { totalMessages: actContext.groupChatHistory.totalMessages, earliestAt: Date.parse(`${actContext.groupChatHistory.earliestDate}T12:00:00Z`), latestAt: Date.parse(`${actContext.groupChatHistory.latestDate}T12:00:00Z`) }
+    : undefined;
+  store.groupMessages.searchHistory = (group, _currentMessageId, _currentSenderId, _now, options) => transcript.consume('retrieve', {
+    target: 'group-chat-search',
+    group,
+    query: options.query,
+    ...(options.speaker ? { speaker: options.speaker } : {}),
+    ...(options.after !== undefined ? { after: options.after } : {}),
+    ...(options.before !== undefined ? { before: options.before } : {}),
+    ...(options.limit !== undefined ? { limit: options.limit } : {}),
+  });
+  store.groupMessages.recentContext = (group, _currentMessageId, _currentSenderId, _now, options) => transcript.consume('retrieve', { target: 'recent-group-context', group, ...(options?.minutes !== undefined ? { minutes: options.minutes } : {}), ...(options?.limit !== undefined ? { limit: options.limit } : {}) });
+  store.groupMessages.recentContextPage = (group, _currentMessageId, _currentSenderId, _now, options) => {
+    const page = transcript.consume<ReturnType<KnowledgeStore['groupMessages']['recentContextPage']>>('retrieve', {
+      target: 'recent-group-context',
+      group,
+      ...(options?.minutes !== undefined ? { minutes: options.minutes } : {}),
+      ...(options?.limit !== undefined ? { limit: options.limit } : {}),
+      ...(options?.cursor ? { cursor: options.cursor } : {}),
+    });
+    for (const item of page.messages) {
+      if (item.file && options?.registerFile) {
+        options.registerFile({ fileId: item.file.ref, name: item.file.name, ...(item.file.size !== undefined ? { size: item.file.size } : {}) });
+      }
+      if (item.images && options?.registerImage) {
+        for (const img of item.images) {
+          options.registerImage({ file: img.ref });
+        }
+      }
+      if (item.forward && options?.registerForward) {
+        options.registerForward({ forwardId: item.forward.ref, ...(item.forward.summary ? { summary: item.forward.summary } : {}) });
+      }
+    }
+    return page;
+  };
 }
 
 export async function replayCapture(filename: string): Promise<{ status: 'matched'; runId: string; replayOf: string; checks: string[] }> {
@@ -148,42 +222,12 @@ export async function replayCapture(filename: string): Promise<{ status: 'matche
     const firstAct = body.entries.find(entry => entry.port === 'act');
     const actContext = firstAct && typeof firstAct.input === 'object' && firstAct.input !== null
       && 'context' in firstAct.input && typeof firstAct.input.context === 'object' && firstAct.input.context !== null
-      ? (firstAct.input.context as { recentGroupActivity?: ReturnType<KnowledgeStore['groupMessages']['recentActivity']>; groupChatHistory?: { totalMessages: number; earliestDate: string; latestDate: string }; sourceCatalog?: { total: number; titles: string[] }; sourceMap?: readonly import('../agent/domain.ts').SourceMapEntry[] })
+      ? (firstAct.input.context as CapturedActContext)
       : undefined;
-    store.groupMessages.recentActivity = () => actContext?.recentGroupActivity;
-    store.groupMessages.historySummary = () => actContext?.groupChatHistory
-      ? { totalMessages: actContext.groupChatHistory.totalMessages, earliestAt: Date.parse(`${actContext.groupChatHistory.earliestDate}T12:00:00Z`), latestAt: Date.parse(`${actContext.groupChatHistory.latestDate}T12:00:00Z`) }
-      : undefined;
-    store.groupMessages.searchHistory = (group, _currentMessageId, _currentSenderId, _now, options) => transcript.consume('retrieve', {
-      target: 'group-chat-search',
-      group,
-      query: options.query,
-      ...(options.speaker ? { speaker: options.speaker } : {}),
-      ...(options.after !== undefined ? { after: options.after } : {}),
-      ...(options.before !== undefined ? { before: options.before } : {}),
-      ...(options.limit !== undefined ? { limit: options.limit } : {}),
-    });
+    wireGroupMessageStubs(store, actContext, transcript);
     store.turnSourceCatalog = () => actContext?.sourceCatalog ? { total: actContext.sourceCatalog.total, titles: [...actContext.sourceCatalog.titles] } : { total: 0, titles: [] };
     store.turnSourceMap = () => actContext?.sourceMap ? { entries: actContext.sourceMap.map(e => ({ ...e })), privateTexts: [] } : undefined;
     store.memory.archiveHint = () => body.archiveHint;
-    store.groupMessages.recentContext = (group, _currentMessageId, _currentSenderId, _now, options) => transcript.consume('retrieve', { target: 'recent-group-context', group, ...(options?.minutes !== undefined ? { minutes: options.minutes } : {}), ...(options?.limit !== undefined ? { limit: options.limit } : {}) });
-    store.groupMessages.recentContextPage = (group, _currentMessageId, _currentSenderId, _now, options) => {
-      const page = transcript.consume<ReturnType<KnowledgeStore['groupMessages']['recentContextPage']>>('retrieve', {
-        target: 'recent-group-context',
-        group,
-        ...(options?.minutes !== undefined ? { minutes: options.minutes } : {}),
-        ...(options?.limit !== undefined ? { limit: options.limit } : {}),
-        ...(options?.cursor ? { cursor: options.cursor } : {}),
-      });
-      if (options?.registerFile) {
-        for (const item of page.messages) {
-          if (item.file) {
-            options.registerFile({ fileId: item.file.ref, name: item.file.name, ...(item.file.size !== undefined ? { size: item.file.size } : {}) });
-          }
-        }
-      }
-      return page;
-    };
     store.memory.search = (scope, query, options = {}) => transcript.consume('retrieve', { target: 'history', scope, query, ...(options.after !== undefined ? { after: options.after } : {}), ...(options.before !== undefined ? { before: options.before } : {}) });
     const listHistory = store.memory.listHistory.bind(store.memory);
     const readHistory = store.memory.readHistory.bind(store.memory);

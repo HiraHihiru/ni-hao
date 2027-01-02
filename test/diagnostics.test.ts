@@ -13,7 +13,8 @@ import { RuntimeLease } from '../src/ops/runtime-lease.ts';
 import { backupDatabase, inspectDatabase } from '../src/ops/maintenance.ts';
 import { observeProcessIdentity } from '../src/ops/process-identity.ts';
 import { configureCapture, readCaptureForInspectionAsync } from '../src/ops/turn-capture.ts';
-import { replayCapture } from '../src/ops/captured-replay.ts';
+import type { CaptureBody } from '../src/ops/turn-capture.ts';
+import { replayCapture, validateTranscript } from '../src/ops/captured-replay.ts';
 import { inspectCapture, inspectCaptureAsync } from '../src/ops/trace-inspect.ts';
 import { sendResultSchema } from '../src/ops/send-diagnostic.ts';
 import { modelAcceptance } from '../src/model/model-acceptance.ts';
@@ -523,4 +524,171 @@ test('turn capture writes asynchronously without blocking the event loop and man
     await manager.close();
     f.close();
   }
+});
+
+test('inspectCapture and replayCapture support group-chat-search turns with hits and empty results', async () => {
+  const f = dbFixture();
+  const captureDir = join(f.directory, 'captures-group-search');
+  const manager = (await configureCapture(captureDir, 'http://127.0.0.1:19993/v1/traces'))!;
+  const now = 1_800_000_000_000;
+  try {
+    f.store.groupMessages.record({
+      group: f.group, messageId: 'gm-1', senderId: '11', senderName: '小张',
+      text: '大家确认一下本周上线计划。',
+    }, now - 3 * 60 * 60 * 1000);
+    f.store.groupMessages.record({
+      group: f.group, messageId: 'gm-2', senderId: '12', senderName: '小李',
+      replyToId: 'gm-1', text: '上线计划定在周五下午三点。', mediaSummary: '[图片]',
+    }, now - 2 * 60 * 60 * 1000);
+
+    const app = new Assistant({
+      store: f.store,
+      groups: new Set([f.group]),
+      selfId: '42',
+      now: () => now,
+      model: {
+        promptIdentity: 'group-search-replay-test',
+        async answer() { return { kind: 'unknown' }; },
+        async act(_q, _evidence, step) {
+          if (step === 1) return { kind: 'group-chat-search', query: '上线计划' };
+          if (step === 2) return { kind: 'group-chat-search', query: '不存在的词条XYZ' };
+          return { kind: 'contextual', basis: 'user-text', text: '小李提到上线计划定在周五下午三点。' };
+        },
+      },
+      transport: { async send() { return { kind: 'confirmed', messageId: 'bot-gs-1' }; } },
+    });
+
+    const turn = await app.handle({
+      post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: 301, group_id: 101,
+      message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '群里之前说上线计划是什么时候？' } }],
+    });
+    assert.equal(turn.kind, 'replied');
+
+    const files = readdirSync(captureDir).filter(name => name.endsWith('.json'));
+    assert.equal(files.length, 1);
+    const captureFile = join(captureDir, files[0]!);
+    const summary = JSON.parse(inspectCapture(captureFile)) as { integrity: string; replayEligible: boolean };
+    assert.equal(summary.integrity, 'valid');
+    assert.equal(summary.replayEligible, true);
+    assert.equal((await replayCapture(captureFile)).status, 'matched');
+  } finally {
+    await manager.close();
+    f.close();
+  }
+});
+
+test('inspectCapture and replayCapture support recent-group-context with images, forwards, and forward registration', async () => {
+  const f = dbFixture();
+  const captureDir = join(f.directory, 'captures-recent-media');
+  const manager = (await configureCapture(captureDir, 'http://127.0.0.1:19992/v1/traces'))!;
+  let now = 1_800_000_000_000;
+  let phase: 'inspect-only' | 'read-forward' = 'inspect-only';
+  try {
+    f.store.groupMessages.record({
+      group: f.group, messageId: 'rm-1', senderId: '11', senderName: '小张',
+      text: '刚发了两张截图', mediaSummary: '[图片x2]',
+      images: [{ file: 'shot-1.png' }, { url: 'https://example.org/shot-2.png' }],
+    }, now - 3 * 60 * 1000);
+    f.store.groupMessages.record({
+      group: f.group, messageId: 'rm-2', senderId: '12', senderName: '小李',
+      text: '转发一份讨论记录', mediaSummary: '[合并转发]',
+      forward: { forwardId: 'fw-summary-1', summary: '群聊记录摘要' },
+    }, now - 2 * 60 * 1000);
+    f.store.groupMessages.record({
+      group: f.group, messageId: 'rm-3', senderId: '13', senderName: '小王',
+      text: '还有一条无摘要转发', mediaSummary: '[合并转发]',
+      forward: { resid: 'fw-nosummary-2' },
+    }, now - 60 * 1000);
+
+    const app = new Assistant({
+      store: f.store,
+      groups: new Set([f.group]),
+      selfId: '42',
+      now: () => now,
+      model: {
+        promptIdentity: 'recent-media-replay-test',
+        async answer() { return { kind: 'unknown' }; },
+        async act(_q, _evidence, step) {
+          if (step === 1) return { kind: 'recent-group-context' };
+          if (phase === 'read-forward' && step === 2) return { kind: 'read-forward-msg', forwardRef: 'FW1' };
+          return { kind: 'contextual', basis: 'user-text', text: '已查看近期群聊里的图片与合并转发记录。' };
+        },
+      },
+      transport: { async send() { return { kind: 'confirmed', messageId: `bot-${phase}` }; } },
+    });
+
+    const turn1 = await app.handle({
+      post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: 401, group_id: 101,
+      message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '刚才群里发了什么？' } }],
+    });
+    assert.equal(turn1.kind, 'replied');
+
+    now += 10_000;
+    phase = 'read-forward';
+    const turn2 = await app.handle({
+      post_type: 'message', message_type: 'group', self_id: 42, user_id: 7, message_id: 402, group_id: 101,
+      message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: '帮我打开那条合并转发' } }],
+    });
+    assert.equal(turn2.kind, 'replied');
+
+    const files = readdirSync(captureDir).filter(name => name.endsWith('.json'));
+    assert.equal(files.length, 2);
+    for (const name of files) {
+      const captureFile = join(captureDir, name);
+      const summary = JSON.parse(inspectCapture(captureFile)) as { integrity: string; replayEligible: boolean };
+      assert.equal(summary.integrity, 'valid');
+      assert.equal(summary.replayEligible, true);
+      assert.equal((await replayCapture(captureFile)).status, 'matched');
+    }
+  } finally {
+    await manager.close();
+    f.close();
+  }
+});
+
+test('validateTranscript enforces strict group-chat-search and recent-group-context media schemas', () => {
+  const makeBody = (input: Record<string, unknown>, result: unknown): CaptureBody => ({
+    schemaVersion: 12,
+    runId: randomUUID(),
+    revision: 'a'.repeat(64),
+    question: { key: '42:101:500', group: '101', messageId: '500', text: 'test' },
+    selfId: '42',
+    provenance: 'incoming',
+    agent: true,
+    supplement: false,
+    complete: true,
+    replayable: true,
+    entries: [{ port: 'retrieve', input, result }],
+    observations: [],
+  });
+
+  // Valid empty group-chat-search result
+  validateTranscript(makeBody(
+    { target: 'group-chat-search', group: '101', query: 'abc' },
+    { segments: [], hitRowIds: [], returnedRowIds: [], totalMatchedAnchors: 0, fallbackUsed: 'none' },
+  ));
+
+  // Unknown key on group-chat-search result must fail
+  assert.throws(() => validateTranscript(makeBody(
+    { target: 'group-chat-search', group: '101', query: 'abc' },
+    { segments: [], hitRowIds: [], returnedRowIds: [], totalMatchedAnchors: 0, fallbackUsed: 'none', extra: true },
+  )), Error);
+
+  // Unknown key on recent-group-context image ref must fail
+  assert.throws(() => validateTranscript(makeBody(
+    { target: 'recent-group-context', group: '101' },
+    { messages: [{ speaker: 'A', text: 'hi', images: [{ ref: 'I1', extra: 1 }], minutesAgo: 1 }], windowMinutes: 30, hasMore: false },
+  )), Error);
+
+  // More than 2 images on recent-group-context message must fail
+  assert.throws(() => validateTranscript(makeBody(
+    { target: 'recent-group-context', group: '101' },
+    { messages: [{ speaker: 'A', text: 'hi', images: [{ ref: 'I1' }, { ref: 'I2' }, { ref: 'I3' }], minutesAgo: 1 }], windowMinutes: 30, hasMore: false },
+  )), Error);
+
+  // Forward summary exceeding 80 chars must fail
+  assert.throws(() => validateTranscript(makeBody(
+    { target: 'recent-group-context', group: '101' },
+    { messages: [{ speaker: 'A', text: 'hi', forward: { ref: 'FW1', summary: 'x'.repeat(81) }, minutesAgo: 1 }], windowMinutes: 30, hasMore: false },
+  )), Error);
 });

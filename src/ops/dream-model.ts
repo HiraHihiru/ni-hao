@@ -1,7 +1,7 @@
 import { createOpenAI } from '@ai-sdk/openai';
 import { Output, streamText } from 'ai';
 import type { z } from 'zod';
-import { responsesCompatibility, STREAM_REQUEST_LIMITS, type ModelConfig } from '../model/model-settings.ts';
+import { openAIProviderHeaders, responsesCompatibility, STREAM_REQUEST_LIMITS, type ModelConfig } from '../model/model-settings.ts';
 import type { RedactedGapForDream, RedactedMessageForDream } from './dream-redact.ts';
 import {
   gapTriageOutputSchema,
@@ -75,9 +75,11 @@ export class OpenAIDreamModel implements DreamModel {
     this.reasoningEffort = config.reasoningEffort;
     this.timeoutMs = Math.max(10_000, Math.trunc(config.timeoutMs ?? 120_000));
     this.maxOutputTokens = Math.max(4096, Math.trunc(config.maxOutputTokens ?? 8192));
+    const headers = openAIProviderHeaders(config.baseUrl, 'qqbot-dream');
     this.provider = createOpenAI({
       baseURL: config.baseUrl.replace(/\/$/, ''),
       apiKey: config.apiKey,
+      ...(headers ? { headers } : {}),
       fetch: (input, init) => request(input, { ...init, redirect: 'error' }),
     });
   }

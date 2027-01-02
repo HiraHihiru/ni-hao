@@ -57,10 +57,36 @@ export function resolveOpenAIDeadlines(
   };
 }
 
+export function isOpenCodeGoBaseUrl(baseUrl: string): boolean {
+  try {
+    const parsed = new URL(baseUrl);
+    return parsed.origin === 'https://opencode.ai' && parsed.pathname.startsWith('/inference/go/');
+  } catch {
+    return false;
+  }
+}
+
+export function openAIProviderHeaders(baseUrl: string, sessionId?: string): Record<string, string> | undefined {
+  if (!isOpenCodeGoBaseUrl(baseUrl)) return undefined;
+  return {
+    'User-Agent': 'qqbot/0.1',
+    'x-opencode-session': (sessionId?.trim() || 'qqbot-session').slice(0, 128),
+  };
+}
+
 export function responsesCompatibility(config: Pick<ModelConfig, 'baseUrl' | 'reasoningEffort'>) {
-  return new URL(config.baseUrl).origin === 'https://api.deepseek.com'
-    ? { provider: 'deepseek', reasoning: { reasoningEffort: 'none', forceReasoning: true } } as const
-    : { provider: 'openai', reasoning: { reasoningEffort: config.reasoningEffort ?? 'low' } } as const;
+  if (new URL(config.baseUrl).origin === 'https://api.deepseek.com') {
+    return { provider: 'deepseek', reasoning: { reasoningEffort: 'none', forceReasoning: true } } as const;
+  }
+  if (isOpenCodeGoBaseUrl(config.baseUrl)) {
+    return {
+      provider: 'opencode-go',
+      reasoning: config.reasoningEffort && config.reasoningEffort !== 'none'
+        ? { reasoningEffort: config.reasoningEffort }
+        : {},
+    } as const;
+  }
+  return { provider: 'openai', reasoning: { reasoningEffort: config.reasoningEffort ?? 'low' } } as const;
 }
 
 export function candidateRequestSettings(provider: 'openai' | 'commandcode', config: Pick<ModelConfig, 'baseUrl' | 'toolMode' | 'structuredOutput' | 'timeoutMs' | 'firstEventTimeoutMs' | 'progressTimeoutMs' | 'reasoningEffort' | 'maxOutputTokens'>) {

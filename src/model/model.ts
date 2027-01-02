@@ -1,5 +1,5 @@
 import { isCaptureActive, observe, sdkTelemetry } from '../ops/turn-capture.ts';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { ModelMessage, SystemModelMessage } from 'ai';
 import type { AgentAction, AgentAnswerModel, AgentContext, Evidence, LegacyAnswerModel, ModelResult } from '../agent/domain.ts';
 import { streamText, Output, APICallError, NoOutputGeneratedError } from 'ai';
@@ -16,7 +16,7 @@ import type { CompactionRequest, SessionCompactionDraft } from '../memory/compac
 import type { PromptBlock } from '../memory/conversation.ts';
 import { runOpenAICompaction } from './model-compaction.ts';
 import { activeModelRequest, ModelRequestProgress, validateRequestDeadlines } from './model-progress.ts';
-import { DEFAULT_MODEL_TIMEOUT_MS, MAIN_REQUEST_LIMITS, STREAM_REQUEST_LIMITS, NATIVE_REQUEST_OPTIONS, isReasoningEffort, resolveOpenAIDeadlines, responsesCompatibility, type ModelConfig } from './model-settings.ts';
+import { DEFAULT_MODEL_TIMEOUT_MS, MAIN_REQUEST_LIMITS, STREAM_REQUEST_LIMITS, NATIVE_REQUEST_OPTIONS, isReasoningEffort, openAIProviderHeaders, resolveOpenAIDeadlines, responsesCompatibility, type ModelConfig } from './model-settings.ts';
 import { classifyFormatFailure, classifyNetworkOrTimeoutFailure, groundedMessages, readSafeErrorBody, validateModelRequestContext } from './model-helpers.ts';
 import { blockDedupKeyFromObject, maskNativeMessages, messageTextBytes, NATIVE_MASK_THRESHOLD_BYTES, redactImagesForObserve } from './observation-masking.ts';
 import { sanitizeOpenAIResponsesSse } from './sse-sanitize.ts';
@@ -140,7 +140,7 @@ export class OpenAIModel implements AgentAnswerModel {
     this.promptIdentity = `${PROMPT_FORMAT}:${createHash('sha256').update(JSON.stringify([config.model, explicitPromptCache(config), config.structuredOutput ?? 'schema', config.toolMode ?? 'json', nativeToolIdentity, agentInstructions(), nativeAgentInstructions(), z.toJSONSchema(agentActionSchema), compatibility.reasoning])).digest('hex')}`;
     this.request = request;
     const provider = createOpenAI({
-      baseURL: config.baseUrl.replace(/\/$/, ''), apiKey: config.apiKey,
+      baseURL: config.baseUrl.replace(/\/$/, ''), apiKey: config.apiKey, headers: openAIProviderHeaders(config.baseUrl, config.promptCacheKey ?? `qqbot-${randomUUID()}`),
       fetch: async (input, init) => {
         let response: Response;
         for (let attempt = 0; ; attempt++) {

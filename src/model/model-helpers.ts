@@ -14,7 +14,7 @@ export function validateModelRequestContext(question: string, evidence: readonly
   const recalled = z.array(recallHitSchema).max(SEARCH_BUDGET.recalledCount).parse(context?.recalled ?? []);
   const preferenceChars = preferences.reduce((size, item) => size + item.text.length, 0);
   const recallChars = recalled.reduce((size, item) => size + item.question.length + item.reply.length, 0);
-  if (preferenceChars > 2000 || recallChars > SEARCH_BUDGET.recalledChars || recallChars + evidence.reduce((size, item) => size + item.text.length, 0) > SEARCH_BUDGET.evidenceChars || recalled.length + evidence.length > SEARCH_BUDGET.evidenceCount) throw new Error('Memory context exceeds limit');
+  if (preferenceChars > 2000 || recallChars > SEARCH_BUDGET.recalledChars) throw new Error('Memory context exceeds limit');
   const conversation = context?.conversation ? conversationSchema.parse(context.conversation) : undefined;
   return { preferences, recalled, conversation };
 }

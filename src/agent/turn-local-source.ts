@@ -262,13 +262,6 @@ export function runReadLocalSource(
   const sliceEnd = Math.min(doc.text.length, offset + segmentChars);
   if (handleSkippedLocalRead(state, action, doc, offset, sliceEnd, passage, matches)) return {};
 
-  state.localSourceReads.count++;
-  const readKey = JSON.stringify([resolved.sourceId, action.offset ?? 0, action.focus ?? '', action.find ?? '']);
-  state.localSourceReads.keys.add(readKey);
-  state.localSourceReads.keys.add(JSON.stringify([resolved.sourceId, offset, '', '']));
-  recordReadRange(state.localSourceReads.ranges, doc.sourceId, offset, sliceEnd);
-  if (!state.toolsUsed.includes('read-local-source')) state.toolsUsed.push('read-local-source');
-
   const sliceText = doc.text.slice(offset, sliceEnd);
   const end = offset + sliceText.length;
   const evidence: Evidence = {
@@ -283,6 +276,24 @@ export function runReadLocalSource(
   };
 
   state.evidence = addEvidence(state, [evidence]);
+  if (!state.evidence.some(item => item.id === evidence.id)) {
+    state.trace('retrieval', 'empty', started);
+    return setToolJsonFeedback(state, 'budget-exhausted', {
+      status: 'budget-exhausted',
+      sourceId: doc.sourceId,
+      title: doc.title,
+      offset,
+      remainingLocalSourceReads: Math.max(0, SEARCH_BUDGET.localSourceReads - state.localSourceReads.count),
+      hint: '当前证据槽位或字符预算已满，未能保留本次读取段落，请依据已有证据作答或澄清。',
+    });
+  }
+
+  state.localSourceReads.count++;
+  const readKey = JSON.stringify([resolved.sourceId, action.offset ?? 0, action.focus ?? '', action.find ?? '']);
+  state.localSourceReads.keys.add(readKey);
+  state.localSourceReads.keys.add(JSON.stringify([resolved.sourceId, offset, '', '']));
+  recordReadRange(state.localSourceReads.ranges, doc.sourceId, offset, sliceEnd);
+  if (!state.toolsUsed.includes('read-local-source')) state.toolsUsed.push('read-local-source');
   const seenSourceIds = new Set(state.evidence.filter(e => e.kind === 'local').map(e => e.id.split(':', 1)[0] ?? '').filter(Boolean));
   const linkedSources = collectNeighborLinks(state, [doc.sourceId], seenSourceIds);
   state.trace('retrieval', 'ok', started, [evidence.id]);

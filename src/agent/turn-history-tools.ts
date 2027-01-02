@@ -3,20 +3,18 @@ import { formatLocalDateTime } from '../boundary/time-bound.ts';
 import { SEARCH_BUDGET } from '../knowledge/search-budget.ts';
 import type { UrlReadEvidence } from '../knowledge/url-reader.ts';
 import type { RecallHit } from '../memory/memory.ts';
-import type { AgentToolAction, Evidence } from './domain.ts';
+import type { AgentToolAction } from './domain.ts';
 import type { TurnState } from './turn-state.ts';
 
-function mergeRecalledHits(existing: readonly RecallHit[], incoming: readonly RecallHit[], evidence: readonly Evidence[]): RecallHit[] {
-  const maxCount = Math.min(SEARCH_BUDGET.recalledCount, Math.max(SEARCH_BUDGET.historySearchLimit, SEARCH_BUDGET.evidenceCount - evidence.length));
+function mergeRecalledHits(existing: readonly RecallHit[], incoming: readonly RecallHit[]): RecallHit[] {
   const merged = new Map(existing.map(item => [item.id, item]));
   for (const hit of incoming) {
-    if (merged.has(hit.id) || merged.size < maxCount) {
+    if (merged.has(hit.id) || merged.size < SEARCH_BUDGET.recalledCount) {
       merged.set(hit.id, hit);
     }
   }
   let used = 0;
-  const room = Math.min(SEARCH_BUDGET.recalledChars, Math.max(6000, SEARCH_BUDGET.evidenceChars - evidence.reduce((size, item) => size + item.text.length, 0)));
-  return [...merged.values()].filter(hit => { used += hit.question.length + hit.reply.length; return used <= room; });
+  return [...merged.values()].filter(hit => { used += hit.question.length + hit.reply.length; return used <= SEARCH_BUDGET.recalledChars; });
 }
 
 export function runHistoryRead(state: TurnState, action: Extract<AgentToolAction, { kind: 'history-read' }>): { page?: UrlReadEvidence } {
@@ -67,7 +65,7 @@ export function runHistoryRead(state: TurnState, action: Extract<AgentToolAction
           questionOffset: detail.questionOffset,
           replyOffset: detail.replyOffset,
         };
-    state.recalled = mergeRecalledHits(state.recalled, [updatedHit], state.evidence);
+    state.recalled = mergeRecalledHits(state.recalled, [updatedHit]);
     state.lastToolResult = 'evidence';
     state.feedback = { code: 'tool-result', message: JSON.stringify({ status: 'ok', id: action.id, offset: detail.offset, hasMore: detail.hasMore, ...(detail.nextOffset !== undefined ? { nextOffset: detail.nextOffset } : {}), remainingHistoryReads }) };
     state.trace('retrieval', 'ok', toolStarted, [action.id]);
@@ -113,7 +111,7 @@ export function runHistorySearch(state: TurnState, action: Extract<AgentToolActi
     for (const topic of topics) if (!seenTopicIds.has(topic.id)) state.recalledTopics.push(topic);
     if (topics.some(topic => topic.taint === 'private')) state.turnTainted = true;
     const beforeIds = new Set(state.recalled.map(item => item.id));
-    state.recalled = mergeRecalledHits(state.recalled, hits, state.evidence);
+    state.recalled = mergeRecalledHits(state.recalled, hits);
     const newlyAdded = state.recalled.filter(item => !beforeIds.has(item.id)).length;
     const remainingHistorySearches = Math.max(0, SEARCH_BUDGET.historySearches - state.historyQueries.size);
     const ok = hits.length > 0 || topics.length > 0;

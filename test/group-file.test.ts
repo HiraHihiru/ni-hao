@@ -1,9 +1,9 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { crc32, deflateRawSync } from 'node:zlib';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { Assistant } from '../src/agent/assistant.ts';
@@ -13,6 +13,7 @@ import { parseGroupFileBytes } from '../src/knowledge/file-parser.ts';
 import { PublicHttpFetcher } from '../src/knowledge/public-web.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
 import { loadOneBotGroupFile } from '../src/onebot/file-resolver.ts';
+import { parseOneBotCacheDirs } from '../src/onebot/local-cache.ts';
 import { OneBotMediaResolver } from '../src/onebot/media-resolver.ts';
 import { OneBotClient } from '../src/onebot/onebot-client.ts';
 import { parseGroupEvent, parseGroupMessageLog } from '../src/onebot/onebot.ts';
@@ -355,7 +356,7 @@ test('OneBotMediaResolver retrieves group files via local cache, base64, and get
     },
   );
 
-  const resolver = new OneBotMediaResolver({ client, fetcher: fakeFetcher });
+  const resolver = new OneBotMediaResolver({ client, fetcher: fakeFetcher, cacheDirs: [dir] });
   const r1 = await resolver.loadGroupFile(group, { fileId: 'f-local', name: 'local.md' });
   assert.equal(r1.ok, true);
 
@@ -791,6 +792,7 @@ test('loadOneBotGroupFile reads local files asynchronously without blocking even
     fetcher: fakeFetcher,
     group,
     ref: { fileId: 'f-async', name: 'async-notes.md' },
+    cacheDirs: [dir],
   }).then(res => {
     order.push('loaded');
     return res;
@@ -821,6 +823,7 @@ test('loadOneBotGroupFile reads local files asynchronously without blocking even
     fetcher: fakeFetcher,
     group,
     ref: { fileId: 'f-big', name: 'too-big.md' },
+    cacheDirs: [dir],
   });
   assert.equal(tooLargeRes.ok, false);
   if (!tooLargeRes.ok) assert.equal(tooLargeRes.code, 'too-large');
@@ -853,6 +856,7 @@ test('loadOneBotGroupFile reads local files asynchronously without blocking even
       fetcher: fakeFetcher,
       group,
       ref: { fileId: 'f-link', name: 'link.md' },
+      cacheDirs: [dir],
     });
     assert.equal(symlinkRes.ok, true);
     if (symlinkRes.ok) assert.ok(Buffer.from(symlinkRes.bytes).toString('utf8').includes('Remote Fallback'));
@@ -880,9 +884,170 @@ test('loadOneBotGroupFile reads local files asynchronously without blocking even
     fetcher: fakeFetcher,
     group,
     ref: { fileId: 'f-abort', name: 'async-notes.md', url: 'https://multimedia.nt.qq.com.cn/ref.md' },
+    cacheDirs: [dir],
     signal: controller.signal,
   });
   assert.equal(abortedRes.ok, false);
   if (!abortedRes.ok) assert.equal(abortedRes.code, 'timeout');
   assert.equal(remoteFetchCount, fetchesBeforeAbort);
+});
+
+const PNG_1X1 = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ZkAAAAASUVORK5CYII=',
+  'base64',
+);
+
+test('OneBot local file and image reads default to closed and confine reads to allowlisted cache roots', async t => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'qqbot-cache-confine-'));
+  t.after(() => rmSync(baseDir, { recursive: true, force: true }));
+
+  const cacheDir = join(baseDir, 'cache');
+  const siblingPrefixDir = join(baseDir, 'cache-evil');
+  const outsideDir = join(baseDir, 'outside');
+  mkdirSync(cacheDir, { recursive: true });
+  mkdirSync(siblingPrefixDir, { recursive: true });
+  mkdirSync(outsideDir, { recursive: true });
+
+  const inRootTxt = join(cacheDir, 'inside.txt');
+  const inRootPng = join(cacheDir, 'inside.png');
+  const outsideTxt = join(outsideDir, 'secret.txt');
+  const outsidePng = join(outsideDir, 'secret.png');
+  const siblingTxt = join(siblingPrefixDir, 'prefix.txt');
+
+  writeFileSync(inRootTxt, 'inside-cache-ok', 'utf8');
+  writeFileSync(inRootPng, PNG_1X1);
+  writeFileSync(outsideTxt, 'CANARY_OUTSIDE_SECRET_TEXT', 'utf8');
+  writeFileSync(outsidePng, PNG_1X1);
+  writeFileSync(siblingTxt, 'CANARY_PREFIX_CONFUSION', 'utf8');
+
+  const escapeDirLink = join(cacheDir, 'escape-dir');
+  let dirSymlinkCreated = false;
+  try {
+    symlinkSync(outsideDir, escapeDirLink, process.platform === 'win32' ? 'junction' : 'dir');
+    dirSymlinkCreated = true;
+  } catch (err) {
+    if (process.platform !== 'win32' || (err as NodeJS.ErrnoException).code !== 'EPERM') throw err;
+  }
+
+  const leafLink = join(cacheDir, 'leaf-link.txt');
+  let fileSymlinkCreated = false;
+  try {
+    symlinkSync(inRootTxt, leafLink, 'file');
+    fileSymlinkCreated = true;
+  } catch (err) {
+    if (process.platform !== 'win32' || (err as NodeJS.ErrnoException).code !== 'EPERM') throw err;
+  }
+
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  t.after(() => new Promise<void>(resolve => {
+    for (const socket of server.clients) socket.terminate();
+    server.close(() => resolve());
+  }));
+  server.on('connection', (socket: WebSocket) => {
+    socket.on('message', raw => {
+      const req = JSON.parse(raw.toString()) as { action: string; params: Record<string, string>; echo: string };
+      if (req.action === 'get_file') {
+        const map: Record<string, Record<string, unknown>> = {
+          'in-root': { file: inRootTxt },
+          'outside': { file: outsideTxt },
+          'sibling': { file: siblingTxt },
+          'escape-parent': { file: join(escapeDirLink, 'secret.txt') },
+          'leaf-link': { file: leafLink },
+          'outside-with-b64': {
+            file: outsideTxt,
+            base64: `base64://${Buffer.from('safe-base64-fallback', 'utf8').toString('base64')}`,
+          },
+        };
+        const data = map[req.params.file_id ?? ''];
+        socket.send(JSON.stringify(data
+          ? { status: 'ok', retcode: 0, echo: req.echo, data }
+          : { status: 'failed', retcode: 404, echo: req.echo }));
+      } else if (req.action === 'get_group_file_url') {
+        socket.send(JSON.stringify({ status: 'failed', retcode: 404, echo: req.echo }));
+      } else if (req.action === 'get_image') {
+        const map: Record<string, Record<string, unknown>> = {
+          'in-root.png': { file: inRootPng },
+          'outside.png': { file: outsidePng },
+          'escape-parent.png': { file: join(escapeDirLink, 'secret.png') },
+          'outside-with-b64.png': {
+            file: outsidePng,
+            base64: `base64://${PNG_1X1.toString('base64')}`,
+          },
+        };
+        const data = map[req.params.file ?? ''];
+        socket.send(JSON.stringify(data
+          ? { status: 'ok', retcode: 0, echo: req.echo, data }
+          : { status: 'failed', retcode: 404, echo: req.echo }));
+      }
+    });
+  });
+  await once(server, 'listening');
+  const addr = server.address();
+  assert(addr && typeof addr !== 'string');
+
+  const client = new OneBotClient({ url: `ws://127.0.0.1:${addr.port}`, token: 'tok', onEvent: async () => undefined });
+  t.after(() => client.close());
+  await client.connect();
+
+  // 1. Default-closed: no cacheDirs configured skips local reads and falls back to base64
+  const closedResolver = new OneBotMediaResolver({ client });
+  const closedFile = await closedResolver.loadGroupFile(group, { fileId: 'in-root', name: 'inside.txt' });
+  assert.equal(closedFile.ok, false);
+  const closedImg = await closedResolver.loadImages([{ file: 'in-root.png', source: 'current' }]);
+  assert.equal(closedImg.images.length, 0);
+
+  const closedFallbackFile = await closedResolver.loadGroupFile(group, { fileId: 'outside-with-b64', name: 'notes.txt' });
+  assert.equal(closedFallbackFile.ok, true);
+  if (closedFallbackFile.ok) {
+    assert.equal(Buffer.from(closedFallbackFile.bytes).toString('utf8'), 'safe-base64-fallback');
+  }
+  const closedFallbackImg = await closedResolver.loadImages([{ file: 'outside-with-b64.png', source: 'current' }]);
+  assert.equal(closedFallbackImg.images.length, 1);
+
+  // 2. Configured cacheDir: allows in-root files, rejects out-of-root, sibling prefix, parent symlinks, and leaf symlinks
+  const confinedResolver = new OneBotMediaResolver({ client, cacheDirs: [cacheDir] });
+
+  const allowedFile = await confinedResolver.loadGroupFile(group, { fileId: 'in-root', name: 'inside.txt' });
+  assert.equal(allowedFile.ok, true);
+  if (allowedFile.ok) assert.equal(Buffer.from(allowedFile.bytes).toString('utf8'), 'inside-cache-ok');
+
+  const allowedImg = await confinedResolver.loadImages([{ file: 'in-root.png', source: 'current' }]);
+  assert.equal(allowedImg.images.length, 1);
+
+  const rejectedOutsideFile = await confinedResolver.loadGroupFile(group, { fileId: 'outside', name: 'secret.txt' });
+  assert.equal(rejectedOutsideFile.ok, false);
+
+  const rejectedOutsideImg = await confinedResolver.loadImages([{ file: 'outside.png', source: 'current' }]);
+  assert.equal(rejectedOutsideImg.images.length, 0);
+
+  const rejectedSiblingFile = await confinedResolver.loadGroupFile(group, { fileId: 'sibling', name: 'prefix.txt' });
+  assert.equal(rejectedSiblingFile.ok, false);
+
+  if (dirSymlinkCreated) {
+    const rejectedParentLinkFile = await confinedResolver.loadGroupFile(group, { fileId: 'escape-parent', name: 'secret.txt' });
+    assert.equal(rejectedParentLinkFile.ok, false);
+    const rejectedParentLinkImg = await confinedResolver.loadImages([{ file: 'escape-parent.png', source: 'current' }]);
+    assert.equal(rejectedParentLinkImg.images.length, 0);
+  }
+
+  if (fileSymlinkCreated) {
+    const rejectedLeafLinkFile = await confinedResolver.loadGroupFile(group, { fileId: 'leaf-link', name: 'leaf-link.txt' });
+    assert.equal(rejectedLeafLinkFile.ok, false);
+  }
+
+  // 3. parseOneBotCacheDirs accepts absolute paths and drops empty, relative, UNC, and null-byte entries
+  assert.deepEqual(parseOneBotCacheDirs({}), []);
+  const parsed = parseOneBotCacheDirs({
+    QQBOT_ONEBOT_CACHE_DIRS: [
+      '',
+      `  ${cacheDir}  `,
+      'relative/path',
+      '\\\\server\\share\\cache',
+      '//server/share/cache',
+      `${cacheDir}\0evil`,
+      cacheDir,
+      outsideDir,
+    ].join(delimiter),
+  });
+  assert.deepEqual(parsed, [cacheDir, outsideDir]);
 });

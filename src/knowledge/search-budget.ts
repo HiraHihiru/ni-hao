@@ -1,7 +1,7 @@
 export const SEARCH_BUDGET = Object.freeze({
   steps: 8,
   localSearches: 3,
-  localSourceReads: 4,
+  localSourceReads: 6,
   historySearches: 3,
   historySearchLimit: 4,
   historyEmptyQueryLimit: 8,

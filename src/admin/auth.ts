@@ -1,12 +1,13 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
 import { isLoopbackHostname } from './config.ts';
 import { HttpError, parseCookies, readJsonBody, sendOk } from './http-utils.ts';
 
 const COOKIE_NAME = 'qqbot_admin_session';
-const SESSION_TAG = 'qqbot-admin-session-v1';
 const SESSION_MAX_AGE_SECONDS = 43_200;
+const SESSION_TTL_MS = SESSION_MAX_AGE_SECONDS * 1000;
+const MAX_ACTIVE_SESSIONS = 256;
 
 const loginSchema = z.object({
   token: z.string().min(1),
@@ -79,6 +80,57 @@ function timingSafeEqualText(left: string, right: string): boolean {
   return timingSafeEqual(sha256Digest(left), sha256Digest(right));
 }
 
+interface SessionStore {
+  issue(): string;
+  isValid(sessionId: string): boolean;
+  revoke(sessionId: string): void;
+}
+
+function createSessionStore(
+  maxSessions: number,
+  ttlMs: number,
+  now: () => number,
+): SessionStore {
+  const sessions = new Map<string, number>();
+
+  function pruneExpired(currentTime: number): void {
+    for (const [id, expiresAt] of sessions) {
+      if (expiresAt <= currentTime) {
+        sessions.delete(id);
+      }
+    }
+  }
+
+  return {
+    issue(): string {
+      const currentTime = now();
+      pruneExpired(currentTime);
+      while (sessions.size >= maxSessions) {
+        const oldestKey = sessions.keys().next().value;
+        if (oldestKey === undefined) break;
+        sessions.delete(oldestKey);
+      }
+      const sessionId = randomBytes(32).toString('hex');
+      sessions.set(sessionId, currentTime + ttlMs);
+      return sessionId;
+    },
+    isValid(sessionId: string): boolean {
+      const currentTime = now();
+      pruneExpired(currentTime);
+      const expiresAt = sessions.get(sessionId);
+      if (expiresAt === undefined) return false;
+      if (expiresAt <= currentTime) {
+        sessions.delete(sessionId);
+        return false;
+      }
+      return true;
+    },
+    revoke(sessionId: string): void {
+      sessions.delete(sessionId);
+    },
+  };
+}
+
 export interface AdminAuthGuard {
   readonly authRequired: boolean;
   isAuthenticated(req: IncomingMessage): boolean;
@@ -87,21 +139,17 @@ export interface AdminAuthGuard {
   requireAuthenticated(req: IncomingMessage): void;
   handleSessionGet(req: IncomingMessage, res: ServerResponse): void;
   handleLoginPost(req: IncomingMessage, res: ServerResponse): Promise<void>;
-  handleLogoutPost(res: ServerResponse): void;
+  handleLogoutPost(req: IncomingMessage, res: ServerResponse): void;
 }
 
 export function createAdminAuthGuard(
   configuredToken: string | undefined,
   boundHost = '127.0.0.1',
+  now: () => number = Date.now,
 ): AdminAuthGuard {
   const authRequired = Boolean(configuredToken);
   const loopbackBound = isLoopbackHostname(boundHost);
-  const hmacSecret = createHmac('sha256', randomBytes(32))
-    .update(configuredToken ?? '')
-    .digest();
-  const expectedCookieValue = createHmac('sha256', hmacSecret)
-    .update(SESSION_TAG, 'utf8')
-    .digest('hex');
+  const sessionStore = createSessionStore(MAX_ACTIVE_SESSIONS, SESSION_TTL_MS, now);
 
   function verifyToken(candidate: string): boolean {
     if (!configuredToken) return true;
@@ -118,7 +166,7 @@ export function createAdminAuthGuard(
     const cookies = parseCookies(req);
     const cookieVal = cookies[COOKIE_NAME];
     if (typeof cookieVal === 'string' && cookieVal.length > 0) {
-      return timingSafeEqualText(cookieVal, expectedCookieValue);
+      return sessionStore.isValid(cookieVal);
     }
     return false;
   }
@@ -182,11 +230,17 @@ export function createAdminAuthGuard(
     if (!verifyToken(body.token)) {
       throw new HttpError(401, 'INVALID_TOKEN', 'Invalid admin token');
     }
-    const cookie = `${COOKIE_NAME}=${expectedCookieValue}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_MAX_AGE_SECONDS}`;
+    const sessionId = sessionStore.issue();
+    const cookie = `${COOKIE_NAME}=${sessionId}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_MAX_AGE_SECONDS}`;
     sendOk(res, { authenticated: true }, 200, { 'Set-Cookie': cookie });
   }
 
-  function handleLogoutPost(res: ServerResponse): void {
+  function handleLogoutPost(req: IncomingMessage, res: ServerResponse): void {
+    const cookies = parseCookies(req);
+    const cookieVal = cookies[COOKIE_NAME];
+    if (typeof cookieVal === 'string' && cookieVal.length > 0) {
+      sessionStore.revoke(cookieVal);
+    }
     const cookie = `${COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`;
     sendOk(res, { authenticated: false }, 200, { 'Set-Cookie': cookie });
   }

@@ -6,7 +6,8 @@ import { assertPublicSourceSafe, sanitizeCatalogTitle, sourceVisibilityFilter } 
 import { extractHeading, replaceSourceChunks } from './chunk-fts.ts';
 import { SEARCH_BUDGET } from './search-budget.ts';
 import type { DocumentSection } from './document-reader.ts';
-import { chunks } from './store-helpers.ts';
+import { extractDocumentSections } from './document-map.ts';
+import { chunks, DEFAULT_CHUNK_HEADING } from './store-helpers.ts';
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 
@@ -251,6 +252,12 @@ export function resolveReadableLocalSource(
   const rows = db.prepare(`SELECT id, title FROM sources WHERE scope=?${clause} ORDER BY title ASC, id ASC`).all(group);
   const byId = rows.find(row => String(row.id) === trimmed);
   if (byId) return { kind: 'found', sourceId: String(byId.id), title: sanitizeCatalogTitle(String(byId.title)) };
+  const normalizedRef = trimmed.includes('/') ? trimmed.slice(trimmed.lastIndexOf('/') + 1) : trimmed;
+  if (normalizedRef.includes(':')) {
+    const idPrefix = normalizedRef.split(':', 1)[0]!;
+    const byPrefix = rows.find(row => String(row.id) === idPrefix);
+    if (byPrefix) return { kind: 'found', sourceId: String(byPrefix.id), title: sanitizeCatalogTitle(String(byPrefix.title)) };
+  }
 
   const qLower = trimmed.toLowerCase();
   const exactMatches = rows.filter(row => {
@@ -301,10 +308,14 @@ export function readLocalSourceDocument(
   const row = db.prepare(`SELECT ${selectCols(cols)} FROM sources WHERE id=? AND scope=?${clause}`).get(sourceId, group);
   if (!row) return undefined;
   const chunkRows = db.prepare('SELECT text, locator FROM chunks WHERE source_id=? ORDER BY rowid').all(sourceId);
-  const { text: fullText, sections } = reconstructMarkdownWithSections(chunkRows);
+  const { text: fullText, sections: rawSections } = reconstructMarkdownWithSections(chunkRows);
   const totalChars = fullText.length;
   const truncated = totalChars > SEARCH_BUDGET.documentMaxChars;
   const text = truncated ? fullText.slice(0, SEARCH_BUDGET.documentMaxChars) : fullText;
+  const hasExplicitChunkHeading = rawSections.length >= 2
+    || (rawSections.length === 1 && rawSections[0]!.offset === 0 && chunkRows.some(r => extractHeading(String(r.locator)) !== DEFAULT_CHUNK_HEADING));
+  const resolvedSections = hasExplicitChunkHeading ? rawSections : extractDocumentSections(text);
+  const sections = resolvedSections.length > 0 ? resolvedSections : rawSections;
   const meta = decodeRowMeta(row);
   return {
     sourceId: String(row.id),

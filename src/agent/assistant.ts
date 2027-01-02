@@ -219,6 +219,7 @@ export class Assistant {
       : undefined;
     const catalog = !ingress.commandHandled && Boolean(model.act) ? store.turnSourceCatalog(question.group, groupAccess.channelClearance) : undefined;
     const sourceCatalog = catalog ? { total: catalog.total, titles: catalog.titles, truncated: catalog.total > catalog.titles.length } : undefined;
+    const sourceMapResult = !ingress.commandHandled && Boolean(model.act) ? store.turnSourceMap(question.group, groupAccess.channelClearance) : undefined;
     const privateCatalogTitles = !ingress.commandHandled && Boolean(model.act) && groupAccess.channelClearance !== 'public' ? store.privateCatalogTitles(question.group) : [];
     const replyContext = fwPrep?.replyContext ?? filePrep?.replyContext ?? mediaRes.replyContext;
     const groupPref = store.groupPreferences.get(question.group);
@@ -235,7 +236,7 @@ export class Assistant {
       userRole: resolveUserRole(question.senderId, this.options.access), channelClearance: groupAccess.channelClearance,
       recentGroupMaxMinutes: groupAccess.recentGroupMaxMinutes, recentGroupTaintMode: groupAccess.recentGroupTaintMode,
       groupChatSearchPolicy: groupAccess.groupChatSearch, groupChatHistory,
-      recentGroupActivity, sourceCatalog, privateCatalogTitles, supportsVision, replyContext, images: mediaRes.images, groupFiles, groupForwards, groupImages, previousTurnAt, trace: createTraceFn(store, question.key),
+      recentGroupActivity, sourceCatalog, sourceMap: sourceMapResult?.entries, privateMapTexts: sourceMapResult?.privateTexts ?? [], privateCatalogTitles, supportsVision, replyContext, images: mediaRes.images, groupFiles, groupForwards, groupImages, previousTurnAt, trace: createTraceFn(store, question.key),
     });
     try {
       if (ingress.commandHandled) outcome({ semantic: ingress.commandFailed ? 'failed' : 'chat', delivery: 'not-attempted', reason: ingress.commandFailed ? 'retrieval-error' : 'complete' });

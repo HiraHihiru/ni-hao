@@ -66,6 +66,7 @@ type PromptExecution = Pick<
   | 'step'
   | 'maxSteps'
   | 'remainingLocalSearches'
+  | 'remainingLocalSourceReads'
   | 'remainingPublicSearches'
   | 'remainingHistorySearches'
   | 'remainingHistoryReads'
@@ -81,6 +82,7 @@ type PromptExecution = Pick<
   | 'recentGroupActivity'
   | 'groupChatHistory'
   | 'sourceCatalog'
+  | 'sourceMap'
 >;
 
 export class PromptTurn {
@@ -175,6 +177,7 @@ export class PromptTurn {
       ...(isPenultimateStep ? { stepsRemaining: 2 } : {}),
       ...(isFinalStep ? { finalStep: true, allowedTools: FINAL_STEP_ALLOWED_TOOLS } : {}),
       ...(execution.remainingLocalSearches !== undefined ? { remainingLocalSearches: isFinalStep ? 0 : execution.remainingLocalSearches } : {}),
+      ...(execution.remainingLocalSourceReads !== undefined ? { remainingLocalSourceReads: isFinalStep ? 0 : execution.remainingLocalSourceReads } : {}),
       ...(execution.remainingPublicSearches !== undefined ? { remainingPublicSearches: isFinalStep ? 0 : execution.remainingPublicSearches } : {}),
       ...(execution.remainingHistorySearches !== undefined ? { remainingHistorySearches: isFinalStep ? 0 : execution.remainingHistorySearches } : {}),
       ...(execution.remainingHistoryReads !== undefined ? { remainingHistoryReads: isFinalStep ? 0 : execution.remainingHistoryReads } : {}),
@@ -225,6 +228,7 @@ export class PromptTurn {
       ...(includeTurnStatic && execution.recentGroupActivity ? { recentGroupActivity: execution.recentGroupActivity } : {}),
       ...(includeTurnStatic && execution.groupChatHistory ? { groupChatHistory: execution.groupChatHistory } : {}),
       ...(includeTurnStatic && execution.sourceCatalog ? { sourceCatalog: execution.sourceCatalog.total > 0 ? execution.sourceCatalog : { total: 0 } } : {}),
+      ...(includeTurnStatic && execution.sourceMap?.length ? { sourceMap: execution.sourceMap } : {}),
       ...(includeTurnStatic && this.input.groupPreferences?.hardPolicy ? { activeGroupPolicy: this.input.groupPreferences.hardPolicy } : {}),
       ...(includeTurnStatic && this.input.groupPreferences?.defaultPersona ? { activeGroupPersona: this.input.groupPreferences.defaultPersona } : {}),
       ...(activePreferences ? { activePreferences } : {}),

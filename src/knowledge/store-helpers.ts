@@ -141,10 +141,12 @@ export function terms(text: string): Set<string> {
   return new Set(tokenizeTerms(text));
 }
 
+export const DEFAULT_CHUNK_HEADING = '正文';
+
 export function chunks(text: string): { text: string; locator: string }[] {
   const result: { text: string; locator: string }[] = [];
   const lines = text.replace(/\r\n/g, '\n').split('\n');
-  let heading = '正文';
+  let heading = DEFAULT_CHUNK_HEADING;
   let buffer = '';
   let start = 1;
   const flush = (end: number) => {

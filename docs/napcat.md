@@ -21,6 +21,8 @@
 
 `ONEBOT_WS_URL` 采用 `ws://127.0.0.1:3001` 这种形式。token 通过独立变量传入，不放在 URL 查询参数中。修改端口时两端保持一致。
 
+默认情况下，助手不会读取 OneBot `get_image` / `get_file` 返回的本地文件路径，而是自动回退到 `base64` 或腾讯 HTTPS 白名单下载（适合远程 NapCat 或最小权限部署）。若 NapCat 与助手运行在同一主机并希望启用本地缓存直读，可显式设置 `QQBOT_ONEBOT_CACHE_DIRS` 指向 NapCat 缓存根目录（多个目录在 Windows 下用 `;` 分隔，Linux/macOS 用 `:` 分隔；详见[配置说明](configuration.md#视觉识图与引用回复边界)）。
+
 默认使用 OpenAI：在仓库外的 PowerShell 配置中设置 `OPENAI_API_KEY`，并可按[配置说明](configuration.md)设置模型和 HTTPS 兼容端点。若显式选择 CommandCode，`scripts/with-pi.ps1` 复用现有 WSL pi 配置，并执行其中已有的密钥读取命令。密钥只传给子进程环境，不复制到仓库文件；已设置 `COMMANDCODE_API_KEY` 时优先使用当前环境。
 
 当前部署默认使用 `gpt-6-luna`。若旧配置含 `QQBOT_MODEL_PROVIDER=chatgpt`，请改成 `openai` 并提供 `OPENAI_API_KEY`。模型配置见[配置说明](configuration.md)。

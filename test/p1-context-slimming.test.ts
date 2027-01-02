@@ -267,9 +267,9 @@ test('P1-A: read_url and read_local_source emit sections only on first read of s
 
   const localBody = [
     '# 第一章 总则',
-    'A'.repeat(2400),
+    'A'.repeat(4500),
     '# 第二章 细则',
-    'LOCAL_SECOND_SECTION_MARKER ' + 'B'.repeat(2600),
+    'LOCAL_SECOND_SECTION_MARKER ' + 'B'.repeat(4500),
   ].join('\n\n');
   store.importSource(group, {
     key: 'local-guide',

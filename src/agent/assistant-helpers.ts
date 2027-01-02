@@ -59,6 +59,7 @@ async function requestAgentAction(state: TurnState, model: AnswerModel, promptTu
       toolPolicy: state.toolPolicy, toolsUsed: [...state.toolsUsed],
       maxSteps: Math.max(1, SEARCH_BUDGET.steps - state.bootstrapSteps),
       remainingLocalSearches: state.sourceCatalog && state.sourceCatalog.total > 0 ? Math.max(0, SEARCH_BUDGET.localSearches - state.localQueries.size) : 0,
+      remainingLocalSourceReads: state.sourceCatalog && state.sourceCatalog.total > 0 ? Math.max(0, SEARCH_BUDGET.localSourceReads - state.localSourceReads.count) : 0,
       ...(state.toolPolicy.publicWeb === 'allowed' && state.supplement ? { remainingPublicSearches: Math.max(0, SEARCH_BUDGET.publicSearches - state.publicQueries.size) } : {}),
       remainingHistorySearches: Math.max(0, SEARCH_BUDGET.historySearches - state.historyQueries.size),
       remainingHistoryReads: Math.max(0, SEARCH_BUDGET.historyReads - state.historyReads.size),
@@ -70,6 +71,7 @@ async function requestAgentAction(state: TurnState, model: AnswerModel, promptTu
       ...(state.replies.length ? { replies: state.replies } : {}),
       ...(state.recentGroupActivity && !state.recentGroupContextFetched ? { recentGroupActivity: state.recentGroupActivity } : {}),
       ...(state.sourceCatalog ? { sourceCatalog: state.sourceCatalog } : {}),
+      ...(state.sourceMap?.length ? { sourceMap: state.sourceMap } : {}),
       ...(state.evidenceAliases.size ? { evidenceAliases: Object.fromEntries(state.evidenceAliases) } : {}),
       ...(state.evictedEvidence.size ? { evictedEvidenceIds: [...state.evictedEvidence.keys()] } : {}),
       ...(state.replyContext ? { replyContext: state.replyContext } : {}),
@@ -111,7 +113,12 @@ async function dispatchAgentAction(state: TurnState, action: AgentAction): Promi
     assertTurnCurrent(state);
     if (action.kind === 'invalid') {
       state.lastActionInvalid = true;
-      state.feedback = { code: 'invalid-action', message: '上一步动作无效。请按工具 schema 修正参数或使用允许的动作，不能把无效动作当成没有资料。' };
+      state.feedback = {
+        code: 'invalid-action',
+        message: action.failure?.code === 'output-limit'
+          ? '上一步因思考或输出过长被截断。请大幅压缩推理篇幅，直接调用工具或立即用简洁的 reply_* 工具作答。'
+          : '上一步动作无效。请按工具 schema 修正参数或使用允许的动作，不能把无效动作当成没有资料。',
+      };
       state.text = failureReply(action.failure ?? state.failure ?? { kind: 'format', code: 'invalid-action' });
       return { done: false };
     }
@@ -234,6 +241,13 @@ export async function runAgentLoop(state: TurnState, model: AnswerModel, promptT
     await dispatchAgentAction(state, await requestAgentAction(state, model, promptTurn));
   }
   if (state.toolFailure) throw state.toolFailure.error;
+  if (!state.finished && state.evidence.length > 0 && !state.supplementUnavailable && !state.publicSearchFailed && !state.publicSearchDenied && !state.historySearchFailed) {
+    state.feedback = { code: 'tool-result', message: '已达最大检索步数，禁止继续调用检索或读取工具；请立即基于本轮已获取的证据调用终结型 reply_* 工具作答。' };
+    state.deadlineSignal.throwIfAborted();
+    await dispatchAgentAction(state, await requestAgentAction(state, model, promptTurn));
+    const graceFailure = (state as TurnState).toolFailure;
+    if (graceFailure) throw graceFailure.error;
+  }
   if (!state.finished) {
     state.terminalOutcome = 'failed';
     outcome({ semantic: 'failed', delivery: 'not-attempted', reason: !state.lastActionInvalid && state.supplementUnavailable ? 'missing-service' : !state.lastActionInvalid && state.publicSearchFailed ? 'supplement-error' : !state.lastActionInvalid && state.publicSearchDenied ? 'public-policy' : 'budget' });

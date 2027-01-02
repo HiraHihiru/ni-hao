@@ -2,8 +2,9 @@ import { isCaptureActive, observe, sdkTelemetry } from '../ops/turn-capture.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { ModelMessage, SystemModelMessage } from 'ai';
 import type { AgentAction, AgentAnswerModel, AgentContext, Evidence, LegacyAnswerModel, ModelResult } from '../agent/domain.ts';
-import { streamText, Output, APICallError, NoOutputGeneratedError } from 'ai';
+import { streamText, Output, APICallError } from 'ai';
 import { createOpenAI } from '@ai-sdk/openai';
+import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { LanguageModelV4 } from '@ai-sdk/provider';
 import { z } from 'zod';
 import { agentActionSchema, modelResultSchema } from './model-schema.ts';
@@ -16,8 +17,8 @@ import type { CompactionRequest, SessionCompactionDraft } from '../memory/compac
 import type { PromptBlock } from '../memory/conversation.ts';
 import { runOpenAICompaction } from './model-compaction.ts';
 import { activeModelRequest, ModelRequestProgress, validateRequestDeadlines } from './model-progress.ts';
-import { DEFAULT_MODEL_TIMEOUT_MS, MAIN_REQUEST_LIMITS, STREAM_REQUEST_LIMITS, NATIVE_REQUEST_OPTIONS, isReasoningEffort, openAIProviderHeaders, resolveOpenAIDeadlines, responsesCompatibility, type ModelConfig } from './model-settings.ts';
-import { classifyFormatFailure, classifyNetworkOrTimeoutFailure, groundedMessages, readSafeErrorBody, validateModelRequestContext } from './model-helpers.ts';
+import { DEFAULT_MODEL_TIMEOUT_MS, MAIN_REQUEST_LIMITS, STREAM_REQUEST_LIMITS, NATIVE_REQUEST_OPTIONS, isReasoningEffort, openAIChatCompatibleOptions, openAIProviderHeaders, openAITransportApi, resolveOpenAIDeadlines, responsesCompatibility, type ModelConfig, type OpenAITransportApi } from './model-settings.ts';
+import { classifyFormatFailure, classifyNetworkOrTimeoutFailure, groundedMessages, isRetryablePreHeaderError, OUTPUT_LIMIT_FEEDBACK, PRE_HEADER_RETRY_DELAYS_MS, readSafeErrorBody, validateModelRequestContext, waitRetryDelay } from './model-helpers.ts';
 import { blockDedupKeyFromObject, maskNativeMessages, messageTextBytes, NATIVE_MASK_THRESHOLD_BYTES, redactImagesForObserve } from './observation-masking.ts';
 import { sanitizeOpenAIResponsesSse } from './sse-sanitize.ts';
 export type { ModelConfig } from './model-settings.ts';
@@ -51,32 +52,6 @@ function explicitPromptCache(config: ModelConfig): boolean {
   return config.promptCache !== 'implicit'
     && new URL(config.baseUrl).origin === 'https://api.openai.com'
     && /^gpt-(?:6(?:[.-]|$)|5\.(?:[6-9]|[1-9]\d))/u.test(config.model);
-}
-
-const PRE_HEADER_RETRY_DELAYS_MS = [200, 600] as const;
-
-function isRetryablePreHeaderError(error: unknown): boolean {
-  return error instanceof Error
-    && !(error instanceof ModelFailureError)
-    && !APICallError.isInstance(error)
-    && !NoOutputGeneratedError.isInstance(error)
-    && error.name !== 'AbortError';
-}
-
-function waitRetryDelay(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) return Promise.reject(signal.reason ?? new DOMException('The operation was aborted', 'AbortError'));
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal?.reason ?? new DOMException('The operation was aborted', 'AbortError'));
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    timer.unref?.();
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
 }
 
 function normalizeNativePromptBlock(block: PromptBlock, deliveredToolFeedback: boolean, overrideInvalidFeedback?: string): { block?: PromptBlock; parsed?: Record<string, unknown>; consumedOverride?: boolean } {
@@ -122,6 +97,8 @@ export class OpenAIModel implements AgentAnswerModel {
   readonly promptIdentity: string;
   readonly supportsVision: boolean;
   private config: ModelConfig;
+  private readonly transportApi: OpenAITransportApi;
+  private readonly includeEncryptedReasoning: boolean;
   private model: LanguageModelV4;
   private request: typeof fetch;
 
@@ -134,39 +111,39 @@ export class OpenAIModel implements AgentAnswerModel {
     validateRequestDeadlines(config);
     if (config.toolMode !== undefined && config.toolMode !== 'native' && config.toolMode !== 'json') throw new Error('Invalid tool mode');
     const compatibility = responsesCompatibility(config);
+    this.transportApi = openAITransportApi(config.baseUrl);
+    this.includeEncryptedReasoning = this.transportApi === 'responses' && url.origin === 'https://api.openai.com';
     this.publicInfo = { provider: compatibility.provider, configuredModel: config.model };
     this.supportsVision = config.supportsVision ?? (compatibility.provider !== 'deepseek');
     this.config = { ...config };
-    this.promptIdentity = `${PROMPT_FORMAT}:${createHash('sha256').update(JSON.stringify([config.model, explicitPromptCache(config), config.structuredOutput ?? 'schema', config.toolMode ?? 'json', nativeToolIdentity, agentInstructions(), nativeAgentInstructions(), z.toJSONSchema(agentActionSchema), compatibility.reasoning])).digest('hex')}`;
+    this.promptIdentity = `${PROMPT_FORMAT}:${createHash('sha256').update(JSON.stringify([config.model, this.transportApi, explicitPromptCache(config), config.structuredOutput ?? 'schema', config.toolMode ?? 'json', nativeToolIdentity, agentInstructions(), nativeAgentInstructions(), z.toJSONSchema(agentActionSchema), compatibility.reasoning])).digest('hex')}`;
     this.request = request;
-    const provider = createOpenAI({
-      baseURL: config.baseUrl.replace(/\/$/, ''), apiKey: config.apiKey, headers: openAIProviderHeaders(config.baseUrl, config.promptCacheKey ?? `qqbot-${randomUUID()}`),
-      fetch: async (input, init) => {
-        let response: Response;
-        for (let attempt = 0; ; attempt++) {
-          if (init?.signal?.aborted) throw init.signal.reason ?? new DOMException('The operation was aborted', 'AbortError');
-          try {
-            response = await this.request(input, { ...init, redirect: 'error' });
-            break;
-          } catch (error) {
-            const active = activeModelRequest.getStore();
-            if (attempt < PRE_HEADER_RETRY_DELAYS_MS.length && !init?.signal?.aborted && !active?.timeoutReason && !active?.receivedHeaders && isRetryablePreHeaderError(error)) {
-              await waitRetryDelay(PRE_HEADER_RETRY_DELAYS_MS[attempt]!, init?.signal ?? undefined);
-              continue;
-            }
-            throw error;
-          }
+    const baseURL = config.baseUrl.replace(/\/$/, '');
+    const headers = openAIProviderHeaders(config.baseUrl, config.promptCacheKey ?? `qqbot-${randomUUID()}`);
+    const wrappedFetch: typeof fetch = async (input, init) => {
+      let response: Response;
+      for (let attempt = 0; ; attempt++) {
+        if (init?.signal?.aborted) throw init.signal.reason ?? new DOMException('The operation was aborted', 'AbortError');
+        try { response = await this.request(input, { ...init, redirect: 'error' }); break; }
+        catch (error) {
+          const active = activeModelRequest.getStore();
+          if (attempt < PRE_HEADER_RETRY_DELAYS_MS.length && !init?.signal?.aborted && !active?.timeoutReason && !active?.receivedHeaders && isRetryablePreHeaderError(error)) { await waitRetryDelay(PRE_HEADER_RETRY_DELAYS_MS[attempt]!, init?.signal ?? undefined); continue; }
+          throw error;
         }
-        response = activeModelRequest.getStore()?.response(response, true) ?? response;
-        if (!response.ok) {
-          const meta = extractSafeHttpErrorMeta(await readSafeErrorBody(response));
-          throw new ModelFailureError({ kind: 'request', code: 'http', httpStatus: response.status, ...meta });
-        }
-        if (!response.body) throw new ModelFailureError({ kind: 'request', code: 'request-failed' });
-        return sanitizeOpenAIResponsesSse(response);
-      },
-    });
-    this.model = provider.responses(config.model);
+      }
+      response = activeModelRequest.getStore()?.response(response, true) ?? response;
+      if (!response.ok) throw new ModelFailureError({ kind: 'request', code: 'http', httpStatus: response.status, ...extractSafeHttpErrorMeta(await readSafeErrorBody(response)) });
+      if (!response.body) throw new ModelFailureError({ kind: 'request', code: 'request-failed' });
+      return this.transportApi === 'responses' ? sanitizeOpenAIResponsesSse(response) : response;
+    };
+    this.model = this.transportApi === 'chat-completions'
+      ? createOpenAICompatible({ name: 'opencode-go', baseURL, apiKey: config.apiKey, headers, includeUsage: true, supportsStructuredOutputs: true, fetch: wrappedFetch }).chatModel(config.model)
+      : createOpenAI({ baseURL, apiKey: config.apiKey, headers, fetch: wrappedFetch }).responses(config.model);
+  }
+
+  private requestProviderOptions(explicit: boolean, parallelToolCalls: boolean) {
+    if (this.transportApi === 'chat-completions') return openAIChatCompatibleOptions(this.config, parallelToolCalls ? { parallelToolCalls: true } : undefined);
+    return { openai: { store: false, ...(this.includeEncryptedReasoning ? { include: ['reasoning.encrypted_content'] } : {}), ...responsesCompatibility(this.config).reasoning, ...(parallelToolCalls ? NATIVE_REQUEST_OPTIONS : {}), promptCacheKey: this.config.promptCacheKey ?? PROMPT_FORMAT, ...(explicit ? { promptCacheOptions: { mode: 'explicit' } } : {}) } };
   }
 
   forTurn(): AgentAnswerModel {
@@ -213,6 +190,12 @@ export class OpenAIModel implements AgentAnswerModel {
         return value;
       });
     } finally { progress.finish(success); }
+  }
+
+  private throwOutputLimit(state: NativeTurn): never {
+    state.pending = [];
+    state.invalidFeedback = OUTPUT_LIMIT_FEEDBACK;
+    throw new ModelFailureError({ kind: 'format', code: 'output-limit' });
   }
 
   private async performNativeRequest(question: string, evidence: readonly Evidence[], step: number, context: AgentContext, signal: AbortSignal, state: NativeTurn): Promise<AgentAction> {
@@ -282,6 +265,7 @@ export class OpenAIModel implements AgentAnswerModel {
     const requestInstructions: SystemModelMessage = { role: 'system', content: instructions, ...(explicit ? { providerOptions: { openai: { promptCacheBreakpoint: { mode: 'explicit' } } } } : {}) };
     if (isCaptureActive()) observe({ type: 'model-input', provider: this.model.provider, model: this.model.modelId, system: instructions, prompt: JSON.stringify([requestInstructions, ...redactImagesForObserve(state.messages)]) });
     let streamError: unknown;
+    let streamFinishReason: PromiseLike<string> | undefined;
     const started = performance.now();
     try {
       signal.throwIfAborted();
@@ -290,15 +274,20 @@ export class OpenAIModel implements AgentAnswerModel {
         telemetry: sdkTelemetry(), model: this.model, instructions: requestInstructions, messages: state.messages,
         tools: nativeToolsFor(context.toolPolicy, terminalOnly ? { terminalOnly: true } : undefined), toolChoice: 'required', ...MAIN_REQUEST_LIMITS, ...(this.config.maxOutputTokens !== undefined ? { maxOutputTokens: this.config.maxOutputTokens } : {}), ...STREAM_REQUEST_LIMITS,
         abortSignal: signal,
-        providerOptions: { openai: { store: false, ...responsesCompatibility(this.config).reasoning, ...NATIVE_REQUEST_OPTIONS, promptCacheKey: this.config.promptCacheKey ?? PROMPT_FORMAT, ...(explicit ? { promptCacheOptions: { mode: 'explicit' } } : {}) } },
+        providerOptions: this.requestProviderOptions(explicit, true),
         onError: ({ error }) => { streamError ??= error; },
         onFinish: ({ text, usage }) => { observe({ type: 'model-output', text }); reportModelUsage(modelUsage('openai', usage, performance.now() - started)); },
       });
+      streamFinishReason = result.finishReason;
       const [calls, response, finishReason] = await Promise.all([result.toolCalls, result.response, result.finishReason]);
       if (streamError) throw streamError;
+      if (finishReason === 'length' && calls.length === 0) this.throwOutputLimit(state);
+      if (finishReason !== 'tool-calls' && finishReason !== 'stop') {
+        if (finishReason === 'length') this.throwOutputLimit(state);
+        throw new ModelFailureError({ kind: 'request', code: 'stream' });
+      }
       state.messages.push(...response.messages.filter(message => message.role !== 'tool'));
       state.pending = response.messages.flatMap(message => message.role === 'assistant' && Array.isArray(message.content) ? message.content.filter(part => part.type === 'tool-call').map(part => ({ toolCallId: part.toolCallId, toolName: part.toolName })) : []);
-      if (finishReason !== 'tool-calls' && finishReason !== 'stop') throw new ModelFailureError({ kind: 'request', code: 'stream' });
       const resolved = resolveNativeToolBatch(calls.map(c => ({ toolName: c.toolName, input: 'input' in c ? c.input : undefined, ...('invalid' in c && c.invalid ? { invalid: true, error: c.error } : {}) })), state.pending.length, evidence, context);
       state.rejectedBatch = resolved.mode === 'reject-batch';
       state.rejectedMessages = resolved.mode === 'reject-batch' ? resolved.rejectedMessages : [];
@@ -314,7 +303,9 @@ export class OpenAIModel implements AgentAnswerModel {
       if (APICallError.isInstance(error) && Number.isInteger(error.statusCode) && error.statusCode! >= 400 && error.statusCode! <= 599) throw new ModelFailureError({ kind: 'request', code: 'http', httpStatus: error.statusCode! });
       const format = classifyFormatFailure(error);
       if (format) {
+        if (format.code === 'output-limit') this.throwOutputLimit(state);
         if (format.code === 'invalid-action') {
+          if ((await Promise.resolve(streamFinishReason).catch(() => undefined)) === 'length') this.throwOutputLimit(state);
           state.invalidFeedback = 'Call exactly one declared tool per step; do not reply with plain text.';
           throw new ModelFailureError({ ...format, reason: 'plain-text' });
         }
@@ -370,7 +361,7 @@ export class OpenAIModel implements AgentAnswerModel {
         ...STREAM_REQUEST_LIMITS,
         onError: ({ error }) => { streamError ??= error; },
         onFinish: ({ text, usage }) => { observe({ type: 'model-output', text }); reportModelUsage(modelUsage('openai', usage, performance.now() - started)); },
-        providerOptions: { openai: { store: false, ...responsesCompatibility(this.config).reasoning, promptCacheKey: this.config.promptCacheKey ?? PROMPT_FORMAT, ...(explicit ? { promptCacheOptions: { mode: 'explicit' } } : {}) } },
+        providerOptions: this.requestProviderOptions(explicit, false),
         abortSignal,
       });
       const [value, finishReason] = await Promise.all([result.output, result.finishReason]);

@@ -1,6 +1,7 @@
 import type { AccessConfig } from '../boundary/access.ts';
 import { Assistant } from '../agent/assistant.ts';
 import { OneBotClient } from './onebot-client.ts';
+import { parseOneBotCacheDirs } from './local-cache.ts';
 import { OneBotMediaResolver } from './media-resolver.ts';
 import { parseLongReplyForwardConfig, type LongReplyForwardConfig } from './reply-split.ts';
 import { databaseIdentity, KnowledgeStore } from '../knowledge/store.ts';
@@ -38,6 +39,7 @@ interface RuntimeOptions {
   maxEventAgeMs?: number;
   now?: () => number;
   longReplyForward?: LongReplyForwardConfig;
+  cacheDirs?: readonly string[];
   onStatus?: (status: string) => void;
 }
 
@@ -105,7 +107,11 @@ export async function startRuntime(options: RuntimeOptions): Promise<{ close(): 
     access: options.access,
     now: options.now,
     maxConcurrentTurns: options.maxConcurrentLanes,
-    media: new OneBotMediaResolver({ client, selfId: options.selfId }),
+    media: new OneBotMediaResolver({
+      client,
+      selfId: options.selfId,
+      cacheDirs: options.cacheDirs ?? parseOneBotCacheDirs(process.env),
+    }),
     transport: client,
     ...(rateLimit ? { rateLimit } : {}),
     ...(groupRateLimit ? { groupRateLimit } : {}),

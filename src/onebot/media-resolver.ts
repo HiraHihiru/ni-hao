@@ -1,10 +1,9 @@
-import { lstat, readFile } from 'node:fs/promises';
-import { isAbsolute } from 'node:path';
 import { extractSenderDisplayName } from '../boundary/display-name.ts';
 import type { ForwardLoadResult, GroupFileLoadResult, GroupScope, ImageMediaType, ImageSource, IncomingFileRef, IncomingForwardRef, IncomingImageRef, MediaPort, ResolvedImage, ResolvedReplyContext } from '../agent/domain.ts';
 import { PublicHttpFetcher, PublicWebError } from '../knowledge/http-fetcher.ts';
 import { loadOneBotGroupFile } from './file-resolver.ts';
 import { FORWARD_MAX_CHARS, FORWARD_REPLY_PREVIEW_CHARS, resolveForwardMessage } from './forward-resolver.ts';
+import { readSafeLocalCacheFile } from './local-cache.ts';
 import type { OneBotClient } from './onebot-client.ts';
 import { parseMessageSegments } from './onebot.ts';
 
@@ -51,27 +50,20 @@ function detectImageMediaType(bytes: Uint8Array): ImageMediaType | undefined {
   return undefined;
 }
 
-async function readSafeLocalImage(filePath: string, signal?: AbortSignal): Promise<ImageAttempt | undefined> {
-  if (signal?.aborted) return undefined;
-  if (!filePath || filePath.includes('\0') || filePath.startsWith('\\\\') || filePath.startsWith('//') || !isAbsolute(filePath)) {
-    return undefined;
-  }
-  try {
-    const stat = await lstat(filePath);
-    if (signal?.aborted) return undefined;
-    if (!stat.isFile() || stat.size <= 0) return undefined;
-    if (stat.size > MAX_IMAGE_BYTES) return { ok: false, reason: 'too-large' };
-    const raw = await readFile(filePath, signal ? { signal } : undefined);
-    const data = raw.byteOffset === 0 && raw.byteLength === raw.buffer.byteLength
-      ? new Uint8Array(raw.buffer)
-      : new Uint8Array(raw);
-    if (data.byteLength <= 0) return undefined;
-    if (data.byteLength > MAX_IMAGE_BYTES) return { ok: false, reason: 'too-large' };
-    const mediaType = detectImageMediaType(data);
-    return mediaType ? { ok: true, data, mediaType } : { ok: false, reason: 'unsupported-format' };
-  } catch {
-    return undefined;
-  }
+async function readSafeLocalImage(
+  filePath: string,
+  cacheDirs: readonly string[],
+  signal?: AbortSignal,
+): Promise<ImageAttempt | undefined> {
+  const local = await readSafeLocalCacheFile(filePath, {
+    cacheDirs,
+    maxBytes: MAX_IMAGE_BYTES,
+    signal,
+  });
+  if (!local) return undefined;
+  if (!local.ok) return { ok: false, reason: 'too-large' };
+  const mediaType = detectImageMediaType(local.bytes);
+  return mediaType ? { ok: true, data: local.bytes, mediaType } : { ok: false, reason: 'unsupported-format' };
 }
 
 function decodeSafeBase64Image(raw: string): ImageAttempt | undefined {
@@ -109,17 +101,20 @@ export class OneBotMediaResolver implements MediaPort {
   private readonly fetcher: PublicHttpFetcher;
   private readonly timeoutMs: number;
   private readonly selfId?: string;
+  private readonly cacheDirs: readonly string[];
 
   constructor(options: {
     client: MediaResolverClient;
     fetcher?: PublicHttpFetcher;
     timeoutMs?: number;
     selfId?: string;
+    cacheDirs?: readonly string[];
   }) {
     this.client = options.client;
     this.fetcher = options.fetcher ?? new PublicHttpFetcher({ timeoutMs: options.timeoutMs ?? DEFAULT_MEDIA_TIMEOUT_MS });
     this.timeoutMs = options.timeoutMs ?? DEFAULT_MEDIA_TIMEOUT_MS;
     this.selfId = options.selfId;
+    this.cacheDirs = options.cacheDirs ? [...options.cacheDirs] : [];
   }
 
   async resolveReply(
@@ -192,6 +187,7 @@ export class OneBotMediaResolver implements MediaPort {
       fetcher: this.fetcher,
       group,
       ref,
+      cacheDirs: this.cacheDirs,
       timeoutMs: Math.max(this.timeoutMs, 30_000),
       signal,
     });
@@ -229,7 +225,7 @@ export class OneBotMediaResolver implements MediaPort {
         if (signal?.aborted) return {};
         if (info.ok && isRecord(info.data)) {
           if (typeof info.data.file === 'string') {
-            const localAttempt = await readSafeLocalImage(info.data.file, signal);
+            const localAttempt = await readSafeLocalImage(info.data.file, this.cacheDirs, signal);
             if (localAttempt?.ok) resolved = localAttempt;
             else if (localAttempt) failureReason = localAttempt.reason;
           }

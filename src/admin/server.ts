@@ -151,7 +151,7 @@ function buildMetaPayload(
 
 export function createAdminServer(config: QqbotAdminConfig, deps: QqbotAdminDeps = {}): Server {
   const state: MutableAdminState = { config };
-  const auth = createAdminAuthGuard(config.token, config.host);
+  const auth = createAdminAuthGuard(config.token, config.host, deps.now);
   const cipher = deps.cipher ?? createWindowsDpapiCipher();
   const readonlyPool = deps.readonlyPool ?? new McpReadonlyStorePool();
   const scopedDeps: QqbotAdminDeps = { ...deps, readonlyPool };
@@ -205,7 +205,7 @@ export function createAdminServer(config: QqbotAdminConfig, deps: QqbotAdminDeps
       return;
     }
     if (method === 'POST' && pathname === '/api/auth/logout') {
-      auth.handleLogoutPost(res);
+      auth.handleLogoutPost(req, res);
       return;
     }
 

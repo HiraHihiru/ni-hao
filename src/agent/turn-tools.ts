@@ -12,7 +12,7 @@ import { runReadGroupFile, runReadUrl, seedSupplementPages } from './turn-doc-to
 import { runReadForwardMsg } from './turn-forward-tools.ts';
 import { runGroupChatSearch, runRecentGroupContext } from './turn-group-context.ts';
 import { runHistoryRead, runHistorySearch } from './turn-history-tools.ts';
-import { collectNeighborLinks, runReadLocalSource } from './turn-local-source.ts';
+import { collectHitDocOutlines, collectNeighborLinks, runReadLocalSource } from './turn-local-source.ts';
 import { runReadRecentImage } from './turn-media.ts';
 import { addEvidence, cancellable, createRepairHelper, describePublicQueryDenial, normalizeAllowedWebUrl, recordSuppressedFailure } from './turn-state.ts';
 import type { TurnState } from './turn-state.ts';
@@ -120,6 +120,7 @@ function runLocalSearch(state: TurnState, action: Extract<AgentToolAction, { kin
   const hitSourceIds = [...new Set(localEvidence.map(e => e.id.split(':', 1)[0] ?? '').filter(Boolean))];
   const linkedSources = collectNeighborLinks(state, hitSourceIds, seenSourceIds);
   const allHitsComplete = localEvidence.length > 0 && state.store.areLocalEvidenceDocsComplete(state.question.group, localEvidence);
+  const docOutlines = collectHitDocOutlines(state, hitSourceIds, allHitsComplete);
   const hasFollowupCandidates = moreCandidates.length > 0 || linkedSources.length > 0;
   const followupHint = '若 moreCandidates 或 linkedSources 中有匹配或替代/冲突/补充条目，请优先调 read_local_source(source=<sourceId>) 精读。';
   const completeHint = allHitsComplete
@@ -134,7 +135,7 @@ function runLocalSearch(state: TurnState, action: Extract<AgentToolAction, { kin
   const linkedSourcesHint = linkedSources.length > 0 ? { linkedSources } : {};
   state.trace('retrieval', localEvidence.length ? 'ok' : 'empty', toolStarted, localEvidence.map(item => item.id));
   state.lastToolResult = localEvidence.length ? 'evidence' : 'empty';
-  state.feedback = { code: 'tool-result', message: JSON.stringify({ status: localEvidence.length ? 'ok' : 'empty', matched: localEvidence.length, newlyAdded, totalEvidence: state.evidence.length, remainingLocalSearches, consecutiveEmpty: state.consecutiveEmptyLocalSearches, ...emptyCatalogHint, ...completeHint, ...moreCandidatesHint, ...linkedSourcesHint }) };
+  state.feedback = { code: 'tool-result', message: JSON.stringify({ status: localEvidence.length ? 'ok' : 'empty', matched: localEvidence.length, newlyAdded, totalEvidence: state.evidence.length, remainingLocalSearches, consecutiveEmpty: state.consecutiveEmptyLocalSearches, ...emptyCatalogHint, ...completeHint, ...moreCandidatesHint, ...linkedSourcesHint, ...(docOutlines.length > 0 ? { docOutlines } : {}) }) };
   return {};
 }
 
@@ -161,7 +162,7 @@ function collectPublicSearchContexts(state: TurnState): {
     ...state.recalledTopics.flatMap(topic => [topic.topic, topic.summary, ...topic.decisions]),
     ...state.groupFileTexts,
     ...state.forwardTexts,
-    ...state.privateCatalogTitles,
+    ...state.privateCatalogTitles, ...state.privateMapTexts,
   ];
   const sensitiveSources = [
     ...(state.replyContext?.text ? [state.replyContext.text] : []),

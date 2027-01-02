@@ -803,7 +803,7 @@ test('OpenAIModel keeps tools static on final step (with PromptTurn soft constra
     preferences: [],
     conversation: { history: [] },
   });
-  const baseCtx = { toolPolicy: { publicWeb: 'allowed' as const }, toolsUsed: [], maxSteps: 6, remainingLocalSearches: 2, remainingPublicSearches: 2, remainingHistorySearches: 2, remainingHistoryReads: 2, remainingGroupChatSearches: 3 };
+  const baseCtx = { toolPolicy: { publicWeb: 'allowed' as const }, toolsUsed: [], maxSteps: 6, remainingLocalSearches: 2, remainingLocalSourceReads: 2, remainingPublicSearches: 2, remainingHistorySearches: 2, remainingHistoryReads: 2, remainingGroupChatSearches: 3 };
   const prompt1 = promptTurn.request([], [], { ...baseCtx, step: 1 });
   const prompt6 = promptTurn.request([], [], { ...baseCtx, step: 6 });
   await turn.act!('青枫是什么？', [], 1, { ...baseCtx, prompt: prompt1 });
@@ -820,6 +820,7 @@ test('OpenAIModel keeps tools static on final step (with PromptTurn soft constra
   assert.equal(control6.execution.finalStep, true);
   assert.deepEqual(control6.execution.allowedTools, ['reply_answer', 'reply_recalled', 'reply_unknown', 'reply_clarify', 'reply_chat', 'reply_contextual']);
   assert.equal(control6.execution.remainingLocalSearches, 0);
+  assert.equal(control6.execution.remainingLocalSourceReads, 0);
   assert.equal(control6.execution.remainingPublicSearches, 0);
   assert.equal(control6.execution.remainingHistorySearches, 0);
   assert.equal(control6.execution.remainingHistoryReads, 0);

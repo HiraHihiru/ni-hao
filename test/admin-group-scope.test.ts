@@ -16,12 +16,34 @@ const baseNow = 1_800_000_000_000;
 const group101 = groupScope('101');
 const group102 = groupScope('102');
 
+const cleanupStacks = new WeakMap<TestContext, Array<() => void | Promise<void>>>();
+
+function deferCleanup(t: TestContext, fn: () => void | Promise<void>): void {
+  let stack = cleanupStacks.get(t);
+  if (!stack) {
+    stack = [];
+    cleanupStacks.set(t, stack);
+    t.after(async () => {
+      let firstError: unknown;
+      for (const cleanup of stack!.reverse()) {
+        try {
+          await cleanup();
+        } catch (error) {
+          firstError ??= error;
+        }
+      }
+      if (firstError !== undefined) throw firstError;
+    });
+  }
+  stack.push(fn);
+}
+
 function makeTempFixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'qqbot-admin-scope-'));
   const uiDir = join(dir, 'ui');
   const stateFilePath = join(dir, 'admin-state.json');
   const workspaceDir = join(dir, 'workspace');
-  t.after(() => {
+  deferCleanup(t, () => {
     rmSync(dir, { recursive: true, force: true });
   });
   return { dir, uiDir, stateFilePath, workspaceDir };
@@ -52,7 +74,7 @@ async function startTestServer(
       resolvePromise();
     });
   });
-  t.after(async () => {
+  deferCleanup(t, async () => {
     await new Promise<void>(resolvePromise => {
       server.close(() => resolvePromise());
     });

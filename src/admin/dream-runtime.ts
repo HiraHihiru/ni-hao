@@ -177,6 +177,7 @@ async function runDreamBatch(params: {
   readonly schedule: ManagedGroupDreamSchedule;
   readonly includeReport: boolean;
   readonly nowFn: () => number;
+  readonly readonlyPool?: QqbotMcpDeps['readonlyPool'];
 }): Promise<{ totalMessages: number; totalGaps: number; totalCreated: number }> {
   let totalMessages = 0;
   let totalGaps = 0;
@@ -197,7 +198,7 @@ async function runDreamBatch(params: {
         + report.createdItems.groupDistill
         + (report.createdItems.tagEnrich ?? 0);
     }
-  });
+  }, params.readonlyPool);
   return { totalMessages, totalGaps, totalCreated };
 }
 
@@ -224,7 +225,7 @@ async function executeGroupEntry(params: {
     }
     const counts = await runDreamBatch({
       database: config.database, model: resolved.model, groups: [group],
-      schedule: entry, includeReport: Boolean(entry.includeReport), nowFn,
+      schedule: entry, includeReport: Boolean(entry.includeReport), nowFn, readonlyPool: deps.readonlyPool,
     });
     updateGroupScheduleOutcome(workspaceDir, group, entry, {
       lastRunAt: new Date(nowFn()).toISOString(), lastStatus: 'ok',
@@ -268,7 +269,7 @@ async function executeLegacyBatch(params: {
     }
     const counts = await runDreamBatch({
       database: config.database, model: resolved.model, groups,
-      schedule: saved, includeReport: Boolean(saved.includeReport), nowFn,
+      schedule: saved, includeReport: Boolean(saved.includeReport), nowFn, readonlyPool: deps.readonlyPool,
     });
     updateGlobalScheduleOutcome(workspaceDir, {
       lastRunAt: new Date(nowFn()).toISOString(), lastStatus: 'ok',

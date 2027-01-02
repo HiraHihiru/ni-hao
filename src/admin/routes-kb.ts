@@ -45,7 +45,7 @@ const searchSchema = z.object({
   clearance: visibilityEnum.optional(),
 }).strict();
 
-function handleListSources(state: MutableAdminState, url: URL, res: ServerResponse): void {
+function handleListSources(state: MutableAdminState, deps: QqbotMcpDeps, url: URL, res: ServerResponse): void {
   const config = requireReadyConfig(state);
   const targetGroup = resolveGroup(config, url.searchParams.get('group') ?? undefined);
   const filters = listSourcesQuerySchema.parse({
@@ -58,11 +58,11 @@ function handleListSources(state: MutableAdminState, url: URL, res: ServerRespon
   const data = withReadonlyKnowledgeStore(config.database, store => ({
     group: targetGroup,
     ...store.listSources(targetGroup, filters),
-  }));
+  }), deps.readonlyPool);
   sendOk(res, data);
 }
 
-function handleGetSource(state: MutableAdminState, rawId: string, url: URL, res: ServerResponse): void {
+function handleGetSource(state: MutableAdminState, deps: QqbotMcpDeps, rawId: string, url: URL, res: ServerResponse): void {
   const config = requireReadyConfig(state);
   const sourceId = sourceIdSchema.parse(decodeRouteParam(rawId));
   const targetGroup = resolveGroup(config, url.searchParams.get('group') ?? undefined);
@@ -71,19 +71,23 @@ function handleGetSource(state: MutableAdminState, rawId: string, url: URL, res:
     maxChars: parseOptionalIntParam(url.searchParams.get('maxChars'), 'maxChars'),
   });
   const source = withReadonlyKnowledgeStore(config.database, store =>
-    store.readSource(targetGroup, sourceId, query));
+    store.readSource(targetGroup, sourceId, query), deps.readonlyPool);
   if (!source) {
     throw new HttpError(404, 'NOT_FOUND', `Source not found: ${sourceId}`);
   }
   sendOk(res, { group: targetGroup, ...source });
 }
 
-async function handleDeleteSource(state: MutableAdminState, rawId: string, url: URL, res: ServerResponse): Promise<void> {
+async function handleDeleteSource(state: MutableAdminState, deps: QqbotMcpDeps, rawId: string, url: URL, res: ServerResponse): Promise<void> {
   const config = requireReadyConfig(state);
   if (config.readonly) throw new HttpError(403, 'READONLY', 'Admin server is running in readonly mode');
   const sourceId = sourceIdSchema.parse(decodeRouteParam(rawId));
   const targetGroup = resolveGroup(config, url.searchParams.get('group') ?? undefined);
-  const result = await withWritableKnowledgeStore(config.database, store => store.deleteSource(targetGroup, sourceId));
+  const result = await withWritableKnowledgeStore(
+    config.database,
+    store => store.deleteSource(targetGroup, sourceId),
+    deps.readonlyPool,
+  );
   if (!result.deleted) {
     if (result.reason === 'active-source') {
       throw new HttpError(409, 'SOURCE_ACTIVE', '请先将已生效 (verified) 资料下线为 rejected，再执行永久删除');
@@ -108,7 +112,7 @@ export function createKbRouter(
     const body = patchStatusSchema.parse(await readJsonBody(req, 16_384));
     const targetGroup = resolveGroup(config, body.group);
     const result = await withWritableKnowledgeStore(config.database, store =>
-      store.updateSourceStatus(targetGroup, sourceId, body.status, body.visibility));
+      store.updateSourceStatus(targetGroup, sourceId, body.status, body.visibility), deps.readonlyPool);
     if (!result.updated) {
       throw new HttpError(404, 'NOT_FOUND', `Source not found: ${sourceId}`);
     }
@@ -138,7 +142,7 @@ export function createKbRouter(
           ...(hit.origin ? { origin: hit.origin } : {}),
         })),
       };
-    });
+    }, deps.readonlyPool);
     sendOk(res, data);
   }
 
@@ -173,7 +177,7 @@ export function createKbRouter(
     res: ServerResponse,
   ): Promise<boolean> {
     if (method === 'GET' && pathname === '/api/kb/sources') {
-      handleListSources(state, url, res);
+      handleListSources(state, deps, url, res);
       return true;
     }
     if (method === 'POST' && pathname === '/api/kb/search') {
@@ -194,11 +198,11 @@ export function createKbRouter(
         return true;
       }
       if (method === 'GET' && !rest.includes('/')) {
-        handleGetSource(state, rest, url, res);
+        handleGetSource(state, deps, rest, url, res);
         return true;
       }
       if (method === 'DELETE' && !rest.includes('/')) {
-        await handleDeleteSource(state, rest, url, res);
+        await handleDeleteSource(state, deps, rest, url, res);
         return true;
       }
     }

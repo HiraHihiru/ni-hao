@@ -99,7 +99,7 @@ export async function executeImport(
         markdown: input.markdown!,
         visibility: input.visibility,
         origin: input.origin,
-      }));
+      }), deps.readonlyPool);
     return { targetGroup, response, tagTargets: [{ sourceId: response.sourceId, title: input.title }] };
   }
   if (input.format === 'qa') {
@@ -112,7 +112,7 @@ export async function executeImport(
         title: input.title!,
         records: input.records,
         visibility: input.visibility,
-      }));
+      }), deps.readonlyPool);
     return { targetGroup, response, tagTargets: [] };
   }
   if (input.format === 'file') {
@@ -136,7 +136,7 @@ export async function executeImport(
       fileFormat: parsed.document.format,
       truncated: parsed.document.truncated,
       totalExtractedChars: parsed.document.totalExtractedChars,
-    }));
+    }), deps.readonlyPool);
     return { targetGroup, response, tagTargets: [{ sourceId: response.sourceId, title }] };
   }
   if (!input.pages?.length) {
@@ -150,7 +150,7 @@ export async function executeImport(
       targetGroup,
       { version: 1, fetchedAt, pages: input.pages! },
       { visibility: input.visibility },
-    ));
+    ), deps.readonlyPool);
   const tagTargets = response.pages
     .filter(page => page.kind === 'imported' || page.kind === 'updated')
     .map(page => ({

@@ -46,6 +46,8 @@ function collectDistinctPreviews(
   return previews;
 }
 
+const MAX_SQL_EXCLUDE_SOURCES = 500;
+
 function retrieveWithFts(
   db: DatabaseSync,
   group: GroupScope,
@@ -60,15 +62,19 @@ function retrieveWithFts(
   const bm25Expr = hasFtsColumnCached(db, 'tag_tokens')
     ? 'bm25(chunks_fts, 2.0, 1.0, 0.25, 0.9)'
     : 'bm25(chunks_fts, 2.0, 1.0, 0.25)';
+  const sqlExcluded = excludeSourceIds?.size ? [...excludeSourceIds].slice(0, MAX_SQL_EXCLUDE_SOURCES) : [];
+  const excludeClause = sqlExcluded.length > 0
+    ? ` AND c.source_id NOT IN (${sqlExcluded.map(() => '?').join(', ')})`
+    : '';
   const rows = db.prepare(
     `SELECT c.source_id, c.text, c.locator, s.title, s.kind, ${visCol}
      FROM chunks_fts
      JOIN chunks c ON c.rowid = chunks_fts.rowid
      JOIN sources s ON s.id = c.source_id
-     WHERE chunks_fts MATCH ? AND s.scope = ?${clause}
+     WHERE chunks_fts MATCH ? AND s.scope = ?${clause}${excludeClause}
      ORDER BY ${bm25Expr} ASC, c.rowid ASC
      LIMIT 40`,
-  ).all(matchExpr, group);
+  ).all(matchExpr, group, ...sqlExcluded);
   return collectDistinctPreviews(rows, excludeSourceIds, limit);
 }
 

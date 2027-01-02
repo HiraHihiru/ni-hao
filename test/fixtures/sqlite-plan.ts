@@ -160,6 +160,15 @@ export function seedGroupMessages(
   }
 }
 
+export function dropChunksFtsTable(filename: string): void {
+  const db = new DatabaseSync(filename);
+  try {
+    db.exec('DROP TRIGGER IF EXISTS chunks_fts_ad; DROP TABLE IF EXISTS chunks_fts;');
+  } finally {
+    db.close();
+  }
+}
+
 export function seedKnowledgeGaps(
   filename: string,
   rows: readonly { scope: string; messageKey: string; messageId: string; question: string; recordedAt: number }[],

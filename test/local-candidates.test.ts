@@ -396,3 +396,53 @@ test('consecutive local_search calls surface unseen matching docs and fall back 
     store.close();
   }
 });
+
+test('retrieveCandidatePreviews returns other matching docs when an excluded 50-chunk doc matches and handles >500 excluded IDs', () => {
+  const store = new KnowledgeStore(':memory:');
+  try {
+    const longSections = Array.from(
+      { length: 50 },
+      (_, i) => `# 第${i + 1}节\n\n长文档排除校验 LONG_DOC_CHUNK_${i + 1} 详细配置说明。`,
+    ).join('\n\n');
+    const longDoc = store.importSource(group101, {
+      key: 'long-excluded-doc',
+      title: '超长已排除手册',
+      kind: 'local',
+      visibility: 'private',
+      text: longSections,
+    });
+    assert.ok(longDoc.chunks >= 50, `expected >= 50 chunks, got ${longDoc.chunks}`);
+
+    const otherIds: string[] = [];
+    for (let i = 1; i <= 5; i++) {
+      const imported = store.importSource(group101, {
+        key: `other-match-${i}`,
+        title: `匹配候选文档-${i}`,
+        kind: 'local',
+        visibility: 'private',
+        text: `# 概要${i}\n\n长文档排除校验 OTHER_MATCH_${i} 说明。`,
+      });
+      otherIds.push(imported.sourceId);
+    }
+
+    const previews = store.retrieveCandidatePreviews(group101, '长文档排除校验', {
+      excludeSourceIds: new Set([longDoc.sourceId]),
+      limit: 8,
+    });
+    assert.equal(previews.length, 5);
+    assert.deepEqual(new Set(previews.map(item => item.sourceId)), new Set(otherIds));
+
+    // Exceeding the SQL NOT IN parameter cap still filters remainder via collectDistinctPreviews
+    const largeExclude = new Set<string>([longDoc.sourceId]);
+    for (let i = 0; i < 505; i++) largeExclude.add(`synthetic-excluded-${i}`);
+    largeExclude.add(otherIds[4]!);
+    const cappedPreviews = store.retrieveCandidatePreviews(group101, '长文档排除校验', {
+      excludeSourceIds: largeExclude,
+      limit: 8,
+    });
+    assert.equal(cappedPreviews.length, 4);
+    assert.deepEqual(new Set(cappedPreviews.map(item => item.sourceId)), new Set(otherIds.slice(0, 4)));
+  } finally {
+    store.close();
+  }
+});

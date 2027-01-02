@@ -14,6 +14,7 @@ import { PublicHttpFetcher, type HttpDial } from '../src/knowledge/public-web.ts
 import {
   countTableRows,
   createLegacyUnindexedStoreDb,
+  dropChunksFtsTable,
   explainQueryPlan,
   listTableIndexes,
 } from './fixtures/sqlite-plan.ts';
@@ -874,6 +875,68 @@ test('listRecentMessages paginates in reverse order, filters by state/group, agg
       filteredPlan.some(d => d.includes('SEARCH messages USING INDEX messages_scope_state')),
       `expected messages_scope_state index in filtered plan: ${filteredPlan.join(' | ')}`,
     );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('retrieve returns unseen same-heading neighbors when top anchor is excluded across FTS5 and legacy fallback', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'unseen-neighbors-'));
+  const dbPath = join(dir, 'store.sqlite');
+  const store = new KnowledgeStore(dbPath);
+  const query = '邻接回退测试 核心指标';
+  try {
+    const imported = store.importSource(GROUP, {
+      key: 'three-chunk-doc',
+      title: '同章三段手册',
+      kind: 'local',
+      visibility: 'private',
+      text: [
+        '# 邻接章节',
+        `邻接回退测试 前置背景 NEIGHBOR_HEAD ${'甲'.repeat(750)}`,
+        `邻接回退测试 邻接回退测试 核心指标 核心指标 锚点正文 ANCHOR_MID ${'乙'.repeat(750)}`,
+        `邻接回退测试 后续补充 NEIGHBOR_TAIL ${'丙'.repeat(750)}`,
+      ].join('\n\n'),
+    });
+    assert.equal(imported.chunks, 3);
+
+    const assertExcludeFollowup = (target: KnowledgeStore, mode: string) => {
+      const first = target.retrieve(GROUP, query, 1, 'private');
+      assert.equal(first.length, 1, `${mode}: expected 1 initial hit`);
+      const anchorId = first[0]!.id;
+      assert.match(first[0]!.text, /ANCHOR_MID/, `${mode}: expected middle chunk to be top anchor`);
+
+      const followup = target.retrieve(GROUP, query, 2, 'private', new Set([anchorId]));
+      assert.ok(followup.length >= 1, `${mode}: expected unseen neighbors on follow-up`);
+      for (const item of followup) {
+        assert.notEqual(item.id, anchorId, `${mode}: excluded anchor should not repeat when unseen neighbors exist`);
+      }
+      assert.ok(
+        followup.some(item => item.text.includes('NEIGHBOR_HEAD') || item.text.includes('NEIGHBOR_TAIL')),
+        `${mode}: expected unseen neighbor content`,
+      );
+
+      // Exhausting all matching chunks still returns non-empty fallback evidence
+      const allSeen = new Set<string>([anchorId, ...followup.map(item => item.id)]);
+      const third = target.retrieve(GROUP, query, 2, 'private', allSeen);
+      const exhaustedSeen = new Set<string>([...allSeen, ...third.map(item => item.id)]);
+      const fallback = target.retrieve(GROUP, query, 2, 'private', exhaustedSeen);
+      assert.ok(fallback.length >= 1, `${mode}: expected non-empty fallback when all matching chunks are excluded`);
+      assert.equal(fallback[0]!.id, anchorId, `${mode}: fallback should preserve top-ranked anchor`);
+    };
+
+    // 1. FTS5 path
+    assertExcludeFollowup(store, 'fts5');
+    store.close();
+
+    // 2. Legacy fallback path (readonly DB without chunks_fts)
+    dropChunksFtsTable(dbPath);
+    const legacyStore = new KnowledgeStore(dbPath, { readonly: true });
+    try {
+      assertExcludeFollowup(legacyStore, 'legacy');
+    } finally {
+      legacyStore.close();
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

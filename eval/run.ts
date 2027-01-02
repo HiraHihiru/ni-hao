@@ -10,7 +10,7 @@ import { KnowledgeStore } from '../src/knowledge/store.ts';
 import { groupScope } from '../src/agent/domain.ts';
 import type { AnswerModel, AgentAnswerModel, ForwardLoadResult, GroupFileLoadResult, IncomingFileRef, IncomingForwardRef, LegacyAnswerModel, MediaPort, ResolvedImage, ResolvedReplyContext, SupplementResult, TurnResult } from '../src/agent/domain.ts';
 import { DemoAgentModel, OpenAIModel, configuredModelIdentity } from '../src/model/model.ts';
-import { modelRequestSettings, candidateRequestSettings } from '../src/model/model-settings.ts';
+import { modelRequestSettings, candidateRequestSettings, openAITransportApi } from '../src/model/model-settings.ts';
 import { CompositeWebSearch, PublicHttpFetcher, PublicWebError, TavilySearch, TinyFishSearchProvider, type HttpDial, type PublicSearchProvider } from '../src/knowledge/public-web.ts';
 import { PublicSupplement } from '../src/knowledge/supplement.ts';
 import { readUrlResultSchema, UrlReader } from '../src/knowledge/url-reader.ts';
@@ -1594,7 +1594,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
         const config = { apiKey: process.env.OPENAI_API_KEY, model: identity.model, baseUrl: process.env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1', ...modelSettings };
         new OpenAIModel(config);
         modelFactory = () => new OpenAIModel(config);
-        candidateIdentity = { provider: identity.provider, model: identity.model, sdk: 'ai7', api: 'responses', endpointFingerprint: endpointFingerprint(config.baseUrl), ...candidateRequestSettings(identity.provider, config) };
+        candidateIdentity = { provider: identity.provider, model: identity.model, sdk: 'ai7', api: openAITransportApi(config.baseUrl), endpointFingerprint: endpointFingerprint(config.baseUrl), ...candidateRequestSettings(identity.provider, config) };
         if (!values['no-warmup']) {
           preflightCheck = createConnectionWarmup(config.baseUrl, config.apiKey);
         }

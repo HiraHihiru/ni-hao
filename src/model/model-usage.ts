@@ -21,8 +21,9 @@ export function modelUsage(provider: ModelUsage['provider'], usage: LanguageMode
   const writes = details?.cache_write_tokens_details;
   const value: ModelUsage = { provider, ...(kind ? { kind } : {}), durationMs: Math.max(0, Math.round(durationMs)) };
   const fields = {
-    inputTokens: usage.raw?.[provider === 'openai' ? 'input_tokens' : 'prompt_tokens'], outputTokens: usage.raw?.[provider === 'openai' ? 'output_tokens' : 'completion_tokens'],
-    cachedInputTokens: provider === 'openai' ? details?.cached_tokens : parsedCompatibleDetails.success ? parsedCompatibleDetails.data.cached_tokens : undefined,
+    inputTokens: usage.raw?.input_tokens ?? usage.raw?.prompt_tokens,
+    outputTokens: usage.raw?.output_tokens ?? usage.raw?.completion_tokens,
+    cachedInputTokens: details?.cached_tokens ?? (parsedCompatibleDetails.success ? parsedCompatibleDetails.data.cached_tokens : undefined),
     cacheWriteTokens: provider === 'openai' ? details?.cache_write_tokens : undefined,
     cacheWrite30mTokens: writes?.ttl_30m_tokens, cacheWrite12hTokens: writes?.ttl_12h_tokens,
   };

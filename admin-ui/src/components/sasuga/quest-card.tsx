@@ -8,6 +8,7 @@ import { ScrollableRegion } from "@/components/ui/scrollable-region";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { TactileButton } from "@/components/sasuga/tactile-button";
+import { formatScopedLabel } from "@/lib/a11y";
 import { cn, formatRelativeTime } from "@/lib/utils";
 
 interface QuestCardProps {
@@ -73,6 +74,7 @@ const STATUS_LABELS: Record<string, string> = {
 };
 
 export function QuestCard({ item, readonly, onReview, onLoadDetail }: QuestCardProps) {
+  const headingId = React.useId();
   const derived = deriveDreamPreview(item);
   const [editing, setEditing] = React.useState(false);
   const [title, setTitle] = React.useState(derived.title);
@@ -163,8 +165,15 @@ export function QuestCard({ item, readonly, onReview, onLoadDetail }: QuestCardP
         ? "crimson"
         : "amber";
 
+  const itemTitle = title.trim() || item.id;
+  const expandLabel = loadingDetail ? "正在加载全文..." : "展开全文";
+  const editLabel = loadingDetail ? "加载中..." : editing ? "预览" : "编辑草稿";
+  const rejectLabel = busy === "reject" ? "拒绝中..." : "拒绝";
+  const approveLabel = busy === "approve" ? "通过中..." : "通过";
+
   return (
     <article
+      aria-labelledby={!editing ? headingId : undefined}
       className={cn(
         "relative flex flex-col justify-between rounded-xl border border-default bg-surface p-4 shadow-[var(--shadow-card)] transition-colors hover:border-strong",
         effectiveStatus === "approved" && "border-success-border",
@@ -219,10 +228,14 @@ export function QuestCard({ item, readonly, onReview, onLoadDetail }: QuestCardP
           </div>
         ) : (
           <div className="mt-3 space-y-2">
-            <h3 className="text-sm font-semibold leading-snug text-primary">{title}</h3>
+            <h3 id={headingId} className="text-sm font-semibold leading-snug text-primary">
+              {title}
+            </h3>
             {markdown ? (
               <ScrollableRegion
                 aria-label="提案草稿正文"
+                contextLabel={itemTitle}
+                itemId={item.id}
                 className="max-h-52 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-default bg-subtle p-3 text-xs leading-relaxed text-secondary"
               >
                 {markdown}
@@ -237,10 +250,11 @@ export function QuestCard({ item, readonly, onReview, onLoadDetail }: QuestCardP
                 <button
                   type="button"
                   disabled={loadingDetail}
+                  aria-label={formatScopedLabel(expandLabel, itemTitle, { itemId: item.id })}
                   onClick={() => void ensureFullDetail()}
                   className="cursor-pointer text-xs font-medium text-accent-fg hover:underline disabled:opacity-50"
                 >
-                  {loadingDetail ? "正在加载全文..." : "展开全文"}
+                  {expandLabel}
                 </button>
               </div>
             ) : null}
@@ -256,7 +270,10 @@ export function QuestCard({ item, readonly, onReview, onLoadDetail }: QuestCardP
           {!isTagEnrich ? (
             <div className="w-32">
               <Select value={visibility} onValueChange={setVisibility} disabled={readonly || !isPending}>
-                <SelectTrigger className="h-8 text-xs" aria-label="提案可见性">
+                <SelectTrigger
+                  className="h-8 text-xs"
+                  aria-label={formatScopedLabel("提案可见性", itemTitle, { itemId: item.id })}
+                >
                   <SelectValue placeholder="可见性" />
                 </SelectTrigger>
                 <SelectContent>
@@ -271,10 +288,15 @@ export function QuestCard({ item, readonly, onReview, onLoadDetail }: QuestCardP
             variant="outline"
             size="sm"
             disabled={readonly || !isPending || busy !== null || loadingDetail}
+            aria-label={formatScopedLabel(editLabel, itemTitle, { itemId: item.id })}
             onClick={() => void handleToggleEdit()}
           >
-            {editing ? <Eye className="h-3.5 w-3.5" /> : <Edit3 className="h-3.5 w-3.5" />}
-            {loadingDetail ? "加载中..." : editing ? "预览" : "编辑草稿"}
+            {editing ? (
+              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            {editLabel}
           </TactileButton>
         </div>
 
@@ -284,20 +306,22 @@ export function QuestCard({ item, readonly, onReview, onLoadDetail }: QuestCardP
             variant="destructive"
             size="sm"
             disabled={readonly || !isPending || busy !== null}
+            aria-label={formatScopedLabel(rejectLabel, itemTitle, { itemId: item.id })}
             onClick={() => handleAction("reject")}
           >
-            <X className="h-3.5 w-3.5" />
-            {busy === "reject" ? "拒绝中..." : "拒绝"}
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+            {rejectLabel}
           </TactileButton>
           <TactileButton
             type="button"
             variant="emerald"
             size="sm"
             disabled={readonly || !isPending || busy !== null}
+            aria-label={formatScopedLabel(approveLabel, itemTitle, { itemId: item.id })}
             onClick={() => handleAction("approve")}
           >
-            <Check className="h-3.5 w-3.5" />
-            {busy === "approve" ? "通过中..." : "通过"}
+            <Check className="h-3.5 w-3.5" aria-hidden="true" />
+            {approveLabel}
           </TactileButton>
         </div>
       </div>

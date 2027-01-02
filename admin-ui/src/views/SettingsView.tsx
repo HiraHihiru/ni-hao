@@ -39,6 +39,7 @@ import type {
   TestSearchResult,
 } from "@/types/api";
 import { api } from "@/lib/api";
+import { formatScopedLabel } from "@/lib/a11y";
 import { type FieldErrors, useFormValidation } from "@/lib/form-validation";
 import { cn, formatGroupDisplayName } from "@/lib/utils";
 import {
@@ -1950,6 +1951,8 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                       const setClearing = isTavily ? setClearTavily : setClearTinyfish;
                       const probe = searchProbeResults[sp.id];
                       const hint = masked || "****";
+                      const testSearchLabel =
+                        testingSearchProvider === sp.id ? "测试中..." : "测试搜索";
                       return (
                         <div
                           key={sp.id}
@@ -1974,6 +1977,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                                   type="checkbox"
                                   disabled={readonly}
                                   checked={sp.enabled}
+                                  aria-label={formatScopedLabel("启用", spMeta.name)}
                                   onChange={(e) =>
                                     toggleSearchProvider(sp.id, e.target.checked)
                                   }
@@ -2006,14 +2010,15 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                                 size="sm"
                                 variant="outline"
                                 disabled={testingSearchProvider !== null}
+                                aria-label={formatScopedLabel(testSearchLabel, spMeta.name)}
                                 onClick={() => void handleTestSearch(sp.id)}
                               >
                                 {testingSearchProvider === sp.id ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                                 ) : (
-                                  <Radio className="h-3.5 w-3.5" />
+                                  <Radio className="h-3.5 w-3.5" aria-hidden="true" />
                                 )}
-                                {testingSearchProvider === sp.id ? "测试中..." : "测试搜索"}
+                                {testSearchLabel}
                               </TactileButton>
                             </div>
                           </div>
@@ -2034,6 +2039,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                                       type="button"
                                       variant="ghost"
                                       size="xs"
+                                      aria-label={formatScopedLabel("清除", spMeta.name)}
                                       onClick={() => {
                                         setClearing(true);
                                         setDraft("");

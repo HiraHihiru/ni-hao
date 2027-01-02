@@ -128,7 +128,7 @@ export function runReadLocalSource(
   state.localSourceReads.keys.add(readKey);
   if (!state.toolsUsed.includes('read-local-source')) state.toolsUsed.push('read-local-source');
 
-  const segmentChars = Math.min(SEARCH_BUDGET.excerptChars, 4000);
+  const segmentChars = SEARCH_BUDGET.excerptChars;
   const { matches, passage } = selectLocalPassage(doc.text, doc.sections, action, segmentChars);
   const offset = passage.offset;
   if (offset >= doc.text.length) {
@@ -173,6 +173,7 @@ export function runReadLocalSource(
       ...(end < doc.text.length ? { nextOffset: end } : {}),
       textLength: doc.text.length,
       truncated: doc.truncated,
+      remainingLocalSourceReads: Math.max(0, SEARCH_BUDGET.localSourceReads - state.localSourceReads.count),
       ...(passage.matched !== undefined ? { focusMatched: passage.matched } : {}),
       ...(emitSections ? { sections: compactToc(doc.sections, SEARCH_BUDGET.tocSectionsLimit) } : {}),
       ...(matches ? { matches } : {}),

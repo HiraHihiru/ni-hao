@@ -1,4 +1,4 @@
-import { NoObjectGeneratedError, NoOutputGeneratedError, ToolChoiceViolationError } from 'ai';
+import { APICallError, NoObjectGeneratedError, NoOutputGeneratedError, ToolChoiceViolationError } from 'ai';
 import { z } from 'zod';
 import type { AgentContext, Evidence } from '../agent/domain.ts';
 import { formatExecutionTime } from '../agent/prompt-context.ts';
@@ -26,12 +26,40 @@ export function groundedMessages(question: string, evidence: readonly Evidence[]
     : { ...(context?.timeZone ? { timeZone: context.timeZone } : {}) };
   return [
     { role: 'system', content: groundedSystemInstructions() },
-    { role: 'user', content: JSON.stringify({ question, ...(preferences.length ? { preferences } : {}), ...(recalled.length ? { recalled } : {}), ...(context ? { execution: { toolPolicy: context.toolPolicy, step: context.step, ...(context.maxSteps !== undefined ? { maxSteps: context.maxSteps } : {}), ...(context.remainingLocalSearches !== undefined ? { remainingLocalSearches: context.remainingLocalSearches } : {}), ...(context.remainingPublicSearches !== undefined ? { remainingPublicSearches: context.remainingPublicSearches } : {}), ...(context.remainingHistorySearches !== undefined ? { remainingHistorySearches: context.remainingHistorySearches } : {}), ...(context.remainingHistoryReads !== undefined ? { remainingHistoryReads: context.remainingHistoryReads } : {}), ...(context.remainingGroupChatSearches !== undefined ? { remainingGroupChatSearches: context.remainingGroupChatSearches } : {}), ...timing, toolsUsed: context.toolsUsed, lastToolResult: context.lastToolResult, lastActionInvalid: context.lastActionInvalid, feedback: context.feedback, replies: context.replies } } : {}), ...(conversation ? { conversation: { history: conversation.history, ...(conversation.pending ? { pending: conversation.pending } : {}) } } : {}), evidence: evidence.map(item => ({ id: item.id, title: item.title, locator: item.locator, text: item.text, ...(item.url ? { url: item.url } : {}) })) }) },
+    { role: 'user', content: JSON.stringify({ question, ...(preferences.length ? { preferences } : {}), ...(recalled.length ? { recalled } : {}), ...(context ? { execution: { toolPolicy: context.toolPolicy, step: context.step, ...(context.maxSteps !== undefined ? { maxSteps: context.maxSteps } : {}), ...(context.remainingLocalSearches !== undefined ? { remainingLocalSearches: context.remainingLocalSearches } : {}), ...(context.remainingLocalSourceReads !== undefined ? { remainingLocalSourceReads: context.remainingLocalSourceReads } : {}), ...(context.remainingPublicSearches !== undefined ? { remainingPublicSearches: context.remainingPublicSearches } : {}), ...(context.remainingHistorySearches !== undefined ? { remainingHistorySearches: context.remainingHistorySearches } : {}), ...(context.remainingHistoryReads !== undefined ? { remainingHistoryReads: context.remainingHistoryReads } : {}), ...(context.remainingGroupChatSearches !== undefined ? { remainingGroupChatSearches: context.remainingGroupChatSearches } : {}), ...timing, toolsUsed: context.toolsUsed, lastToolResult: context.lastToolResult, lastActionInvalid: context.lastActionInvalid, feedback: context.feedback, replies: context.replies } } : {}), ...(conversation ? { conversation: { history: conversation.history, ...(conversation.pending ? { pending: conversation.pending } : {}) } } : {}), evidence: evidence.map(item => ({ id: item.id, title: item.title, locator: item.locator, text: item.text, ...(item.url ? { url: item.url } : {}) })) }) },
   ] as const;
 }
 
+export const PRE_HEADER_RETRY_DELAYS_MS = [200, 600] as const;
+
+export function isRetryablePreHeaderError(error: unknown): boolean {
+  return error instanceof Error && !(error instanceof ModelFailureError) && !APICallError.isInstance(error) && !NoOutputGeneratedError.isInstance(error) && error.name !== 'AbortError';
+}
+
+export function waitRetryDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(signal.reason ?? new DOMException('The operation was aborted', 'AbortError'));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException('The operation was aborted', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export const OUTPUT_LIMIT_FEEDBACK = '上一步因思考或回复过长触及输出上限而被截断；请精简思考与表达，立即调用单个声明工具完成本步。';
+
 export function classifyFormatFailure(error: unknown): FailureDetail | undefined {
-  if (ToolChoiceViolationError.isInstance(error)) return { kind: 'format', code: 'invalid-action' };
+  if (ToolChoiceViolationError.isInstance(error)) {
+    return error.finishReason === 'length'
+      ? { kind: 'format', code: 'output-limit' }
+      : { kind: 'format', code: 'invalid-action' };
+  }
   if (NoOutputGeneratedError.isInstance(error)) return { kind: 'format', code: 'no-output' };
   if (error instanceof SyntaxError) return { kind: 'format', code: 'invalid-json' };
   if (NoObjectGeneratedError.isInstance(error)) return { kind: 'format', code: error.text?.trim() ? 'invalid-action' : 'no-output' };

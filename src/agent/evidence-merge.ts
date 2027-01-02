@@ -38,6 +38,18 @@ function isSearchExcerpt(item: Evidence): boolean {
   return item.kind === 'web' && item.locator === SEARCH_EXCERPT_LOCATOR;
 }
 
+function isLocalReadEvidence(item: Evidence): boolean {
+  return item.kind === 'local' && item.id.includes(':read:');
+}
+
+function isLocalSearchChunk(item: Evidence): boolean {
+  return item.kind === 'local' && !item.id.includes(':read:');
+}
+
+function localSourcePrefix(id: string): string {
+  return id.split(':', 1)[0] ?? '';
+}
+
 function indexFullWebByUrl(
   items: readonly Evidence[],
   aliasUrlsById?: ReadonlyMap<string, readonly string[]>,
@@ -136,7 +148,12 @@ export function mergeEvidence(
     const slice = item.text.slice(0, Math.min(SEARCH_BUDGET.excerptChars, budget.chars));
     if (!isSearchExcerpt(item)) {
       while (list.length >= budget.count || usedChars + slice.length > budget.chars) {
-        const evictIndex = list.findLastIndex(isSearchExcerpt);
+        let evictIndex = list.findLastIndex(isSearchExcerpt);
+        if (evictIndex < 0 && isLocalReadEvidence(item)) {
+          const prefix = localSourcePrefix(item.id);
+          evictIndex = list.findIndex(e => isLocalSearchChunk(e) && localSourcePrefix(e.id) === prefix);
+          if (evictIndex < 0) evictIndex = list.findIndex(isLocalSearchChunk);
+        }
         if (evictIndex < 0) break;
         const [evicted] = list.splice(evictIndex, 1);
         seenIds.delete(evicted!.id);

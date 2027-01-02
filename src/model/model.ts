@@ -2,7 +2,7 @@ import { isCaptureActive, observe, sdkTelemetry } from '../ops/turn-capture.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { ModelMessage, SystemModelMessage } from 'ai';
 import type { AgentAction, AgentAnswerModel, AgentContext, Evidence, LegacyAnswerModel, ModelResult } from '../agent/domain.ts';
-import { streamText, Output, APICallError, NoOutputGeneratedError } from 'ai';
+import { streamText, Output, APICallError } from 'ai';
 import { createOpenAI } from '@ai-sdk/openai';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { LanguageModelV4 } from '@ai-sdk/provider';
@@ -18,7 +18,7 @@ import type { PromptBlock } from '../memory/conversation.ts';
 import { runOpenAICompaction } from './model-compaction.ts';
 import { activeModelRequest, ModelRequestProgress, validateRequestDeadlines } from './model-progress.ts';
 import { DEFAULT_MODEL_TIMEOUT_MS, MAIN_REQUEST_LIMITS, STREAM_REQUEST_LIMITS, NATIVE_REQUEST_OPTIONS, isReasoningEffort, openAIChatCompatibleOptions, openAIProviderHeaders, openAITransportApi, resolveOpenAIDeadlines, responsesCompatibility, type ModelConfig, type OpenAITransportApi } from './model-settings.ts';
-import { classifyFormatFailure, classifyNetworkOrTimeoutFailure, groundedMessages, readSafeErrorBody, validateModelRequestContext } from './model-helpers.ts';
+import { classifyFormatFailure, classifyNetworkOrTimeoutFailure, groundedMessages, isRetryablePreHeaderError, OUTPUT_LIMIT_FEEDBACK, PRE_HEADER_RETRY_DELAYS_MS, readSafeErrorBody, validateModelRequestContext, waitRetryDelay } from './model-helpers.ts';
 import { blockDedupKeyFromObject, maskNativeMessages, messageTextBytes, NATIVE_MASK_THRESHOLD_BYTES, redactImagesForObserve } from './observation-masking.ts';
 import { sanitizeOpenAIResponsesSse } from './sse-sanitize.ts';
 export type { ModelConfig } from './model-settings.ts';
@@ -52,28 +52,6 @@ function explicitPromptCache(config: ModelConfig): boolean {
   return config.promptCache !== 'implicit'
     && new URL(config.baseUrl).origin === 'https://api.openai.com'
     && /^gpt-(?:6(?:[.-]|$)|5\.(?:[6-9]|[1-9]\d))/u.test(config.model);
-}
-
-const PRE_HEADER_RETRY_DELAYS_MS = [200, 600] as const;
-
-function isRetryablePreHeaderError(error: unknown): boolean {
-  return error instanceof Error && !(error instanceof ModelFailureError) && !APICallError.isInstance(error) && !NoOutputGeneratedError.isInstance(error) && error.name !== 'AbortError';
-}
-
-function waitRetryDelay(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) return Promise.reject(signal.reason ?? new DOMException('The operation was aborted', 'AbortError'));
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal?.reason ?? new DOMException('The operation was aborted', 'AbortError'));
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    timer.unref?.();
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
 }
 
 function normalizeNativePromptBlock(block: PromptBlock, deliveredToolFeedback: boolean, overrideInvalidFeedback?: string): { block?: PromptBlock; parsed?: Record<string, unknown>; consumedOverride?: boolean } {
@@ -214,6 +192,12 @@ export class OpenAIModel implements AgentAnswerModel {
     } finally { progress.finish(success); }
   }
 
+  private throwOutputLimit(state: NativeTurn): never {
+    state.pending = [];
+    state.invalidFeedback = OUTPUT_LIMIT_FEEDBACK;
+    throw new ModelFailureError({ kind: 'format', code: 'output-limit' });
+  }
+
   private async performNativeRequest(question: string, evidence: readonly Evidence[], step: number, context: AgentContext, signal: AbortSignal, state: NativeTurn): Promise<AgentAction> {
     const requestContext = { ...context, step };
     const blocks = context.prompt?.blocks
@@ -281,6 +265,7 @@ export class OpenAIModel implements AgentAnswerModel {
     const requestInstructions: SystemModelMessage = { role: 'system', content: instructions, ...(explicit ? { providerOptions: { openai: { promptCacheBreakpoint: { mode: 'explicit' } } } } : {}) };
     if (isCaptureActive()) observe({ type: 'model-input', provider: this.model.provider, model: this.model.modelId, system: instructions, prompt: JSON.stringify([requestInstructions, ...redactImagesForObserve(state.messages)]) });
     let streamError: unknown;
+    let streamFinishReason: PromiseLike<string> | undefined;
     const started = performance.now();
     try {
       signal.throwIfAborted();
@@ -293,11 +278,16 @@ export class OpenAIModel implements AgentAnswerModel {
         onError: ({ error }) => { streamError ??= error; },
         onFinish: ({ text, usage }) => { observe({ type: 'model-output', text }); reportModelUsage(modelUsage('openai', usage, performance.now() - started)); },
       });
+      streamFinishReason = result.finishReason;
       const [calls, response, finishReason] = await Promise.all([result.toolCalls, result.response, result.finishReason]);
       if (streamError) throw streamError;
+      if (finishReason === 'length' && calls.length === 0) this.throwOutputLimit(state);
+      if (finishReason !== 'tool-calls' && finishReason !== 'stop') {
+        if (finishReason === 'length') this.throwOutputLimit(state);
+        throw new ModelFailureError({ kind: 'request', code: 'stream' });
+      }
       state.messages.push(...response.messages.filter(message => message.role !== 'tool'));
       state.pending = response.messages.flatMap(message => message.role === 'assistant' && Array.isArray(message.content) ? message.content.filter(part => part.type === 'tool-call').map(part => ({ toolCallId: part.toolCallId, toolName: part.toolName })) : []);
-      if (finishReason !== 'tool-calls' && finishReason !== 'stop') throw new ModelFailureError({ kind: 'request', code: 'stream' });
       const resolved = resolveNativeToolBatch(calls.map(c => ({ toolName: c.toolName, input: 'input' in c ? c.input : undefined, ...('invalid' in c && c.invalid ? { invalid: true, error: c.error } : {}) })), state.pending.length, evidence, context);
       state.rejectedBatch = resolved.mode === 'reject-batch';
       state.rejectedMessages = resolved.mode === 'reject-batch' ? resolved.rejectedMessages : [];
@@ -313,7 +303,9 @@ export class OpenAIModel implements AgentAnswerModel {
       if (APICallError.isInstance(error) && Number.isInteger(error.statusCode) && error.statusCode! >= 400 && error.statusCode! <= 599) throw new ModelFailureError({ kind: 'request', code: 'http', httpStatus: error.statusCode! });
       const format = classifyFormatFailure(error);
       if (format) {
+        if (format.code === 'output-limit') this.throwOutputLimit(state);
         if (format.code === 'invalid-action') {
+          if ((await Promise.resolve(streamFinishReason).catch(() => undefined)) === 'length') this.throwOutputLimit(state);
           state.invalidFeedback = 'Call exactly one declared tool per step; do not reply with plain text.';
           throw new ModelFailureError({ ...format, reason: 'plain-text' });
         }

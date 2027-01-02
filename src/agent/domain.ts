@@ -112,6 +112,7 @@ export type AgentTerminal =
   | { kind: 'contextual'; basis: 'self' | 'preferences' | 'user-text' | 'creative'; text: string; format?: ReplyFormat }
   | { kind: 'contextual'; basis: 'conversation'; replyId: string; quote: string; text: string; format?: ReplyFormat };
 export type SourceCatalogSummary = Readonly<{ total: number; titles: readonly string[]; truncated: boolean }>;
+export type SourceMapEntry = Readonly<{ sourceId: string; title: string; chars: number; headings?: readonly string[]; gist: string }>;
 
 export type AgentToolAction =
   | { kind: 'search'; query: string }
@@ -169,6 +170,7 @@ export interface AgentContext {
   replyContext?: ResolvedReplyContext;
   images?: readonly ResolvedImage[];
   sourceCatalog?: SourceCatalogSummary;
+  sourceMap?: readonly SourceMapEntry[];
   evidenceAliases?: Readonly<Record<string, string>>;
   evictedEvidenceIds?: readonly string[];
 }

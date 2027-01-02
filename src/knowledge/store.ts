@@ -23,6 +23,7 @@ import { KnowledgeGapStore } from '../memory/knowledge-gaps.ts';
 import { GroupPreferenceStore } from '../memory/group-preferences.ts';
 import { assertPublicSourceSafe, deleteSourceRecord, normalizeSourceMeta, sanitizeCatalogTitle, sourceVisibilityFilter, updateSourceStatusRecord } from './source-policy.ts';
 import { listGroupSources, listSourceChunks, listUntaggedVerifiedSources, readGroupSource, readLocalSourceDocument, readSourceFullMarkdown, resolveReadableLocalSource, updateGroupSourceContent } from './source-admin.ts';
+import { buildGroupSourceMap, buildLocalDocOutlines } from './document-map.ts';
 import { retrieveLocalCandidatePreviews } from './local-candidates.ts';
 import { applySourceChunkTags, areLocalEvidenceDocsComplete, enrichSourceChunkTags, ensureChunkFtsSchema, replaceSourceChunks, retrieveEvidence } from './chunk-fts.ts';
 import { ensureKnowledgeStoreSchema, chunks, splitConversationState, decodeConversationRow, listRecentGroupMessages } from './store-helpers.ts';
@@ -74,6 +75,8 @@ export class KnowledgeStore {
     return { total, titles };
   }
   turnSourceCatalog(group: GroupScope, clearance: ChannelClearance = 'private') { return this.sourceCatalog(group, clearance); }
+  turnSourceMap(group: GroupScope, clearance: ChannelClearance = 'private') { return buildGroupSourceMap(this.db, group, clearance); }
+  localDocOutlines(group: GroupScope, sourceIds: readonly string[], clearance: ChannelClearance = 'private') { return buildLocalDocOutlines(this.db, group, sourceIds, clearance); }
   privateCatalogTitles(group: GroupScope): string[] {
     const cols = new Set(this.db.prepare('PRAGMA table_info(sources)').all().map(row => String(row.name)));
     const clauses = ['scope=?'];

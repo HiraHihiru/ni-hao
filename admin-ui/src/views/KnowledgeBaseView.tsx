@@ -24,6 +24,7 @@ import { TactileButton } from "@/components/sasuga/tactile-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   DataTable,
   DataTableBody,
@@ -1359,6 +1360,9 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
         returnFocusTo={sheetReturnFocusRef}
         onOpenChange={(open) => {
           if (!open) {
+            if (selectedSource && deletingSourceId === selectedSource.sourceId) {
+              return;
+            }
             setSelectedSource(null);
             setConfirmDeleteId(null);
           }
@@ -1447,38 +1451,6 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                 ) : null}
               </div>
 
-              {!readonly &&
-              selectedSource.status !== "verified" &&
-              confirmDeleteId === selectedSource.sourceId ? (
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger-border bg-danger-bg px-3.5 py-2.5 text-xs text-danger-text">
-                  <span>
-                    永久删除《{selectedSource.title || selectedSource.sourceId}》将同步清理{" "}
-                    <span className="font-mono tabular-nums">{selectedSource.chunkCount}</span>{" "}
-                    个切片与检索索引，不可恢复。
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <TactileButton
-                      size="sm"
-                      variant="destructive"
-                      disabled={deletingSourceId === selectedSource.sourceId}
-                      onClick={() =>
-                        void handleDeleteSource(selectedSource.sourceId, selectedSource.title)
-                      }
-                    >
-                      {deletingSourceId === selectedSource.sourceId ? "删除中..." : "确认永久删除"}
-                    </TactileButton>
-                    <TactileButton
-                      size="sm"
-                      variant="outline"
-                      disabled={deletingSourceId === selectedSource.sourceId}
-                      onClick={() => setConfirmDeleteId(null)}
-                    >
-                      取消
-                    </TactileButton>
-                  </div>
-                </div>
-              ) : null}
-
               <ScrollableRegion
                 aria-label="资料正文内容"
                 className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-default bg-subtle/60 p-4"
@@ -1504,6 +1476,46 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
           ) : null}
         </SheetContent>
       </Sheet>
+
+      <ConfirmDialog
+        open={Boolean(
+          !readonly &&
+            selectedSource &&
+            selectedSource.status !== "verified" &&
+            confirmDeleteId === selectedSource.sourceId
+        )}
+        onOpenChange={(open) => {
+          if (!open) {
+            setConfirmDeleteId(null);
+          }
+        }}
+        title="确认永久删除知识源"
+        description={
+          selectedSource ? (
+            <>
+              永久删除《
+              <span className="font-medium text-primary">
+                {selectedSource.title || selectedSource.sourceId}
+              </span>
+              》将同步清理{" "}
+              <span className="font-mono tabular-nums font-medium text-primary">
+                {selectedSource.chunkCount}
+              </span>{" "}
+              个切片与检索索引，不可恢复。
+            </>
+          ) : null
+        }
+        confirmLabel="确认永久删除"
+        busyLabel="删除中..."
+        cancelLabel="取消"
+        confirmVariant="destructive"
+        busy={Boolean(selectedSource && deletingSourceId === selectedSource.sourceId)}
+        onConfirm={() => {
+          if (selectedSource) {
+            return handleDeleteSource(selectedSource.sourceId, selectedSource.title);
+          }
+        }}
+      />
     </div>
   );
 }

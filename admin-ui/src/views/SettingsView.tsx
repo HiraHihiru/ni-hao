@@ -1631,6 +1631,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                           {modelProbe ? (
                             <StatusBanner
                               tone={modelProbe.reachable ? "success" : "error"}
+                              announceKey={modelProbe}
                               title={
                                 modelProbe.reachable
                                   ? `模型连通正常${modelProbe.latencyMs !== undefined ? `（${modelProbe.latencyMs} ms）` : ""}`
@@ -1881,6 +1882,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                   {onebotProbe ? (
                     <StatusBanner
                       tone={onebotProbe.state === "online" ? "success" : "error"}
+                      announceKey={onebotProbe}
                       title={
                         onebotProbe.state === "online"
                           ? "OneBot 协议端在线且健康"
@@ -2074,6 +2076,7 @@ export function SettingsView({ group, meta, refreshTick, onGroupChange, onReload
                           {probe ? (
                             <StatusBanner
                               tone={probe.ok ? "success" : "error"}
+                              announceKey={probe}
                               className="px-3 py-2"
                             >
                               {probe.ok

@@ -147,16 +147,23 @@ describe("admin-ui interactive WCAG 2.2 SC 4.1.3 verification", { skip: !chromeB
   let userDataDir;
   let baseUrl;
   let gates = {};
+  let mockState = {};
 
   function resetGates() {
     gates = {
       kbSources: null,
       kbSearch: null,
+      kbDelete: null,
       dreamReports: null,
       opsMessages: null,
       opsDiagnose: null,
       opsTraces: null,
       opsTraceDetail: null,
+    };
+    mockState = {
+      deletedOfflineSource: false,
+      modelProbeMode: "success",
+      testModelCount: 0,
     };
   }
 
@@ -184,6 +191,11 @@ describe("admin-ui interactive WCAG 2.2 SC 4.1.3 verification", { skip: !chromeB
             res.setHeader("Content-Type", "application/json");
             res.end(JSON.stringify({ ok: true, data }));
           };
+          const jsonError = (statusCode, error) => {
+            res.statusCode = statusCode;
+            res.setHeader("Content-Type", "application/json");
+            res.end(JSON.stringify({ ok: false, error }));
+          };
 
           if (url.pathname === "/api/auth/session") {
             return json({ authRequired: false, authenticated: true });
@@ -210,21 +222,61 @@ describe("admin-ui interactive WCAG 2.2 SC 4.1.3 verification", { skip: !chromeB
           }
           if (url.pathname === "/api/kb/sources") {
             if (gates.kbSources) await gates.kbSources.promise;
+            const items = [
+              {
+                sourceId: "src-1",
+                title: "报销流程指南",
+                sourceType: "document",
+                status: "verified",
+                visibility: "private",
+                chunkCount: 4,
+                updatedAt: Date.now(),
+              },
+              ...(mockState.deletedOfflineSource
+                ? []
+                : [
+                    {
+                      sourceId: "src-offline",
+                      title: "历史报销规范",
+                      sourceType: "document",
+                      status: "rejected",
+                      visibility: "private",
+                      chunkCount: 7,
+                      updatedAt: Date.now(),
+                    },
+                  ]),
+            ];
             return json({
               group: "group-demo",
-              items: [
-                {
-                  sourceId: "src-1",
-                  title: "报销流程指南",
-                  sourceType: "document",
-                  status: "verified",
-                  visibility: "private",
-                  chunkCount: 4,
-                  updatedAt: Date.now(),
-                },
-              ],
-              total: 1,
+              items,
+              total: items.length,
               hasMore: false,
+            });
+          }
+          if (url.pathname === "/api/kb/sources/src-offline" && req.method === "GET") {
+            return json({
+              group: "group-demo",
+              sourceId: "src-offline",
+              title: "历史报销规范",
+              sourceType: "document",
+              status: "rejected",
+              visibility: "private",
+              chunkCount: 7,
+              totalChars: 256,
+              text: "历史报销规范正文内容（已下线，可永久删除）。",
+              hasMore: false,
+              nextOffset: null,
+            });
+          }
+          if (url.pathname === "/api/kb/sources/src-offline" && req.method === "DELETE") {
+            if (gates.kbDelete) await gates.kbDelete.promise;
+            mockState.deletedOfflineSource = true;
+            return json({
+              group: "group-demo",
+              sourceId: "src-offline",
+              deleted: true,
+              title: "历史报销规范",
+              deletedChunks: 7,
             });
           }
           if (url.pathname === "/api/kb/search") {
@@ -258,10 +310,23 @@ describe("admin-ui interactive WCAG 2.2 SC 4.1.3 verification", { skip: !chromeB
             return json({
               group: "group-demo",
               status: "pending",
-              count: 0,
+              count: 1,
               openGaps: 0,
-              items: [],
+              items: [
+                {
+                  id: "item-trunc-1",
+                  kind: "gap-fill-kb",
+                  status: "pending",
+                  title: "报销规则提案",
+                  preview: "差旅报销需要在归来后 7 个工作日内提交发票",
+                  previewTruncated: true,
+                  createdAt: Date.now() - 60000,
+                },
+              ],
             });
+          }
+          if (url.pathname === "/api/dream/items/item-trunc-1") {
+            return jsonError(500, "模拟网络超时");
           }
           if (url.pathname === "/api/dream/schedule") {
             return json({
@@ -381,6 +446,75 @@ describe("admin-ui interactive WCAG 2.2 SC 4.1.3 verification", { skip: !chromeB
               outcome: { semantic: "answered", delivery: "sent", ledger: "sent" },
               counts: { entries: 4, observations: 2, byPort: { kb: 2, llm: 1 } },
               stages: [],
+            });
+          }
+
+          if (url.pathname === "/api/settings") {
+            return json({
+              managedConfigActive: true,
+              models: {
+                activeProfileId: "primary",
+                profiles: [
+                  {
+                    id: "primary",
+                    label: "默认主模型",
+                    provider: "openai-compatible",
+                    model: "gpt-4o-mini",
+                    baseUrl: "https://api.example.com/v1",
+                    hasApiKey: true,
+                    apiKeyMasked: "sk-****1234",
+                  },
+                ],
+              },
+              onebot: {
+                enabled: true,
+                selfId: "10001",
+                groups: ["group-demo"],
+                primaryGroup: "group-demo",
+                groupAliases: { "group-demo": "测试群" },
+                wsUrl: "ws://127.0.0.1:3001",
+                hasToken: false,
+              },
+              webAndAccess: {
+                publicWebEnabled: true,
+                searchProviders: ["tavily"],
+                tavilyKeyCount: 1,
+                tavilyMasked: "tvly-****",
+                tinyfishKeyCount: 0,
+                adminIds: ["10001"],
+                channelClearance: "private",
+                groupChatSearch: "allowed",
+                groupMessageRetentionDays: 30,
+                groupPolicies: {},
+              },
+              directories: {
+                workspaceDir: "/tmp/workspace",
+                kbDir: "/tmp/workspace/kb",
+                dataDir: "/tmp/workspace/data",
+              },
+            });
+          }
+          if (url.pathname === "/api/settings/test-model") {
+            mockState.testModelCount += 1;
+            if (mockState.modelProbeMode === "error") {
+              return json({
+                reachable: false,
+                message: "API Key 无效",
+                suggestion: "请检查密钥配置",
+              });
+            }
+            return json({
+              reachable: true,
+              latencyMs: 42,
+              message: "连接正常",
+            });
+          }
+          if (url.pathname === "/api/settings/test-onebot") {
+            return json({
+              state: "online",
+              online: true,
+              good: true,
+              reason: "握手成功",
             });
           }
 
@@ -634,6 +768,262 @@ describe("admin-ui interactive WCAG 2.2 SC 4.1.3 verification", { skip: !chromeB
 
     if (captureScreenshots) {
       await cdp.screenshot("/tmp/a11y-trace-copy-error.png");
+    }
+  });
+
+  it("verifies QuestCard assertive LiveStatus, ConfirmDialog over Sheet, and persistent StatusBanner announcer", async () => {
+    resetGates();
+    await cdp.send("Page.navigate", { url: baseUrl });
+    await cdp.waitFor(
+      `Array.from(document.querySelectorAll('button')).some(b => b.textContent?.includes('Dream 整理'))`,
+      15000
+    );
+
+    // 1. Verify persistent LiveAnnouncerProvider sr-only regions are mounted at app root
+    const announcerRegions = await cdp.evaluate(`(() => {
+      const polite = document.querySelector('[data-live-announcer="polite"]');
+      const assertive = document.querySelector('[data-live-announcer="assertive"]');
+      return {
+        hasPolite: Boolean(
+          polite &&
+          polite.getAttribute('role') === 'status' &&
+          polite.getAttribute('aria-live') === 'polite' &&
+          polite.getAttribute('aria-atomic') === 'true'
+        ),
+        hasAssertive: Boolean(
+          assertive &&
+          assertive.getAttribute('role') === 'alert' &&
+          assertive.getAttribute('aria-live') === 'assertive' &&
+          assertive.getAttribute('aria-atomic') === 'true'
+        ),
+      };
+    })()`);
+    assert.equal(announcerRegions.hasPolite, true, "Persistent polite announcer must be mounted");
+    assert.equal(announcerRegions.hasAssertive, true, "Persistent assertive announcer must be mounted");
+
+    // 2. QuestCard: pre-mounted assertive LiveStatus announces ensureFullDetail() error without moving focus
+    await cdp.evaluate(`(() => {
+      const btn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('Dream 整理'));
+      btn.click();
+    })()`);
+    await cdp.waitFor(`Array.from(document.querySelectorAll('button')).some(b => b.textContent?.includes('展开全文'))`);
+
+    const preMountedQuestAlert = await cdp.evaluate(`(() => {
+      const article = Array.from(document.querySelectorAll('article')).find(a => a.textContent?.includes('报销规则提案'));
+      const alertEl = article?.querySelector('[role="alert"][aria-live="assertive"][aria-atomic="true"]');
+      window.__questAlertEl = alertEl;
+      return Boolean(alertEl && alertEl.textContent === '');
+    })()`);
+    assert.equal(preMountedQuestAlert, true, "QuestCard must pre-mount an empty assertive LiveStatus region");
+
+    await cdp.evaluate(`(() => {
+      const expandBtn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('展开全文'));
+      window.__expandBtn = expandBtn;
+      expandBtn.focus();
+      expandBtn.click();
+    })()`);
+    await cdp.waitFor(`window.__questAlertEl.textContent?.includes('加载完整内容失败：模拟网络超时')`);
+
+    const questCheck = await cdp.evaluate(`(() => {
+      const article = Array.from(document.querySelectorAll('article')).find(a => a.textContent?.includes('报销规则提案'));
+      const alertEl = article?.querySelector('[role="alert"][aria-live="assertive"][aria-atomic="true"]');
+      return {
+        sameNode: alertEl === window.__questAlertEl,
+        focusPreserved: document.activeElement === window.__expandBtn,
+      };
+    })()`);
+    assert.equal(questCheck.sameNode, true, "QuestCard must reuse the same pre-mounted alert DOM node");
+    assert.equal(questCheck.focusPreserved, true, "Focus must remain on expand button when detail fetch fails");
+
+    if (captureScreenshots) {
+      await cdp.screenshot("/tmp/a11y-quest-card-error.png");
+    }
+
+    // 3. KnowledgeBaseView: ConfirmDialog over Source Detail Sheet (role=alertdialog, focus management, busy guard)
+    await cdp.evaluate(`(() => {
+      const btn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('知识库'));
+      btn.click();
+    })()`);
+    await cdp.waitFor(`document.body.textContent?.includes('历史报销规范')`);
+
+    await cdp.evaluate(`(() => {
+      const trigger = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('历史报销规范'));
+      trigger.click();
+    })()`);
+    await cdp.waitFor(`Array.from(document.querySelectorAll('button')).some(b => b.textContent?.includes('永久删除'))`);
+
+    await cdp.evaluate(`(() => {
+      const deleteBtn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === '永久删除');
+      window.__deleteTriggerBtn = deleteBtn;
+      deleteBtn.focus();
+      deleteBtn.click();
+    })()`);
+
+    await cdp.waitFor(`!!document.querySelector('[role="alertdialog"]')`);
+    const dialogOpened = await cdp.evaluate(`(() => {
+      const dialog = document.querySelector('[role="alertdialog"]');
+      const activeText = document.activeElement?.textContent?.trim();
+      return {
+        hasTitle: dialog.textContent?.includes('确认永久删除知识源'),
+        hasSourceTitle: dialog.textContent?.includes('历史报销规范'),
+        hasChunkCount: dialog.textContent?.includes('7'),
+        cancelFocused: activeText === '取消',
+      };
+    })()`);
+    assert.equal(dialogOpened.hasTitle, true, "ConfirmDialog must show delete title");
+    assert.equal(dialogOpened.hasSourceTitle, true, "ConfirmDialog must include source title");
+    assert.equal(dialogOpened.hasChunkCount, true, "ConfirmDialog must include chunk count warning");
+    assert.equal(dialogOpened.cancelFocused, true, "ConfirmDialog must move initial focus to Cancel button");
+
+    if (captureScreenshots) {
+      await cdp.screenshot("/tmp/a11y-kb-confirm-dialog.png");
+    }
+
+    // Pressing Escape must close ConfirmDialog, keep Source Detail Sheet open, and restore focus to delete trigger
+    await cdp.send("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: "Escape",
+      code: "Escape",
+      windowsVirtualKeyCode: 27,
+      nativeVirtualKeyCode: 27,
+    });
+    await cdp.send("Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: "Escape",
+      code: "Escape",
+      windowsVirtualKeyCode: 27,
+      nativeVirtualKeyCode: 27,
+    });
+    await cdp.waitFor(`!document.querySelector('[role="alertdialog"]') && document.activeElement === window.__deleteTriggerBtn`);
+
+    const afterEscape = await cdp.evaluate(`({
+      sheetStillOpen: Boolean(document.querySelector('[role="dialog"]')?.textContent?.includes('历史报销规范')),
+      focusReturnedToDelete: document.activeElement === window.__deleteTriggerBtn,
+    })`);
+    assert.equal(afterEscape.sheetStillOpen, true, "Closing ConfirmDialog via Escape must keep Detail Sheet open");
+    assert.equal(afterEscape.focusReturnedToDelete, true, "Closing ConfirmDialog via Escape must return focus to delete trigger");
+
+    // Reopen and close via Cancel button -> Detail Sheet stays open & focus returns to delete trigger
+    await cdp.evaluate(`(() => { window.__deleteTriggerBtn.click(); })()`);
+    await cdp.waitFor(`!!document.querySelector('[role="alertdialog"]')`);
+    await cdp.evaluate(`(() => {
+      const dialog = document.querySelector('[role="alertdialog"]');
+      const cancelBtn = Array.from(dialog.querySelectorAll('button')).find(b => b.textContent?.trim() === '取消');
+      cancelBtn.click();
+    })()`);
+    await cdp.waitFor(`!document.querySelector('[role="alertdialog"]') && document.activeElement === window.__deleteTriggerBtn`);
+    const afterCancel = await cdp.evaluate(`({
+      sheetStillOpen: Boolean(document.querySelector('[role="dialog"]')?.textContent?.includes('历史报销规范')),
+      focusReturnedToDelete: document.activeElement === window.__deleteTriggerBtn,
+    })`);
+    assert.equal(afterCancel.sheetStillOpen, true, "Closing ConfirmDialog via Cancel must keep Detail Sheet open");
+    assert.equal(afterCancel.focusReturnedToDelete, true, "Closing ConfirmDialog via Cancel must return focus to delete trigger");
+
+    // Reopen, gate DELETE request, verify busy blocks dismissal via Escape, then release
+    gates.kbDelete = createGate();
+    await cdp.evaluate(`(() => { window.__deleteTriggerBtn.click(); })()`);
+    await cdp.waitFor(`!!document.querySelector('[role="alertdialog"]')`);
+    await cdp.evaluate(`(() => {
+      const dialog = document.querySelector('[role="alertdialog"]');
+      const confirmBtn = Array.from(dialog.querySelectorAll('button')).find(b => b.textContent?.includes('确认永久删除'));
+      confirmBtn.click();
+    })()`);
+    await cdp.waitFor(`document.querySelector('[role="alertdialog"]')?.textContent?.includes('删除中...')`);
+
+    await cdp.send("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: "Escape",
+      code: "Escape",
+      windowsVirtualKeyCode: 27,
+      nativeVirtualKeyCode: 27,
+    });
+    await cdp.send("Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: "Escape",
+      code: "Escape",
+      windowsVirtualKeyCode: 27,
+      nativeVirtualKeyCode: 27,
+    });
+    await new Promise((r) => setTimeout(r, 80));
+    const stillOpenWhileBusy = await cdp.evaluate(`Boolean(document.querySelector('[role="alertdialog"]'))`);
+    assert.equal(stillOpenWhileBusy, true, "ConfirmDialog must block dismissal while deletingSourceId is active");
+
+    gates.kbDelete.release();
+    gates.kbDelete = null;
+    await cdp.waitFor(`!document.querySelector('[role="alertdialog"]') && !document.querySelector('[role="dialog"]')`);
+
+    // 4. SettingsView: StatusBanner announces via persistent announcer without double speech,
+    //    and re-announces identical consecutive probe results via clear-and-reapply cycle.
+    await cdp.evaluate(`(() => {
+      const btn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('系统设置'));
+      btn.click();
+    })()`);
+    await cdp.waitFor(`Array.from(document.querySelectorAll('button')).some(b => b.textContent?.includes('测试连通性'))`);
+
+    mockState.modelProbeMode = "success";
+    await cdp.evaluate(`(() => {
+      const btn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('测试连通性'));
+      btn.click();
+    })()`);
+    await cdp.waitFor(`document.querySelector('[data-live-announcer="polite"]')?.textContent?.includes('模型连通正常（42 ms）')`);
+
+    const probeBannerNoDoubleLive = await cdp.evaluate(`(() => {
+      const bannerTitle = Array.from(document.querySelectorAll('div')).find(el => el.textContent === '模型连通正常（42 ms）');
+      const bannerRoot = bannerTitle?.closest('.rounded-lg.border');
+      return {
+        found: Boolean(bannerRoot),
+        hasRole: bannerRoot?.hasAttribute('role') ?? false,
+        hasAriaLive: bannerRoot?.hasAttribute('aria-live') ?? false,
+        politeText: document.querySelector('[data-live-announcer="polite"]')?.textContent ?? '',
+      };
+    })()`);
+    assert.equal(probeBannerNoDoubleLive.found, true, "Model probe StatusBanner must render visually");
+    assert.equal(probeBannerNoDoubleLive.hasRole, false, "StatusBanner inside LiveAnnouncerProvider must not duplicate role");
+    assert.equal(probeBannerNoDoubleLive.hasAriaLive, false, "StatusBanner inside LiveAnnouncerProvider must not duplicate aria-live");
+
+    if (captureScreenshots) {
+      await cdp.evaluate(`(() => {
+        const bannerTitle = Array.from(document.querySelectorAll('div')).find(el => el.textContent === '模型连通正常（42 ms）');
+        bannerTitle?.closest('.rounded-lg.border')?.scrollIntoView({ block: 'center' });
+      })()`);
+      await cdp.screenshot("/tmp/a11y-settings-probe.png");
+    }
+
+    // Trigger assertive error probe, then trigger identical error probe again and observe clear -> reapply
+    mockState.modelProbeMode = "error";
+    await cdp.evaluate(`(() => {
+      const btn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('测试连通性'));
+      btn.click();
+    })()`);
+    await cdp.waitFor(`document.querySelector('[data-live-announcer="assertive"]')?.textContent?.includes('模型连通失败 API Key 无效')`);
+    await cdp.waitFor(`Array.from(document.querySelectorAll('button')).some(b => b.textContent?.includes('测试连通性') && !b.disabled)`);
+
+    await cdp.evaluate(`(() => {
+      const assertive = document.querySelector('[data-live-announcer="assertive"]');
+      window.__assertiveMutations = [];
+      const observer = new MutationObserver(() => {
+        window.__assertiveMutations.push(assertive.textContent || '');
+      });
+      observer.observe(assertive, { childList: true, subtree: true, characterData: true });
+      window.__assertiveObserver = observer;
+      const btn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('测试连通性'));
+      btn.click();
+    })()`);
+
+    try {
+      await cdp.waitFor(
+        `Array.isArray(window.__assertiveMutations) && window.__assertiveMutations.includes('') && window.__assertiveMutations[window.__assertiveMutations.length - 1]?.includes('模型连通失败 API Key 无效')`,
+        4000
+      );
+    } catch (err) {
+      const debug = await cdp.evaluate(`({
+        mutations: window.__assertiveMutations,
+        text: document.querySelector('[data-live-announcer="assertive"]')?.textContent,
+        btnText: Array.from(document.querySelectorAll('button')).filter(b => b.textContent?.includes('测试')).map(b => ({ text: b.textContent, disabled: b.disabled })),
+      })`);
+      throw new Error(`${err.message} | testModelCount=${mockState.testModelCount} | debug=${JSON.stringify(debug)}`);
+    } finally {
+      await cdp.evaluate(`window.__assertiveObserver?.disconnect()`);
     }
   });
 });

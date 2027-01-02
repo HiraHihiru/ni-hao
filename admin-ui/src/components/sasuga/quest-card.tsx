@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
+import { LiveStatus } from "@/components/ui/live-status";
 import { ScrollableRegion } from "@/components/ui/scrollable-region";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -252,20 +253,31 @@ export function QuestCard({ item, readonly, onReview, onLoadDetail }: QuestCardP
                   type="button"
                   variant="ghost"
                   size="xs"
-                  disabled={loadingDetail}
+                  aria-disabled={loadingDetail}
+                  aria-busy={loadingDetail}
                   aria-label={formatScopedLabel(expandLabel, itemTitle, { itemId: item.id })}
-                  onClick={() => void ensureFullDetail()}
-                  className="text-accent-fg hover:text-accent-fg hover:underline"
+                  onClick={() => {
+                    if (!loadingDetail) {
+                      void ensureFullDetail();
+                    }
+                  }}
+                  className={cn(
+                    "text-accent-fg hover:text-accent-fg hover:underline",
+                    loadingDetail && "cursor-not-allowed opacity-50"
+                  )}
                 >
                   {expandLabel}
                 </Button>
               </div>
             ) : null}
-            {detailError ? (
-              <p className="text-xs text-danger-text">加载完整内容失败：{detailError}</p>
-            ) : null}
           </div>
         )}
+        <LiveStatus
+          politeness="assertive"
+          variant="compact"
+          message={detailError ? `加载完整内容失败：${detailError}` : null}
+          className="mt-2 border-danger-border bg-danger-bg text-danger-text"
+        />
       </div>
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-default pt-3">

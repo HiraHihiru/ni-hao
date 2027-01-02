@@ -16,6 +16,7 @@ import type {
   MetaData,
 } from "@/types/api";
 import { api } from "@/lib/api";
+import { formatScopedLabel } from "@/lib/a11y";
 import { type FieldErrors, useFormValidation } from "@/lib/form-validation";
 import { arrayBufferToBase64 } from "@/lib/utils";
 import { HudFrame } from "@/components/sasuga/hud-frame";
@@ -119,6 +120,7 @@ function SourceRowActions({
   onCancelDelete,
 }: SourceRowActionsProps) {
   const canDelete = src.status === "rejected" || src.status === "draft";
+  const sourceLabel = src.title || src.sourceId;
 
   if (src.status === "verified") {
     return (
@@ -127,6 +129,7 @@ function SourceRowActions({
         variant="outline"
         size="xs"
         disabled={busy}
+        aria-label={formatScopedLabel("下线", sourceLabel, { itemId: src.sourceId })}
         onClick={() => onOffline(src)}
         className="px-2.5 py-1 text-secondary hover:border-warn-control-border hover:bg-warn-bg hover:text-warn-text"
       >
@@ -138,6 +141,7 @@ function SourceRowActions({
   if (!canDelete) return null;
 
   if (confirming) {
+    const confirmDeleteLabel = deleting ? "删除中..." : "确认删除";
     return (
       <>
         <Button
@@ -145,16 +149,18 @@ function SourceRowActions({
           variant="destructive"
           size="xs"
           disabled={busy}
+          aria-label={formatScopedLabel(confirmDeleteLabel, sourceLabel, { itemId: src.sourceId })}
           onClick={() => onConfirmDelete(src.sourceId, src.title)}
           className="px-2.5 py-1 font-semibold"
         >
-          {deleting ? "删除中..." : "确认删除"}
+          {confirmDeleteLabel}
         </Button>
         <Button
           type="button"
           variant="outline"
           size="xs"
           disabled={busy}
+          aria-label={formatScopedLabel("取消", sourceLabel, { itemId: src.sourceId })}
           onClick={onCancelDelete}
           className="px-2.5 py-1 text-muted hover:bg-hover hover:text-primary"
         >
@@ -170,10 +176,11 @@ function SourceRowActions({
       variant="destructive"
       size="xs"
       disabled={busy}
+      aria-label={formatScopedLabel("删除", sourceLabel, { itemId: src.sourceId })}
       onClick={() => onRequestDelete(src.sourceId)}
       className="gap-1 px-2.5 py-1"
     >
-      <Trash2 className="h-3.5 w-3.5" />
+      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
       删除
     </Button>
   );

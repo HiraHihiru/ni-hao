@@ -25,6 +25,54 @@ export function validateRequestDeadlines(config: RequestDeadlines): void {
   }
 }
 
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
+function hasChatToolCallProgress(toolCalls: unknown): boolean {
+  if (!Array.isArray(toolCalls)) return false;
+  for (const call of toolCalls) {
+    if (!call || typeof call !== 'object') continue;
+    const entry = call as { id?: unknown; function?: unknown };
+    if (isNonEmptyString(entry.id)) return true;
+    if (entry.function && typeof entry.function === 'object') {
+      const fn = entry.function as { name?: unknown; arguments?: unknown };
+      if (isNonEmptyString(fn.name) || isNonEmptyString(fn.arguments)) return true;
+    }
+  }
+  return false;
+}
+
+function inspectChatCompletionChoices(choices: unknown): { progress: boolean; terminal: boolean } {
+  if (!Array.isArray(choices)) return { progress: false, terminal: false };
+  let progress = false;
+  let terminal = false;
+  for (const choice of choices) {
+    if (!choice || typeof choice !== 'object') continue;
+    const item = choice as { delta?: unknown; finish_reason?: unknown };
+    if (isNonEmptyString(item.finish_reason)) terminal = true;
+    if (!progress && item.delta && typeof item.delta === 'object') {
+      const delta = item.delta as {
+        content?: unknown;
+        reasoning_content?: unknown;
+        reasoning?: unknown;
+        refusal?: unknown;
+        tool_calls?: unknown;
+      };
+      if (
+        isNonEmptyString(delta.content)
+        || isNonEmptyString(delta.reasoning_content)
+        || isNonEmptyString(delta.reasoning)
+        || isNonEmptyString(delta.refusal)
+        || hasChatToolCallProgress(delta.tool_calls)
+      ) {
+        progress = true;
+      }
+    }
+  }
+  return { progress, terminal };
+}
+
 export class ModelRequestProgress {
   readonly controller = new AbortController();
   readonly signal: AbortSignal;
@@ -72,11 +120,17 @@ export class ModelRequestProgress {
     if (this.finished || this.signal.aborted) return;
     if (this.value.firstEventMs === undefined) { this.value.firstEventMs = this.elapsed(); clearTimeout(this.eventTimer); this.resetProgress(); }
     if (data === '[DONE]') { this.value.terminalMs ??= this.elapsed(); return; }
-    let item: { type?: string; delta?: unknown };
+    let item: { type?: string; delta?: unknown; choices?: unknown };
     try { item = JSON.parse(data) as typeof item; } catch { return; }
     if (!item || typeof item !== 'object') return;
-    if (['response.completed', 'response.failed', 'response.incomplete'].includes(item.type ?? '')) this.value.terminalMs ??= this.elapsed();
-    if (/^response\.(?:output_text|reasoning_text|reasoning_summary_text|function_call_arguments)\.delta$/u.test(item.type ?? '') && typeof item.delta === 'string' && item.delta.length > 0) {
+    const chat = inspectChatCompletionChoices(item.choices);
+    if (['response.completed', 'response.failed', 'response.incomplete'].includes(item.type ?? '') || chat.terminal) {
+      this.value.terminalMs ??= this.elapsed();
+    }
+    const hasResponsesProgress = /^response\.(?:output_text|reasoning_text|reasoning_summary_text|function_call_arguments)\.delta$/u.test(item.type ?? '')
+      && typeof item.delta === 'string'
+      && item.delta.length > 0;
+    if (hasResponsesProgress || chat.progress) {
       this.value.firstProgressMs ??= this.elapsed();
       this.value.lastProgressMs = this.elapsed();
       this.resetProgress();

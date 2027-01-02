@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setImmediate as turn } from 'node:timers/promises';
 import { OpenAIModel } from '../src/model/model.ts';
+import { ModelFailureError } from '../src/model/model-failure.ts';
+import { modelProgressContext, type ModelProgress } from '../src/model/model-progress.ts';
 import {
   candidateRequestSettings,
   isOpenCodeGoBaseUrl,
@@ -315,4 +318,219 @@ test('OpenAIModel compactConversation uses chat/completions with reasoning_effor
   assert.equal(urls.length, 1);
   assert.ok(urls[0]!.endsWith('/chat/completions'));
   assert.equal(bodies[0]?.reasoning_effort, 'none');
+});
+
+function sseChunk(payload: unknown): Uint8Array {
+  return new TextEncoder().encode(`data: ${JSON.stringify(payload)}\n\n`);
+}
+
+test('OpenAIModel keeps active Chat Completions text streams alive past progressTimeoutMs and records progress timestamps', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const reports: ModelProgress[] = [];
+  let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+  const model = new OpenAIModel(
+    {
+      apiKey: 'test-key',
+      model: 'deepseek-v4.1-flash',
+      baseUrl: 'https://opencode.ai/inference/go/openai/v1',
+      toolMode: 'json',
+      timeoutMs: 500,
+      firstEventTimeoutMs: 200,
+      progressTimeoutMs: 100,
+    },
+    async () => new Response(new ReadableStream({
+      start(c) {
+        ctrl = c;
+        c.enqueue(sseChunk({
+          id: 'c1',
+          object: 'chat.completion.chunk',
+          model: 'deepseek-v4.1-flash',
+          choices: [{ index: 0, delta: { role: 'assistant', content: '{"result":' }, finish_reason: null }],
+        }));
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+  );
+
+  const req = modelProgressContext.run(v => reports.push(v), () => model.answer('stream text', []));
+  await turn();
+  for (const part of ['{"kind":', '"un', 'known"', '}}']) {
+    t.mock.timers.tick(60);
+    ctrl.enqueue(sseChunk({
+      id: 'c1',
+      object: 'chat.completion.chunk',
+      model: 'deepseek-v4.1-flash',
+      choices: [{ index: 0, delta: { content: part }, finish_reason: null }],
+    }));
+    await turn();
+  }
+  t.mock.timers.tick(60);
+  ctrl.enqueue(sseChunk({
+    id: 'c1',
+    object: 'chat.completion.chunk',
+    model: 'deepseek-v4.1-flash',
+    choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+  }));
+  ctrl.close();
+
+  const result = await req;
+  assert.deepEqual(result, { kind: 'unknown' });
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0]?.endReason, 'success');
+  assert.equal(typeof reports[0]?.firstProgressMs, 'number');
+  assert.equal(typeof reports[0]?.lastProgressMs, 'number');
+  assert.equal(typeof reports[0]?.terminalMs, 'number');
+  assert.ok(reports[0]!.lastProgressMs! >= reports[0]!.firstProgressMs!);
+  assert.ok(reports[0]!.terminalMs! >= reports[0]!.lastProgressMs!);
+});
+
+test('OpenAIModel keeps active Chat Completions reasoning and tool-call streams alive past progressTimeoutMs', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const reports: ModelProgress[] = [];
+  let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+  const model = new OpenAIModel(
+    {
+      apiKey: 'test-key',
+      model: 'deepseek-v4.1-flash',
+      baseUrl: 'https://opencode.ai/inference/go/openai/v1',
+      toolMode: 'native',
+      reasoningEffort: 'medium',
+      timeoutMs: 600,
+      firstEventTimeoutMs: 200,
+      progressTimeoutMs: 100,
+    },
+    async () => new Response(new ReadableStream({
+      start(c) {
+        ctrl = c;
+        c.enqueue(sseChunk({
+          id: 'c2',
+          object: 'chat.completion.chunk',
+          model: 'deepseek-v4.1-flash',
+          choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: 'thinking step 1 ' }, finish_reason: null }],
+        }));
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+  );
+
+  const ctx = {
+    toolPolicy: { publicWeb: 'forbidden' as const },
+    toolsUsed: [] as string[],
+    maxSteps: 8,
+    remainingLocalSearches: 3,
+    remainingHistorySearches: 0,
+    remainingHistoryReads: 0,
+    sourceCatalog: { total: 1, truncated: false, titles: ['Doc 1'] },
+  };
+  const req = modelProgressContext.run(v => reports.push(v), () => model.forTurn().act!('find doc', [], 1, ctx));
+  await turn();
+
+  const frames = [
+    { choices: [{ index: 0, delta: { reasoning: 'thinking step 2' }, finish_reason: null }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'local_search', arguments: '' } }] }, finish_reason: null }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: '{"query":' } }] }, finish_reason: null }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: '"doc 1"}' } }] }, finish_reason: null }] },
+  ];
+  for (const frame of frames) {
+    t.mock.timers.tick(60);
+    ctrl.enqueue(sseChunk({ id: 'c2', object: 'chat.completion.chunk', model: 'deepseek-v4.1-flash', ...frame }));
+    await turn();
+  }
+  t.mock.timers.tick(60);
+  ctrl.enqueue(sseChunk({
+    id: 'c2',
+    object: 'chat.completion.chunk',
+    model: 'deepseek-v4.1-flash',
+    choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+  }));
+  ctrl.enqueue(new TextEncoder().encode('data: [DONE]\n\n'));
+  ctrl.close();
+
+  const action = await req;
+  assert.equal(action.kind, 'local-search');
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0]?.endReason, 'success');
+  assert.equal(typeof reports[0]?.firstProgressMs, 'number');
+  assert.equal(typeof reports[0]?.lastProgressMs, 'number');
+  assert.equal(typeof reports[0]?.terminalMs, 'number');
+  assert.ok(reports[0]!.lastProgressMs! >= reports[0]!.firstProgressMs!);
+  assert.ok(reports[0]!.terminalMs! >= reports[0]!.lastProgressMs!);
+});
+
+test('OpenAIModel aborts Chat Completions streams with progress-timeout when only empty, role-only, usage-only, malformed, or stalled chunks arrive', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const nonProgressReports: ModelProgress[] = [];
+  let nonProgressCtrl!: ReadableStreamDefaultController<Uint8Array>;
+  const nonProgressModel = new OpenAIModel(
+    {
+      apiKey: 'test-key',
+      model: 'deepseek-v4.1-flash',
+      baseUrl: 'https://opencode.ai/inference/go/openai/v1',
+      toolMode: 'json',
+      timeoutMs: 500,
+      firstEventTimeoutMs: 200,
+      progressTimeoutMs: 100,
+    },
+    async () => new Response(new ReadableStream({
+      start(c) {
+        nonProgressCtrl = c;
+        c.enqueue(sseChunk({
+          id: 'c3',
+          object: 'chat.completion.chunk',
+          model: 'deepseek-v4.1-flash',
+          choices: [{ index: 0, delta: { role: 'assistant' }, finish_reason: null }],
+        }));
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+  );
+
+  const nonProgressReq = modelProgressContext.run(v => nonProgressReports.push(v), () => nonProgressModel.answer('stalled empty', []));
+  await turn();
+  for (const frame of [
+    { choices: [{ index: 0, delta: {}, finish_reason: null }] },
+    { choices: [{ index: 0, delta: { content: '', reasoning_content: '', refusal: '' }, finish_reason: '' }] },
+    { choices: [] },
+    { choices: [null, { index: 0, delta: null, finish_reason: null }] },
+  ]) {
+    t.mock.timers.tick(20);
+    nonProgressCtrl.enqueue(sseChunk({ id: 'c3', object: 'chat.completion.chunk', model: 'deepseek-v4.1-flash', ...frame }));
+    await turn();
+  }
+  t.mock.timers.tick(20);
+  await assert.rejects(nonProgressReq, e => e instanceof ModelFailureError && e.failure.kind === 'request' && e.failure.code === 'timeout');
+  assert.equal(nonProgressReports[0]?.endReason, 'progress-timeout');
+  assert.equal(nonProgressReports[0]?.firstProgressMs, undefined);
+  assert.equal(nonProgressReports[0]?.lastProgressMs, undefined);
+  assert.equal(nonProgressReports[0]?.terminalMs, undefined);
+
+  const stalledReports: ModelProgress[] = [];
+  const stalledModel = new OpenAIModel(
+    {
+      apiKey: 'test-key',
+      model: 'deepseek-v4.1-flash',
+      baseUrl: 'https://opencode.ai/inference/go/openai/v1',
+      toolMode: 'json',
+      timeoutMs: 500,
+      firstEventTimeoutMs: 200,
+      progressTimeoutMs: 100,
+    },
+    async () => new Response(new ReadableStream({
+      start(c) {
+        c.enqueue(sseChunk({
+          id: 'c4',
+          object: 'chat.completion.chunk',
+          model: 'deepseek-v4.1-flash',
+          choices: [{ index: 0, delta: { content: '{"result":' }, finish_reason: null }],
+        }));
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+  );
+
+  const stalledReq = modelProgressContext.run(v => stalledReports.push(v), () => stalledModel.answer('stalled mid-stream', []));
+  await turn();
+  t.mock.timers.tick(100);
+  await assert.rejects(stalledReq, e => e instanceof ModelFailureError && e.failure.kind === 'request' && e.failure.code === 'timeout');
+  assert.equal(stalledReports[0]?.endReason, 'progress-timeout');
+  assert.equal(typeof stalledReports[0]?.firstProgressMs, 'number');
+  assert.equal(typeof stalledReports[0]?.lastProgressMs, 'number');
+  assert.equal(stalledReports[0]?.terminalMs, undefined);
 });

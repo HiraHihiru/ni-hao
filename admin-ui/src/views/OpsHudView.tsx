@@ -866,9 +866,8 @@ export function OpsHudView({ group, meta, refreshTick, onNavigateSettings }: Ops
               size="sm"
               variant="ghost"
               onClick={openOnebotConfig}
-              title="设置协议端 WebUI 快捷地址"
             >
-              <Settings2 className="h-3.5 w-3.5" />
+              <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
               {effectiveOnebotUrl ? "修改地址" : "配置快捷地址"}
             </TactileButton>
             <Badge

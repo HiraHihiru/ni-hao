@@ -420,7 +420,7 @@ export function DailyReportCard({
                       "w-full min-w-0 cursor-pointer rounded-xl border px-3 py-2.5 text-left transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:-outline-offset-2",
                       isSelected
                         ? "border-accent-border border-l-[3px] border-l-accent bg-accent-soft forced-colors:border-[Highlight]"
-                        : "border-default bg-subtle/50 hover:border-strong hover:bg-hover"
+                        : "border-control-border bg-subtle/50 hover:bg-hover"
                     )}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-1.5">

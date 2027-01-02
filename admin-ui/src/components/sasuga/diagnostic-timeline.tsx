@@ -576,7 +576,7 @@ export function StageTimeline({ stages, title = "处理阶段时间线" }: Stage
                             [idx]: !prev[idx],
                           }))
                         }
-                        className="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-full border border-violet-border bg-violet-bg px-2 py-0.5 text-[10px] font-medium tabular-nums text-violet-text transition-colors hover:border-violet-dot/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
+                        className="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-full border border-violet-control-border bg-violet-bg px-2 py-0.5 text-[10px] font-medium tabular-nums text-violet-text transition-colors hover:border-violet-dot focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
                       >
                         <span>
                           {groupToolMarker

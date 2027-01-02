@@ -275,7 +275,7 @@ export async function deliverReply(state: TurnState, transport: Transport, clock
     if (result.kind === 'confirmed') {
       state.trace('send', 'confirmed', sendStarted, [], undefined, undefined, result.diagnostic);
       const recentEvidence = state.semantic ? buildNextRecentEvidence({ previous: state.conversation.recentEvidence, evidence: state.evictedEvidence.size ? [...state.evidence, ...state.evictedEvidence.values()] : state.evidence, usedEvidenceIds: state.usedEvidenceIds, urlSnapshots: state.urlCoverage.readSnapshots(), turnTainted: state.turnTainted, publicWebForbidden: state.publicWebForbidden, now: commitTime }) : state.conversation.recentEvidence;
-      const ephemeralGroupTurn = state.recentGroupContextFetched || state.groupChatSearchFetched || state.groupFileReadCount > 0 || state.recentImageReadCount > 0;
+      const ephemeralGroupTurn = state.recentGroupContextFetched || state.groupChatSearchFetched || state.groupFileReadCount > 0 || state.recentImageReadCount > 0 || state.forwardReadCount > 0 || Boolean(state.replyContext?.forward);
       const ephemeralHistoryTurn = ephemeralGroupTurn || ephemeralCommand;
       const nextConversation = historyReply
         ? boundedConversation({

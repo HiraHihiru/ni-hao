@@ -235,3 +235,345 @@ runTaintScenario({
     return undefined;
   },
 });
+
+test('read_forward_msg turn stays ephemeral: writes zero history_entries and schedules no post-confirm compaction', async t => {
+  const store = new KnowledgeStore(':memory:');
+  t.after(() => store.close());
+
+  let now = baseNow;
+  let compactionCalls = 0;
+  const sent: string[] = [];
+
+  const model: AnswerModel = {
+    promptIdentity: 'qqbot-context-v9',
+    publicInfo: { provider: 'synthetic', configuredModel: 'forward-ephemeral-test' },
+    async answer() { return { kind: 'unknown' }; },
+    async compactConversation() {
+      compactionCalls++;
+      return { activeGoals: [], establishedConstraints: [], decisions: [], openItems: [], referencedHistoryIds: [] };
+    },
+    async act(q, _e, step) {
+      if (q.includes('总结这条转发')) {
+        if (step === 1) return { kind: 'read-forward-msg', forwardRef: 'FW1' };
+        return { kind: 'contextual', basis: 'user-text', text: '转发内容摘要：包含内部代码 FORWARD_SECRET_CODE。' };
+      }
+      return { kind: 'chat', text: `已收到：${q}` };
+    },
+  };
+
+  const app = new Assistant({
+    store,
+    groups: new Set([group]),
+    selfId: '42',
+    now: () => now,
+    media: {
+      async loadForward() {
+        return { ok: true, text: '[群友甲]: 内部代码 FORWARD_SECRET_CODE 仅限本群使用。', nodeCount: 1, truncated: false };
+      },
+    },
+    transport: {
+      async send(_q, text) {
+        sent.push(text);
+        return { kind: 'confirmed', messageId: `fwd-ephemeral-${sent.length}` };
+      },
+    },
+    model,
+  });
+
+  // 1) Standalone forward read turn in a clean session writes zero history_entries
+  const standalone = await app.handle({
+    post_type: 'message',
+    message_type: 'group',
+    self_id: 42,
+    group_id: 101,
+    user_id: 9,
+    message_id: 400,
+    message: [
+      { type: 'at', data: { qq: '42' } },
+      { type: 'text', data: { text: '总结这条转发' } },
+      { type: 'forward', data: { id: 'fwd-direct-400' } },
+    ],
+  });
+  assert.equal(standalone.kind, 'replied');
+  assert.match(sent[0] ?? '', /FORWARD_SECRET_CODE/);
+  await app.drainBackground();
+  const cleanSnap = store.memory.snapshot({ selfId: '42', group, senderId: '9' });
+  assert.equal(cleanSnap.interactions.length, 0);
+  assert.equal(compactionCalls, 0);
+
+  // 2) At the compaction threshold (7 prior normal turns), an 8th read_forward_msg turn neither writes history nor schedules compaction
+  for (let i = 1; i <= 7; i++) {
+    now += 1_000;
+    const res = await app.handle({
+      post_type: 'message',
+      message_type: 'group',
+      self_id: 42,
+      group_id: 101,
+      user_id: 7,
+      message_id: 410 + i,
+      message: [{ type: 'at', data: { qq: '42' } }, { type: 'text', data: { text: `普通讨论 ${i}` } }],
+    });
+    assert.equal(res.kind, 'replied');
+  }
+  await app.drainBackground();
+  assert.equal(compactionCalls, 0);
+
+  now += 1_000;
+  const fwdAtThreshold = await app.handle({
+    post_type: 'message',
+    message_type: 'group',
+    self_id: 42,
+    group_id: 101,
+    user_id: 7,
+    message_id: 420,
+    message: [
+      { type: 'at', data: { qq: '42' } },
+      { type: 'text', data: { text: '总结这条转发' } },
+      { type: 'forward', data: { id: 'fwd-direct-420' } },
+    ],
+  });
+  assert.equal(fwdAtThreshold.kind, 'replied');
+  await app.drainBackground();
+  const thresholdSnap = store.memory.snapshot({ selfId: '42', group, senderId: '7' });
+  assert.equal(thresholdSnap.interactions.length, 7);
+  assert.doesNotMatch(JSON.stringify(thresholdSnap), /FORWARD_SECRET_CODE/);
+  assert.equal(compactionCalls, 0);
+});
+
+test('auto-expanded forward preview in replyContext stays ephemeral without calling read_forward_msg', async t => {
+  const store = new KnowledgeStore(':memory:');
+  t.after(() => store.close());
+
+  let now = baseNow;
+  let compactionCalls = 0;
+  const sent: string[] = [];
+
+  const model: AnswerModel = {
+    promptIdentity: 'qqbot-context-v9',
+    publicInfo: { provider: 'synthetic', configuredModel: 'reply-forward-ephemeral-test' },
+    async answer() { return { kind: 'unknown' }; },
+    async compactConversation() {
+      compactionCalls++;
+      return { activeGoals: [], establishedConstraints: [], decisions: [], openItems: [], referencedHistoryIds: [] };
+    },
+    async act(q) {
+      if (q.includes('这条引用转发写了什么')) {
+        return { kind: 'contextual', basis: 'user-text', text: '引用的转发预览提到了 FORWARD_PREVIEW_SECRET。' };
+      }
+      return { kind: 'chat', text: `已确认：${q}` };
+    },
+  };
+
+  const app = new Assistant({
+    store,
+    groups: new Set([group]),
+    selfId: '42',
+    now: () => now,
+    media: {
+      async resolveReply(messageId) {
+        return {
+          reply: {
+            messageId,
+            senderAlias: '群友甲',
+            text: '[小王]: 内部代号 FORWARD_PREVIEW_SECRET 请勿外传。',
+            imageCount: 0,
+          },
+          images: [],
+          forwards: [{ messageId, forwardId: 'fwd-preview-500' }],
+        };
+      },
+    },
+    transport: {
+      async send(_q, text) {
+        sent.push(text);
+        return { kind: 'confirmed', messageId: `reply-fwd-${sent.length}` };
+      },
+    },
+    model,
+  });
+
+  const res = await app.handle({
+    post_type: 'message',
+    message_type: 'group',
+    self_id: 42,
+    group_id: 101,
+    user_id: 7,
+    message_id: 501,
+    message: [
+      { type: 'reply', data: { id: '500' } },
+      { type: 'at', data: { qq: '42' } },
+      { type: 'text', data: { text: '这条引用转发写了什么？' } },
+    ],
+  });
+  assert.equal(res.kind, 'replied');
+  assert.match(sent[0] ?? '', /FORWARD_PREVIEW_SECRET/);
+  await app.drainBackground();
+
+  const snap = store.memory.snapshot({ selfId: '42', group, senderId: '7' });
+  assert.equal(snap.interactions.length, 0);
+  assert.doesNotMatch(JSON.stringify(snap), /FORWARD_PREVIEW_SECRET/);
+  assert.equal(compactionCalls, 0);
+});
+
+test('strict mode blocks read_url and private identifier public_search from replyContext while balanced mode preserves quoted URLs and credential filtering', async t => {
+  const quotedUrl = 'https://docs.example.org/quoted-guide';
+  const quotedCredential = 'sk-live-secret1234567890abcdef';
+  const quotedText = `请看 ${quotedUrl} ，内部标识 REPLY_INTERNAL_ID，凭证 ${quotedCredential}`;
+
+  // 1) Strict mode: denies read_url for quoted-only URL and denies public_search leaking REPLY_INTERNAL_ID
+  {
+    const store = new KnowledgeStore(':memory:');
+    t.after(() => store.close());
+    const readUrlCalls: string[] = [];
+    const publicQueries: string[] = [];
+    const feedbacks: string[] = [];
+
+    const app = new Assistant({
+      store,
+      groups: new Set([group]),
+      selfId: '42',
+      now: () => baseNow,
+      access: { recentGroupTaintMode: 'strict' },
+      media: {
+        async resolveReply(messageId) {
+          return {
+            reply: { messageId, senderAlias: '群友甲', text: quotedText, imageCount: 0 },
+            images: [],
+          };
+        },
+      },
+      urlReader: {
+        async read(url) {
+          readUrlCalls.push(url);
+          return { kind: 'empty', code: 'no-readable-text' };
+        },
+      },
+      supplement: {
+        async retrieve(_q, proposedQuery) {
+          publicQueries.push(proposedQuery ?? '');
+          return { kind: 'empty' };
+        },
+      },
+      transport: {
+        async send() { return { kind: 'confirmed', messageId: 'strict-reply-1' }; },
+      },
+      model: {
+        promptIdentity: 'qqbot-context-v9',
+        publicInfo: { provider: 'synthetic', configuredModel: 'strict-reply-test' },
+        async answer() { return { kind: 'unknown' }; },
+        async act(_q, _e, step, context) {
+          if (context.feedback?.code === 'tool-result') feedbacks.push(context.feedback.message);
+          if (step === 1) return { kind: 'read-url', url: quotedUrl };
+          if (step === 2) return { kind: 'search', query: 'REPLY_INTERNAL_ID 公开文档' };
+          return { kind: 'contextual', basis: 'user-text', text: 'strict 模式下已拦截引用链接和内部标识外发。' };
+        },
+      },
+    });
+
+    const res = await app.handle({
+      post_type: 'message',
+      message_type: 'group',
+      self_id: 42,
+      group_id: 101,
+      user_id: 7,
+      message_id: 601,
+      message: [
+        { type: 'reply', data: { id: '600' } },
+        { type: 'at', data: { qq: '42' } },
+        { type: 'text', data: { text: '帮我查一下引用的内容' } },
+      ],
+    });
+    assert.equal(res.kind, 'replied');
+    assert.deepEqual(readUrlCalls, []);
+    assert.deepEqual(publicQueries, []);
+    assert.ok(feedbacks.some(msg => msg.includes('网页读取被拒绝')));
+    assert.ok(feedbacks.some(msg => /私有|未执行搜索|拒绝|边界/.test(msg)));
+  }
+
+  // 2) Balanced mode: allows read_url for quoted URL and still blocks credential leak in public_search
+  {
+    const store = new KnowledgeStore(':memory:');
+    t.after(() => store.close());
+    const readUrlCalls: string[] = [];
+    const publicQueries: string[] = [];
+    const feedbacks: string[] = [];
+
+    const app = new Assistant({
+      store,
+      groups: new Set([group]),
+      selfId: '42',
+      now: () => baseNow,
+      access: { recentGroupTaintMode: 'balanced' },
+      media: {
+        async resolveReply(messageId) {
+          return {
+            reply: { messageId, senderAlias: '群友甲', text: quotedText, imageCount: 0 },
+            images: [],
+          };
+        },
+      },
+      urlReader: {
+        async read(url) {
+          readUrlCalls.push(url);
+          return {
+            kind: 'evidence',
+            requestedUrl: url,
+            finalUrl: url,
+            offset: 0,
+            truncated: false,
+            evidence: {
+              id: 'url:quoted-1',
+              title: 'Quoted Guide',
+              locator: url,
+              text: 'Quoted Guide 公开文档说明。',
+              kind: 'web',
+              url,
+            },
+          };
+        },
+      },
+      supplement: {
+        async retrieve(_q, proposedQuery) {
+          publicQueries.push(proposedQuery ?? '');
+          return { kind: 'empty' };
+        },
+      },
+      transport: {
+        async send() { return { kind: 'confirmed', messageId: 'balanced-reply-1' }; },
+      },
+      model: {
+        promptIdentity: 'qqbot-context-v9',
+        publicInfo: { provider: 'synthetic', configuredModel: 'balanced-reply-test' },
+        async answer() { return { kind: 'unknown' }; },
+        async act(_q, evidence, step, context) {
+          if (context.feedback?.code === 'tool-result') feedbacks.push(context.feedback.message);
+          if (step === 1) return { kind: 'read-url', url: quotedUrl };
+          if (step === 2) return { kind: 'search', query: `${quotedCredential} 公开文档` };
+          return {
+            kind: 'answered',
+            text: '已读取引用链接的公开文档说明。',
+            evidenceIds: evidence.map(item => item.id),
+          };
+        },
+      },
+    });
+
+    const res = await app.handle({
+      post_type: 'message',
+      message_type: 'group',
+      self_id: 42,
+      group_id: 101,
+      user_id: 7,
+      message_id: 602,
+      message: [
+        { type: 'reply', data: { id: '600' } },
+        { type: 'at', data: { qq: '42' } },
+        { type: 'text', data: { text: '帮我读一下引用的链接' } },
+      ],
+    });
+    assert.equal(res.kind, 'replied');
+    assert.deepEqual(readUrlCalls, [quotedUrl]);
+    assert.deepEqual(publicQueries, []);
+    assert.ok(feedbacks.some(msg => /凭证|敏感|拒绝|未执行搜索/.test(msg)));
+  }
+});

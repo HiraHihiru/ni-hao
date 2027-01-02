@@ -149,7 +149,7 @@ function collectPublicSearchContexts(state: TurnState): {
   const privateContext: string[] = [
     ...state.evidence.filter(isPrivateEvidence).flatMap(item => [item.title, item.text]),
     ...state.recalled.flatMap(item => [item.question, item.reply]),
-    ...(state.recentGroupTaintMode === 'strict' ? state.recentGroupContext : []),
+    ...(state.recentGroupTaintMode === 'strict' ? [...state.recentGroupContext, ...(state.replyContext?.text ? [state.replyContext.text] : [])] : []),
     ...state.preferences.flatMap(item => (item.text.match(/[a-z0-9][a-z0-9_-]{2,}/giu) ?? []).filter(token => /_/u.test(token))),
     ...(state.conversation.pending
       ? state.conversation.pending.taint === 'private'
@@ -165,7 +165,7 @@ function collectPublicSearchContexts(state: TurnState): {
     ...state.privateCatalogTitles, ...state.privateMapTexts,
   ];
   const sensitiveSources = [
-    ...(state.replyContext?.text ? [state.replyContext.text] : []),
+    ...(state.recentGroupTaintMode !== 'strict' && state.replyContext?.text ? [state.replyContext.text] : []),
     ...(state.recentGroupTaintMode !== 'strict' ? state.recentGroupContext : []),
   ];
   return { publicContext, privateContext, sensitiveSources };

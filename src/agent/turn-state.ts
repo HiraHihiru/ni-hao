@@ -147,6 +147,7 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
   const publicWebForbidden = input.optionsPublicWeb === 'forbidden'
     || input.webDirectivePublicWeb === 'forbidden'
     || input.conversation.pending?.publicWeb === 'forbidden';
+  const recentGroupTaintMode = input.recentGroupTaintMode ?? 'balanced';
   const classifyFailure = (error: unknown): FailureDetail => {
     if (input.signal?.aborted) return { kind: 'cancelled', code: 'cancelled' };
     if (input.deadlineSignal.aborted) return { kind: 'request', code: 'timeout' };
@@ -174,13 +175,13 @@ export function createTurnState(input: CreateTurnStateInput): TurnState {
     turnDeadlineAt: input.turnDeadlineAt ?? (Date.now() + SEARCH_BUDGET.turnMs),
     toolReserveMs: input.toolReserveMs ?? SEARCH_BUDGET.toolReserveMs,
     urls: input.urls,
-    contextualUrls: new Set(input.replyContext ? requestedUrls(input.replyContext.text) : []),
+    contextualUrls: new Set(recentGroupTaintMode !== 'strict' && input.replyContext ? requestedUrls(input.replyContext.text) : []),
     replies: input.replies,
     self: input.self,
     userRole: input.userRole ?? 'member',
     channelClearance: input.channelClearance ?? 'private',
     recentGroupMaxMinutes: input.recentGroupMaxMinutes ?? DEFAULT_RECENT_GROUP_MAX_MINUTES,
-    recentGroupTaintMode: input.recentGroupTaintMode ?? 'balanced',
+    recentGroupTaintMode,
     recentGroupActivity: input.recentGroupActivity, groupChatHistory: input.groupChatHistory,
     sourceCatalog: input.sourceCatalog, sourceMap: input.sourceMap, privateMapTexts: input.privateMapTexts ?? [],
     privateCatalogTitles: input.privateCatalogTitles ?? [],

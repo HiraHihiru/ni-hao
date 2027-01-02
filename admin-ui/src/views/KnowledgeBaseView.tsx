@@ -23,6 +23,7 @@ import { HudFrame } from "@/components/sasuga/hud-frame";
 import { TactileButton } from "@/components/sasuga/tactile-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { CheckboxField } from "@/components/ui/checkbox-field";
 import {
   DataTable,
   DataTableBody,
@@ -1075,15 +1076,13 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                     </FormField>
                   </div>
 
-                  <label className="flex cursor-pointer items-center gap-2 text-xs text-secondary">
-                    <input
-                      type="checkbox"
-                      checked={fileAiTagging}
-                      onChange={(e) => setFileAiTagging(e.target.checked)}
-                      className="h-4 w-4 rounded border-default accent-accent"
-                    />
+                  <CheckboxField
+                    checked={fileAiTagging}
+                    onChange={(e) => setFileAiTagging(e.target.checked)}
+                    className="text-secondary"
+                  >
                     AI 生成检索别名（可选：调用 Dream 模型生成同义词与常见问法；未配置或超时自动降级为原文入库）
-                  </label>
+                  </CheckboxField>
 
                   <TactileButton
                     disabled={!selectedFile || importBusy}
@@ -1158,15 +1157,13 @@ export function KnowledgeBaseView({ group, meta, refreshTick }: KnowledgeBaseVie
                         }}
                       />
                     </FormField>
-                    <label className="flex cursor-pointer items-center gap-2 text-xs text-secondary">
-                      <input
-                        type="checkbox"
-                        checked={mdAiTagging}
-                        onChange={(e) => setMdAiTagging(e.target.checked)}
-                        className="h-4 w-4 rounded border-default accent-accent"
-                      />
+                    <CheckboxField
+                      checked={mdAiTagging}
+                      onChange={(e) => setMdAiTagging(e.target.checked)}
+                      className="text-secondary"
+                    >
                       AI 生成检索别名（可选：调用 Dream 模型生成同义词与常见问法；未配置或超时自动降级为原文入库）
-                    </label>
+                    </CheckboxField>
                     <FormErrorSummary
                       errorCount={mdValidation.errorCount}
                       message={mdValidation.summary}

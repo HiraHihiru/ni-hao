@@ -2,6 +2,7 @@ import * as React from "react";
 import { Check, Edit3, Eye, Sparkles, X } from "lucide-react";
 import type { DreamQueueItem } from "@/types/api";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
 import { ScrollableRegion } from "@/components/ui/scrollable-region";
@@ -247,15 +248,17 @@ export function QuestCard({ item, readonly, onReview, onLoadDetail }: QuestCardP
             {isSummaryOnly && item.previewTruncated && onLoadDetail ? (
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] text-muted">预览已截断</span>
-                <button
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="xs"
                   disabled={loadingDetail}
                   aria-label={formatScopedLabel(expandLabel, itemTitle, { itemId: item.id })}
                   onClick={() => void ensureFullDetail()}
-                  className="cursor-pointer text-xs font-medium text-accent-fg hover:underline disabled:opacity-50"
+                  className="text-accent-fg hover:text-accent-fg hover:underline"
                 >
                   {expandLabel}
-                </button>
+                </Button>
               </div>
             ) : null}
             {detailError ? (

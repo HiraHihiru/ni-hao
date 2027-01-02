@@ -4,6 +4,13 @@ import type { ChannelClearance, SourceVisibility } from '../boundary/access.ts';
 import { extractHeading } from './chunk-fts.ts';
 import { compactToc, extractMarkdownSections, type DocumentSection } from './document-reader.ts';
 import { SEARCH_BUDGET } from './search-budget.ts';
+import {
+  createBoundedPrefixReader,
+  getCachedOrBuildGroupSourceMap,
+  readSourceTotalChars,
+  type GroupSourceMapResult,
+  type SourceMetaRow,
+} from './source-map-cache.ts';
 import { sanitizeCatalogTitle, sourceVisibilityFilter } from './source-policy.ts';
 import { DEFAULT_CHUNK_HEADING, localPassageCharLimit } from './store-helpers.ts';
 
@@ -227,16 +234,15 @@ export function buildSectionIndex(
   return trimmed.map(e => ({ ...e, summary: '' }));
 }
 
-function rowVisibility(row: Record<string, unknown>): SourceVisibility {
+function rowVisibility(row: Pick<SourceMetaRow, 'kind' | 'visibility'>): SourceVisibility {
   const kind = row.kind === 'web' ? 'web' : 'local';
   return row.visibility === 'public' ? 'public' : row.visibility === 'private' ? 'private' : (kind === 'web' ? 'public' : 'private');
 }
 
-function distinctHeadingsFromChunks(chunkRows: readonly Record<string, unknown>[], sampleText: string): string[] {
+function distinctHeadingsFromPrefix(chunkHeadings: readonly string[], sampleText: string): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const row of chunkRows) {
-    const h = extractHeading(String(row.locator)).trim();
+  for (const h of chunkHeadings) {
     if (!h || h === DEFAULT_CHUNK_HEADING || seen.has(h)) continue;
     seen.add(h);
     out.push(h.slice(0, 48));
@@ -256,82 +262,61 @@ export function buildGroupSourceMap(
   db: DatabaseSync,
   group: GroupScope,
   clearance: ChannelClearance,
-): { entries: SourceMapEntry[]; privateTexts: string[] } | undefined {
-  const { hasVisibility, clause } = sourceVisibilityFilter(db, clearance, 's');
-  const visCol = hasVisibility ? 's.visibility' : 'NULL AS visibility';
-  const rows = db.prepare(
-    `SELECT s.id, s.title, s.kind, ${visCol}, COUNT(c.id) AS chunk_count, COALESCE(SUM(length(c.text)), 0) AS total_chars
-     FROM sources s
-     LEFT JOIN chunks c ON c.source_id = s.id
-     WHERE s.scope = ?${clause}
-     GROUP BY s.id
-     ORDER BY s.title ASC, s.id ASC
-     LIMIT 21`,
-  ).all(group);
-  if (rows.length === 0 || rows.length > 20) return undefined;
-  const totalKbChars = rows.reduce((sum, r) => sum + Number(r.total_chars ?? 0), 0);
-  const hasLongDoc = rows.some(r => Number(r.total_chars ?? 0) > localPassageCharLimit);
-  if (!hasLongDoc && !(rows.length >= 4 && totalKbChars > SEARCH_BUDGET.excerptChars)) return undefined;
+): GroupSourceMapResult {
+  return getCachedOrBuildGroupSourceMap(db, group, clearance, rows => {
+    if (rows.length === 0 || rows.length > 20) return undefined;
+    const sourceIds = rows.map(r => r.id);
+    const totalCharsBySource = readSourceTotalChars(db, sourceIds);
+    const totalKbChars = rows.reduce((sum, r) => sum + (totalCharsBySource.get(r.id) ?? 0), 0);
+    const hasLongDoc = rows.some(r => (totalCharsBySource.get(r.id) ?? 0) > localPassageCharLimit);
+    if (!hasLongDoc && !(rows.length >= 4 && totalKbChars > SEARCH_BUDGET.excerptChars)) return undefined;
 
-  const sourceIds = rows.map(r => String(r.id));
-  const placeholders = sourceIds.map(() => '?').join(',');
-  const chunkRows = db.prepare(
-    `SELECT source_id, text, locator FROM chunks WHERE source_id IN (${placeholders}) ORDER BY source_id, rowid`,
-  ).all(...sourceIds);
-  const bySource = new Map<string, Record<string, unknown>[]>();
-  for (const row of chunkRows) {
-    const id = String(row.source_id);
-    const list = bySource.get(id);
-    if (list) list.push(row);
-    else bySource.set(id, [row]);
-  }
+    const readPrefix = createBoundedPrefixReader(db);
+    const gistMax = rows.length > 10 ? 55 : 90;
+    const draftRows = rows.map(row => {
+      const title = sanitizeCatalogTitle(row.title);
+      const { sampleText, chunkHeadings } = readPrefix(row.id);
+      const headings = distinctHeadingsFromPrefix(chunkHeadings, sampleText);
+      const gist = sanitizeSummaryText(sampleText.slice(0, 400), gistMax);
+      const chars = totalCharsBySource.get(row.id) ?? 0;
+      return { sourceId: row.id, title, chars, headings, gist, isPrivate: rowVisibility(row) === 'private' };
+    });
 
-  const gistMax = rows.length > 10 ? 55 : 90;
-  const draftRows = rows.map(row => {
-    const sourceId = String(row.id);
-    const title = sanitizeCatalogTitle(String(row.title));
-    const docChunks = bySource.get(sourceId) ?? [];
-    const sampleText = docChunks.map(c => String(c.text)).join('\n\n').slice(0, 16_000);
-    const headings = distinctHeadingsFromChunks(docChunks, sampleText);
-    const gist = sanitizeSummaryText(sampleText.slice(0, 400), gistMax);
-    const chars = Number(row.total_chars ?? 0);
-    return { sourceId, title, chars, headings, gist, isPrivate: rowVisibility(row) === 'private' };
-  });
-
-  const isCrossDocCandidate = (h: string) => isAllCapsHeading(h) && !ROMAN_HEADING_RE.test(h) && !DECIMAL_HEADING_RE.test(h);
-  const crossDocAllCapsCounts = new Map<string, number>();
-  for (const row of draftRows) {
-    const seenKeys = new Set<string>();
-    for (const h of row.headings) {
-      if (!isCrossDocCandidate(h)) continue;
-      const key = h.trim().toLocaleLowerCase();
-      if (key && !seenKeys.has(key)) {
-        seenKeys.add(key);
-        crossDocAllCapsCounts.set(key, (crossDocAllCapsCounts.get(key) ?? 0) + 1);
+    const isCrossDocCandidate = (h: string) => isAllCapsHeading(h) && !ROMAN_HEADING_RE.test(h) && !DECIMAL_HEADING_RE.test(h);
+    const crossDocAllCapsCounts = new Map<string, number>();
+    for (const row of draftRows) {
+      const seenKeys = new Set<string>();
+      for (const h of row.headings) {
+        if (!isCrossDocCandidate(h)) continue;
+        const key = h.trim().toLocaleLowerCase();
+        if (key && !seenKeys.has(key)) {
+          seenKeys.add(key);
+          crossDocAllCapsCounts.set(key, (crossDocAllCapsCounts.get(key) ?? 0) + 1);
+        }
       }
     }
-  }
 
-  const privateTexts: string[] = [];
-  let entries: SourceMapEntry[] = draftRows.map(row => {
-    const filteredHeadings = row.headings.filter(h => !isCrossDocCandidate(h) || (crossDocAllCapsCounts.get(h.trim().toLocaleLowerCase()) ?? 0) < 3);
-    if (row.isPrivate) {
-      privateTexts.push(row.title, ...filteredHeadings, ...(row.gist ? [row.gist] : []));
+    const privateTexts: string[] = [];
+    let entries: SourceMapEntry[] = draftRows.map(row => {
+      const filteredHeadings = row.headings.filter(h => !isCrossDocCandidate(h) || (crossDocAllCapsCounts.get(h.trim().toLocaleLowerCase()) ?? 0) < 3);
+      if (row.isPrivate) {
+        privateTexts.push(row.title, ...filteredHeadings, ...(row.gist ? [row.gist] : []));
+      }
+      return { sourceId: row.sourceId, title: row.title, chars: row.chars, ...(filteredHeadings.length ? { headings: filteredHeadings } : {}), gist: row.gist };
+    });
+
+    if (JSON.stringify(entries).length > MAP_SERIALIZED_BUDGET) {
+      entries = entries.map(e => ({
+        ...e,
+        ...(e.headings ? { headings: e.headings.slice(0, 2).map(h => h.slice(0, 32)) } : {}),
+        gist: sanitizeSummaryText(e.gist, 40),
+      }));
     }
-    return { sourceId: row.sourceId, title: row.title, chars: row.chars, ...(filteredHeadings.length ? { headings: filteredHeadings } : {}), gist: row.gist };
+    if (JSON.stringify(entries).length > MAP_SERIALIZED_BUDGET) {
+      entries = entries.map(e => ({ sourceId: e.sourceId, title: e.title, chars: e.chars, gist: '' }));
+    }
+    return { entries, privateTexts };
   });
-
-  if (JSON.stringify(entries).length > MAP_SERIALIZED_BUDGET) {
-    entries = entries.map(e => ({
-      ...e,
-      ...(e.headings ? { headings: e.headings.slice(0, 2).map(h => h.slice(0, 32)) } : {}),
-      gist: sanitizeSummaryText(e.gist, 40),
-    }));
-  }
-  if (JSON.stringify(entries).length > MAP_SERIALIZED_BUDGET) {
-    entries = entries.map(e => ({ sourceId: e.sourceId, title: e.title, chars: e.chars, gist: '' }));
-  }
-  return { entries, privateTexts };
 }
 
 export function buildLocalDocOutlines(

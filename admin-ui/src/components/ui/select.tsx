@@ -2,9 +2,99 @@ import * as React from "react";
 import * as SelectPrimitive from "@radix-ui/react-select";
 import { Check, ChevronDown } from "lucide-react";
 import { useFormField } from "@/components/ui/form-field";
+import {
+  createSelectInertController,
+  type SelectInertController,
+} from "@/components/ui/select-inert";
 import { cn } from "@/lib/utils";
 
-export const Select = SelectPrimitive.Root;
+interface SelectInertContextValue {
+  registerContent: (node: HTMLElement | null) => void;
+  releaseInert: () => void;
+}
+
+const SelectInertContext = React.createContext<SelectInertContextValue | null>(null);
+
+export function Select({
+  open,
+  defaultOpen,
+  onOpenChange,
+  ...props
+}: React.ComponentPropsWithoutRef<typeof SelectPrimitive.Root>) {
+  const [uncontrolledOpen, setUncontrolledOpen] = React.useState(Boolean(defaultOpen));
+  const isControlled = open !== undefined;
+  const isOpen = isControlled ? open : uncontrolledOpen;
+
+  const contentNodeRef = React.useRef<HTMLElement | null>(null);
+  const controllerRef = React.useRef<SelectInertController | null>(null);
+
+  const getController = React.useCallback(() => {
+    if (!controllerRef.current) {
+      controllerRef.current = createSelectInertController(
+        () => contentNodeRef.current?.ownerDocument ?? (typeof document !== "undefined" ? document : null),
+        () => contentNodeRef.current
+      );
+    }
+    return controllerRef.current;
+  }, []);
+
+  const releaseInert = React.useCallback(() => {
+    controllerRef.current?.stop();
+  }, []);
+
+  const registerContent = React.useCallback(
+    (node: HTMLElement | null) => {
+      contentNodeRef.current = node;
+      if (node && isOpen) {
+        getController().start();
+      }
+    },
+    [getController, isOpen]
+  );
+
+  React.useLayoutEffect(() => {
+    if (!isOpen) {
+      controllerRef.current?.stop();
+      return;
+    }
+
+    const controller = getController();
+    controller.start();
+    return () => {
+      controller.stop();
+    };
+  }, [isOpen, getController]);
+
+  const handleOpenChange = React.useCallback(
+    (nextOpen: boolean) => {
+      if (!isControlled) {
+        if (!nextOpen) {
+          controllerRef.current?.stop();
+        }
+        setUncontrolledOpen(nextOpen);
+      }
+      onOpenChange?.(nextOpen);
+    },
+    [isControlled, onOpenChange]
+  );
+
+  const contextValue = React.useMemo<SelectInertContextValue>(
+    () => ({ registerContent, releaseInert }),
+    [registerContent, releaseInert]
+  );
+
+  return (
+    <SelectInertContext.Provider value={contextValue}>
+      <SelectPrimitive.Root
+        open={open}
+        defaultOpen={defaultOpen}
+        onOpenChange={handleOpenChange}
+        {...props}
+      />
+    </SelectInertContext.Provider>
+  );
+}
+
 export const SelectValue = SelectPrimitive.Value;
 
 export function SelectTrigger({
@@ -43,13 +133,33 @@ export function SelectTrigger({
 export function SelectContent({
   className,
   children,
+  onCloseAutoFocus,
   ...props
 }: React.ComponentPropsWithoutRef<typeof SelectPrimitive.Content>) {
+  const inertContext = React.useContext(SelectInertContext);
+
+  const handleContentRef = React.useCallback<React.RefCallback<HTMLDivElement>>(
+    (node) => {
+      inertContext?.registerContent(node);
+    },
+    [inertContext]
+  );
+
+  const handleCloseAutoFocus = React.useCallback(
+    (event: Event) => {
+      inertContext?.releaseInert();
+      onCloseAutoFocus?.(event);
+    },
+    [inertContext, onCloseAutoFocus]
+  );
+
   return (
     <SelectPrimitive.Portal>
       <SelectPrimitive.Content
+        ref={handleContentRef}
         position="popper"
         sideOffset={4}
+        onCloseAutoFocus={handleCloseAutoFocus}
         className={cn(
           "z-50 min-w-[var(--radix-select-trigger-width)] max-h-64 overflow-y-auto rounded-lg border border-default bg-surface p-1 text-primary shadow-[var(--shadow-popover)]",
           className

@@ -203,7 +203,7 @@ test('OneBotMediaResolver handles 1-hop get_msg, local get_image priority, CDN a
   );
 
   assert.doesNotThrow(() => new OneBotMediaResolver({ client }));
-  const resolver = new OneBotMediaResolver({ client, fetcher: mockFetcher });
+  const resolver = new OneBotMediaResolver({ client, fetcher: mockFetcher, cacheDirs: [dir] });
   const reply = await resolver.resolveReply('500', '7');
   assert.equal(reply.reply?.senderAlias, '被引用群友');
   assert.equal(reply.reply?.text, '请看报错截图');
@@ -502,7 +502,7 @@ test('OneBotMediaResolver supports GIF89a named .jpg, base64 fallback, and qq.co
     },
   );
 
-  const resolver = new OneBotMediaResolver({ client, fetcher: fakeFetcher });
+  const resolver = new OneBotMediaResolver({ client, fetcher: fakeFetcher, cacheDirs: [dir] });
   const loadedGifAndB64 = await resolver.loadImages([
     { file: 'misnamed-gif.jpg', source: 'current' },
     { file: 'base64-only.png', source: 'current' },
@@ -547,7 +547,7 @@ test('failed image load surfaces mediaWarnings into PromptTurn round block when 
     store,
     groups: new Set([group]),
     selfId: '42',
-    media: new OneBotMediaResolver({ client }),
+    media: new OneBotMediaResolver({ client, cacheDirs: [dir] }),
     transport: { async send(_q, text) { sent.push(text); return { kind: 'confirmed', messageId: 'w-1' }; } },
     model: scriptedAgent(({ context }) => {
       const roundBlock = context.prompt?.blocks.find(b => b.json.includes('"kind":"round"'));
@@ -645,6 +645,7 @@ test('OneBotMediaResolver reads local images asynchronously without blocking eve
       },
     },
     fetcher: fakeFetcher,
+    cacheDirs: [dir],
   });
 
   // 1. Overlapping async local reads yield to event-loop timers

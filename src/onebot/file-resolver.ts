@@ -1,8 +1,8 @@
-import { lstat, readFile } from 'node:fs/promises';
-import { extname, isAbsolute } from 'node:path';
+import { extname } from 'node:path';
 import type { GroupFileLoadResult, GroupScope, IncomingFileRef } from '../agent/domain.ts';
 import { maxBytesForExtension, SUPPORTED_GROUP_FILE_EXTENSIONS } from '../knowledge/file-parser.ts';
 import { PublicHttpFetcher, PublicWebError } from '../knowledge/http-fetcher.ts';
+import { readSafeLocalCacheFile } from './local-cache.ts';
 import type { OneBotClient } from './onebot-client.ts';
 
 const DEFAULT_FILE_TIMEOUT_MS = 30_000;
@@ -26,32 +26,6 @@ function timeoutResult(fileName: string): GroupFileLoadResult {
   };
 }
 
-async function readSafeLocalFile(
-  filePath: string,
-  maxBytes: number,
-  signal?: AbortSignal,
-): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; code: 'too-large' } | undefined> {
-  if (signal?.aborted) return undefined;
-  if (!filePath || filePath.includes('\0') || filePath.startsWith('\\\\') || filePath.startsWith('//') || !isAbsolute(filePath)) {
-    return undefined;
-  }
-  try {
-    const stat = await lstat(filePath);
-    if (signal?.aborted) return undefined;
-    if (!stat.isFile() || stat.size <= 0) return undefined;
-    if (stat.size > maxBytes) return { ok: false, code: 'too-large' };
-    const raw = await readFile(filePath, signal ? { signal } : undefined);
-    const bytes = raw.byteOffset === 0 && raw.byteLength === raw.buffer.byteLength
-      ? new Uint8Array(raw.buffer)
-      : new Uint8Array(raw);
-    if (bytes.byteLength <= 0) return undefined;
-    if (bytes.byteLength > maxBytes) return { ok: false, code: 'too-large' };
-    return { ok: true, bytes };
-  } catch {
-    return undefined;
-  }
-}
-
 function decodeBase64File(raw: string, maxBytes: number): { ok: true; bytes: Uint8Array } | { ok: false; code: 'too-large' } | undefined {
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
@@ -69,6 +43,7 @@ export async function loadOneBotGroupFile(options: {
   fetcher: PublicHttpFetcher;
   group: GroupScope;
   ref: IncomingFileRef;
+  cacheDirs?: readonly string[];
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<GroupFileLoadResult> {
@@ -101,7 +76,11 @@ export async function loadOneBotGroupFile(options: {
       timedOut = true;
     } else if (info.ok && isRecord(info.data)) {
       if (typeof info.data.file === 'string') {
-        const local = await readSafeLocalFile(info.data.file, maxBytes, options.signal);
+        const local = await readSafeLocalCacheFile(info.data.file, {
+          cacheDirs: options.cacheDirs,
+          maxBytes,
+          signal: options.signal,
+        });
         if (local?.ok) return { ok: true, bytes: local.bytes, fileName: options.ref.name };
         if (local) return { ok: false, code: 'too-large', message: `群文件“${options.ref.name}”体积超过上限。` };
       }

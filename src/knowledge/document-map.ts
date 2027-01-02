@@ -3,6 +3,7 @@ import type { GroupScope, SourceMapEntry } from '../agent/domain.ts';
 import type { ChannelClearance, SourceVisibility } from '../boundary/access.ts';
 import { extractHeading } from './chunk-fts.ts';
 import { compactToc, extractMarkdownSections, type DocumentSection } from './document-reader.ts';
+import { buildBoundedLocalDocument } from './local-doc-reconstruction.ts';
 import { SEARCH_BUDGET } from './search-budget.ts';
 import { sanitizeCatalogTitle, sourceVisibilityFilter } from './source-policy.ts';
 import { DEFAULT_CHUNK_HEADING, localPassageCharLimit } from './store-helpers.ts';
@@ -350,31 +351,13 @@ export function buildLocalDocOutlines(
     const meta = metaStmt.get(sourceId, group);
     if (!meta) continue;
     const rows = chunksStmt.all(sourceId);
-    const parts: string[] = [];
-    const chunkSections: DocumentSection[] = [];
-    let offset = 0;
-    let lastHeading: string | undefined;
-    for (const row of rows) {
-      const heading = extractHeading(String(row.locator));
-      const text = String(row.text);
-      const prefix = parts.length > 0 ? '\n\n' : '';
-      offset += prefix.length;
-      if (heading && heading !== lastHeading) {
-        lastHeading = heading;
-        chunkSections.push({ title: heading, offset });
-      }
-      parts.push(`${prefix}${text}`);
-      offset += text.length;
-    }
-    const fullText = parts.join('');
-    if (fullText.length <= localPassageCharLimit) continue;
-    const hasRichChunkHeadings = chunkSections.length >= 2 || (chunkSections.length === 1 && chunkSections[0]!.title !== DEFAULT_CHUNK_HEADING);
-    const sections = hasRichChunkHeadings ? chunkSections : extractDocumentSections(fullText);
+    const doc = buildBoundedLocalDocument(rows, extractDocumentSections);
+    if (doc.text.length <= localPassageCharLimit) continue;
     outlines.push({
       sourceId: String(meta.id),
       title: sanitizeCatalogTitle(String(meta.title)),
-      chars: fullText.length,
-      sections: compactToc(sections, 8),
+      chars: doc.text.length,
+      sections: compactToc(doc.sections, 8),
     });
   }
   return outlines;

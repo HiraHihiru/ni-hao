@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import { setImmediate as turn } from 'node:timers/promises';
 import { NoOutputGeneratedError, APICallError } from 'ai';
 import { OpenAIModel, CommandCodeModel, configuredModelIdentity } from '../src/model/model.ts';
+import { FallbackAnswerModel } from '../src/model/fallback-model.ts';
+import { CompactionRunner } from '../src/agent/compaction-runner.ts';
 import { modelRequestSettings } from '../src/model/model-settings.ts';
 import { ModelFailureError, failureReply, sanitizeFailure } from '../src/model/model-failure.ts';
 import { modelProgressContext, type ModelProgress } from '../src/model/model-progress.ts';
 import { modelUsageContext, type ModelUsage } from '../src/model/model-usage.ts';
 import { PromptTurn, PROMPT_REQUEST_BYTES, formatExecutionTime } from '../src/agent/prompt-context.ts';
-import { confirmedConversation, conversationSchema, type ConversationState } from '../src/memory/conversation.ts';
+import { confirmedConversation, conversationKey, conversationSchema, type ConversationState } from '../src/memory/conversation.ts';
 import { KnowledgeStore } from '../src/knowledge/store.ts';
 import { Assistant } from '../src/agent/assistant.ts';
 import { groupScope, type AgentContext, type Evidence } from '../src/agent/domain.ts';
@@ -38,8 +40,11 @@ test('OpenAI Responses and CommandCode wire requests enforce schemas, no storage
     });
     assert.deepEqual(await openai.answer('长期记忆的用途？', evidence), { kind: 'answered', text: '保留跨会话信息。', evidenceIds: ['note-1'] });
 
-    const incomplete = new OpenAIModel({ apiKey: 'k', baseUrl: 'https://api.example.test/v1', model: 'gpt-6-luna' }, async () => response({ kind: 'unknown' }, 'incomplete'));
-    await assert.rejects(incomplete.answer('问题', evidence), e => e instanceof ModelFailureError && e.failure.code === 'stream');
+    const incompleteLength = new OpenAIModel({ apiKey: 'k', baseUrl: 'https://api.example.test/v1', model: 'gpt-6-luna' }, async () => response({ kind: 'unknown' }, 'incomplete'));
+    await assert.rejects(incompleteLength.answer('问题', evidence), e => e instanceof ModelFailureError && e.failure.kind === 'format' && e.failure.code === 'output-limit');
+
+    const incompleteFilter = new OpenAIModel({ apiKey: 'k', baseUrl: 'https://api.example.test/v1', model: 'gpt-6-luna' }, async () => response({ kind: 'unknown' }, 'incomplete', undefined, true, 'content_filter'));
+    await assert.rejects(incompleteFilter.answer('问题', evidence), e => e instanceof ModelFailureError && e.failure.kind === 'request' && e.failure.code === 'stream');
 
     const empty = new OpenAIModel({ apiKey: 'k', baseUrl: 'https://example.invalid', model: 'synthetic' }, async () => new Response(
       `event: response.completed\ndata: ${JSON.stringify({ type: 'response.completed', response: { id: 'empty', object: 'response', created_at: 0, status: 'completed', output: [], usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 } } })}\n\n`, { headers: { 'content-type': 'text/event-stream' } }));
@@ -646,4 +651,232 @@ test('PromptTurn emits trailing control.currentQuestion and keeps cross-turn Pro
   const ctrl2Step2 = JSON.parse(req2Step2.blocks.at(-1)!.json) as { kind: string; turn: string; currentQuestion?: string };
   assert.equal(ctrl2Step2.turn, req2Step2.turn);
   assert.equal(ctrl2Step2.currentQuestion, undefined);
+});
+
+function chatCompletionsSse(content: string, finishReason: 'stop' | 'length' | 'content_filter'): Response {
+  const chunks = [
+    ...(content ? [{ id: 'c1', object: 'chat.completion.chunk', model: 'deepseek-v4.1-flash', choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: null }] }] : []),
+    { id: 'c1', object: 'chat.completion.chunk', model: 'deepseek-v4.1-flash', choices: [{ index: 0, delta: {}, finish_reason: finishReason }] },
+  ];
+  const body = chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n';
+  return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+}
+
+function responsesIncompleteRawText(rawText: string, reason: 'max_output_tokens' | 'content_filter'): Response {
+  const body =
+    `event: response.output_item.added\ndata: ${JSON.stringify({ type: 'response.output_item.added', output_index: 0, item: { id: 'msg_trunc', type: 'message', role: 'assistant', status: 'in_progress', content: [] } })}\n\n` +
+    (rawText ? `event: response.output_text.delta\ndata: ${JSON.stringify({ type: 'response.output_text.delta', item_id: 'msg_trunc', output_index: 0, delta: rawText })}\n\n` : '') +
+    `event: response.incomplete\ndata: ${JSON.stringify({
+      type: 'response.incomplete',
+      response: {
+        id: 'resp_trunc', object: 'response', created_at: 0, status: 'incomplete', error: null,
+        incomplete_details: { reason },
+        model: 'gpt-6-luna',
+        output: rawText ? [{ id: 'msg_trunc', type: 'message', status: 'incomplete', role: 'assistant', content: [{ type: 'output_text', text: rawText, annotations: [] }] }] : [],
+        usage: { input_tokens: 20, output_tokens: 1800, total_tokens: 1820 },
+      },
+    })}\n\n`;
+  return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+}
+
+test('length truncation classifies as format/output-limit across JSON mode, compaction, FallbackAnswerModel, and CommandCodeModel', async () => {
+  // 1. OpenAIModel JSON mode (chat-completions & responses): mid-JSON and complete-JSON length truncation
+  const midJsonChat = new OpenAIModel(
+    { apiKey: 'k', baseUrl: 'https://opencode.ai/inference/go/v1', model: 'deepseek-v4.1-flash', toolMode: 'json' },
+    async () => chatCompletionsSse('{"result":{"kind":"chat","text":"未写完的回复', 'length'),
+  );
+  assert.deepEqual(await midJsonChat.act('问题', [], 1, ctx), { kind: 'invalid', failure: { kind: 'format', code: 'output-limit' } });
+  await assert.rejects(
+    midJsonChat.answer('问题', evidence),
+    e => e instanceof ModelFailureError && e.failure.kind === 'format' && e.failure.code === 'output-limit',
+  );
+
+  const completeJsonChat = new OpenAIModel(
+    { apiKey: 'k', baseUrl: 'https://opencode.ai/inference/go/v1', model: 'deepseek-v4.1-flash', toolMode: 'json' },
+    async () => chatCompletionsSse(JSON.stringify({ result: { kind: 'unknown' } }), 'length'),
+  );
+  assert.deepEqual(await completeJsonChat.act('问题', [], 1, ctx), { kind: 'invalid', failure: { kind: 'format', code: 'output-limit' } });
+  await assert.rejects(
+    completeJsonChat.answer('问题', evidence),
+    e => e instanceof ModelFailureError && e.failure.kind === 'format' && e.failure.code === 'output-limit',
+  );
+
+  const midJsonResponses = new OpenAIModel(
+    { apiKey: 'k', baseUrl: 'https://api.example.test/v1', model: 'gpt-6-luna', toolMode: 'json' },
+    async () => responsesIncompleteRawText('{"result":{"kind":"chat","text":"截断', 'max_output_tokens'),
+  );
+  assert.deepEqual(await midJsonResponses.act('问题', [], 1, ctx), { kind: 'invalid', failure: { kind: 'format', code: 'output-limit' } });
+
+  const completeJsonResponses = new OpenAIModel(
+    { apiKey: 'k', baseUrl: 'https://api.example.test/v1', model: 'gpt-6-luna', toolMode: 'json' },
+    async () => response({ kind: 'unknown' }, 'incomplete', undefined, true, 'max_output_tokens'),
+  );
+  assert.deepEqual(await completeJsonResponses.act('问题', [], 1, ctx), { kind: 'invalid', failure: { kind: 'format', code: 'output-limit' } });
+
+  // 2. Assistant triggers length-compression feedback after mid-JSON length truncation in JSON mode
+  const store = new KnowledgeStore(':memory:');
+  try {
+    const stepPayloads: string[] = [];
+    let callCount = 0;
+    const recoveringModel = new OpenAIModel(
+      { apiKey: 'k', baseUrl: 'https://opencode.ai/inference/go/v1', model: 'deepseek-v4.1-flash', toolMode: 'json' },
+      async (_u, init) => {
+        stepPayloads.push(String(init?.body ?? ''));
+        callCount++;
+        return callCount === 1
+          ? chatCompletionsSse('{"result":{"kind":"chat","text":"过长被截断', 'length')
+          : chatCompletionsSse(JSON.stringify({ result: { kind: 'chat', text: '精简后的答复。' } }), 'stop');
+      },
+    );
+    const app = new Assistant({
+      store,
+      model: recoveringModel,
+      groups: new Set([groupScope('101')]),
+      selfId: '42',
+      transport: { async send() { return { kind: 'confirmed', messageId: 'ok-trunc' }; } },
+    });
+    const turnResult = await app.handle(msg(501, '请总结一下'));
+    assert.deepEqual(turnResult, { kind: 'replied', text: '精简后的答复。' });
+    assert.equal(stepPayloads.length, 2);
+    assert.equal(stepPayloads[1]!.includes('压缩推理篇幅'), true);
+  } finally {
+    store.close();
+  }
+
+  // 3. Compaction length truncation throws format/output-limit, falls back via CompactionRunner, and preserves FallbackAnswerModel primary health
+  const compactionReq = { evictedTurns: [{ role: 'user' as const, text: '历史轮次内容' }], now: 1_800_000_000_000 };
+  const midJsonCompaction = new OpenAIModel(
+    { apiKey: 'k', baseUrl: 'https://opencode.ai/inference/go/v1', model: 'deepseek-v4.1-flash', toolMode: 'json' },
+    async () => chatCompletionsSse('{"activeGoals":["未完成', 'length'),
+  );
+  await assert.rejects(
+    midJsonCompaction.compactConversation(compactionReq),
+    e => e instanceof ModelFailureError && e.failure.kind === 'format' && e.failure.code === 'output-limit',
+  );
+
+  const completeJsonCompaction = new OpenAIModel(
+    { apiKey: 'k', baseUrl: 'https://api.example.test/v1', model: 'gpt-6-luna', toolMode: 'json' },
+    async () => response({ activeGoals: [], establishedConstraints: [], decisions: [], openItems: [], referencedHistoryIds: [] }, 'incomplete', undefined, false, 'max_output_tokens'),
+  );
+  await assert.rejects(
+    completeJsonCompaction.compactConversation(compactionReq),
+    e => e instanceof ModelFailureError && e.failure.kind === 'format' && e.failure.code === 'output-limit',
+  );
+
+  let primaryAnswerCalls = 0;
+  let fallbackCalls = 0;
+  const primaryTruncating = new OpenAIModel(
+    { apiKey: 'k', baseUrl: 'https://api.example.test/v1', model: 'gpt-6-luna', toolMode: 'json' },
+    async (_u, init) => {
+      const body = String(init?.body ?? '');
+      if (body.includes('evictedTurns')) {
+        return responsesIncompleteRawText('{"activeGoals":["截断', 'max_output_tokens');
+      }
+      primaryAnswerCalls++;
+      return response({ kind: 'unknown' });
+    },
+  );
+  const fallbackStub = {
+    publicInfo: { provider: 'deepseek', configuredModel: 'backup' },
+    promptIdentity: 'backup-v1',
+    supportsVision: true,
+    async answer() { fallbackCalls++; return { kind: 'unknown' as const }; },
+    async act() { fallbackCalls++; return { kind: 'unknown' as const }; },
+    async compactConversation() {
+      fallbackCalls++;
+      return { activeGoals: ['fallback'], establishedConstraints: [], decisions: [], openItems: [], referencedHistoryIds: [] };
+    },
+  };
+  const guarded = new FallbackAnswerModel({ primary: primaryTruncating, fallback: fallbackStub, failureThreshold: 1, cooldownMs: 60_000 });
+  await assert.rejects(
+    guarded.compactConversation!(compactionReq),
+    e => e instanceof ModelFailureError && e.failure.kind === 'format' && e.failure.code === 'output-limit',
+  );
+  assert.equal(fallbackCalls, 0);
+  assert.deepEqual(await guarded.answer('后续问题', []), { kind: 'unknown' });
+  assert.equal(primaryAnswerCalls, 1);
+  assert.equal(fallbackCalls, 0);
+
+  // CompactionRunner falls back to deterministicCompactionFallback without tripping FallbackAnswerModel
+  const compactStore = new KnowledgeStore(':memory:');
+  try {
+    const scope = { selfId: '42', group: groupScope('101'), senderId: '7' };
+    const seedQuestion = { key: '42:101:seed', group: groupScope('101'), senderId: '7', messageId: 'seed', text: '种子问题' };
+    const convKey = conversationKey('42', seedQuestion)!;
+    const history = Array.from({ length: 24 }, (_, i) => ({
+      role: (i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+      text: `第${i + 1}条对话内容`,
+    }));
+    const conv = { history };
+    const now = 1_800_000_000_000;
+    assert.equal(compactStore.claim(seedQuestion, now), true);
+    assert.equal(compactStore.transition(seedQuestion.key, 'processing', 'sending', now), true);
+    assert.equal(compactStore.confirmSent(seedQuestion, '42', conv, now), true);
+    const runner = new CompactionRunner();
+    const compacted = await runner.maybeCompactBeforeTurn({
+      key: convKey,
+      scope,
+      conversation: conv,
+      memoryRevision: compactStore.memory.revision(scope),
+      historyRevision: compactStore.memory.historyRevision(scope),
+      conversationSeq: compactStore.conversationSeq(convKey),
+      model: guarded,
+      store: compactStore,
+      now,
+    });
+    assert.ok(compacted.compaction);
+    assert.equal(compacted.compaction.compactedTurns, 9);
+    assert.equal(fallbackCalls, 0);
+  } finally {
+    compactStore.close();
+  }
+
+  // Non-length incomplete finish reason (content_filter) stays request/stream and triggers FallbackAnswerModel failover
+  const filterCompaction = new OpenAIModel(
+    { apiKey: 'k', baseUrl: 'https://api.example.test/v1', model: 'gpt-6-luna', toolMode: 'json' },
+    async () => response({ activeGoals: [], establishedConstraints: [], decisions: [], openItems: [], referencedHistoryIds: [] }, 'incomplete', undefined, false, 'content_filter'),
+  );
+  await assert.rejects(
+    filterCompaction.compactConversation(compactionReq),
+    e => e instanceof ModelFailureError && e.failure.kind === 'request' && e.failure.code === 'stream',
+  );
+  const failoverOnFilter = new FallbackAnswerModel({ primary: filterCompaction, fallback: fallbackStub, failureThreshold: 1, cooldownMs: 60_000 });
+  const failoverDraft = await failoverOnFilter.compactConversation!(compactionReq);
+  assert.deepEqual(failoverDraft.activeGoals, ['fallback']);
+  assert.equal(fallbackCalls, 1);
+
+  // 4. CommandCodeModel provider parity for mid-JSON and complete-JSON length truncation
+  const ccMidJson = new CommandCodeModel(
+    { apiKey: 'k', baseUrl: 'https://example.org/v1', model: 'synthetic' },
+    async () => Response.json({ choices: [{ message: { content: '{"kind":"chat","text":"截断' }, finish_reason: 'length' }] }),
+  );
+  assert.deepEqual(await ccMidJson.act('问题', [], 1, ctx), { kind: 'invalid', failure: { kind: 'format', code: 'output-limit' } });
+  await assert.rejects(
+    ccMidJson.answer('问题', evidence),
+    e => e instanceof ModelFailureError && e.failure.kind === 'format' && e.failure.code === 'output-limit',
+  );
+  await assert.rejects(
+    ccMidJson.compactConversation(compactionReq),
+    e => e instanceof ModelFailureError && e.failure.kind === 'format' && e.failure.code === 'output-limit',
+  );
+
+  const ccCompleteJson = new CommandCodeModel(
+    { apiKey: 'k', baseUrl: 'https://example.org/v1', model: 'synthetic' },
+    async (_u, init) => {
+      const body = String(init?.body ?? '');
+      const content = body.includes('evictedTurns')
+        ? JSON.stringify({ activeGoals: [], establishedConstraints: [], decisions: [], openItems: [], referencedHistoryIds: [] })
+        : JSON.stringify({ kind: 'unknown' });
+      return Response.json({ choices: [{ message: { content }, finish_reason: 'length' }] });
+    },
+  );
+  assert.deepEqual(await ccCompleteJson.act('问题', [], 1, ctx), { kind: 'invalid', failure: { kind: 'format', code: 'output-limit' } });
+  await assert.rejects(
+    ccCompleteJson.answer('问题', evidence),
+    e => e instanceof ModelFailureError && e.failure.kind === 'format' && e.failure.code === 'output-limit',
+  );
+  await assert.rejects(
+    ccCompleteJson.compactConversation(compactionReq),
+    e => e instanceof ModelFailureError && e.failure.kind === 'format' && e.failure.code === 'output-limit',
+  );
 });

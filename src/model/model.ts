@@ -18,7 +18,7 @@ import type { PromptBlock } from '../memory/conversation.ts';
 import { runOpenAICompaction } from './model-compaction.ts';
 import { activeModelRequest, ModelRequestProgress, validateRequestDeadlines } from './model-progress.ts';
 import { DEFAULT_MODEL_TIMEOUT_MS, MAIN_REQUEST_LIMITS, STREAM_REQUEST_LIMITS, NATIVE_REQUEST_OPTIONS, isReasoningEffort, openAIChatCompatibleOptions, openAIProviderHeaders, openAITransportApi, resolveOpenAIDeadlines, responsesCompatibility, type ModelConfig, type OpenAITransportApi } from './model-settings.ts';
-import { classifyFormatFailure, classifyNetworkOrTimeoutFailure, groundedMessages, isRetryablePreHeaderError, OUTPUT_LIMIT_FEEDBACK, PRE_HEADER_RETRY_DELAYS_MS, readSafeErrorBody, validateModelRequestContext, waitRetryDelay } from './model-helpers.ts';
+import { assertStopFinishReason, classifyFormatFailure, classifyNetworkOrTimeoutFailure, classifyStreamFormatFailure, groundedMessages, isRetryablePreHeaderError, OUTPUT_LIMIT_FEEDBACK, PRE_HEADER_RETRY_DELAYS_MS, readSafeErrorBody, validateModelRequestContext, waitRetryDelay } from './model-helpers.ts';
 import { blockDedupKeyFromObject, maskNativeMessages, messageTextBytes, NATIVE_MASK_THRESHOLD_BYTES, redactImagesForObserve } from './observation-masking.ts';
 import { sanitizeOpenAIResponsesSse } from './sse-sanitize.ts';
 export type { ModelConfig } from './model-settings.ts';
@@ -348,6 +348,7 @@ export class OpenAIModel implements AgentAnswerModel {
     const output = agent ? agentActionSchema : modelResultSchema;
     const structuredOutput = Output.object({ schema: z.object({ result: output }) });
     let streamError: unknown;
+    let streamFinishReason: PromiseLike<string> | undefined;
     const started = performance.now();
     try {
       const abortSignal = signal!;
@@ -364,9 +365,10 @@ export class OpenAIModel implements AgentAnswerModel {
         providerOptions: this.requestProviderOptions(explicit, false),
         abortSignal,
       });
+      streamFinishReason = result.finishReason;
       const [value, finishReason] = await Promise.all([result.output, result.finishReason]);
       if (streamError) throw streamError;
-      if (finishReason !== 'stop') throw new ModelFailureError({ kind: 'request', code: 'stream' });
+      assertStopFinishReason(finishReason);
       const answer = value.result;
       if (agent) return normalizeAgentAction(answer, evidence, context);
       return answer;
@@ -379,7 +381,7 @@ export class OpenAIModel implements AgentAnswerModel {
       if (APICallError.isInstance(error) && Number.isInteger(error.statusCode) && error.statusCode! >= 400 && error.statusCode! <= 599) {
         throw new ModelFailureError({ kind: 'request', code: 'http', httpStatus: error.statusCode! });
       }
-      const format = classifyFormatFailure(error);
+      const format = await classifyStreamFormatFailure(error, streamFinishReason);
       if (format) throw new ModelFailureError(format);
       const transport = classifyNetworkOrTimeoutFailure(error);
       if (transport) throw new ModelFailureError(transport);

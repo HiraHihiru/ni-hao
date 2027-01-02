@@ -122,6 +122,7 @@ export class CommandCodeModel implements AgentAnswerModel {
         onFinish: ({ usage }) => reportModelUsage(modelUsage('commandcode', usage, performance.now() - started)),
         abortSignal: signal,
       });
+      if (result.finishReason === 'length') throw new ModelFailureError({ kind: 'format', code: 'output-limit' });
       return agent ? normalizeAgentAction(result.output, evidence, context) : result.output;
     } catch (error) {
       if (activeModelRequest.getStore()?.timeoutReason) throw new ModelFailureError({ kind: 'request', code: 'timeout' });

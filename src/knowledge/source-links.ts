@@ -132,8 +132,10 @@ export function listSourceLinks(
 ): SourceLinkView[] {
   if (!hasTableCached(db, 'source_links')) return [];
   const limit = Number.isFinite(options.limit) ? Math.max(1, Math.min(100, Math.trunc(options.limit!))) : 50;
-  const vis = sourceVisibilityFilter(db, options.clearance ?? 'private', 'other');
-  const visCol = vis.hasVisibility ? 'other.visibility' : "'private'";
+  const clearance = options.clearance ?? 'private';
+  const selfVis = sourceVisibilityFilter(db, clearance, 'self');
+  const otherVis = sourceVisibilityFilter(db, clearance, 'other');
+  const visCol = otherVis.hasVisibility ? 'other.visibility' : "'private'";
   const relClause = options.relation ? ' AND l.relation=?' : '';
   const relParams = options.relation ? [options.relation] : [];
   if (options.sourceId) {
@@ -141,22 +143,28 @@ export function listSourceLinks(
     const sql = `
       SELECT 'outgoing' AS direction, l.from_source_id, l.to_source_id, l.to_source_id AS other_id,
              other.title AS other_title, ${visCol} AS other_visibility, l.relation, l.note, l.created_by, l.created_at
-      FROM source_links l JOIN sources other ON other.id=l.to_source_id AND other.scope=l.scope
-      WHERE l.scope=? AND l.from_source_id=?${relClause}${vis.clause}
+      FROM source_links l
+      JOIN sources self ON self.id=l.from_source_id AND self.scope=l.scope
+      JOIN sources other ON other.id=l.to_source_id AND other.scope=l.scope
+      WHERE l.scope=? AND l.from_source_id=?${relClause}${selfVis.clause}${otherVis.clause}
       UNION ALL
       SELECT 'incoming' AS direction, l.from_source_id, l.to_source_id, l.from_source_id AS other_id,
              other.title AS other_title, ${visCol} AS other_visibility, l.relation, l.note, l.created_by, l.created_at
-      FROM source_links l JOIN sources other ON other.id=l.from_source_id AND other.scope=l.scope
-      WHERE l.scope=? AND l.to_source_id=?${relClause}${vis.clause}
+      FROM source_links l
+      JOIN sources self ON self.id=l.to_source_id AND self.scope=l.scope
+      JOIN sources other ON other.id=l.from_source_id AND other.scope=l.scope
+      WHERE l.scope=? AND l.to_source_id=?${relClause}${selfVis.clause}${otherVis.clause}
       ORDER BY created_at DESC, other_id ASC LIMIT ?`;
-    return db.prepare(sql).all(group, sourceId, ...relParams, group, sourceId, ...relParams, limit).map(r => toLinkView(r, vis.hasVisibility));
+    return db.prepare(sql).all(group, sourceId, ...relParams, group, sourceId, ...relParams, limit).map(r => toLinkView(r, otherVis.hasVisibility));
   }
   const sql = `
     SELECT 'outgoing' AS direction, l.from_source_id, l.to_source_id, l.to_source_id AS other_id,
            other.title AS other_title, ${visCol} AS other_visibility, l.relation, l.note, l.created_by, l.created_at
-    FROM source_links l JOIN sources other ON other.id=l.to_source_id AND other.scope=l.scope
-    WHERE l.scope=?${relClause}${vis.clause} ORDER BY l.created_at DESC, l.from_source_id ASC, l.to_source_id ASC LIMIT ?`;
-  return db.prepare(sql).all(group, ...relParams, limit).map(r => toLinkView(r, vis.hasVisibility));
+    FROM source_links l
+    JOIN sources self ON self.id=l.from_source_id AND self.scope=l.scope
+    JOIN sources other ON other.id=l.to_source_id AND other.scope=l.scope
+    WHERE l.scope=?${relClause}${selfVis.clause}${otherVis.clause} ORDER BY l.created_at DESC, l.from_source_id ASC, l.to_source_id ASC LIMIT ?`;
+  return db.prepare(sql).all(group, ...relParams, limit).map(r => toLinkView(r, otherVis.hasVisibility));
 }
 
 export function listNeighborLinksForSources(
@@ -170,19 +178,25 @@ export function listNeighborLinksForSources(
   if (seeds.length === 0) return [];
   const seedSet = new Set(seeds);
   const limit = Number.isFinite(options.limit) ? Math.max(1, Math.min(12, Math.trunc(options.limit!))) : 6;
-  const vis = sourceVisibilityFilter(db, options.clearance ?? 'private', 'other');
-  const visCol = vis.hasVisibility ? 'other.visibility' : "'private'";
+  const clearance = options.clearance ?? 'private';
+  const seedVis = sourceVisibilityFilter(db, clearance, 'seed');
+  const otherVis = sourceVisibilityFilter(db, clearance, 'other');
+  const visCol = otherVis.hasVisibility ? 'other.visibility' : "'private'";
   const ph = seeds.map(() => '?').join(',');
   const sql = `
     SELECT 'outgoing' AS direction, l.from_source_id AS via_id, l.to_source_id AS other_id,
            other.title AS other_title, ${visCol} AS other_visibility, l.relation, l.note, l.created_at
-    FROM source_links l JOIN sources other ON other.id=l.to_source_id AND other.scope=l.scope
-    WHERE l.scope=? AND l.from_source_id IN (${ph})${vis.clause}
+    FROM source_links l
+    JOIN sources seed ON seed.id=l.from_source_id AND seed.scope=l.scope
+    JOIN sources other ON other.id=l.to_source_id AND other.scope=l.scope
+    WHERE l.scope=? AND l.from_source_id IN (${ph})${seedVis.clause}${otherVis.clause}
     UNION ALL
     SELECT 'incoming' AS direction, l.to_source_id AS via_id, l.from_source_id AS other_id,
            other.title AS other_title, ${visCol} AS other_visibility, l.relation, l.note, l.created_at
-    FROM source_links l JOIN sources other ON other.id=l.from_source_id AND other.scope=l.scope
-    WHERE l.scope=? AND l.to_source_id IN (${ph})${vis.clause}
+    FROM source_links l
+    JOIN sources seed ON seed.id=l.to_source_id AND seed.scope=l.scope
+    JOIN sources other ON other.id=l.from_source_id AND other.scope=l.scope
+    WHERE l.scope=? AND l.to_source_id IN (${ph})${seedVis.clause}${otherVis.clause}
     ORDER BY created_at DESC`;
   const best = new Map<string, LinkedSourceHint>();
   for (const row of db.prepare(sql).all(group, ...seeds, group, ...seeds)) {
@@ -198,7 +212,7 @@ export function listNeighborLinksForSources(
       direction: row.direction === 'incoming' ? 'incoming' : 'outgoing',
       viaSourceId: String(row.via_id),
       note: String(row.note),
-      visibility: vis.hasVisibility && row.other_visibility === 'public' ? 'public' : 'private',
+      visibility: otherVis.hasVisibility && row.other_visibility === 'public' ? 'public' : 'private',
     });
   }
   return [...best.values()].sort((a, b) => RELATION_PRIORITY[b.relation] - RELATION_PRIORITY[a.relation]).slice(0, limit);

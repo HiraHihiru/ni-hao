@@ -237,3 +237,52 @@ test('CLI link-sources add, list, and remove', t => {
   ], { encoding: 'utf8' });
   assert.equal(JSON.parse(removeOut).deleted, 1);
 });
+
+test('listSourceLinks and listNeighborLinks enforce verified status and public visibility on both endpoints', t => {
+  const { store } = fixture(t);
+  const pubA = store.importSource(groupA, { key: 'dual-pub-a', title: 'Public Manual A', text: 'Public A', kind: 'local', visibility: 'public' });
+  const pubB = store.importSource(groupA, { key: 'dual-pub-b', title: 'Public Manual B', text: 'Public B', kind: 'local', visibility: 'public' });
+  const privC = store.importSource(groupA, { key: 'dual-priv-c', title: 'Private Secret C', text: 'Private C', kind: 'local', visibility: 'private' });
+  const draftD = store.importSource(groupA, { key: 'dual-draft-d', title: 'Public Draft D', text: 'Draft D', kind: 'local', visibility: 'public', status: 'draft' });
+  const rejectedE = store.importSource(groupA, { key: 'dual-rej-e', title: 'Public Rejected E', text: 'Rejected E', kind: 'local', visibility: 'public', status: 'rejected' });
+
+  store.upsertSourceLink(groupA, { fromSourceId: pubA.sourceId, toSourceId: pubB.sourceId, relation: 'supplement', note: 'public-to-public' });
+  store.upsertSourceLink(groupA, { fromSourceId: privC.sourceId, toSourceId: pubA.sourceId, relation: 'related', note: 'confidential-from-private' });
+  store.upsertSourceLink(groupA, { fromSourceId: pubA.sourceId, toSourceId: privC.sourceId, relation: 'conflicts', note: 'confidential-to-private' });
+  store.upsertSourceLink(groupA, { fromSourceId: draftD.sourceId, toSourceId: pubA.sourceId, relation: 'supersedes', note: 'unverified-draft-note' });
+  store.upsertSourceLink(groupA, { fromSourceId: pubA.sourceId, toSourceId: rejectedE.sourceId, relation: 'related', note: 'unverified-rejected-note' });
+
+  // Unfiltered listSourceLinks under public clearance only returns public+verified on BOTH endpoints
+  const allPublic = store.listSourceLinks(groupA, { clearance: 'public' });
+  assert.equal(allPublic.length, 1);
+  assert.equal(allPublic[0]?.fromSourceId, pubA.sourceId);
+  assert.equal(allPublic[0]?.toSourceId, pubB.sourceId);
+  assert.equal(allPublic[0]?.note, 'public-to-public');
+
+  // Unfiltered listSourceLinks under private clearance includes verified private links but hides draft/rejected endpoints
+  const allPrivate = store.listSourceLinks(groupA, { clearance: 'private' });
+  assert.equal(allPrivate.length, 3);
+  assert.equal(allPrivate.some(l => l.fromSourceId === draftD.sourceId || l.toSourceId === rejectedE.sourceId), false);
+
+  // Explicit sourceId on public doc under public clearance hides incoming/outgoing private and unverified links
+  const pubALinks = store.listSourceLinks(groupA, { sourceId: pubA.sourceId, clearance: 'public' });
+  assert.equal(pubALinks.length, 1);
+  assert.equal(pubALinks[0]?.otherSourceId, pubB.sourceId);
+
+  // Explicit sourceId on private doc under public clearance returns empty even when linked to public doc
+  assert.deepEqual(store.listSourceLinks(groupA, { sourceId: privC.sourceId, clearance: 'public' }), []);
+
+  // Explicit sourceId on draft or rejected doc returns empty under both clearances
+  assert.deepEqual(store.listSourceLinks(groupA, { sourceId: draftD.sourceId, clearance: 'public' }), []);
+  assert.deepEqual(store.listSourceLinks(groupA, { sourceId: draftD.sourceId, clearance: 'private' }), []);
+  assert.deepEqual(store.listSourceLinks(groupA, { sourceId: rejectedE.sourceId, clearance: 'private' }), []);
+
+  // listNeighborLinks hides links when seed endpoint is private (under public clearance) or unverified (under any clearance)
+  assert.deepEqual(store.listNeighborLinks(groupA, [privC.sourceId], { clearance: 'public' }), []);
+  assert.deepEqual(store.listNeighborLinks(groupA, [draftD.sourceId], { clearance: 'public' }), []);
+  assert.deepEqual(store.listNeighborLinks(groupA, [draftD.sourceId], { clearance: 'private' }), []);
+  assert.deepEqual(store.listNeighborLinks(groupA, [rejectedE.sourceId], { clearance: 'private' }), []);
+
+  const pubANeighbors = store.listNeighborLinks(groupA, [pubA.sourceId], { clearance: 'public' });
+  assert.deepEqual(pubANeighbors.map(n => n.sourceId), [pubB.sourceId]);
+});

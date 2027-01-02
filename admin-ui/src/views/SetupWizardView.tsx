@@ -805,6 +805,7 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                   {modelProbe ? (
                     <StatusBanner
                       tone={modelProbe.reachable ? "success" : "error"}
+                      announceKey={modelProbe}
                       title={
                         modelProbe.reachable
                           ? `模型连接成功${modelProbe.latencyMs !== undefined ? ` · 延迟 ${modelProbe.latencyMs} ms` : ""}`
@@ -987,6 +988,7 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
                       {onebotProbe ? (
                         <StatusBanner
                           tone={onebotProbe.state === "online" ? "success" : "error"}
+                          announceKey={onebotProbe}
                           title={
                             onebotProbe.state === "online"
                               ? "OneBot 协议端在线且健康"
@@ -1068,6 +1070,7 @@ export function SetupWizardView({ meta, onComplete }: SetupWizardViewProps) {
 
                   <StatusBanner
                     tone="success"
+                    announce={false}
                     icon={<ShieldCheck className="mt-0.5 h-4 w-4" />}
                     title="Windows DPAPI 加密保护"
                     detail="您的 API Key 与 OneBot Token 将使用当前系统用户凭据（DPAPI）加密保存于 secrets/ 目录，不会以明文形式写入配置或返回给前端。"

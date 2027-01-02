@@ -4,6 +4,7 @@ import type { DreamQueueItem } from "@/types/api";
 import { Badge } from "@/components/ui/badge";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
+import { LiveStatus } from "@/components/ui/live-status";
 import { ScrollableRegion } from "@/components/ui/scrollable-region";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -236,19 +237,30 @@ export function QuestCard({ item, readonly, onReview, onLoadDetail }: QuestCardP
                 <span className="text-[11px] text-muted">预览已截断</span>
                 <button
                   type="button"
-                  disabled={loadingDetail}
-                  onClick={() => void ensureFullDetail()}
-                  className="cursor-pointer text-xs font-medium text-accent-fg hover:underline disabled:opacity-50"
+                  aria-disabled={loadingDetail}
+                  aria-busy={loadingDetail}
+                  onClick={() => {
+                    if (!loadingDetail) {
+                      void ensureFullDetail();
+                    }
+                  }}
+                  className={cn(
+                    "cursor-pointer text-xs font-medium text-accent-fg hover:underline",
+                    loadingDetail && "cursor-not-allowed opacity-50"
+                  )}
                 >
                   {loadingDetail ? "正在加载全文..." : "展开全文"}
                 </button>
               </div>
             ) : null}
-            {detailError ? (
-              <p className="text-xs text-danger-text">加载完整内容失败：{detailError}</p>
-            ) : null}
           </div>
         )}
+        <LiveStatus
+          politeness="assertive"
+          variant="compact"
+          message={detailError ? `加载完整内容失败：${detailError}` : null}
+          className="mt-2 border-danger-border bg-danger-bg text-danger-text"
+        />
       </div>
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-default pt-3">

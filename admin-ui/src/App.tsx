@@ -16,6 +16,7 @@ import { api } from "@/lib/api";
 import { buildAliasByGroupId, cn, formatGroupDisplayName } from "@/lib/utils";
 import { useTheme } from "@/lib/theme";
 import { ToastProvider, useToast } from "@/components/ui/toast";
+import { LiveAnnouncerProvider } from "@/components/ui/live-announcer";
 import { Badge } from "@/components/ui/badge";
 import { BrandMark } from "@/components/ui/brand-mark";
 import { Button } from "@/components/ui/button";
@@ -416,8 +417,10 @@ function AdminShell() {
 
 export default function App() {
   return (
-    <ToastProvider>
-      <AdminShell />
-    </ToastProvider>
+    <LiveAnnouncerProvider>
+      <ToastProvider>
+        <AdminShell />
+      </ToastProvider>
+    </LiveAnnouncerProvider>
   );
 }

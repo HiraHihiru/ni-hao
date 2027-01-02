@@ -1,6 +1,7 @@
 import * as React from "react";
 import { AlertTriangle, CheckCircle2, Info, Loader2, XCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useOptionalLiveAnnouncer } from "@/components/ui/live-announcer";
 
 export type StatusBannerTone = "error" | "warn" | "success" | "info" | "loading";
 export type StatusBannerPoliteness = "polite" | "assertive";
@@ -14,6 +15,38 @@ export interface StatusBannerProps
   actionsLayout?: "stacked" | "responsive";
   politeness?: StatusBannerPoliteness;
   icon?: React.ReactNode | false;
+  /**
+   * Whether to announce this banner's text to assistive technologies on mount
+   * and message change. Defaults to `true`. Set to `false` for static
+   * informational banners that should not auto-announce on initial page load.
+   */
+  announce?: boolean;
+  /**
+   * Optional identity token (such as a probe result object or request counter)
+   * that triggers a fresh announcement when changed, even if the banner text
+   * is identical and React batched an intermediate unmount.
+   */
+  announceKey?: unknown;
+}
+
+function extractAnnouncementText(node: React.ReactNode): string {
+  if (node === null || node === undefined || typeof node === "boolean") {
+    return "";
+  }
+  if (typeof node === "string" || typeof node === "number") {
+    return String(node);
+  }
+  if (Array.isArray(node)) {
+    return node.map(extractAnnouncementText).filter(Boolean).join(" ");
+  }
+  if (React.isValidElement<{ children?: React.ReactNode; "aria-hidden"?: boolean | "true" | "false" }>(node)) {
+    const ariaHidden = node.props["aria-hidden"];
+    if (ariaHidden === true || ariaHidden === "true") {
+      return "";
+    }
+    return extractAnnouncementText(node.props.children);
+  }
+  return "";
 }
 
 const TONE_STYLES: Record<
@@ -65,10 +98,13 @@ export function StatusBanner({
   actionsLayout = "stacked",
   politeness,
   icon,
+  announce = true,
+  announceKey,
   className,
   children,
   ...props
 }: StatusBannerProps) {
+  const announcer = useOptionalLiveAnnouncer();
   const style = TONE_STYLES[tone];
   const DefaultIcon = style.icon;
   const role =
@@ -77,6 +113,22 @@ export function StatusBanner({
       : politeness === "polite"
         ? "status"
         : style.defaultRole;
+  const live: StatusBannerPoliteness = role === "alert" ? "assertive" : "polite";
+
+  const announcementText = [
+    extractAnnouncementText(title),
+    extractAnnouncementText(detail),
+    extractAnnouncementText(children),
+  ]
+    .map((part) => part.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .join(" ");
+
+  React.useEffect(() => {
+    if (!announcer || !announce || !announcementText) return;
+    announcer.announce(announcementText, live);
+  }, [announcer, announce, announcementText, live, announceKey]);
+
   const isResponsiveActions =
     actionsLayout === "responsive" && actions !== undefined && actions !== null;
 
@@ -110,13 +162,22 @@ export function StatusBanner({
     </div>
   );
 
-  const live = role === "alert" ? "assertive" : "polite";
+  // When LiveAnnouncerProvider is mounted, speech is routed exclusively through
+  // its permanent sr-only regions to avoid missed mounts and duplicate speech.
+  // Outside LiveAnnouncerProvider, fall back to inline live attributes unless
+  // announcement is explicitly disabled via announce={false}.
+  const inlineLiveProps =
+    !announcer && announce
+      ? {
+          role,
+          "aria-live": live,
+          "aria-atomic": "true" as const,
+        }
+      : {};
 
   return (
     <div
-      role={role}
-      aria-live={live}
-      aria-atomic="true"
+      {...inlineLiveProps}
       className={cn(
         isResponsiveActions
           ? "flex flex-col gap-3 rounded-lg border px-3.5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between"

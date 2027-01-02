@@ -272,18 +272,18 @@ function retrieveWithFts(
     }
 
     const mergedText = passage.map(p => p.text).join('\n\n');
+    const isExcluded = Boolean(excludeIds?.has(item.id));
     if (mergedText.length <= localPassageCharLimit) {
       item.text = mergedText;
       const firstLoc = parseChunkLocator(passage[0]!.locator);
       const lastLoc = parseChunkLocator(passage.at(-1)!.locator);
       if (firstLoc && lastLoc) item.locator = `${firstLoc.rangePrefix}${firstLoc.startLine}-${lastLoc.endLine}`;
-      for (const p of passage) covered.add(p.rowid);
-    } else {
-      covered.add(chunkRowId);
+      if (!isExcluded) for (const p of passage) covered.add(p.rowid);
     }
+    covered.add(chunkRowId);
     selected.push(item);
     if (hasExclude) {
-      if (!excludeIds!.has(item.id) && ++unseenCount === limit) break;
+      if (!isExcluded && ++unseenCount === limit) break;
     } else if (selected.length === limit) break;
   }
   return partitionByExclude(selected, limit, excludeIds);
@@ -340,18 +340,18 @@ function retrieveLegacyFallback(
     });
     const passage = adjacent.map(index => rows[index]!);
     const text = passage.map(row => String(row.text)).join('\n\n');
+    const isExcluded = Boolean(excludeIds?.has(candidate.item.id));
     if (text.length <= localPassageCharLimit) {
       candidate.item.text = text;
       const firstLoc = parseChunkLocator(String(passage[0]!.locator));
       const lastLoc = parseChunkLocator(String(passage.at(-1)!.locator));
       if (firstLoc && lastLoc) candidate.item.locator = `${firstLoc.rangePrefix}${firstLoc.startLine}-${lastLoc.endLine}`;
-      for (const index of adjacent) covered.add(index);
-    } else {
-      covered.add(candidate.index);
+      if (!isExcluded) for (const index of adjacent) covered.add(index);
     }
+    covered.add(candidate.index);
     selected.push(candidate.item);
     if (hasExclude) {
-      if (!excludeIds!.has(candidate.item.id) && ++unseenCount === limit) break;
+      if (!isExcluded && ++unseenCount === limit) break;
       if (selected.length >= poolLimit) break;
     } else if (selected.length === limit) break;
   }

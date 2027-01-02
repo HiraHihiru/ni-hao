@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import type { GroupScope, MessageState, RuntimeDiagnosticSnapshot } from '../agent/domain.ts';
 import { conversationSchema, PENDING_TTL_MS, type ConversationState } from '../memory/conversation.ts';
+import { advanceFenceState, type FenceState } from './markdown-fence.ts';
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 export const localPassageCharLimit = 3200;
@@ -149,15 +150,24 @@ export function chunks(text: string): { text: string; locator: string }[] {
   let heading = DEFAULT_CHUNK_HEADING;
   let buffer = '';
   let start = 1;
+  let fence: FenceState | undefined;
   const flush = (end: number) => {
     if (buffer.trim()) result.push({ text: buffer.trim(), locator: `${heading} · 行 ${start}-${end}` });
     buffer = '';
   };
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index]!;
-    const title = line.match(/^#{1,6}\s+(.+)/)?.[1];
-    if (title) { flush(index); heading = title.slice(0, 160); start = index + 2; continue; }
-    if (!line.trim()) { flush(index); start = index + 2; continue; }
+    const step = advanceFenceState(fence, line);
+    fence = step.next;
+    if (!step.inFence) {
+      const title = line.match(/^#{1,6}\s+(.+)/)?.[1];
+      if (title) { flush(index); heading = title.slice(0, 160); start = index + 2; continue; }
+      if (!line.trim()) { flush(index); start = index + 2; continue; }
+    } else if (line.length === 0) {
+      if (buffer.length + 1 > localPassageCharLimit) { flush(index + 1); start = index + 1; }
+      buffer += '\n';
+      continue;
+    }
     for (let offset = 0; offset < line.length; offset += 1000) {
       const part = line.slice(offset, offset + 1000);
       if (buffer.length + part.length > localPassageCharLimit) { flush(index + 1); start = index + 1; }
